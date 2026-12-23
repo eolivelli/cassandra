@@ -54,8 +54,8 @@ and not merged yet.
 | Page cache for keys and versions: 100 bytes per document, plus 2 of bloom filter | 26 GB | 65 GB | 102 GB |
 | Memory left for the page cache (rule below), sstables and other index files included | 57 GB | 89 GB | 153 GB |
 | Heap beside the budgets of [section 20](09-OPERATIONS.md): reader state; twice that in a generation build | 40 MB | 0.9–1.3 GB; up to 2.6 GB | 60 MB |
-| Effective limit of the merge backlog, segments per shard ([section 6.3](04-WRITE-PATH.md)); the same during a generation build | 100; 100 | 44–100; 28–100 | 100; 100 |
-| Heap: live-document and tombstone bitsets, 2 bits per document | 0.06 GB | 0.16 GB | 0.25 GB |
+| Effective limit of the merge backlog, segments per shard ([section 6.3](04-WRITE-PATH.md)); the same during a generation build | 100; 100 | 33–100; 12–100 | 100; 100 |
+| Heap: live-document and tombstone bitsets, 2 bits per document; up to 3 in segments with tombstones, whose positions the merge policy keeps | 0.06–0.09 GB | 0.16–0.23 GB | 0.25–0.38 GB |
 | Sustained ingest assumed | 5,000 documents/s | 10,000 | 20,000 |
 | Indexer threads busy at that rate; the same during a generation build, when each write is indexed twice | 4–9%; 8–19% | 19–31%; 38–63% | 8–19%; 15–38% |
 | Full build, idle node | 0.6–1.3 hours | 3.3–5.4 hours | 1.3–2.6 hours |
@@ -68,10 +68,11 @@ and not merged yet.
   limit in one that does not serve yet. The limit is computed so that the maps stay inside `max_mapped_files_percent`
   and the reader state inside 1/8 of the heap, 3.9 GB here. The table assumes `vm.max_map_count` at 1,048,575 and, on B,
   0.5 to 1 MB of reader state per segment.
-- **Room for a generation build.** The limit is never below 22, and a generation build whose shards do not fit at 22 is
-  refused. With 200 paths it fits on a 31 GB heap only when a segment has little reader state: up to about 1.2 MB with
-  the 26 shards of B, about 1 MB with the 30 of [section 6.7](04-WRITE-PATH.md). The reader state is an estimate, to be
-  measured with phase 1. Beyond these figures use a larger heap, or fewer shards per node.
+- **Room for a generation build.** The limit is never below 10, and a generation build whose shards do not fit at 10 is
+  refused. With 200 paths it fits on a 31 GB heap only when a segment has little reader state: up to about 1.1 MB with
+  the 26 shards of B, about 0.9 MB with the 30 of [section 6.7](04-WRITE-PATH.md) (1.4 and 1.2 MB with flushes of
+  16 MiB). The reader state is an estimate, to
+  be measured with phase 1. Beyond these figures use a larger heap, or fewer shards per node.
 - **Bitset copies.** A refresh copies the bitset of every segment that got a deletion. Updates spread over the
   whole key space touch every segment, so C copies up to 125 MB per refresh: raise `refresh_interval_ms` there.
 - **Builds** follow the formulas of [section 9.1](05-BUILDS-LIFECYCLE.md); under live load they take 2 to 5 times
@@ -93,11 +94,13 @@ and not merged yet.
 | Ceiling | Formula | A | B | C |
 | :--- | :--- | :--- | :--- | :--- |
 | CPU | `indexer_threads` / time per document (60–150 µs at 20 paths, 0.3–0.5 ms at 200) | 53,000–133,000/s | 32,000–53,000/s | 107,000–267,000/s |
-| Merges, updates only | `merge_live_share` × merge rate / (index bytes × 9 rewrites) | 29,000/s | 32,000–51,000/s | 59,000/s |
+| Merges, updates only | `merge_live_share` × merge rate / (index bytes × 3.8 to 5.3 rewrites) | 49,000–69,000/s | 54,000–121,000/s | 100,000–140,000/s |
 
-Inserts are rewritten about 4 times instead of 9. The assumed rates leave room for the guaranteed share of builds, and
-for a second index during a generation build: the table above has the share of the indexer threads in both cases. They
-need the keys in memory: one disk read per update divides the CPU ceiling by two or more.
+The rewrites are estimates, to be measured in phase 1: 3.0 to 5.3 for uniform updates, 2 to 3.8 for inserts, 5.7 to 9.3
+with half updates and half deletes, the higher figures with flushes of 2 MiB ([section 6.7](04-WRITE-PATH.md)). The
+assumed rates leave room for the guaranteed share of builds, and for a second index during a generation build: the table
+above has the share of the indexer threads in both cases. They need the keys in memory: one disk read per update divides
+the CPU ceiling by two or more.
 
 **TTL.** An expired document can be purged as soon as it expires when its TTL is longer than `index_gc_grace`,
 because its retention runs from the write time ([section 7](04-WRITE-PATH.md)): it is not kept as a tombstone. The
@@ -131,7 +134,7 @@ The last two rows use `aggregation_threads` (4, 8 and 8 here) at 70 million docu
 | Recovery | the longest acceptable time without the index of a replaced node: streaming + full build |
 | Disk | data + 2 × live index + room for compaction and splits + 2 × `min_free_space` |
 | Query shapes | 1 billion for every shape |
-| Shards | the open shards, those of a generation build included, must fit in the maps and in 1/8 of the heap at a backlog limit of 22 ([section 6.3](04-WRITE-PATH.md)); beyond, no shard is added, and the node is not protected when all its merges fall behind |
+| Shards | the open shards, those of a generation build included, must fit in the maps and in 1/8 of the heap at a backlog limit of 10 ([section 6.3](04-WRITE-PATH.md)); beyond, no shard is added, and the node is not protected when all its merges fall behind |
 
 Above 1 billion documents a node serves **point-like filters** well: `_id`, and selective or page-filling filters on
 dedicated paths. It gives up:
@@ -205,8 +208,8 @@ a partition key is a scatter-gather:
 - **Many tables**: heap, threads and mapped files are shared by the node. Each table has a guaranteed share of the write
   queue, and indexer and merge threads are shared out by table first ([section 20](09-OPERATIONS.md)), so one overloaded
   table does not make the writes of the others fail. Guardrails bound the number of indexed tables and of large shards
-  per node. The effective backlog limit falls as shards are added: 43 with 32 tables of 8 small shards of 20 paths. With
-  200 paths a node has room for 7 to 15 such tables only, and `CREATE INDEX` is refused beyond ([section
+  per node. The effective backlog limit falls as shards are added: 35 with 32 tables of 8 small shards of 20 paths. With
+  200 paths a node has room for 9 to 18 such tables only, and `CREATE INDEX` is refused beyond ([section
   6.7](04-WRITE-PATH.md)).
 
 ### 18.3 Vertical: larger machines
