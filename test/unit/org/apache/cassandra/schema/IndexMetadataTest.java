@@ -33,4 +33,13 @@ public class IndexMetadataTest
         Assert.assertEquals("aB4__idx", IndexMetadata.generateDefaultIndexName("a B-4@!_+", null));
         Assert.assertEquals("34_Ddd_F6_idx", IndexMetadata.generateDefaultIndexName("34_()Ddd", new ColumnIdentifier("#F%6*", true)));
     }
+
+    @Test
+    public void testExpandJsonIndexAlias()
+    {
+        String className = "org.apache.cassandra.index.json.JsonIndex";
+        Assert.assertEquals(className, IndexMetadata.expandAliases("JsonIndex"));
+        Assert.assertEquals(className, IndexMetadata.expandAliases("jsonindex"));
+        Assert.assertEquals(className, IndexMetadata.expandAliases(className));
+    }
 }

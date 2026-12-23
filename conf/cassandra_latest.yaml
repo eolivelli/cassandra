@@ -1758,6 +1758,8 @@ transparent_data_encryption_options:
   ## segment sizes.
   # segment_write_buffer_size: 1024MiB
 
+# JSON index options: see the json_index section of cassandra.yaml.
+
 #####################
 # SAFETY THRESHOLDS #
 #####################

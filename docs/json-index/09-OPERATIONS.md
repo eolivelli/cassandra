@@ -188,9 +188,9 @@ Every limit and budget is configurable, except the constants listed near the end
 - The section is shipped commented out: an older release refuses to start when it finds it.
 - A test checks that every setting of the code is in these tables, with the same default.
 - **A setting arrives with the phase that reads it** ([section 16](10-PROJECT.md)): `generation_build_*` with phase 3;
-  `search_*`, `fetch_margin`, `fetch_min_time` and `max_recheck_bytes` with phase 4; `aggregation_*` with phase 5; the
-  vector table with phase 6. The rest is in the first release, with `search_space`, `search_merge_space`,
-  `search_max_moved` and `fetch_window`, which filter queries use too.
+  `search_*`, `fetch_margin`, `fetch_min_time` and `max_recheck_bytes` with phase 4; `aggregation_*` and
+  `verify_max_rows` with phase 5; the vector table with phase 6. The rest is in the first release, with `search_space`,
+  `search_merge_space`, `search_max_moved` and `fetch_window`, which filter queries use too.
 
 **Frozen in the index options**
 
@@ -233,12 +233,12 @@ Every limit and budget is configurable, except the constants listed near the end
 | `shard_rebuild_max_attempts`, `shard_rebuild_backoff` | 3, 1 minute | runtime | the back-off doubles at each attempt, up to 1 hour. Waiting for the old writer to close is not an attempt ([section 6.6](04-WRITE-PATH.md)). A failure after the shard has been open for 1 hour counts as the first. A shard that replaces a failed one takes its count ([section 9.3](05-BUILDS-LIFECYCLE.md)) |
 | `enable_rebuild_percent` | 50 | runtime | at `enable`, the pending share of the table above which the shards are rebuilt instead ([section 8.2](04-WRITE-PATH.md)) |
 | `max_startup_placeholders` | 5 million | runtime | per shard; beyond, it is rebuilt at startup ([section 6.5](04-WRITE-PATH.md)) |
-| `min_free_space` | 5% of the disk but at most 100 GiB, and never less than `max_segment_size` × `merge_threads` | runtime | a size per data directory: builds pause below twice this, the shards of the directory below it ([section 6.6](04-WRITE-PATH.md)). On a small disk that is nearly full, set it lower, down to the second term |
+| `min_free_space` | 5% of the disk but at most 100 GiB, and never less than `max_segment_size` × `merge_threads` | runtime | a size per data directory: builds pause below twice this, the shards of the directory below it ([section 6.6](04-WRITE-PATH.md)). On a small disk that is nearly full, set it lower, down to the second term: a lower value is raised to it at startup, with a warning; `set` refuses it |
 | `journal_file_size` | 16 MiB | restart | size at which a journal file is replaced, and of the spare file kept for a full disk ([section 9.3](05-BUILDS-LIFECYCLE.md)) |
 | `orphan_retention` | 1 day | runtime | how long directories that the journal does not name are kept ([section 9.3](05-BUILDS-LIFECYCLE.md)) |
 | `max_mapped_files_percent` | 80 | runtime | of `vm.max_map_count`, read at startup: the budget of the index for the effective backlog limit ([section 6.3](04-WRITE-PATH.md)); the rest is the reserve for the sstables. When the process is beyond it, or when an effective limit of 22 would not fit with the shards to add, no shard is split, no generation and no rebuild beside a serving shard is started, and the coordinator refuses `CREATE INDEX`. Initial shards and replacements of lost shards are always created ([section 12](05-BUILDS-LIFECYCLE.md)) |
 | `max_unindexed_percent` | 25 | runtime | share of the node's token span not built yet after a bootstrap, a replace or a first build, beyond which the table's indexes are not queryable on the node. Failed shards and gaps are not counted: their ranges are reported one by one ([section 10.6](06-READ-PATH.md)) |
-| `refresh_interval_ms`, `refresh_min_bytes`, `refresh_max_interval_ms` | 1000, 1 MiB, 5000 | override | raise the interval on dense nodes with many updates ([section 18.1](08-SCALABILITY.md)) |
+| `refresh_interval_ms`, `refresh_min_bytes`, `refresh_max_interval_ms` | 1000, 1 MiB, 5000 | override | `refresh_interval_ms` is at most `refresh_max_interval_ms`: raise both on dense nodes with many updates ([section 18.1](08-SCALABILITY.md)) |
 | `refresh_wait_max_requests` | 1024 | runtime | parked `"refresh": "wait_for"` requests; each waits at most `refresh_max_interval_ms` |
 | `index_gc_grace` | 3 hours | override | the live `gc_grace_seconds` when that is lower |
 | `truncate_marker_timeout` | 1 hour | runtime | |

@@ -196,6 +196,19 @@ public class SettingsTableTest extends CQLTester
         assertRowsNet(executeNet(q), new Object[] {"role_manager", null});
     }
 
+    @Test
+    public void testJsonIndexSettings()
+    {
+        check("json_index.allow_create", "false");
+        check("json_index.shard_target_size", "64GiB");
+        check("json_index.indexer_threads", null);
+
+        config.json_index.allow_create = true;
+        config.json_index.indexer_threads = 7;
+        check("json_index.allow_create", "true");
+        check("json_index.indexer_threads", "7");
+    }
+
     private void check(String keyspaceTable, String setting, String expected)
     {
         String q = "SELECT * FROM " + keyspaceTable + " WHERE name = '" + setting + '\'';

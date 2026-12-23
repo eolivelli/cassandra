@@ -418,6 +418,7 @@ public class DatabaseDescriptor
         applyCompatibilityMode();
         diskOptimizationStrategy = new SpinningDiskOptimizationStrategy();
         applySSTableFormats();
+        applyJsonIndexDefaults();
     }
 
     public static boolean isClientInitialized()
@@ -551,6 +552,11 @@ public class DatabaseDescriptor
         applySslContext();
 
         applyStartupChecks();
+    }
+
+    private static void applyJsonIndexDefaults()
+    {
+        conf.json_index.applyDefaults(conf, Runtime.getRuntime().maxMemory(), FBUtilities.getAvailableProcessors());
     }
 
     private static void applySimpleConfig()
@@ -1100,6 +1106,11 @@ public class DatabaseDescriptor
             throw new ConfigurationException(String.format("Invalid configuration. Heap dump is enabled but cannot create heap dump output path: %s.", conf.heap_dump_path != null ? conf.heap_dump_path : "null"));
 
         conf.sai_options.validate();
+
+        // the defaults are assigned for the Settings virtual table too
+        applyJsonIndexDefaults();
+        conf.json_index.validate();
+        logger.info("JSON index settings: {}", conf.json_index);
 
         if (conf.native_transport_min_backoff_on_queue_overload.toMilliseconds() <= 0)
             throw new ConfigurationException("native_transport_min_backoff_on_queue_overload should be strictly positive");

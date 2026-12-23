@@ -457,6 +457,8 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         LEGACY(Guardrails.secondaryIndexesPerTable, null),
         SAI(Guardrails.saiIndexesPerTable, Guardrails.saiIndexesTotal),
         TRUSTED(Guardrails.trustedIndexesPerTable, null),
+        // no thresholds: they count indexes, the limits of the JSON index count tables and path indexes
+        JSON(null, null),
         UNKNOWN(null, null);
 
         final Threshold perTableThreshold;
@@ -486,6 +488,8 @@ public final class CreateIndexStatement extends AlterSchemaStatement
                     return IndexGuardrails.LEGACY;
                 case "org.apache.cassandra.index.sai.StorageAttachedIndex":
                     return IndexGuardrails.SAI;
+                case "org.apache.cassandra.index.json.JsonIndex":
+                    return IndexGuardrails.JSON;
                 default:
                     return IndexMetadata.isTrustedIndexImplementation(className) ? IndexGuardrails.TRUSTED : IndexGuardrails.UNKNOWN;
             }

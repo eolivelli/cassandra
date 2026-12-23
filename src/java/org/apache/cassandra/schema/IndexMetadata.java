@@ -70,6 +70,7 @@ public final class IndexMetadata
     static final String INDEX_POSTFIX = "_idx";
     /** The class name of SAI indexes created on DSE 6.8, an alias of SAI for schemas loaded from DSE. */
     public static final String DSE_STORAGE_ATTACHED_INDEX = "com.datastax.bdp.index.StorageAttachedIndex";
+    private static final String JSON_INDEX = "org.apache.cassandra.index.json.JsonIndex";
     /**
      * A mapping of user-friendly index names to their fully qualified index class names.
      */
@@ -86,6 +87,7 @@ public final class IndexMetadata
         indexNameAliases.put(StorageAttachedIndex.NAME, StorageAttachedIndex.class.getCanonicalName());
         indexNameAliases.put(StorageAttachedIndex.class.getSimpleName().toLowerCase(), StorageAttachedIndex.class.getCanonicalName());
         indexNameAliases.put(DSE_STORAGE_ATTACHED_INDEX.toLowerCase(), StorageAttachedIndex.class.getCanonicalName());
+        indexNameAliases.put(simpleClassName(JSON_INDEX).toLowerCase(), JSON_INDEX);
         loadTrustedIndexImplementations(CassandraRelevantProperties.TRUSTED_INDEX_IMPLEMENTATIONS.getString());
     }
 
