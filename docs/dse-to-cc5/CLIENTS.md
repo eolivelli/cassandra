@@ -183,9 +183,9 @@ Before the first node is upgraded, confirm for each application:
 3. several contact points, the data-center-aware policy with the local data center, and the retry rules of section 3.4;
 4. internal authentication with valid credentials, no proxy login or execution, no reliance on the grants of section
    3.5, no reliance on `RESTRICT` or row-level access control of section 3.5 (or the upgrade owner's acceptance of their
-   loss), and, with a second native port, its clients moved to the main port and connecting (3.5); 5. no use of the
-   schema of section 3.6 (the materialized views dropped there, the hidden columns of `COMPACT STORAGE`, non-Java
-   functions, SASI or Search indexes, `VECTOR` columns and ANN queries, columns of a custom type, Thrift);
+   loss), and, with a second native port, its clients moved to the main port and connecting (3.5);
+5. no use of the schema of section 3.6 (the materialized views dropped there, the hidden columns of `COMPACT STORAGE`,
+   non-Java functions, SASI or Search indexes, `VECTOR` columns and ANN queries, columns of a custom type, Thrift);
 6. the handling of the errors of sections 4.3, 4.4 and 4.6, and the consistency levels of section 4.5;
 7. no schema, grant or role change, no bulk load and, from DSE 5.1, no `TRUNCATE`, from the start of the freeze until
    the operator ends it (sections 4.2 and 4.7);
