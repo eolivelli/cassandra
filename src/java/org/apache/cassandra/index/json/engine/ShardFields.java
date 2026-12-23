@@ -161,6 +161,15 @@ final class ShardFields
     }
 
     /**
+     * @return true when the field is known, and stored as those of type {@link FieldType#VERSION}
+     */
+    boolean isVersion(String name)
+    {
+        Schema schema = known.get(name);
+        return schema != null && schema.isSameAs(SCHEMAS.get(FieldType.VERSION));
+    }
+
+    /**
      * Learns the fields that are new, unless it refuses the document.
      *
      * @throws RefusedException when Lucene would refuse the document

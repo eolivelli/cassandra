@@ -1024,7 +1024,7 @@ public abstract class ShardEngineTester
     }
 
     /** One value of every field type, those of fields that only later features read included. */
-    private static DocumentUpdate documentWithEveryFieldType(long token)
+    static DocumentUpdate documentWithEveryFieldType(long token)
     {
         return replace(token,
                        version("v"),

@@ -209,7 +209,9 @@ public interface ShardEngine extends AutoCloseable
      * @return its sequence, see {@link #commit}
      * @throws IllegalArgumentException when a shard was created by a version of the library whose files cannot be mixed
      * with those of this shard, or when this one would hold more documents than it can. The engine does not fail.
-     * @throws IOException also when one of the shards is open
+     * @throws IOException also when one of the shards is open, or when the last commit of one cannot be read, is that
+     * of a part of a split that has not ended, or has a format that this release does not have. The engine does not
+     * fail.
      */
     long addShards(Collection<Path> directories) throws IOException;
 

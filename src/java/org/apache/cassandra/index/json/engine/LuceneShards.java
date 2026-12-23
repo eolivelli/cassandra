@@ -23,7 +23,9 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.function.Predicate;
 
+import org.apache.lucene.codecs.Codec;
 import org.apache.lucene.codecs.CodecUtil;
 import org.apache.lucene.index.CorruptIndexException;
 import org.apache.lucene.index.IndexFormatTooNewException;
@@ -59,7 +61,8 @@ public class LuceneShards implements ShardEngine.Factory
     }
 
     /**
-     * The only place where a directory of Lucene is opened. The tests replace it.
+     * The only place where a directory of Lucene is opened. The tests replace it. Its inputs should be memory-mapped:
+     * the bloom filters of the keys are read in place only from those, and copied to the heap from the others.
      *
      * @param path an existing directory
      */
@@ -74,6 +77,14 @@ public class LuceneShards implements ShardEngine.Factory
     Directory openToVerify(Path path) throws IOException
     {
         return new NIOFSDirectory(path);
+    }
+
+    /**
+     * The codec of a writer. The tests replace it.
+     */
+    Codec codec(Predicate<String> isVersion)
+    {
+        return ShardCodec.create(isVersion);
     }
 
     ShardDirectory openDirectory(Path path) throws IOException
@@ -143,7 +154,8 @@ public class LuceneShards implements ShardEngine.Factory
         if (isDamage(e))
             return new EngineFailedException("The last commit of " + path + " is damaged",
                                              EngineFailedException.Reason.CORRUPT, e);
-        if (e instanceof IndexFormatTooNewException || e instanceof IndexFormatTooOldException)
+        if (e instanceof IndexFormatTooNewException || e instanceof IndexFormatTooOldException
+            || e instanceof ShardCodec.UnsupportedFormatException)
             return new EngineFailedException("The last commit of " + path + " has an unsupported format",
                                              EngineFailedException.Reason.UNSUPPORTED_FORMAT, e);
         return e;

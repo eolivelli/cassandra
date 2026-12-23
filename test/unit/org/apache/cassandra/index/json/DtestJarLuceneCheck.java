@@ -26,6 +26,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.jar.JarFile;
 
+import org.apache.cassandra.index.json.engine.ShardKeyPostingsFormat;
 import org.apache.lucene.codecs.Codec;
 import org.apache.lucene.codecs.DocValuesFormat;
 import org.apache.lucene.codecs.KnnVectorsFormat;
@@ -40,7 +41,8 @@ import org.apache.lucene.store.MMapDirectory;
  * {@link MMapDirectory}. The target {@code dtest-jar} runs it twice: with the class path of the build and
  * {@code --write <file>}, which writes the list of codecs and formats, then with only the dtest jar in the class path
  * and the file, which fails when one of the list is not in the jar, or when the jar is not a multi-release one: Lucene
- * needs that only on some JDKs, but it is checked on all of them.
+ * needs that only on some JDKs, but it is checked on all of them. Both runs fail when the format of the JSON index is
+ * not registered.
  * <p>
  * It is compiled into the dtest jar and needs nothing else, so it can check the jar on another JDK:
  * <pre>
@@ -53,6 +55,9 @@ public class DtestJarLuceneCheck
     public static void main(String[] args) throws Exception
     {
         Set<String> registered = loadRegistered();
+        String own = describe(new ShardKeyPostingsFormat());
+        if (!registered.contains(own))
+            throw new AssertionError("The format of the JSON index is not registered: " + own);
         if (args.length == 2 && args[0].equals("--write"))
         {
             Files.write(Paths.get(args[1]), registered);
@@ -96,6 +101,11 @@ public class DtestJarLuceneCheck
         for (KnnVectorsFormat format : ServiceLoader.load(KnnVectorsFormat.class))
             loaded.add(describe("KnnVectorsFormat", format.getName(), KnnVectorsFormat.forName(format.getName())));
         return loaded;
+    }
+
+    private static String describe(PostingsFormat format)
+    {
+        return describe("PostingsFormat", format.getName(), format);
     }
 
     private static String describe(String kind, String name, Object loaded)

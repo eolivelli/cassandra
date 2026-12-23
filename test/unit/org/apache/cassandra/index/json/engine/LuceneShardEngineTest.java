@@ -489,8 +489,9 @@ public class LuceneShardEngineTest extends ShardEngineTester
     {
         AssertionError error = new AssertionError("in a write");
         AtomicBoolean failing = new AtomicBoolean();
+        // once: Lucene cannot add an error to itself as a suppressed one
         LuceneShards shards = new LuceneShards(settings, path -> {
-            if (failing.get())
+            if (failing.compareAndSet(true, false))
                 throw error;
         }, new InMemoryMergeExecutor(guard));
         List<Throwable> inspected = new ArrayList<>();

@@ -166,7 +166,7 @@ final class LuceneShardEngine implements ShardEngine
         bufferSetting = shards.settings.maxBufferedBytes();
         return new IndexWriterConfig((Analyzer) null)
                    .setOpenMode(mode)
-                   .setCodec(ShardCodec.create())
+                   .setCodec(shards.codec(fields::isVersion))
                    .setSimilarity(new BM25Similarity())
                    .setInfoStream(InfoStream.NO_OUTPUT)
                    .setIndexSort(new Sort(new SortField(LuceneDocuments.TOKEN, SortField.Type.LONG)))
@@ -206,12 +206,24 @@ final class LuceneShardEngine implements ShardEngine
 
     /**
      * @throws CorruptIndexException also when the shard is a part whose split has not ended
+     * @throws ShardCodec.UnsupportedFormatException when it has a codec or a format that this release does not have
      */
     static SegmentInfos readLastCommit(Directory directory) throws IOException
     {
-        SegmentInfos last = SegmentInfos.readLatestCommit(directory);
+        SegmentInfos last;
+        try
+        {
+            last = SegmentInfos.readLatestCommit(directory);
+        }
+        catch (IllegalArgumentException e)
+        {
+            // the commit file is not damaged: the lookup of a codec or of a sort provider by its name failed
+            throw new ShardCodec.UnsupportedFormatException("The last commit has a codec or a format that this " +
+                                                            "release does not have", e);
+        }
         if (last.getUserData().containsKey(UNFINISHED))
             throw new CorruptIndexException("The split that made this part has not ended", last.getSegmentsFileName());
+        ShardCodec.checkFormats(directory, last);
         return last;
     }
 
@@ -593,8 +605,7 @@ final class LuceneShardEngine implements ShardEngine
                 SegmentInfos commit = readLastCommit(other);
                 other.addSynced(commit.files(true));
                 for (SegmentCommitInfo segment : commit)
-                    added.add(segment.info.getCodec().fieldInfosFormat().read(other, segment.info, "",
-                                                                              IOContext.READONCE));
+                    added.add(ShardCodec.fieldInfos(other, segment));
             }
             // the writer knows them, in this order, also when it fails to add the shards
             for (FieldInfos segment : added)
