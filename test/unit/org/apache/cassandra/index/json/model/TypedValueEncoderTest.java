@@ -159,6 +159,10 @@ public class TypedValueEncoderTest
             assertThat(encoder.catchAllValue(pathHash, value)).isEqualTo(concat(pathHash, hex("01"), typedValue));
             assertThat(encoder.catchAllElement(pathHash, value)).isEqualTo(concat(pathHash, hex("02"), typedValue));
         }
+        assertThat(TypedValueEncoder.catchAllBoolean(pathHash, true)).isEqualTo(encoder.catchAllValue(pathHash,
+                                                                                                     value("true")));
+        assertThat(TypedValueEncoder.catchAllBoolean(pathHash, false)).isEqualTo(encoder.catchAllValue(pathHash,
+                                                                                                      value("false")));
         assertThat(TypedValueEncoder.catchAllLength(pathHash, 0)).isEqualTo(concat(pathHash, hex("0300000000")));
         assertThat(TypedValueEncoder.catchAllLength(pathHash, 1_000_000))
         .isEqualTo(concat(pathHash, hex("03000f4240")));

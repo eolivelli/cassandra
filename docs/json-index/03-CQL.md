@@ -349,7 +349,7 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | `R(p, op, v)`, number | value at `p` is a number in the range | range on `d:p`, by the table of [section 4.4](02-DOCUMENT-MODEL.md) | one interval of `_anyn`, the same bounds |
 | `R(p, op, v)`, date | the same, a date | range on `t:p` | one interval of `_anyn` |
 | `R(p, op, v)`, string | the same, a string | term range on `s:p` | term range on `_any` between the ends of (path, "value", tag `50`) |
-| `R(p, op, v)`, boolean | the same, a boolean; false before true | term range on `b:p` | term range on `_any`, tag `20` |
+| `R(p, op, v)`, boolean | the same, a boolean; false before true | the set of the at most two terms inside it, in `b:p` | the set of the at most two terms inside it, of kind "value", in `_any` |
 | `Cut(p)`, `Cut⁺(p)`, `CutX(n)` | content is incomplete | one set query on `_trunc` ([section 4.5](02-DOCUMENT-MODEL.md)) | the same |
 | `U` | JSON is valid, or was too long to be parsed | term in `_doc` | the same |
 
@@ -360,6 +360,9 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 - **Capped strings.** A literal **shorter** than `max_exact_bytes` equals a term only when the whole strings are equal,
   so `V`, `E` and exclusive range bounds are exact. A longer or equal literal is replaced by its prefix: `V` and `E`
   then give false candidates, and a range bound becomes inclusive.
+- **Catch-all numbers and dates in ranges.** `_anyn` names the path by 63 bits of its hash, so a range on a catch-all
+  path can have false candidates: the numbers or dates of another path whose hash starts with the same 63 bits. Such a
+  pair is found with about 10^10 hashes.
 - **Extreme dates**: `$gt` of `Long.MAX_VALUE` and `$lt` of `Long.MIN_VALUE` match nothing; the bound is not computed.
 - **Ranges and sets of points** (`d:p`, `l:p`, `t:p`) are the `newRangeQuery` and `newSetQuery` of the field classes,
   which build an `IndexOrDocValuesQuery`.

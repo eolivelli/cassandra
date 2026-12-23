@@ -46,6 +46,14 @@ public final class Cut
     }
 
     /**
+     * @param path of the value, in the form of {@link EscapedPaths}
+     */
+    public static Cut at(String path)
+    {
+        return new Cut(Kind.AT, path);
+    }
+
+    /**
      * @param path of the container, in the form of {@link EscapedPaths}
      */
     public static Cut below(String path)

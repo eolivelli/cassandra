@@ -92,7 +92,7 @@ while it runs, because the scan may not have reached the key.
 **Hashes** are SHA-256 truncated: the first 16 bytes for `_pk` of long keys, the value hash in `_ver`, `h:p`, the
 array and object hashes in `c:p` and `_any`, the path hash of `_any` and that of long paths in `_exists`, `_null` and
 `_trunc`; 8 bytes for the path prefix of `_anyn` and for `_vvh`. A 128-bit collision cannot be crafted in practice. A
-64-bit one can, with about 2^32 attempts: in `_anyn` it only adds candidates, and in `_vvh` it lets the author of a
+64-bit one can, with about 10^10 hashes (2^32 attempts in theory): in `_anyn` it only adds candidates, and in `_vvh` it lets the author of a
 row leave that row's own vector behind. Hashes are still not treated as proof on destructive operations: the full key
 in the doc value is compared before a document is replaced.
 
@@ -410,6 +410,8 @@ not `null`, an object, a `$binary` or an unrepresentable number.
 | `Cut(p)` | cut at `p`; cut at, and cut below, every proper ancestor of `p`, the root included | every positive operator on `p` |
 | `Cut⁺(p)` | `Cut(p)` and cut below `p` | the operators that read **element terms**: `$eq` with a scalar, `$in`, `$all` |
 | `CutX(n)` | analysis cut `n`; cut at the root | `$match` on index `n` |
+
+No mark names a path of more than `max_depth` segments, so `Cut(p)` has no term of a longer path.
 
 Hash, length, null and existence of the value at `p` are complete when `p` was visited, so whole-value equality,
 `$eq null`, `$size`, `$exists` and ranges use `Cut(p)`. **A negation needs none of them**: it subtracts documents by a

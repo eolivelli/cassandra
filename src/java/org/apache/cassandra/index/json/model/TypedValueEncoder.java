@@ -114,6 +114,18 @@ public final class TypedValueEncoder
     }
 
     /**
+     * The term of a boolean at a catch-all path, the same as its {@link #catchAllValue}.
+     *
+     * @param pathHash the {@link Encodings#pathHash} of the path
+     */
+    public static byte[] catchAllBoolean(byte[] pathHash, boolean value)
+    {
+        byte[] term = tagged(BOOLEAN, CATCH_ALL_PREFIX_LENGTH, 1);
+        term[CATCH_ALL_PREFIX_LENGTH + 1] = Encodings.booleanByte(value);
+        return withPrefix(term, pathHash, KIND_VALUE);
+    }
+
+    /**
      * The start, inclusive, of the terms of all the strings at a catch-all path. The term of a string is the
      * {@link #catchAllValue}.
      *

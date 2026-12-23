@@ -370,11 +370,11 @@ public class DocumentWalkTest
 
     private static Cut at(String path)
     {
-        return new Cut(Cut.Kind.AT, path);
+        return Cut.at(path);
     }
 
     private static Cut below(String path)
     {
-        return new Cut(Cut.Kind.BELOW, path);
+        return Cut.below(path);
     }
 }

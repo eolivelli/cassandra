@@ -202,7 +202,7 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
     {
         if (isVector)
         {
-            cuts.add(new Cut(Cut.Kind.AT, path.escaped()));
+            cuts.add(Cut.at(path.escaped()));
             vectorCuts++;
         }
         if (isOpaque || value.kind() == Kind.BINARY || isUnrepresentable(value))
@@ -239,7 +239,7 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
     {
         return isLimitReached()
                && (isCutAtRoot
-                   || (outermostArray != null && cuts.contains(new Cut(Cut.Kind.BELOW, outermostArray.escaped()))));
+                   || (outermostArray != null && cuts.contains(Cut.below(outermostArray.escaped()))));
     }
 
     /**
