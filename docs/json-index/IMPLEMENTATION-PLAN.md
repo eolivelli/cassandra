@@ -36,7 +36,11 @@ is started. The design says *what* is built; this plan says in which order, and 
   comparison runs after 1.23 with 1.25 (saturated writes on `kv` and `sai`), after 1.19 (SAI query and range read) and
   after 2.21, and for the whole branch against its base at the gates of M4 and M7, where major compaction and writes
   at a fixed rate are added. The commit hooks (1.16a to 1.16c) run once per flush, compaction and stream, which no such
-  workload can show: a test that counts their calls covers them.
+  workload can show: a test that counts their calls covers them. **On the development machine**, a laptop with other
+  work on it, identical builds differ by about 5% from pair to pair, so a comparison there is only a look for a large
+  loss: it is run once with 4 pairs, a ratio below 0.90 is investigated before the task is integrated, and nothing
+  else is concluded from it. The 3% rule itself is checked at the gates of M4 and M7 on a quiet machine, where a build
+  first passes against itself and fails against itself slowed by about 5%.
 - **Tests.** Only focused tests are run: the classes a task wrote or touched and those its row or its gate names. The
   whole test suite of the repository is never run.
 
@@ -147,8 +151,8 @@ measured time each; the rate held is searched for `kv` and `sai` with runs of on
   in `build/hcd12-dtest-jar/`; the target builds the jar of this branch, runs the upgraded nodes from it and passes the
   JVM arguments that HCD 1.2 needs on JDK 17 and later. Every codec and format is loaded by name from that jar.
 - The harness shows a lost commit log tail and a failed `fsync` on a plain table.
-- The check of the instrument stored in `BASELINES.md`: on saturated `kv` writes, the build passes against itself and
-  fails against itself slowed by about 5%.
+- The driver runs a comparison end to end on the development machine. The check of the instrument (a build passes
+  against itself and fails against itself slowed by about 5%) belongs to the gates of M4 and M7, on a quiet machine.
 
 ### M1. Library, engine and the riskiest fork changes
 

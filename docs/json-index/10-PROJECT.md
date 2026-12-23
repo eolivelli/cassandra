@@ -307,7 +307,8 @@ measured when the write path of phase 1 is complete, before the rest is built on
 on the agreed benchmarks, the workloads of the first milestone of the implementation plan. It is checked by comparing
 two builds, before and after a change, run alternately on an idle machine: the change passes when the lower 95% bound of
 the ratio new/old is above 0.97. Nothing is measured in advance: the
-instrument is checked once, a build against itself must pass and against a copy slowed by about 5% must fail.
+instrument is checked first, a build against itself must pass and against a copy slowed by about 5% must fail. This
+needs a quiet machine: on a shared one, a comparison only shows a large loss.
 
 ## 17. Decisions
 
