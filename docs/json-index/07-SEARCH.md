@@ -836,4 +836,7 @@ Needed **before the first shard is opened by an index**:
   `max_array_length`, the vectors that the application writes;
 - `ShardEngine` ([section 3](01-ARCHITECTURE.md)) takes and returns that list with a commit, accepts named `long` doc
   values in a document, copies `_vord:*` and `_vvh:*` unchanged into a placeholder, and can read one doc value of every
-  document of a commit in token order, tombstones included.
+  document of a commit in token order, tombstones included. The copy is taken from the document visible at the last
+  refresh. For a key written since then the caller gives the values, from its version map
+  ([section 6.3](04-WRITE-PATH.md)), unless that write was itself such a copy, which is then repeated. The engine keeps
+  no map of its own.

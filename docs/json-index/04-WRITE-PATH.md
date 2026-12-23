@@ -375,8 +375,9 @@ executor runs the smallest merges first, with a slot reserved for them, under on
 Near-real-time, as in OpenSearch. A shared scheduler refreshes each serving shard every `refresh_interval_ms` (default
 1000) when it has at least `refresh_min_bytes` pending, and in any case every `refresh_max_interval_ms` (default
 5000): a shard that receives a trickle does not produce a tiny segment per second. A shard that is being built is
-refreshed by memory only: when its share of `indexing_buffer_space` or `version_map_space` is used, which also
-refreshes a serving shard early. A search never refreshes. A write becomes visible to index queries after its time in
+refreshed by memory only: when a quarter of its share of `indexing_buffer_space` or its share of `version_map_space` is
+used, which also refreshes a serving shard early. It is a quarter because the engine writes a segment itself, without a
+refresh, before the whole share of the buffer is used, and may do so from half of it on. A search never refreshes. A write becomes visible to index queries after its time in
 the queue, plus the refresh (one to five seconds with the defaults), on each replica independently. Metrics expose the
 queue delay and the refresh lag.
 
@@ -908,8 +909,9 @@ What happens in the base table without telling the index:
   trigger.
 - Merges keep the token sort; they take Lucene's sorted merge path, whose CPU cost is part of the measurements.
 - **Rate and threads.** `merge_threads` and `merge_throughput` are the index's own ([section 20](09-OPERATIONS.md)),
-  with one limiter per data directory. Index merges and sstable compaction reserve disk space from the same accounting
-  of the data directory, so the two cannot both count the same free space.
+  with one limiter per data directory. The merges that mostly give back the space of the other parts after a split, and
+  forced merges, do not have the live share. Index merges and sstable compaction reserve disk space from the same
+  accounting of the data directory, so the two cannot both count the same free space.
 
 ### 8.2 Operations
 
