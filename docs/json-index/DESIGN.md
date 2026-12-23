@@ -14,11 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# JSON index: design overview (draft 11)
+# JSON index: design overview (draft 12)
 
-Status: **draft 11, nothing implemented**. The design is written against the goal of **billions of documents in one
-table**. Every number in it is an estimate until the measurements of [section 6.7](04-WRITE-PATH.md) exist, except
-where it says "measured": those come from small test programs on Lucene 9.8 and jvector, on one machine.
+Status: **draft 12, nothing implemented**. The design is written against the goal of **billions of documents in one
+table**. Every number in it is an estimate until the measurements of [section 6.7](04-WRITE-PATH.md) exist, except where
+it says "measured": those come from small test programs on Lucene 9.8 and jvector, on one machine.
 
 This document introduces the design and connects its parts. The details are in ten documents; section numbers are
 shared by all of them.
@@ -236,14 +236,17 @@ shard, deciding between versions with Cassandra's own timestamp rules, so hints,
 order. Every document carries the **epoch** of the memtable that holds its version, or none when an sstable holds it: it
 is always the source the version came from. A memtable flush waits for its entries, commits the shards and confirms the
 epoch. The wait has a bound: 30 seconds by default, 20 for the flushes beyond those that may hold their thread for the
-whole time, and less when writes start to wait for memtable space. A shard that is behind then gets a gap (below).
+whole time, and less when writes have waited half a second for memtable space and the sstables of the flush are written.
+A shard that is behind then gets a gap (below).
 
 - When most local replicas of a key cannot keep up, **its coordinator refuses client writes before they are applied
   anywhere**. **A replica never refuses**: the base table takes the write, no hint is created because of the index, and
   a shard that is full gets a **gap**. It reads the sstable of that memtable later, and its token range is not indexed
-  until then. A shard whose merges are too far behind counts as full too, so its number of segments stays bounded on a
-  slow replica, which admission does not protect. A shard that was closed, by a failure or by the kill switch, has its
-  gap marked before it takes entries again.
+  until then. A shard whose merges are too far behind counts as full too, on a slow replica as well, which admission
+  does not protect. The limit is one value for all the shards of the node, computed so that their mapped files and their
+  reader state fit in it together (1/8 of the heap for the second); shards for which even its floor of 22 segments does
+  not fit are not added. Builds into a shard wait earlier, so that a build alone never closes admission. A shard that
+  was closed, by a failure or by the kill switch, has its gap marked before it takes entries again.
 - When the index cannot decide, a **refresh entry** makes it read the base row. The same entry repairs the index after a
   crash: a document whose epoch is still open may describe a lost write, so it becomes a **placeholder**, a candidate of
   every filter, until its row has been read.
@@ -273,8 +276,9 @@ takes one of three paths:
 
 A replica that reaches a limit in an unsorted filter says where it stopped and is continued from there, each replica
 from its own position. The rows and entries a coordinator holds are bounded in bytes: those furthest in the order are
-discarded and asked for again. Entries of a sort that the index holds out of place cannot be asked for again, so they
-are bounded to half of the space, and a sort that needs more fails instead of missing a row.
+discarded and asked for again. The numbered rules of [section 10.3](06-READ-PATH.md) say which attempts then move back,
+and where a replica that replaces another starts. Entries of a sort that the index holds out of place cannot be asked
+for again, so they are bounded to half of the space, and a sort that needs more fails instead of missing a row.
 
 The last line is the most important limit of the design: those queries read their rows at the requested
 consistency level, but find them through one replica. [Section 3.2](01-ARCHITECTURE.md) lists every case in
@@ -282,6 +286,10 @@ which a row can be missed. Search-verb queries are routed to one copy of the dat
 racks equal the replication factor. A replica reports the token ranges it has not indexed, which are never used, and
 those that are incomplete, which are used only when no other replica can serve, with a client warning, or an error with
 `"strict": true`. Every answer says up to where it is complete, so a limit never drops rows silently.
+
+The index can also keep documents whose rows left the base table with a drop of sstables or a truncate, in two
+cases ([section 12](05-BUILDS-LIFECYCLE.md)). Queries that return rows reject them; `json_index_count` and aggregations
+that do not verify may include them, with no bound on the time.
 
 **Lexical and vector search** ([07](07-SEARCH.md)) are path indexes on the same column. BM25 is Lucene's. Vectors
 are not in Lucene: jvector graphs live in vector stores beside the shards, one per vector index and data directory.
@@ -333,24 +341,29 @@ A few mechanisms carry most of the design; each is defined once and used in seve
 | Admission on the coordinator, from the pressure its local replicas report | [6.3](04-WRITE-PATH.md) | overload of the queues, of merges ([6.7](04-WRITE-PATH.md)) and of the vector insert queue ([14.2](07-SEARCH.md)) |
 | Refresh entry | [6.3](04-WRITE-PATH.md) | version ties, crash placeholders ([6.5](04-WRITE-PATH.md)), checked builds ([9.1](05-BUILDS-LIFECYCLE.md)), late documents ([7](04-WRITE-PATH.md)), stale sort entries ([10.4](06-READ-PATH.md)) |
 | Epochs and placeholders | [6.5](04-WRITE-PATH.md) | crash recovery; the purge rule ([7](04-WRITE-PATH.md)); truncate and the journal of a snapshot ([12](05-BUILDS-LIFECYCLE.md)) |
+| Effective backlog limit: one value for the shards of a node | [6.3](04-WRITE-PATH.md) | admission, gaps, builds ([9.1](05-BUILDS-LIFECYCLE.md)), refusal of new shards ([12](05-BUILDS-LIFECYCLE.md)) |
 | Gaps: writes a shard did not keep; how a closed shard is opened | [6.5](04-WRITE-PATH.md) | overload ([6.3](04-WRITE-PATH.md)), slow flushes, shards reopened after a failure ([6.6](04-WRITE-PATH.md)), the kill switch ([8.2](04-WRITE-PATH.md)), truncate ([12](05-BUILDS-LIFECYCLE.md)) |
 | Journal, its identity (nonce and fingerprint), the pending set with a cause and a report per entry | [9.3](05-BUILDS-LIFECYCLE.md) | flush ([6.5](04-WRITE-PATH.md)), streams ([9.2](05-BUILDS-LIFECYCLE.md)), startup, truncate and snapshots ([12](05-BUILDS-LIFECYCLE.md)), format ([19](09-OPERATIONS.md)) |
 | Ranges "not indexed" and "incomplete", reported by the replica | [10.6](06-READ-PATH.md) | gaps, failed shards ([6.6](04-WRITE-PATH.md)), ownership changes, repair and imports ([9.2](05-BUILDS-LIFECYCLE.md)), truncate ([12](05-BUILDS-LIFECYCLE.md)), routing ([10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md)) |
 | Range build in token windows, plain or checked | [9.1](05-BUILDS-LIFECYCLE.md) | new shards and generations ([9.4](05-BUILDS-LIFECYCLE.md)), shard rebuilds ([6.6](04-WRITE-PATH.md)), bootstrap ([9.2](05-BUILDS-LIFECYCLE.md)), a lost journal and sstables that disappeared ([9.3](05-BUILDS-LIFECYCLE.md)) |
 | `_trunc` and `_recheck` candidates | [4.5](02-DOCUMENT-MODEL.md), [4.2](02-DOCUMENT-MODEL.md) | documents over a limit; placeholders and rejected documents; accuracy of sorts and aggregations |
 | Fingerprint of the definitions in every expression | [5.2](03-CQL.md) | filters and point reads ([10.1](06-READ-PATH.md)), the search verb ([10.4](06-READ-PATH.md)): a replica with another definition fails the read instead of answering |
-| One stop position per replica, bound of an answer | [10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md) | memory limits and guardrails of every query that uses the index, without lost rows |
+| One stop position per replica, bound of an answer; the rules for discards, substitutes and double failures | [10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md) | memory limits and guardrails of every query that uses the index, without lost rows |
 | Search verb and whole-node routing | [10.4](06-READ-PATH.md) | sorts, `json_index_count`, aggregations ([11](06-READ-PATH.md)), BM25 and vectors ([14](07-SEARCH.md)) |
 | Live set of the vectors, by position in their segment | [14.2](07-SEARCH.md) | vector searches and their filters, graph compaction, relocation of a shard ([3.1](01-ARCHITECTURE.md)) |
 | Generations and the build record | [9.4](05-BUILDS-LIFECYCLE.md) | added analyzers and sort paths; format changes that alter the fields ([19](09-OPERATIONS.md)) |
 
 ## Open points
 
-- **Draft 11 follows a verification round; a re-verification of its four former blockers is pending**: the merge backlog
-  above which a shard counts as full ([section 6.3](04-WRITE-PATH.md)); a build window that runs while a shard is closed
-  or reopened ([section 9.1](05-BUILDS-LIFECYCLE.md)); the journal sequence of every pending range, which says what a
-  build clears ([section 9.3](05-BUILDS-LIFECYCLE.md)); the rows a coordinator discards while an answer is on its way or
-  after a replica was replaced ([sections 10.3, 10.4](06-READ-PATH.md)).
+- **Draft 12 follows a narrow re-verification** of the merge backlog, the journal and builds, and the range reads.
+- **Two parts are backed by executable models**, run on random interleavings: the journal with its gaps and builds
+  ([sections 9.1, 9.3](05-BUILDS-LIFECYCLE.md)), and the rules of range reads ([section 10.3](06-READ-PATH.md)). They do
+  not cover:
+  - for the journal: versions and purge, a second generation, the two copies of the journal, a lost journal, snapshots;
+  - for the reads: slow attempts of the search verb, sorts by score.
+- **Two figures of the effective backlog limit await measurement** ([section 6.7](04-WRITE-PATH.md)): the reader state
+  per segment, 0.5 to 1 MB with 200 paths, which decides whether a 31 GB heap with 30 such shards has room for a
+  generation build; and the floor of 22, measured on a scaled model only.
 - **Nothing is measured on a cluster.** The measurement list is in [section 6.7](04-WRITE-PATH.md).
 - **Proposed, to be confirmed by measurements:**
   - the write cost goal, one fifth of the throughput without the index ([section 6.7](04-WRITE-PATH.md)), which is the

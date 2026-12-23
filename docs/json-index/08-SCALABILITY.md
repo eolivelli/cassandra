@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: scalability
 
-Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 12): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds section 18; section numbers are shared by all the documents.
 
 ## 18. Scalability
@@ -54,6 +54,7 @@ and not merged yet.
 | Page cache for keys and versions: 100 bytes per document, plus 2 of bloom filter | 26 GB | 65 GB | 102 GB |
 | Memory left for the page cache (rule below), sstables and other index files included | 57 GB | 89 GB | 153 GB |
 | Heap beside the budgets of [section 20](09-OPERATIONS.md): reader state; twice that in a generation build | 40 MB | 0.9–1.3 GB; up to 2.6 GB | 60 MB |
+| Effective limit of the merge backlog, segments per shard ([section 6.3](04-WRITE-PATH.md)); the same during a generation build | 100; 100 | 44–100; 28–100 | 100; 100 |
 | Heap: live-document and tombstone bitsets, 2 bits per document | 0.06 GB | 0.16 GB | 0.25 GB |
 | Sustained ingest assumed | 5,000 documents/s | 10,000 | 20,000 |
 | Indexer threads busy at that rate; the same during a generation build, when each write is indexed twice | 4–9%; 8–19% | 19–31%; 38–63% | 8–19%; 15–38% |
@@ -63,11 +64,19 @@ and not merged yet.
 | Streaming of a new node at the default 24 MiB/s per sender: 4 senders on A, 8 on B and C | 40 minutes | 3.5 hours | 1.4 hours |
 
 - **Reader state** is about 50 MB per shard with 200 dedicated paths and a tenth of that with 20.
+- **When merges fall behind**, segments accumulate up to 3 times the effective limit in a serving shard, and up to the
+  limit in one that does not serve yet. The limit is computed so that the maps stay inside `max_mapped_files_percent`
+  and the reader state inside 1/8 of the heap, 3.9 GB here. The table assumes `vm.max_map_count` at 1,048,575 and, on B,
+  0.5 to 1 MB of reader state per segment.
+- **Room for a generation build.** The limit is never below 22, and a generation build whose shards do not fit at 22 is
+  refused. With 200 paths it fits on a 31 GB heap only when a segment has little reader state: up to about 1.2 MB with
+  the 26 shards of B, about 1 MB with the 30 of [section 6.7](04-WRITE-PATH.md). The reader state is an estimate, to be
+  measured with phase 1. Beyond these figures use a larger heap, or fewer shards per node.
 - **Bitset copies.** A refresh copies the bitset of every segment that got a deletion. Updates spread over the
   whole key space touch every segment, so C copies up to 125 MB per refresh: raise `refresh_interval_ms` there.
 - **Builds** follow the formulas of [section 9.1](05-BUILDS-LIFECYCLE.md); under live load they take 2 to 5 times
-  longer. The merges take at least 11 minutes per 64 GiB at 400 MiB/s, since a shard is on one directory: more indexer
-  threads do not go below that.
+  longer. A build waits while the merge backlog of its shard is above the effective limit. The merges take at least 11
+  minutes per 64 GiB at 400 MiB/s, since a shard is on one directory: more indexer threads do not go below that.
 - **Memory rule.** The memory left for the page cache is RAM − heap − `memtable_offheap_space` (a quarter of the heap by
   default) − `file_cache_size` (512 MB) − the locked codes of vectors. The keys and versions must fit in it beside what
   sstables and the frequent index files need. With 64 GB of RAM, deployment A would have 25 GB left, less than its keys.
@@ -122,6 +131,7 @@ The last two rows use `aggregation_threads` (4, 8 and 8 here) at 70 million docu
 | Recovery | the longest acceptable time without the index of a replaced node: streaming + full build |
 | Disk | data + 2 × live index + room for compaction and splits + 2 × `min_free_space` |
 | Query shapes | 1 billion for every shape |
+| Shards | the open shards, those of a generation build included, must fit in the maps and in 1/8 of the heap at a backlog limit of 22 ([section 6.3](04-WRITE-PATH.md)); beyond, no shard is added, and the node is not protected when all its merges fall behind |
 
 Above 1 billion documents a node serves **point-like filters** well: `_id`, and selective or page-filling filters on
 dedicated paths. It gives up:
@@ -169,11 +179,12 @@ a partition key is a scatter-gather:
 - Throughput of queries whose work is proportional to the data is proportional to `N / D`: it grows with nodes
   and does not depend on RF. Throughput of queries with a small fixed cost per node (selective filters, top-K
   that skips) does not grow with nodes.
-- A node that is an outlier has its ranges moved to another replica ([section 10.3](06-READ-PATH.md)). The
-  probability of meeting one grows with `N`.
+- A node that is an outlier has its ranges moved to another replica, one that the statement has not contacted yet for
+  them ([section 10.3](06-READ-PATH.md)). The probability of meeting one grows with `N`.
 - **Coordinator memory.** A sorted query holds about 1.5 × (`skip` + `LIMIT`) entries in all, whatever the number of
-  nodes, of up to 257 bytes per string sort path plus the key; a terms aggregation holds contacted nodes ×
-  `shard_size` buckets.
+  nodes, of up to 257 bytes per string sort path plus the key; a terms aggregation holds contacted nodes × `shard_size`
+  buckets. An unsorted filter needs at least 64 KiB for each replica it asks at once, 3 MiB with 48; with less it asks
+  fewer at a time.
 - The Data API on its shredded schema has the same shape: SAI is node-local too.
 
 **Topology.**
@@ -191,10 +202,12 @@ a partition key is a scatter-gather:
 - **Schema changes**: a new sort path or analyzer is a generation build, one group of nodes at a time: number of
   groups (the racks, when they equal RF) × one node's build time under load, with twice the Lucene side and twice the
   indexing work on the group that is building.
-- **Many tables**: heap, threads and mapped files are shared by the node. Each table has a guaranteed share of the
-  write queue, and indexer and merge threads are shared out by table first ([section 20](09-OPERATIONS.md)), so one
-  overloaded table does not make the writes of the others fail. Guardrails bound the number of indexed tables and of
-  large shards per node.
+- **Many tables**: heap, threads and mapped files are shared by the node. Each table has a guaranteed share of the write
+  queue, and indexer and merge threads are shared out by table first ([section 20](09-OPERATIONS.md)), so one overloaded
+  table does not make the writes of the others fail. Guardrails bound the number of indexed tables and of large shards
+  per node. The effective backlog limit falls as shards are added: 43 with 32 tables of 8 small shards of 20 paths. With
+  200 paths a node has room for 7 to 15 such tables only, and `CREATE INDEX` is refused beyond ([section
+  6.7](04-WRITE-PATH.md)).
 
 ### 18.3 Vertical: larger machines
 
@@ -206,7 +219,7 @@ a shard on each disk, for the shards being split, twice its Lucene side during a
 **Memory.**
 
 - *Heap*: [section 6.7](04-WRITE-PATH.md). The budgets scale with the heap; reader state and bitsets with shards and
-  documents.
+  documents. A larger heap also raises the effective backlog limit where reader state decides it.
 - *Page cache* is what makes the index fast, and the index competes for it with sstables. What must stay
   resident: the `_pk` bloom filters and term files, the version doc values, then the fields of the frequent
   queries; for vector search, the ids and codes by ordinal, then the graph files. They are in their own files,

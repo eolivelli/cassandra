@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: architecture, shards and guarantees
 
-Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 12): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 2, 3; section numbers are shared by all the documents.
 
 ## 2. Table restrictions
@@ -60,9 +60,10 @@ mode.
 
 **Two document indexes created at once** by two coordinators can both pass the rule. Every node resolves it as for path
 indexes ([section 5.1](03-CQL.md)): the index with the lowest id wins; the other owns no directory, handles no write
-and reports `BUILD_FAILED` with the reason. The operator drops it. When the winner is dropped instead, the other becomes
-the document index of the table and is built as a new one, by the schema reload that follows the drop
-([section 9.3](05-BUILDS-LIFECYCLE.md)) or, on a node that was down, when the table is opened: all nodes agree.
+and reports `BUILD_FAILED` with the reason, also on a node that had begun to build it before it saw the winner. The
+operator drops it. When the winner is dropped instead, the other becomes the document index of the table and is built as
+a new one, by the schema reload that follows the drop ([section 9.3](05-BUILDS-LIFECYCLE.md)) or, on a node that was
+down, when the table is opened: all nodes agree.
 
 While a JSON index exists, `ALTER TABLE` to an unsupported memtable type or to an encrypting compressor, adding a
 mask to the column, and `CREATE MATERIALIZED VIEW` on the table are therefore rejected. `cdc = true` is allowed:
@@ -171,8 +172,9 @@ data directory, not cut by size ([section 14.2](07-SEARCH.md)).
 **Changing shards.** Split, merge, relocation and the replacement of a shard by a rebuilt one all end with **one
 journal record that removes the old shards and adds the new ones** ([section 9.3](05-BUILDS-LIFECYCLE.md)).
 
-- If that record cannot be made durable the operation is undone: the new directories are dropped, the source
-  shards are reopened at their last commit, which holds everything they had, and the barrier is released.
+- If that record cannot be made durable the operation is undone. For a split, a merge and a relocation the new
+  directories are dropped, the source shards are reopened at their last commit, which holds everything they had, and
+  the barrier is released. For a rebuild the new shard is kept, still being built, and the switch is tried again.
 - What is not indexed yet is recorded by token range, not by shard, so no change of shards has to translate it.
   The new shards inherit the dedicated paths, through the commit they start from, and the `wait_for` watermark:
   the lowest one of their sources.

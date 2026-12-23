@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: read path, counts and aggregations
 
-Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 12): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 10, 11; section numbers are shared by all the documents.
 
 ## 10. Read path
@@ -113,43 +113,63 @@ An answer to a request that carried the first parameter always carries the secon
 treated as failed.
 
 - **Per-replica limits with a stop position.** The row limit is the replica's share of the page with a margin of
-  half; the byte limit is what the statement has reserved (below) divided by the replicas of the round. Each
-  continuation of a replica asks for four times the rows of the previous one, at most the rows still missing plus the
-  margin, and has as its byte limit the free part of the space divided by the requests being sent, at least its first
-  byte limit. The replica stops at whichever comes first, but never before it has returned one row or moved past one
-  token, and says where it stopped: every match up to and including the stop token is in the answer. So the memory of a
-  round is bounded **before** the answers arrive. Without the stop position a share limit loses rows: at `ONE` there
-  is no short-read protection, and above it the replica looks exhausted.
+  half; the first byte limit of an attempt, a substitute included, is what the statement reserved at its start (below)
+  divided by the replicas of the round, at least the floor (below). Each continuation of a replica asks for four times
+  the rows of the previous one, at most the rows still missing plus the margin, and has as its byte limit the free part
+  of the space divided by the requests being sent, at least its first byte limit. The replica stops at whichever comes
+  first, but never before it has returned one row or moved past one token, and says where it stopped: every match up to
+  and including the stop token is in the answer. So the memory of a round is bounded **before** the answers arrive.
+  Without the stop position a share limit loses rows: at `ONE` there is no short-read protection, and above it the
+  replica looks exhausted.
+- **Attempts and places.** An *attempt* is one replica, its ranges, one stop position and at most one unanswered
+  request. A level that reads N replicas gives every range N *places*. A place is held by one open attempt, or by two
+  while a slow attempt and its substitute compete for it. An attempt that is replaced, or that another answer beats, is
+  closed for that place; the rows it gave are kept. The rules below never mix the places of a range.
 - **One stop position per replica.** The coordinator keeps the stop position of each replica and continues each one
   from **its own**, with only the ranges that this replica has left. A complete replica is not asked again, and no work
   is repeated: a filter that finds nothing costs one pass over the ranges of each replica, and takes as many steps as
   the busiest replica needs, not the sum over the ring.
-  - **Emission.** The *frontier* is the lowest stop position among the replicas that are not complete. Rows are merged
-    and emitted in token order up to the frontier, so a range is resolved piece by piece, each piece with an answer
-    from every replica contacted for it. Rows after the frontier are kept.
+  - **Emission.** The *frontier* is the lowest stop position among the open attempts that are not complete. Rows are
+    merged and emitted in token order up to the frontier, so a range is resolved piece by piece, each piece with an
+    answer for every place of the range. Rows after the frontier are kept.
   - **When to continue.** As soon as a replica has answered, without waiting for the others, with one request at a
     time for its ranges; unless the rows already received up to its stop position would fill the page. The test is made
     again when the coordinator has dropped rows.
   - **Memory.** The rows kept and the byte limits of the unanswered requests fit in `search_merge_space` together, plus
-    one row per attempt, since an answer may pass its limit by one row; rows emitted leave it. A replica ahead of the
-    frontier is continued only when its first byte limit is free.
+    one row per attempt, closed ones included, since an answer may pass its limit by one row, plus the first byte limit
+    of an attempt for each unanswered request whose answer will not be used (discard rule 6); rows emitted leave it. A
+    replica ahead of the frontier is continued only when its first byte limit is free.
   - **Node-wide.** That space is reserved from `search_space`. The accounting is one object of the index per node,
     shared with the search verb; the range-read code reaches it through `Index.QueryPlan.rowSpace()`
     ([section 13](10-PROJECT.md), C24).
-    A statement first reserves what it expects to need, the
-    page × the average row size of the table on this node (1 KiB when it holds no data), at most `search_merge_space`,
-    or what is free if less, and grows when it needs more. When it cannot grow, only the replicas at the frontier are
-    continued, inside what it has. It fails with `INDEX_OVERLOADED` only when, after a brief wait, it cannot reserve the
-    byte limit of one request; that much it keeps until it ends.
-  - **Discard.** For a replica at the frontier, room is made if needed: the rows furthest in the order are discarded, a
-    token at a time, and the stop position of the replica they came from moves back to just before the first token
-    discarded; that replica is continued only when the frontier reaches it. The rows of the first token that each
-    attempt holds after the frontier are never discarded, so every answer to a replica at the frontier is progress. When
-    they leave no room, the request waits until no other is unanswered, and is then sent.
-  - **Answers in flight.** When rows of a replica are discarded while it has an unanswered request, that answer is
-    ignored when it arrives; its byte limit stays reserved until then. When they came from an attempt that was replaced,
-    for all its ranges or for theirs, the stop position of its substitute for those ranges moves back in the same way:
-    its own rows after that position are discarded too, and an answer it still owes is ignored.
+    - A statement first reserves what it expects to need, the page × the average row size of the table on this node
+      (1 KiB when it holds no data), at least the floor and at most `search_merge_space`, or what is free if less, and
+      grows when it needs more. When it cannot grow, only the replicas at the frontier are continued, inside what it
+      has.
+    - The *floor* is the smallest byte limit worth a request: 64 KiB, or the largest row the statement has received when
+      that is less. No row has been received at the start, so the first requests have at least 64 KiB each.
+    - The statement fails with `INDEX_OVERLOADED` only when the floor is not free at its start, after a wait of
+      `search_queue_timeout`, which the shared code reads as `maxWaitNanos()`; that much it keeps until it ends.
+    - What these rules let it hold beyond its reservation, such as the row over the limit of an answer, is reserved
+      too, whatever is free, so the other statements see it.
+    - The `close()` of the coordinator releases everything, the byte limits of unanswered requests included.
+  - **Discard rules.** The first byte limit of an attempt at the frontier must be free, in the reservation or by
+    growing it, before the attempt is sent a request:
+    1. While it is not, the rows of one token of one attempt are discarded: the furthest token held after the frontier,
+       except those of rule 2.
+    2. The rows of the first token that each attempt holds after the frontier are never discarded, for closed attempts
+       too. So every answer to an attempt at the frontier is progress.
+    3. **Every open attempt for the place the rows were held for moves back** to just before their token: the attempt
+       they came from, and any other started for that place, whether the first one was replaced or is only slow.
+    4. To move back to a position is to take it as the stop position. The attempt's own rows after it are discarded, in
+       all its ranges, and rule 3 applies to them too. An answer it still owes is ignored when it arrives, unless it is
+       a failure: nothing in it is used and it wins no place. The byte limit of that request stays reserved until then.
+       An attempt whose stop position is already at or before the position does not change.
+    5. An attempt that moved back is continued only when the frontier reaches it. A range it had completed is no longer
+       complete when the position is before its end.
+    6. When rules 1 and 2 leave nothing to discard, the request waits until no other request **whose answer will be
+       used** is unanswered, and is then sent. The answer of a request is not used when rule 4 ignores it, or when its
+       attempt is closed for all its places.
 - **Short-read protection is off** for plans with a stop position: the continuations replace it, and also cover rows the
   coordinator drops after the merge.
 - **Other columns.** Above one-replica levels `expr` cannot be combined with restrictions on other columns
@@ -162,17 +182,31 @@ treated as failed.
   opt in, a separate implementation reads the keys in windows of at most `fetch_window`, in parallel, and releases a
   window before the next one. It counts what it caches in bytes, under `search_merge_space`, instead of the
   cached-rows thresholds, which count every row once per replica. These reads are made for the frontier and have
-  priority: rows after it are discarded for them, by the rule above, and a window is cut to the keys that fit, at
-  least one.
-- **Attempts.** A request to one replica is an attempt. Its ranges are given to other replicas when it fails with a
-  retriable reason (`INDEX_NOT_AVAILABLE`, `INDEX_BUILD_IN_PROGRESS`, `INDEX_OVERLOADED`, a lost connection) or when
-  it is slow (below); a range it reports **not indexed** is read, as all that is left of the range of its handler, from
-  another replica. The substitute starts at the stop position the replaced replica had reached: token order is the same
-  on every replica, so what was answered before it stays valid. For a range reported not indexed it starts at the stop
-  position **before** the answer that reported it; the rows of the first replica in that range after that position are
-  dropped, and the frontier does not pass it until the substitute has answered. The grouped coordinator allows one
-  request context per endpoint today; continuations and retries add more. **The first answer for a range wins and
-  closes the other attempts for it**; the choice is made once.
+  priority: rows after it are discarded for them, by the discard rules, and a window is cut to the keys that fit, at
+  least one. In place of a replica that was replaced, its substitute for the range is asked; one that is down now is
+  replaced by substitute rule 5.
+- **Substitute rules.** An attempt is replaced when it fails with a retriable reason (`INDEX_NOT_AVAILABLE`,
+  `INDEX_BUILD_IN_PROGRESS`, `INDEX_OVERLOADED`, a lost connection); one that is slow (below) gets substitutes and stays
+  open. The grouped coordinator allows one request context per endpoint today; continuations and retries add more.
+  1. The substitutes take **all the ranges** whose place the attempt holds, those it had completed included: they count
+     as complete until rows of theirs are discarded (discard rule 3). A place that has another open attempt needs no new
+     one.
+  2. A substitute starts at the stop position the attempt has at that moment: token order is the same on every replica,
+     so what was answered before it stays valid.
+  3. **Exception: a range reported not indexed, or incomplete with `"strict": true`.** Only that range is read from
+     another replica, as all that is left of the range of its handler. The substitute starts at the stop position
+     **before** the answer that reported it; the rows of the first replica in that range after that position are
+     dropped, and the frontier does not pass it until the substitute has answered.
+  4. While a slow attempt and its substitute are both open, **the first answer for a place wins it and closes the other
+     attempt for it**; the choice is made once.
+  5. A completion read that fails, or whose replica is down, is a failure of the attempt that holds the place, **even
+     when the attempt had completed all its ranges**: rules 1 and 2 apply, and the substitute, a replica not contacted
+     yet for that range, is asked for the key.
+- **Double-failure rules.** They keep the places of a range on different replicas, however many attempts fail:
+  1. A substitute is a replica **not contacted yet for that range by this statement**, at any of its places.
+  2. When there is none the statement fails; when the attempt is only slow, that range is not moved.
+  3. A substitute that fails is replaced by the same rules, from its own stop position. The rows that all the earlier
+     attempts of the place gave are kept, and discard rule 3 covers them.
 - **Slow attempts.** Moving work away from a node helps when that node is an outlier, and multiplies the load when
   every node is busy. So an unanswered attempt is moved only when at most `search_max_moved` (default 2) attempts are
   unanswered, and it has run for more than three times its expected time, at least 100 ms.
@@ -185,8 +219,9 @@ treated as failed.
   - A request with `"refresh": "wait_for"` gets `refresh_max_interval_ms` more.
   - A range is moved for slowness at most once per statement. Otherwise the coordinator waits until the deadline.
 - **Incomplete ranges.** Coordinators prefer complete replicas (section 10.6). When the level could be reached only
-  with replicas that reported part of a range incomplete, the rows are returned with a client warning, or the query
-  fails with `INDEX_RANGE_INCOMPLETE` when the expression has `"strict": true`.
+  with replicas that reported part of a range incomplete, the rows are returned with a client warning. With
+  `"strict": true` in the expression another replica is asked (substitute rule 3), and the query fails with
+  `INDEX_RANGE_INCOMPLETE` when none is left.
 - **Deadline.** Every phase of a statement counts from its start.
 
 **Replica.** One search per request over the shards that intersect its ranges, in ring order:
@@ -304,28 +339,36 @@ then its key bytes. Positions are total: two entries never tie.
 - **There is no limit on the number of rounds.** Stale entries at the head of a sort cost rounds, not a failure: the
   loop ends at the statement's deadline, with a timeout.
 
-**Memory of the coordinator**, per statement, under `search_merge_space` (default 64 MiB), reserved from `search_space`
-node-wide (a statement waits for it briefly, then fails with `INDEX_OVERLOADED`):
+**Memory of the coordinator**, per statement. "The space" is `search_merge_space` (default 64 MiB), not the amount
+reserved. A sort reserves from `search_space`, node-wide, what it expects to need (entries × entry size), after a wait
+of at most `search_queue_timeout`, or fails with `INDEX_OVERLOADED`. It grows its reservation up to the space, as a
+filter does (section 10.3):
 
 - each request carries a byte limit: the free part of the space divided by the requests being sent. A replica that
   reaches it answers with a lower bound, and at least one entry;
 - an entry is freed when it is verified or dropped. If the space is still full, the entries furthest in the order are
   discarded and the bound of the attempts they came from moves back to their last entry kept. The first entry of each
-  attempt after the frontier is never discarded, so every answer to an attempt at the frontier is progress and the space
-  is passed by one entry per attempt at most. The key of a discarded entry is not one of the keys seen;
+  attempt after the frontier is never discarded, so every answer to an attempt at the frontier is progress. The space
+  is passed by one entry per attempt at most and, until they are merged, by the entries of documents without a sort key
+  of the first answers, at most `max_recheck_rows` per attempt. The key of a discarded entry is not one of the keys
+  seen;
 - when entries of an attempt are discarded while it has an unanswered request, that answer is ignored when it arrives.
   An attempt that was replaced has no entries left to discard;
 - an entry marked **out of place** (below) does not count as the first or the last one, and is not discarded by this
   rule: the index of the replica holds it elsewhere, so a continuation would not send it again. Such entries may take
-  half of the space. Beyond it, or when the space is full and nothing else can be discarded, the furthest of them is
-  discarded, and the coordinator remembers the lowest position discarded this way: every entry at or after it is of no
-  use and is dropped. The result is right when its last row lies before that position, the usual case, since such
-  entries are mostly far. When the frontier reaches it and fewer than `LIMIT` rows are verified before it, the query
-  fails with `INDEX_RESULT_TOO_LARGE`;
+  half of the space, whatever is reserved. Beyond it, or when the space is full and nothing else can be discarded, the
+  furthest of them is discarded, and the coordinator remembers the lowest position discarded this way: every entry at or
+  after it is of no use and is dropped. The result is right when its last row lies before that position, the usual case,
+  since such entries are mostly far. When the frontier reaches it and fewer than `LIMIT` rows are verified before it,
+  the query fails with `INDEX_RESULT_TOO_LARGE`;
+- when the node has no room for the reservation to grow, entries in place are discarded first, by the same rule. When
+  only entries out of place and verified rows are left and they do not fit in what is reserved, the query fails with
+  `INDEX_OVERLOADED`, not `INDEX_RESULT_TOO_LARGE`;
 - an entry is about 320 bytes with one string sort path, so `LIMIT 10000` needs 5 MB of entries, and a few more
   under skew. The rows of the answer count too: the JSON column of a verified row is freed when the statement does
-  not select it. When the verified rows alone exceed the space the query fails with `INDEX_RESULT_TOO_LARGE`, which
-  names the setting and asks for a lower `LIMIT`. For a vector sort the verified rows count in `search_space` only
+  not select it. When the verified rows alone exceed the space the query fails with `INDEX_RESULT_TOO_LARGE`. For both
+  causes of this error the client reads the same message, which names the setting and asks for a lower `LIMIT`: a
+  subclass of `ReadFailureException` carries it. For a vector sort the verified rows count in `search_space` only
   ([section 14.2](07-SEARCH.md)).
 
 **Verbs.** Four constants of `Verb`, with ids reserved above the range Cassandra uses
@@ -540,11 +583,11 @@ fewer nodes that each hold more. Adding nodes shortens such queries and raises t
 Queries whose cost per node is fixed and small gain nothing from more nodes ([section 18](08-SCALABILITY.md)).
 
 **Tests** that this section requires: ranges with very unequal shares of the best rows; more stale entries at the head
-than the first share; a work queue consumed at its head, and a bulk delete of the newest rows, under a constant
-query load; `max_recheck_rows` placeholders together with superseded entries; an entry out of place when the space of
-the coordinator is full, and more of them than half of that space; entries discarded with an answer in flight; a replica
-lost between two continuations, with a row stale on one of the two; excluded ranges in counts; `LIMIT 10000`
-with all rows on one node; every cursor form.
+than the first share; a work queue consumed at its head, and a bulk delete of the newest rows, under a constant query
+load; `max_recheck_rows` placeholders together with superseded entries; an entry out of place when the space of the
+coordinator is full, more of them than half of that space, and a node with no room to grow; entries discarded with an
+answer in flight; a replica lost between two continuations, with a row stale on one of the two; excluded ranges in
+counts; `LIMIT 10000` with all rows on one node; every cursor form.
 
 ### 10.5 Consistency levels
 
@@ -581,7 +624,7 @@ with all rows on one node; every cursor form.
 | Report | Causes | What the coordinator does |
 | :--- | :--- | :--- |
 | **Not indexed**: the replica may lack rows that a base read on it would find | a failed shard or one rebuilt from nothing; a shard with a **gap** ([section 6.5](04-WRITE-PATH.md)), one paused for lack of disk space included; ranges received by any ownership change (bootstrap, replace, decommission, `removenode`, `move`, `nodetool rebuild`); **large** additions by repair, `nodetool import`, `refresh` or `sstableloader`, of sstables the journal never saw, and of rows that survive a truncate; more placeholders than `max_recheck_rows`; a journal being rebuilt | never uses it: the replica counts as down for the range |
-| **Incomplete**: the replica may lack rows it received late, or few rows | the same additions when **small**, as those of a regular repair; a covered sstable that disappeared; for a sort, too many cut or rejected documents (section 10.4) | prefers other replicas; uses it with a client warning, or fails with `"strict": true` |
+| **Incomplete**: the replica may lack rows it received late, or few rows | the same additions when **small**, as those of a regular repair; a covered sstable that disappeared; for a sort, too many cut or rejected documents (section 10.4) | prefers other replicas; uses it with a client warning, or, with `"strict": true`, asks another replica and fails when none is left |
 
   The source of the sstables decides. For the additions reported by size, `large_import_percent` (default 1) does, and
   for repair `large_repair_percent` (default 10): a repair that restores a lost disk brings whole ranges. For the

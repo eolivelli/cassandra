@@ -21,7 +21,7 @@ A comparison of two ways to serve document queries on Cassandra:
 - **Super-shredding**: what the [Data API](https://github.com/stargate/data-api) does today. Each document is
   written as its JSON plus eight collection columns that repeat its content in queryable form, each with an SAI
   index.
-- **JsonIndex**: the design in [DESIGN.md](DESIGN.md) (draft 11). One JSON column and, on each node, one index per table
+- **JsonIndex**: the design in [DESIGN.md](DESIGN.md) (draft 12). One JSON column and, on each node, one index per table
   made of Lucene shards by token range.
 
 The two are not at the same stage. Super-shredding is in production; its description here was read from the Data
@@ -84,7 +84,7 @@ version of the row.
 | Delete | read `key, tx_id`, then `DELETE ... IF tx_id = ?` | a normal delete |
 | Cost on the replica's write thread | the memtable applies the collections and SAI indexes every element | a queue reservation, at most one copy of the value, and an enqueue |
 | Cost in the background | SAI index build at flush and at every compaction | JSON parsing and Lucene update on indexer threads; Lucene merges |
-| Back-pressure | the memtable | a coordinator refuses client writes, before they are applied anywhere, when the index of most local replicas of the key is overloaded. A replica never refuses and the index never creates a hint: the base table takes the write, and what the index could not keep, because its queue was full or its merges were too far behind, is indexed later from the flushed sstable |
+| Back-pressure | the memtable | a coordinator refuses client writes, before they are applied anywhere, when the index of most local replicas of the key is overloaded. A replica never refuses and the index never creates a hint: the base table takes the write, and what the index could not keep, because its queue was full or its merges were too far behind for the maps and the heap of the node, is indexed later from the flushed sstable |
 | TTL | not supported by the API | per row, with the semantics of the base table |
 
 The lightweight transactions are a choice of the Data API, not a property of shredding: they would be needed with
@@ -121,7 +121,7 @@ In both, a filter that names no partition key is a scatter-gather over the ring:
 | Paging of a sorted query | none | explicit cursor (`after`); `LIMIT + skip` at most 10,000 per page |
 | Paging of an unsorted query | driver page state | native paging in token order |
 | Consistency of a sorted query | `LOCAL_QUORUM` | the search reads one replica per range; the rows returned are read by key at the requested level |
-| `countDocuments` | reads up to 1,001 keys and reports "more" beyond 1,000; `count(*)` on request | `count(*)` reads the matching rows and fails beyond 1,000; `json_index_count` counts in the index, approximately, whole tables included |
+| `countDocuments` | reads up to 1,001 keys and reports "more" beyond 1,000; `count(*)` on request | `count(*)` reads the matching rows and fails beyond 1,000; `json_index_count` counts in the index, approximately, whole tables included; it can include documents whose rows went with a drop of sstables or a truncate |
 | Aggregations | none | planned (terms, stats, histograms, cardinality, percentiles), approximate, with an option to verify |
 
 ### 4.3 Vector and lexical
@@ -151,7 +151,7 @@ This is where super-shredding is ahead.
 | :--- | :--- | :--- |
 | Streaming, bootstrap, repair | index components travel with their sstable | the receiver indexes the streamed data in the background; nothing waits for it. A bootstrapping node joins when streaming ends, and the other replicas serve index queries for its ranges until its index is built: 0.6 to 5.4 hours on an idle node for the reference deployments ([section 18.1](08-SCALABILITY.md)), 2 to 5 times longer under load. Ranges that received a small repair are used meanwhile only when no other replica can serve, with a warning; after a large one (10% of the keys by default) they are not used until built |
 | Snapshot and restore | the index is in the snapshot | the index is hard-linked into the snapshot only on request (`nodetool snapshot --with-json-index`), never into automatic ones; restoring sstables without it indexes them again, with their ranges served by other replicas meanwhile when these have them: not after a restore of the whole cluster |
-| Schema change | indexes are fixed at collection creation | adding an analyzer or a sort path rebuilds the index one group of nodes at a time, a rack in the recommended deployment (up to about two days per group under load, so a few days for a cluster of any size), while the old one serves; dropping one takes effect at once, with no rebuild; adding a vector index scans the table without rebuilding |
+| Schema change | indexes are fixed at collection creation | adding an analyzer or a sort path rebuilds the index one group of nodes at a time, a rack in the recommended deployment (up to about two days per group under load, so a few days for a cluster of any size), while the old one serves; a node without room for the second set of shards (disk, mapped files, heap) refuses its build; dropping one takes effect at once, with no rebuild; adding a vector index scans the table without rebuilding |
 | Crash recovery | commit log replay | commit log replay, plus a check of the documents written since the last confirmed flush: those that replay does not deliver again are read from the base table in the background. A failed shard is repaired or rebuilt alone; the node keeps serving its other token ranges meanwhile |
 | Index maintenance | none separate: it follows sstable compaction | its own merges and purge, its own threads, memory and disk budgets |
 | Indexes per table | 8 to 10, against server guardrails; the API budgets 10 per collection and limits collections per database | one document index, plus one per analyzer or vector path; sort paths are options of the document index, or an index each when they are added later |
