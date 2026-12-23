@@ -418,12 +418,17 @@ tables without a JSON index, and none of them throws:
 | :--- | :--- | :--- |
 | `ColumnFamilyStore.Flush.flushMemtable`, after `openResult` of the writers and before they commit | `flush` | the memtable (its epoch) and the readers. The flush transaction is an offline one over a dummy tracker and never lists its sstables |
 | `CassandraStreamReceiver.finished`, before `finishTransaction`, when the stream does not go through the write path | `add` | the readers and `session.streamOperation()`, which the transaction does not know |
-| `LifecycleTransaction.doCommit`, before `log.commit`, for a real tracker | `replace` | inputs = originals made obsolete, outputs = new readers that are not originals, compared by sstable id. When both are empty nothing is written: early opening and index summary redistribution replace a reader by another of the same sstable |
+| `LifecycleTransaction.doCommit`, before `log.commit`, for a real tracker | `replace` | inputs = originals made obsolete, outputs = new readers that are not originals, compared by sstable id. When both are empty nothing is written: early opening and index summary redistribution replace a reader by another of the same sstable. The outputs are already live in the tracker, marked as compacting, and the inputs are already out of the live set. Only the groups that observe the transactions are called |
 | `Tracker.dropSSTables` before its log transaction finishes; `Tracker.addSSTables`, before the sstables enter the view | `drop`; `add` | the sstables. Received streams also come through `addSSTables`: ids already known are skipped, what is left is an import |
 
 The third site is in the commit and not in the prepare step because a prepared transaction can still abort. When
-`log.commit` or a later step throws and the transaction aborts, the abort path calls the index: the inputs keep the
-state they had, and `abort` is written. The same holds when `Tracker.dropSSTables` fails and puts the sstables back; the
+`log.commit` throws and the transaction aborts, the abort path calls the index: the inputs keep the state they had, and
+`abort` is written. `log.commit` can throw after its COMMIT record is durable: the transaction then aborts in memory,
+but after a restart its outputs are live, and step 6 of the startup trusts them over the `abort` record.
+A transaction that read the flag of the table before its first JSON index was registered is not recorded, and one that
+began before may be recorded without its start: `CREATE INDEX` makes all live sstables known with a whole-ring range
+entry whose cause is *first build*, and step 9 of the startup compares the live sstables with the known ones. An
+`abort` for a transaction the journal never saw is ignored. The same holds when `Tracker.dropSSTables` fails and puts the sstables back; the
 range entries of that `drop` stay. They may have been merged with older ones, from which nothing tells them apart, and
 cost a build of ranges that lack nothing.
 Until the commit has returned **and the new sstables are in the tracker**, the record is an *open transaction* in memory
@@ -523,7 +528,8 @@ so it always covers them, with no separate record. Nothing about vector ids or s
    ordinary records. The counter found includes those in the vector store manifests. If this file cannot be written the
    index is disabled for the table until the next start ([section 6.5](04-WRITE-PATH.md)): a boot counter must not be
    used twice.
-6. Resolve the open transactions by the sstables that are live (`CANONICAL`). An sstable that is gone *was live* when a
+6. Resolve the open transactions by the sstables that are live (`CANONICAL`); an `abort` record never wins over the
+   live set. An sstable that is gone *was live* when a
    later record says so: an input of a `replace`, an id of a `drop` or of the list of a truncate, an sstable read in a
    `built`. A pending entry proves nothing.
    - outputs live, or were live: committed. Chains are followed (A→B then B→C with only C live), and a
