@@ -342,3 +342,52 @@ vector use the report.
 
 Pages are not a snapshot. Filter queries do no read repair, because their range reads are grouped by replica
 ([section 10.3](06-READ-PATH.md)).
+
+### 3.3 Why the index is not attached to sstables
+
+This is the founding choice of the design; the rest follows from it. A full comparison with SAI is in
+[COMPARISON-SAI.md](COMPARISON-SAI.md).
+
+An index attached to sstables has one index per sstable and shares its life: it is written when the sstable is
+written and deleted with it. Every compaction therefore builds the index of its output again, although **a compaction
+does not change the content of the table**: it moves the same rows into other files. The work is paid:
+
+- once for every level or tier a row passes through, for the whole life of the row;
+- again by every operation that rewrites an sstable: major compaction, `garbagecollect`, scrub, `upgradesstables`,
+  relocation between disks, cleanup of an sstable that holds ranges the node no longer owns, and anticompaction of an
+  sstable that straddles the repaired ranges;
+- in proportion to the cost of indexing one row. For a JSON document that is one entry per path and per array
+  element, not one per column; for a vector it is an insertion into a graph, one of the most expensive index
+  structures.
+
+In this design a document is indexed once per **change**; the merges of the index then copy what was indexed, without
+indexing it again. Sstable compaction does no index work: it only records which sstables replaced which in the
+journal ([sections 8.4](04-WRITE-PATH.md), [9.3](05-BUILDS-LIFECYCLE.md)). What the index needs from compaction, it
+does itself and on its own schedule:
+
+- **It holds what compaction would give it.** Each index document carries the write timestamp, the TTL and the
+  deletion time of its JSON cell ([sections 4.2](02-DOCUMENT-MODEL.md), [6.2](04-WRITE-PATH.md)). The index resolves
+  last-write-wins with Cassandra's rules, and asks the base row in the few cases it cannot decide. It keeps
+  tombstones for a retention of its own (3 hours by default, never more than `gc_grace_seconds`), marks a write
+  admitted over a purged deletion as late and lets the base row decide it, and purges them itself
+  ([section 7](04-WRITE-PATH.md)). Cassandra's compaction adds no information the index lacks: the two are
+  orthogonal. The exceptions are the operations that drop data the base table should have kept, listed in section 7;
+  they need a rebuild of the range.
+- **It has one version per key.** A shard keeps the newest version of a document and removes the older one when it
+  applies the write. A query does not have to merge the answers of many sstables and reconcile their versions.
+- **Its own compaction is sized for the index**, not for the table: Lucene merges segments by copying postings and
+  columns, without parsing a document again; segment sizes, the number of segments and the rate of merges are chosen
+  for query speed ([section 8](04-WRITE-PATH.md)). The table can use any compaction strategy, and change it, at no
+  cost for the index ([section 8.2](04-WRITE-PATH.md)).
+- **Vector graphs are untouched by merges** of the other fields and by sstable compaction. They are compacted by
+  their own rule, by rebuild as SAI does, but only when the store's tiers or dead vectors call for it
+  ([section 14.2](07-SEARCH.md)).
+
+The price is a second lifecycle. The index must learn by itself what an sstable-attached index gets for free: which
+sstables a flush, a stream or an import brought ([section 9.3](05-BUILDS-LIFECYCLE.md)), what was truncated or
+dropped, and where it stood before a crash; this is what the journal, the builds and the hooks of
+[section 13](10-PROJECT.md) are for. Data that arrives by streaming or import (bootstrap, repair, `nodetool import`)
+is indexed after it arrives, in the background, and its ranges are reported until then; an attached index receives
+its files with an sstable streamed whole, and builds them while the stream is written otherwise. The design accepts
+this cost: it is paid when data moves between nodes, much less often and on much less data than compaction, in
+exchange for not paying on every compaction, which never stops.
