@@ -468,9 +468,10 @@ after reconciliation, so replica filtering protection is not involved.
   entries nor the byte limit cuts them. Other cuts do not affect sort keys, which are computed from the parsed
   document, and a legacy cell (`_recheck` with `_doc`) has a valid key: both are sorted normally.
 - **Documents without a usable score.** A BM25 sort leaves out the documents without indexed text (placeholders,
-  rejected documents, documents over `max_document_bytes`) and a note counts them. Placeholders beyond
-  `max_recheck_rows` make their slices not indexed, as for a sort, so that another replica is searched after a crash. A
-  text cut by `max_analyzed_tokens` is returned with the score of its indexed tokens ([section 14.1](07-SEARCH.md)).
+  rejected documents, documents over `max_document_bytes` or `max_parsed_values`) and a note counts them. Placeholders
+  beyond `max_recheck_rows` make their slices not indexed, as for a sort, so that another replica is searched after a
+  crash. A text cut by `max_analyzed_tokens` is returned with the score of its indexed tokens ([section
+  14.1](07-SEARCH.md)).
 - **Bound.** Two budgets per request, each of `max_recheck_rows` (default 1,000), so that one cannot use up the other:
   - documents without a key. Placeholders beyond it make their slices not indexed, as in section 10.3. The cut
     and rejected documents beyond it, or left when `max_recheck_bytes` (default 64 MiB) of such rows have been read, are
@@ -773,12 +774,12 @@ it, every valid document), an optional `token()` range. Rejected: other selected
   the load.
 - Ranges reported incomplete follow section 10.4: another replica, else a warning, or a failure with `"strict": true`.
 
-**Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match
-the filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries
-([section 7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject
-(lossy strings, `_trunc` documents, placeholders). A text over `max_document_bytes` is counted even when it is not
-valid JSON, since it is not parsed. `SELECT count(*)` is checked against the base rows and bounded
-([section 5.2](03-CQL.md)); it is still subject to guarantee 2.
+**Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match the
+filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries ([section
+7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject (lossy strings,
+`_trunc` documents, placeholders). A text over `max_document_bytes` or `max_parsed_values` is counted even when it is
+not valid JSON, since it is not parsed. `SELECT count(*)` is checked against the base rows and bounded ([section
+5.2](03-CQL.md)); it is still subject to guarantee 2.
 
 - **Without a filter no posting is read**: per segment, the live documents inside the request's doc-id intervals are
   counted from the live-document bits, or from the segment's counters when it lies wholly inside. Only a segment that
@@ -798,9 +799,9 @@ valid JSON, since it is not parsed. `SELECT count(*)` is checked against the bas
 - **Coordinator bound.** The request names `shard_size` (default `size × 1.5 + 10`, as OpenSearch); the
   coordinator fails it when replicas × `shard_size` exceeds `aggregation_max_buckets`, and holds the partial
   results under `search_merge_space`.
-- **Approximate by default**, for the same reasons as the count, and because documents over `max_document_bytes`
-  contribute nothing and documents with more than `max_indexed_values` values at the path only the first ones: the
-  response returns their number.
+- **Approximate by default**, for the same reasons as the count, and because documents over `max_document_bytes` or
+  `max_parsed_values` contribute nothing and documents with more than `max_indexed_values` values at the path only the
+  first ones: the response returns their number.
 - **`"verify": true`.** The replica reads every matching row, drops what the matcher rejects and aggregates the
   values of the stored JSON. One base read per match, on `aggregation_threads` in parallel, in token order: refused when
   the estimated matches exceed `verify_max_rows` (default 1,000,000 cluster-wide, about 62,000 reads per node on a

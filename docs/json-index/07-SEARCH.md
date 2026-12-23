@@ -306,7 +306,7 @@ built.
 | Vector removed | "no vector" | the old id stops being live |
 | Document turned into a placeholder ([section 6.5](04-WRITE-PATH.md)) | keeps `_vord` and `_vvh` | nothing: the id stays live, and a refresh that finds the same vector costs nothing. When the document predates the index, they are taken from the backfill file; without a valid entry there, the placeholder carries "no vector" when the backfill is complete, and no field while it runs, because the scan may not have reached the key. A placeholder of a key that had no document carries "no vector" |
 | Row deleted, expired document turned into a tombstone ([section 8.1](04-WRITE-PATH.md)): the document is a tombstone | "no vector" | the old id stops being live |
-| Document without usable content: not valid JSON, rejected, or cut at the root | "no vector" | the old id stops being live |
+| Document without usable content: not valid JSON, rejected, or not parsed because it is over `max_document_bytes` or `max_parsed_values`. One that is "cut at the root" because of its many cuts was parsed: its vector is taken as usual | "no vector" | the old id stops being live |
 | Document purged ([section 8.1](04-WRITE-PATH.md)) | deleted | the old id stops being live |
 | Cleanup of a range | deleted by query | every id whose token is in the range stops being live |
 | Truncate | everything deleted | step 4 of the truncate in [section 12](05-BUILDS-LIFECYCLE.md): a barrier empties the insert queues, freezes and compactions are cancelled, an empty manifest is written, and the files are deleted only after **every** shard has committed. A crash in between repeats the step from the truncate marker |
@@ -831,9 +831,9 @@ Needed **before the first shard is opened by an index**:
   queryable, with a log line. It never fails the table, and its `vectors/` directory is left alone;
 - the path of a path index with `dimension` found in the schema is a **vector path** for `Index.validate` and for the
   walk, also when the release does not support the index: its value is one scalar, with only its `_exists` term and the
-  `_trunc` term "cut at p" ([sections 4.3 and 4.5](02-DOCUMENT-MODEL.md)). The type and the dimension of the value are
-  not checked. Otherwise a node rolled back would reject, as an array over `max_array_length`, the vectors that the
-  application writes;
+  `_trunc` term "cut at p", `$vector` excepted ([sections 4.3 and 4.5](02-DOCUMENT-MODEL.md)). The type and the
+  dimension of the value are not checked. Otherwise a node rolled back would reject, as an array over
+  `max_array_length`, the vectors that the application writes;
 - `ShardEngine` ([section 3](01-ARCHITECTURE.md)) takes and returns that list with a commit, accepts named `long` doc
   values in a document, copies `_vord:*` and `_vvh:*` unchanged into a placeholder, and can read one doc value of every
   document of a commit in token order, tombstones included.

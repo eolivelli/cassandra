@@ -307,13 +307,28 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   base read counts for the directory of the sstable it reads, not for the one of the shard. While a directory is
   stalled, no refresh entry of a key with sstables there is started. It stays in its lane; when it carries an epoch, the
   flush does not wait for it and leaves a gap.
-- **The text parsed at once is limited**, because a parsed tree takes about 10 times its text. Before it parses a
-  document a thread takes a permit for the bytes of its text from `parse_space`, and returns it with the document; a
-  text larger than the whole space is parsed alone. The permit is taken before the shard's writer is touched and is
-  held for one document only, so no thread that holds one waits for another. Permits are granted in the order of the
-  requests, so small texts do not overtake a large one for ever. When a directory stalls, the permits held inside it are
-  given back, so they cannot stop the other threads. A permit is returned once: a thread whose permit was given back
-  returns nothing.
+- **The text parsed at once is limited**, because a parsed tree takes several times its text (measured on JDK 11 with
+  compressed oops):
+
+  | Text | Tree | End of the parse, with the decoded characters |
+  | :--- | :--- | :--- |
+  | ordinary records of about 100 bytes | 7.8 times the text | 9.8 times |
+  | worst text found that is accepted: an array, under `$vector`, of objects of 9 members | 26.6 times | 28.6 times |
+  | worst accepted document of 4 MB, limits at their defaults | 26 MB | 34 MB |
+  | the same with `max_parsed_values` at its maximum | 105 MB | 113 MB |
+
+  Before it parses a document an indexer thread takes a permit for the bytes of its text from `parse_space`, and returns
+  it with the document; a text larger than the whole space is parsed alone. The permit is taken before the shard's
+  writer is touched and is held for one document only, so no thread that holds one waits for another. Permits are
+  granted in the order of the requests, so small texts do not overtake a large one for ever. When a directory stalls,
+  the permits held inside it are given back, so they cannot stop the other threads. A permit is returned once: a thread
+  whose permit was given back returns nothing.
+- **Validation has a space of its own** on the coordinator, of the same size as `parse_space` and without a setting of
+  its own. `Index.validate` parses client input on the thread of the request: before it parses a text it takes a permit
+  for its bytes, in the order of the requests, and it returns it when the document is accepted or rejected. It waits at
+  most the time left of the request; then the write is refused with `OverloadedException`, before anything is sent.
+  Indexer threads never hold these permits, so a stuck disk on their side cannot hold client writes. A text over
+  `max_document_bytes` is rejected without a permit.
 - A queue has four lanes: entries of a memtable being flushed, live writes, refresh entries, then build, stream and
   rescan entries. Two entries of one key can therefore be applied out of their arrival order. That is safe: write
   entries are compared by version, refresh entries read the base row when they are applied, and a purge replacement
@@ -790,7 +805,8 @@ million documents, 30 shards):
 | Budgets: indexer queues, Lucene indexing buffers, version maps, search and aggregation space, vector budgets when a vector index exists | settings; [section 20](09-OPERATIONS.md) has the one table with their sum, without and with vectors | |
 | Memtables (not the index's) | a quarter of the heap by default | 7.8 GB |
 | Live-document bitsets | 2 bits per document per open reader generation, cloned when a segment receives a deletion after a refresh (a 5 GiB segment: about 0.6 MB per clone, at most one per segment per refresh). **Grows with the index**: the accepted exception. With vectors, also the live set of the vector stores, one bit per stored vector: 20 MB for 125 million. Metric: `LiveDocsBytes` | 0.2–0.8 GB |
-| Parsed trees of the indexer threads | about 10 × `parse_space`, 1% of the heap | 0.3 GB |
+| Parsed trees of the indexer threads | 9.8 × `parse_space` with ordinary records, 28.6 × at worst (section 6.3): 1% to 2.8% of the heap | 0.3–0.9 GB |
+| Parsed trees of validation on the coordinator | the same, for its own space of the size of `parse_space` | 0.3–0.9 GB |
 | Reader state | per segment and field: 0.5–1 MB per segment with 200 dedicated paths, about a tenth of that with 20; about 50 MB per shard with 200; doubled during a generation build. The example is for 200 | 1.5–3 GB |
 | Vector stores, searchers and visited sets included | [section 14.2](07-SEARCH.md) | |
 | Per query | candidates of one page; node-wide budgets for search merges, aggregations and vector filters | inside the budgets |

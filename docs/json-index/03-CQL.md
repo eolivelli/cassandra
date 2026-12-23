@@ -630,4 +630,6 @@ Differences from the Data API:
     applied;
   - `max_indexed_values` (10,000, array elements included) is an additional limit: the Data API bounds properties
     and array lengths only;
+  - `max_parsed_values` (100,000, the content of `_id`, reserved fields and vectors included) is another: it bounds the
+    memory of a parsed document;
   - a text with more tokens than `max_analyzed_tokens` is accepted (section 5.5).

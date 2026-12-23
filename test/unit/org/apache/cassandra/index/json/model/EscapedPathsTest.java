@@ -1,0 +1,198 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.model;
+
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+import com.google.common.base.Strings;
+import org.junit.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+
+public class EscapedPathsTest
+{
+    @Test
+    public void testEscape()
+    {
+        assertThat(EscapedPaths.escape("plain")).isEqualTo("plain");
+        assertThat(EscapedPaths.escape("")).isEmpty();
+        assertThat(EscapedPaths.escape("a.b")).isEqualTo("a&.b");
+        assertThat(EscapedPaths.escape("a&b")).isEqualTo("a&&b");
+        assertThat(EscapedPaths.escape("&.")).isEqualTo("&&&.");
+    }
+
+    @Test
+    public void testSplitIsTheInverseOfJoin()
+    {
+        assertSegments("a", "a");
+        assertSegments("a.0.b", "a", "0", "b");
+        assertSegments("a&.b.c&&", "a.b", "c&");
+        assertSegments("&&.&.", "&", ".");
+    }
+
+    @Test
+    public void testEmptySegments()
+    {
+        assertSegments("a.", "a", "");
+        assertSegments(".a", "", "a");
+        assertSegments("a..b", "a", "", "b");
+        assertSegments(".", "", "");
+    }
+
+    @Test
+    public void testEmptyPathIsTheRoot()
+    {
+        assertThat(EscapedPaths.split("")).isEmpty();
+        assertThat(EscapedPaths.join(List.of())).isEmpty();
+        // the member of the root with an empty name has the same path
+        assertThat(EscapedPaths.join(List.of(""))).isEmpty();
+    }
+
+    @Test
+    public void testInvalidEscape()
+    {
+        for (String path : List.of("&", "a&", "a&b", "a&&&", "a& .b"))
+            assertThatIllegalArgumentException().as(path).isThrownBy(() -> EscapedPaths.split(path));
+    }
+
+    @Test
+    public void testArrayPosition()
+    {
+        assertThat(EscapedPaths.arrayPosition("0")).isEqualTo(0);
+        assertThat(EscapedPaths.arrayPosition("10")).isEqualTo(10);
+        assertThat(EscapedPaths.arrayPosition("2147483646")).isEqualTo(Integer.MAX_VALUE - 1);
+        assertThat(EscapedPaths.arrayPosition("2147483647")).isEqualTo(Integer.MAX_VALUE);
+        for (String segment : List.of("2147483648", "9999999999", "10000000000", "00", "01", "", "-1", "+1", "1a", " 1",
+                                      "\u0661"))
+            assertThat(EscapedPaths.arrayPosition(segment)).as(segment).isEqualTo(-1);
+    }
+
+    @Test
+    public void testAllDigits()
+    {
+        for (String segment : List.of("0", "00", "01", "99999999999999999999"))
+            assertThat(EscapedPaths.isAllDigits(segment)).as(segment).isTrue();
+        for (String segment : List.of("", "a", "1a", "-1", "1.0", "\u0661"))
+            assertThat(EscapedPaths.isAllDigits(segment)).as(segment).isFalse();
+    }
+
+    @Test
+    public void testValuePath()
+    {
+        ValuePath array = ValuePath.ROOT.member("a.b");
+        ValuePath path = array.element(3).member("c");
+        assertThat(path.escaped()).isEqualTo("a&.b.3.c");
+        assertThat(path.segment()).isEqualTo("c");
+        assertThat(path.hasAllDigitSegment()).isTrue();
+        assertThat(path.isElement()).isFalse();
+        assertThat(path.position()).isEqualTo(-1);
+        assertThat(path.parent().isElement()).isTrue();
+        assertThat(path.parent().position()).isEqualTo(3);
+        assertThat(path.parent().segment()).isEqualTo("3");
+        assertThat(path.parent().parent()).isSameAs(array);
+        assertThat(array.hasAllDigitSegment()).isFalse();
+        assertThat(ValuePath.ROOT.member("a").member("00").hasAllDigitSegment()).isTrue();
+    }
+
+    @Test
+    public void testEmptyValuePath()
+    {
+        ValuePath empty = ValuePath.ROOT.member("");
+        assertThat(ValuePath.ROOT.isEmpty()).isTrue();
+        assertThat(empty.isEmpty()).isTrue();
+        assertThat(empty.isRoot()).isFalse();
+        assertThat(empty.member("x").escaped()).isEqualTo(".x");
+        assertThat(empty.element(0).escaped()).isEqualTo(".0");
+        assertThat(empty.member("").escaped()).isEqualTo(".");
+        assertThat(empty.member("").isEmpty()).isFalse();
+    }
+
+    @Test
+    public void testQuote()
+    {
+        assertThat(EscapedPaths.quote("a.\u20ac")).isEqualTo("'a.\u20ac'");
+        assertThat(EscapedPaths.quote("x\nERROR\u001b[31m\u0085\u2028\u2029\u202e\u2066\u200f"))
+        .isEqualTo("'x\\u000aERROR\\u001b[31m\\u0085\\u2028\\u2029\\u202e\\u2066\\u200f'");
+    }
+
+    @Test
+    public void testQuoteOfALongPath()
+    {
+        String path = Strings.repeat("p", 200);
+        assertThat(EscapedPaths.quote(path)).isEqualTo("'" + path + "'");
+        assertThat(EscapedPaths.quote(path + 'x')).isEqualTo("'" + path + "...'");
+        // a surrogate pair is not divided
+        assertThat(EscapedPaths.quote(path.substring(1) + "\ud83d\ude00")).isEqualTo("'" + path.substring(1) + "...'");
+        assertThat(EscapedPaths.quote(path.substring(2) + "\ud83d\ude00x"))
+        .isEqualTo("'" + path.substring(2) + "\ud83d\ude00...'");
+    }
+
+    @Test
+    public void testPathTree()
+    {
+        PathTree tree = PathTree.of(List.of("b.c", "a", "b.c.d", ".x"));
+        assertThat(tree.paths()).containsExactly(List.of("b", "c"), List.of("a"), List.of("b", "c", "d"),
+                                                  List.of("", "x"));
+        assertThat(tree.isPath()).isFalse();
+        assertThat(tree.child("a").isPath()).isTrue();
+        assertThat(tree.child("b").isPath()).isFalse();
+        assertThat(tree.child("b").child("c").isPath()).isTrue();
+        assertThat(tree.child("b").child("c").child("d").isPath()).isTrue();
+        assertThat(tree.child("c")).isNull();
+        assertThat(PathTree.EMPTY.paths()).isEmpty();
+    }
+
+    /**
+     * The threads of a node have small stacks.
+     */
+    @Test
+    public void testPathTreeOfALongPath() throws Exception
+    {
+        AtomicReference<PathTree> tree = new AtomicReference<>();
+        Thread thread = new Thread(null, () -> tree.set(PathTree.of(List.of(Strings.repeat(".", 3_999)))),
+                                   "small-stack", 256 << 10);
+        thread.start();
+        thread.join();
+
+        PathTree node = tree.get();
+        assertThat(node).isNotNull();
+        for (int i = 0; i < 4_000; i++)
+        {
+            assertThat(node.isPath()).isFalse();
+            node = node.child("");
+        }
+        assertThat(node.isPath()).isTrue();
+        assertThat(node.child("")).isNull();
+    }
+
+    @Test
+    public void testPathTreeRefusesTheRootAndDigits()
+    {
+        assertThatIllegalArgumentException().isThrownBy(() -> PathTree.of(List.of("")));
+        assertThatIllegalArgumentException().isThrownBy(() -> PathTree.of(List.of("a.0")));
+        assertThatIllegalArgumentException().isThrownBy(() -> PathTree.of(List.of("a.&\n")))
+                                            .withMessageContaining("'a.&\\u000a'");
+    }
+
+    private static void assertSegments(String path, String... segments)
+    {
+        assertThat(EscapedPaths.split(path)).containsExactly(segments);
+        assertThat(EscapedPaths.join(List.of(segments))).isEqualTo(path);
+    }
+}

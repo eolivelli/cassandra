@@ -1,0 +1,139 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.model;
+
+import javax.annotation.Nullable;
+
+/**
+ * The path of a value of a document, from the root.
+ */
+public final class ValuePath
+{
+    static final ValuePath ROOT = new ValuePath(null, "", -1, 0, 0, false);
+
+    @Nullable
+    private final ValuePath parent;
+    @Nullable
+    private final String name;
+    private final int position;
+    private final int names;
+    private final int length;
+    private final boolean hasAllDigitSegment;
+    private String escaped;
+
+    private ValuePath(@Nullable ValuePath parent,
+                      @Nullable String name,
+                      int position,
+                      int names,
+                      int length,
+                      boolean hasAllDigitSegment)
+    {
+        this.parent = parent;
+        this.name = name;
+        this.position = position;
+        this.names = names;
+        this.length = length;
+        this.hasAllDigitSegment = hasAllDigitSegment;
+    }
+
+    ValuePath member(String name)
+    {
+        return new ValuePath(this, name, -1, names + 1, lengthWith(name),
+                             hasAllDigitSegment || EscapedPaths.isAllDigits(name));
+    }
+
+    ValuePath element(int position)
+    {
+        return new ValuePath(this, null, position, names, length, true);
+    }
+
+    /**
+     * @return the length of the path of a member of this value: the characters of the member names, without escapes,
+     * and one dot between two names. Array positions do not count.
+     */
+    int lengthWith(String name)
+    {
+        return length + (names > 0 ? 1 : 0) + name.length();
+    }
+
+    @Nullable
+    public ValuePath parent()
+    {
+        return parent;
+    }
+
+    /**
+     * @return the member name or the array position, without escapes; empty for the root
+     */
+    public String segment()
+    {
+        return isElement() ? Integer.toString(position) : name;
+    }
+
+    public boolean isRoot()
+    {
+        return parent == null;
+    }
+
+    /**
+     * @return whether the value is an element of an array
+     */
+    public boolean isElement()
+    {
+        return position >= 0;
+    }
+
+    /**
+     * @return the position in the array, or -1 when the value is not an element
+     */
+    public int position()
+    {
+        return position;
+    }
+
+    /**
+     * @return whether the text of the path is empty: the path of the root, and also of its member with an empty name
+     */
+    public boolean isEmpty()
+    {
+        return isRoot() || (parent.isRoot() && name.isEmpty());
+    }
+
+    public boolean hasAllDigitSegment()
+    {
+        return hasAllDigitSegment;
+    }
+
+    /**
+     * @return the path in the form of {@link EscapedPaths}
+     */
+    public String escaped()
+    {
+        if (escaped == null)
+        {
+            String last = isElement() ? segment() : EscapedPaths.escape(name);
+            escaped = isRoot() || parent.isRoot() ? last : parent.escaped() + '.' + last;
+        }
+        return escaped;
+    }
+
+    @Override
+    public String toString()
+    {
+        return escaped();
+    }
+}

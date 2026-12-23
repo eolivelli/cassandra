@@ -83,7 +83,10 @@ public class JsonIndexOptions
     @Nullable
     public DataStorageSpec.LongBytesBound queue_space;
 
-    /** JSON text that the indexer threads parse at once. Default: 1/1024 of the heap, at least 4 MiB. */
+    /**
+     * JSON text that the indexer threads parse at once; the validation on the coordinator has as much of its own.
+     * Default: 1/1024 of the heap, at least 4 MiB.
+     */
     @Nullable
     public DataStorageSpec.LongBytesBound parse_space;
 

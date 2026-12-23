@@ -63,7 +63,7 @@ joined by `.`.
 | `_pb` | purge base: the later of the time the deletion was written (`_ldt` of a tombstone, `_ldt - ttl` of an expiring cell) and the cell's timestamp in seconds; `Long.MAX_VALUE` for a value that does not expire ([section 7](04-WRITE-PATH.md)) |
 | `_epoch` | epoch of the memtable that holds the version; 0 when an sstable holds it, and on a placeholder ([section 6.5](04-WRITE-PATH.md)) |
 | `_dead` | Lucene soft-deletes field: tombstone documents ([section 7](04-WRITE-PATH.md)) |
-| `_doc` | present on every document whose JSON is valid (section 4.3), and on one whose text is over `max_document_bytes`: it is not parsed, so whether it is valid is not known. The positive side of negations |
+| `_doc` | present on every document whose JSON is valid (section 4.3), and on one that was not parsed because its text is over `max_document_bytes` or has more than `max_parsed_values` values: whether it is valid is not known. The positive side of negations |
 | `_recheck` | document that every query must treat as a candidate: placeholders, rejected documents ([section 6.6](04-WRITE-PATH.md)), legacy cells with an invalid deletion time ([section 7](04-WRITE-PATH.md)) |
 | `_reindex` | placeholder: a document to index again from the base row, version ties included ([sections 6.2, 6.5](04-WRITE-PATH.md)) |
 | `_late` | document admitted over a missing or purgeable version, with an old timestamp or one not above that of the version it replaced, or over a document that is itself `_late`, with an old timestamp ([section 7](04-WRITE-PATH.md)) |
@@ -78,7 +78,7 @@ Which fields a document has:
 | Document | Fields |
 | :--- | :--- |
 | valid JSON, live or expiring | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_doc`, the fields of the JSON (section 4.3), the `_id` fields, `_vord` per vector index, with `_vvh` when there is a vector; `_trunc`, `_recheck`, `_late` when they apply |
-| text over `max_document_bytes`, valid or not | the same without the fields of the JSON, `_vord` −1: `_trunc` says "cut at the root", and each sort path has the "missing" key (section 4.5). The matcher rejects the row when its JSON is not valid |
+| text over `max_document_bytes` or `max_parsed_values`, valid or not | the same without the fields of the JSON, `_vord` −1: `_trunc` says "cut at the root", and each sort path has the "missing" key (section 4.5). The matcher rejects the row when its JSON is not valid |
 | not valid (section 4.3) | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_vord` −1; `_late` when it applies. It matches no filter |
 | tombstone | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_dead`, `_vord` −1; `_late` when it applies |
 | rejected document | [section 6.6](04-WRITE-PATH.md): system fields with `_recheck`, no `_doc`, `_vord` −1 |
@@ -105,18 +105,26 @@ one configuration**:
 
 - the input is **characters**: the stored bytes are decoded as UTF-8 and the parser gets a `Reader` or a `char[]`, never
   bytes. From bytes, Jackson guesses the encoding and skips a byte-order mark: `00 7B 00 7D` would be `{}`. From
-  characters both are errors;
+  characters both are errors. Bytes that are not well-formed UTF-8 are not valid JSON. The type `text` accepts some (an
+  encoded surrogate, `C0 80`): such a row matches no filter, and `Index.validate` rejects it;
 - RFC 8259 and nothing more: no comment, no `NaN`, no leading zero. The parser reads up to the end of the input, so
   that text after the root value is an error;
 - nesting up to 1,000 levels; Jackson's limits on the length of numbers, names and strings are lifted, since the
-  limits of section 4.5 replace them. Deeper text is not valid;
+  limits of section 4.5 replace them. Deeper text is not valid. No limit of section 4.5 on the depth holds inside a
+  vector, a reserved field or a document that bypassed validation, so code that goes through a whole tree is never
+  recursive: 1,000 levels are too many for the stack of a Cassandra thread;
+- the parser counts the values as it reads them and stops at `max_parsed_values` (section 4.5), so a hopeless document
+  ends early. The matcher does not apply it: a row over the limit that bypassed validation is still valid JSON, and is
+  found. Neither does the parser of query expressions, whose size is limited;
 - the Jackson factory is the index's own: `CANONICALIZE_FIELD_NAMES` and `INTERN_FIELD_NAMES` off, since member names
   are user data and the shared table of names can fail on what the node parsed before; every `JsonReadFeature` off;
-  `STRICT_DUPLICATE_DETECTION` off, duplicates being handled below; `INCLUDE_SOURCE_IN_LOCATION` off, so that errors
-  do not quote the document; in `StreamReadConstraints`, nesting 1,000 and every other limit at its maximum;
-- a lone surrogate in a member name is a parse error (Jackson's behaviour). A lone surrogate in a string is rejected
+  `STRICT_DUPLICATE_DETECTION` off, duplicates being handled below; `INCLUDE_SOURCE_IN_LOCATION` off; in
+  `StreamReadConstraints`, nesting 1,000 and every other limit at its maximum;
+- a lone surrogate in a member name, escaped or not, makes the text not valid. A lone surrogate in a string is rejected
   by `Index.validate`; everywhere else it is replaced by U+FFFD while parsing, so every later step sees well-formed
-  text and one UTF-8 form.
+  text and one UTF-8 form;
+- **errors do not quote the document**. Parse errors give the line and the column. The others name the escaped path, cut
+  at 200 characters, with control characters escaped, and never a value.
 
 A document is **valid** when it parses and its root is an object. A row that bypassed validation with anything else
 matches no filter, in the index and in the matcher. The root is never read as an extended value: `{"$date": 5}` as a
@@ -124,7 +132,8 @@ document has a member with a `$` name, so `Index.validate` rejects it, and in a 
 is an ordinary member.
 
 The indexer builds a parsed tree, at most `max_document_bytes` of text: duplicate members, the order of section 4.5,
-the hashes and the analyzers need the whole document. Nothing is emitted while parsing.
+the hashes and the analyzers need the whole document. Nothing is emitted while parsing. The content of a top-level
+`_id` is parsed and checked, but it is not in the tree. The size of a tree is in [section 6.3](04-WRITE-PATH.md).
 
 **Model.** Arrays are **not** traversed implicitly: an object inside an array has the path `a.0.b`, never `a.b`.
 Ranges and sort apply to the value at the exact path. For the value at path `p`:
@@ -156,7 +165,8 @@ Empty containers follow the same rows: `[]` has a hash and the length 0, `{}` ha
   shorter than `max_exact_bytes` is always a whole string, and a longer or equal literal is only ever a candidate:
   no field records which strings were cut.
 - **Duplicate member names** in one object are rejected by `Index.validate`. In a document that bypassed validation
-  the last one wins, at the position of the last one, in the indexer and in the matcher.
+  the last one wins, at the position of the last one, in the indexer and in the matcher. Duplicates are resolved first,
+  then the object is tested for an extended value.
 - **Extended values.** An object with a single member is an extended value when it is one of these:
 
   | Form | Condition |
@@ -176,12 +186,14 @@ Empty containers follow the same rows: `[]` has a hash and the length 0, `{}` ha
 - **`$` names.** `Index.validate` rejects an extended value that does not meet its condition, and any other member name
   that starts with `$` except the reserved fields at the top level. In a document that bypassed validation these are
   ordinary objects and members. These checks, that of unrepresentable numbers (section 4.4) and those of extended values
-  are not made inside a top-level `_id` nor inside a reserved field.
+  are not made inside a top-level `_id` nor inside a reserved field; duplicates and lone surrogates are rejected there
+  too. The checks apply to the value of the root member with an empty name, although it is never visited.
 - **Reserved top-level fields.** `$vector`, `$vectorize` and `$lexical` have only their `_exists` term, and what a path
   index makes of them.
-- **The path of a vector index** has only its `_exists` term and a "cut at `p`" term in `_trunc` (section 4.5); nothing
-  below it is indexed. Filters on it are rejected while the index exists ([section 5.2](03-CQL.md)). After the index is
-  dropped, those documents are candidates of every filter on the path and the matcher decides.
+- **The path of a vector index**, `$vector` excepted, has only its `_exists` term and a "cut at `p`" term in `_trunc`
+  (section 4.5); nothing below it is indexed. Filters on it are rejected while the index exists ([section
+  5.2](03-CQL.md)). After the index is dropped, those documents are candidates of every filter on the path and the
+  matcher decides.
 - **A top-level `_id`** is not indexed, nor anything below it: `_id` always means the partition key
   ([section 5.4](03-CQL.md)).
 
@@ -302,6 +314,7 @@ the index options at creation, with the Data API's definitions and defaults wher
 | `max_path_length` | 1,000 | 1 – 4,000 | characters of the member names on a path, plus one dot between two names whatever positions are between them: `a.0.b` counts 3, `a.0` counts 1. Escapes are not counted |
 | `max_number_length` | 100 | 25 – 1,000 | characters of one number |
 | `max_indexed_values` | 10,000 | 100 – 1,000,000 | the values the walk below visits: scalars and containers, array elements included |
+| `max_parsed_values` | 100,000 | 1,000 – 1,000,000 | the values of the whole text below the root, as they are written: those of `_id`, of the reserved fields and of vectors included, two for an extended value, each duplicate; tested while parsing. A vector of *d* dimensions written as an array counts *d* values, and one for the array |
 
 - **One counting function**, on the parsed tree, serves `Index.validate` and the walk, so an accepted document is never
   cut by one of these limits. A *character* is a UTF-16 unit, as in `String.length()`.
@@ -310,7 +323,15 @@ the index options at creation, with the Data API's definitions and defaults wher
   paths of all the path indexes with `dimension` in the schema, **those that the release does not support included**
   ([section 14.2](07-SEARCH.md)). Without them, a node rolled back would reject a vector of more than
   `max_array_length` components as a long array. `$vector` is always reserved.
-- A top-level `_id` is not counted at all, nor anything inside it.
+- **`max_parsed_values`** bounds the memory of a parsed tree, which the other limits do not: they are tested on the
+  tree, and do not count what is inside `_id`, a reserved field or a vector. Indexed values
+  and array elements are parsed values too, so `CREATE INDEX` refuses a `max_indexed_values` or a `max_array_length`
+  above `max_parsed_values`, defaults included.
+- **The limits do not apply inside a vector value** (`max_parsed_values` and `max_number_length` excepted); the rules on
+  `$` names, extended values and unrepresentable numbers do, except under `$vector`, which is reserved.
+- `max_path_length` applies to every member but those under `_id`, reserved and vector paths included. An empty name
+  counts 0, its dot counts 1. For a member of the root the term of rule 1 below is "cut below" the root.
+- A top-level `_id` is not counted at all, nor anything inside it, except in `max_parsed_values`.
 - With these ranges and those of [section 5.1](03-CQL.md) no term can reach Lucene's limit of 32,766 bytes: the longest
   is a capped string (8,192 bytes, plus 18). Paths over 64 bytes are hashed in terms (section 4.7). Analyzed tokens are
   limited in the token stream ([section 5.5](03-CQL.md)).
@@ -325,7 +346,7 @@ a failed write; what is not indexed is recorded in `_trunc`.
 
 | Limit exceeded | Effect on the indexer |
 | :--- | :--- |
-| `max_document_bytes` | the text is not parsed; "cut at" the root |
+| `max_document_bytes`, `max_parsed_values` | the text is not parsed, or not to its end; "cut at" the root |
 | `max_depth` | a container deeper than the limit is indexed, its content is not |
 | `max_path_length` | the member is not indexed, nor anything below it |
 | `max_indexed_values` | the walk below stops emitting |
@@ -351,16 +372,17 @@ and elements are visited (`.x`, `.0`).
    add "cut below" that container, unless it is empty. When there is an array around the named container, or it is
    an array itself, the term names the **outermost** one instead.
 2. For each declared path of the shard: visit the objects on the way, the value, and the elements of the value when it
-   is an array.
+   is an array. The objects on the way are visited also when the value is missing; an array on the way ends it.
 3. Visit the rest in document order, depth first.
-4. When `max_indexed_values` values are visited, go on without emitting. A value not visited, inside an array: add
-   "cut below" the **outermost** array that contains it. Otherwise add "cut at" its path. Do not descend into it.
-   Containers already visited are descended into.
-5. More than 100 terms: they are replaced by "cut at the root".
+4. When `max_indexed_values` values are visited, go on without emitting. A value not visited, inside an array: add "cut
+   below" the **outermost** array that contains it. Otherwise add "cut at" its path, also when rule 1 gave it a "cut
+   below". Do not descend into it. Containers already visited are descended into.
+5. More than 100 terms of rules 1 to 4: all the terms are replaced by "cut at the root". The terms of vector paths and
+   the analysis cuts do not count: the schema bounds them, and a document within the limits is never cut at the root.
 
 Sort keys, aggregation values and analyzers read the parsed tree, not the walk: the indexed-value limit does not
-touch them. A sort key is thus missing its real value only on a document cut at the root. Aggregation values of one path
-stop at `max_indexed_values`, with "cut below" that path.
+touch them. A sort key is thus missing its real value only on a document that was not parsed to its end. Aggregation
+values of one path stop at `max_indexed_values`, with "cut below" that path.
 
 **Which queries look at `_trunc`.** Only positive operators ([section 5.3](03-CQL.md)):
 
@@ -389,7 +411,7 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 | `_dead` | `NumericDocValuesField`, the writer's soft-deletes field | 0–1 | deletions |
 | `_doc`, `_recheck`, `_reindex`, `_late` | terms: the single term `01` | 0–1 | all filters; negations |
 | `_exists`, `_null` | terms | 0–many | `$exists`; `null` operands |
-| `_trunc` | terms | 0–100 | positive operators, `$match` |
+| `_trunc` | terms | 0–100, plus one per path index | positive operators, `$match` |
 | `_any` | terms | 0–many | every operator but number and date ranges, catch-all paths |
 | `_anyn` | `BinaryPoint`, 1 dimension of 16 bytes | 0–many | number and date ranges, catch-all paths |
 | `s:p` | `KeywordField`: terms + `SORTED_SET` doc values | 0–1 | equality and ranges on strings |
