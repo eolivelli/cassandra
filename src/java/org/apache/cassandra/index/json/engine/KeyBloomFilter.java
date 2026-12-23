@@ -19,6 +19,9 @@ package org.apache.cassandra.index.json.engine;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Preconditions;
+
 import org.apache.cassandra.io.util.Memory;
 import org.apache.cassandra.utils.MurmurHash;
 import org.apache.lucene.store.ByteBufferIndexInput;
@@ -61,7 +64,12 @@ final class KeyBloomFilter
      */
     static long blocks(long keys)
     {
-        return Math.max(1, (keys * BITS_PER_KEY + BLOCK_BITS - 1) / BLOCK_BITS);
+        return blocks(keys, BITS_PER_KEY);
+    }
+
+    private static long blocks(long keys, int bitsPerKey)
+    {
+        return Math.max(1, (keys * bitsPerKey + BLOCK_BITS - 1) / BLOCK_BITS);
     }
 
     private static void hash(BytesRef term, long[] hash)
@@ -91,6 +99,7 @@ final class KeyBloomFilter
         /** The bytes copied to the file at a time. */
         private static final int COPY_BYTES = 1 << 16;
 
+        private final int hashCount;
         private final long blocks;
         private final long bytes;
         private final long[] hash = new long[2];
@@ -101,7 +110,19 @@ final class KeyBloomFilter
          */
         Writer(long keys)
         {
-            blocks = blocks(keys);
+            this(keys, BITS_PER_KEY, HASH_COUNT);
+        }
+
+        /**
+         * For the tests: a filter with other parameters, which the file holds, as a later release may write.
+         */
+        @VisibleForTesting
+        Writer(long keys, int bitsPerKey, int hashCount)
+        {
+            Preconditions.checkArgument(hashCount > 0 && hashCount <= MAX_HASH_COUNT, "%s hashes", hashCount);
+            Preconditions.checkArgument(bitsPerKey > 0, "%s bits per key", bitsPerKey);
+            this.hashCount = hashCount;
+            blocks = blocks(keys, bitsPerKey);
             if (blocks > MAX_BLOCKS)
                 throw new IllegalArgumentException("Too many keys for a bloom filter: " + keys);
             bytes = blocks * BLOCK_BYTES;
@@ -113,7 +134,7 @@ final class KeyBloomFilter
         {
             hash(term, hash);
             long first = block(hash, blocks) * BLOCK_BYTES;
-            for (int i = 0; i < HASH_COUNT; i++)
+            for (int i = 0; i < hashCount; i++)
             {
                 int bit = bit(hash, i);
                 long at = first + (bit >>> 3);
@@ -123,7 +144,7 @@ final class KeyBloomFilter
 
         void write(IndexOutput out) throws IOException
         {
-            out.writeByte((byte) HASH_COUNT);
+            out.writeByte((byte) hashCount);
             out.writeVLong(blocks);
             out.alignFilePointer(BLOCK_BYTES);
             byte[] copy = new byte[(int) Math.min(COPY_BYTES, bytes)];

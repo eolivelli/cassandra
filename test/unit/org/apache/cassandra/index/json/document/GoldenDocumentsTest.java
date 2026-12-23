@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.document;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
@@ -25,6 +26,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -71,14 +73,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Compares documents of every kind with the fields and the bytes in a file, which are the format of the index. The file
- * is changed by hand only: a failure shows what differs, and a difference is a change of the format.
+ * is changed by hand only: a failure shows what differs, and a difference is a change of the format. Each run leaves
+ * the lines that this build prints in {@code build/test/json-index/documents-1.0.txt}.
+ * <p>
+ * The documents are those of format 1.0. Once the format is frozen neither the list nor the file changes: a later
+ * format gets a list and a file of its own, so that its documents do not change what the tests of 1.0 expect.
  */
 public class GoldenDocumentsTest
 {
-    private static final Path FILE = Paths.get("test/data/json-index/documents-1.0.txt");
+    private static final String FORMAT = "1.0";
+    private static final Path FILE = file(Paths.get("test/data/json-index"), FORMAT);
+    /** The lines that this build prints, without the comments of {@link #FILE}. */
+    private static final Path WRITTEN = file(Paths.get("build/test/json-index"), FORMAT);
 
     private static final String ANALYZER = "000102030405060708090a0b0c0d0e0f";
-    private static final String VECTOR = "101112131415161718191a1b1c1d1e1f";
+    public static final String VECTOR = "101112131415161718191a1b1c1d1e1f";
     private static final String SORT = "202122232425262728292a2b2c2d2e2f";
     private static final DocumentKey KEY = DocumentBuilder.key(ByteBufferUtil.bytes("k1"), -2);
     private static final long TIMESTAMP = 1_700_000_000_000_000L;
@@ -93,6 +102,26 @@ public class GoldenDocumentsTest
     "\"bin\":{\"$binary\":\"QQ==\"},\"e\":[],\"o\":{}," +
     "\"a\":[1,\"x\",null,false,{\"$date\":2},[3],{\"m.n\":0.5},{\"$binary\":\"QQ\"}]}";
 
+    /**
+     * A value at each edge of the encodings: signs, the bounds of longs and of the exact integers of a double, the
+     * smallest double, -0, an early date, false, the empty string, control and surrogate characters, strings at and
+     * over {@link #EDGE_BYTES} with a character across the limit, paths at and over 64 bytes, and duplicates; integers
+     * written as decimals, an underflow, the first integers past the range of a long, a number longer than
+     * {@code max_number_length}, a member given twice and a lone surrogate.
+     */
+    private static final String EDGES =
+    "{\"f\":false,\"neg\":-0.5,\"z\":-0.0,\"tiny\":4.9e-324,\"huge\":-1.5e300,\"max\":9223372036854775807," +
+    "\"min\":-9223372036854775808,\"p53\":9007199254740992,\"p53m\":9007199254740991," +
+    "\"n53\":-9007199254740992,\"n53m\":-9007199254740991,\"d\":{\"$date\":-62135596800000}," +
+    "\"e\":\"\",\"c0\":\"\\u0000\",\"cf\":\"\uffff\",\"sp\":\"\\ud83d\\ude00\",\"s8\":\"12345678\"," +
+    "\"s9\":\"123456789\",\"sm\":\"1234567\u00e9\",\"\\u0000\":1,\"\ud83d\ude00\":2," +
+    "\"" + Strings.repeat("p", 64) + "\":3,\"" + Strings.repeat("p", 63) + "\u00e9\":4,\"" +
+    Strings.repeat("\ud83d\ude00", 16) + "\":5,\"o\":{\"\":\"\"}," +
+    "\"a\":[1,1,\"x\",\"x\",true,true,-0.5,-0.5,\"\",\"123456789\",{\"$date\":-1},{\"$date\":-1},null,null]," +
+    "\"r\":5.0,\"x\":1e2,\"under\":1e-400,\"p63\":9223372036854775808,\"m63\":-9223372036854775809," +
+    "\"long\":1" + Strings.repeat("0", 100) + ",\"dup\":1,\"ls\":\"a\\ud800b\",\"dup\":\"last\"}";
+    private static final int EDGE_BYTES = 8;
+
     private static final CommitData COMMIT = new CommitData(Map.of(), Set.of());
 
     @Rule
@@ -100,12 +129,63 @@ public class GoldenDocumentsTest
 
     private final List<String> lines = new ArrayList<>();
     private final List<DocumentDescription> documents = new ArrayList<>();
+    private final Map<String, DocumentDescription> titled = new LinkedHashMap<>();
+
+    private static Path file(Path directory, String format)
+    {
+        return directory.resolve("documents-" + format + ".txt");
+    }
+
+    /**
+     * The documents of the file of a format, as {@link DescriptionPrinter} prints them.
+     *
+     * @return the documents by title, in the order of the file; several have the same key
+     */
+    public static Map<String, DocumentDescription> read(String format) throws IOException
+    {
+        Map<String, DocumentDescription> documents = new LinkedHashMap<>();
+        DescriptionPrinter.Reader reader = new DescriptionPrinter.Reader();
+        String title = null;
+        for (String line : golden(file(Paths.get("test/data/json-index"), format)))
+        {
+            if (line.isEmpty())
+                continue;
+            if (line.startsWith("== "))
+            {
+                if (title != null)
+                    assertThat(documents.put(title, reader.document())).as(title).isNull();
+                title = line.substring(3);
+                reader = new DescriptionPrinter.Reader();
+            }
+            else
+            {
+                reader.add(line);
+            }
+        }
+        if (title != null)
+            assertThat(documents.put(title, reader.document())).as(title).isNull();
+        return documents;
+    }
 
     @Test
     public void testDocuments() throws Exception
     {
-        describeAll();
-        assertThat(lines).isEqualTo(golden());
+        Files.deleteIfExists(WRITTEN);
+        describe10();
+        // for a diff when they differ
+        Files.createDirectories(WRITTEN.getParent());
+        Files.write(WRITTEN, lines, StandardCharsets.UTF_8);
+        assertThat(lines).isEqualTo(golden(FILE));
+    }
+
+    /**
+     * The file gives back the documents that it prints, so that the golden shard can be checked against it.
+     */
+    @Test
+    public void testFileGivesTheDocuments() throws Exception
+    {
+        describe10();
+        assertThat(read(FORMAT)).isEqualTo(titled);
     }
 
     /**
@@ -114,7 +194,7 @@ public class GoldenDocumentsTest
     @Test
     public void testLuceneAcceptsTheDocuments() throws Exception
     {
-        describeAll();
+        describe10();
         MergeExecutor merges = new InMemoryMergeExecutor(new MergeGuard()
         {
             @Override
@@ -174,7 +254,10 @@ public class GoldenDocumentsTest
         }
     }
 
-    private void describeAll()
+    /**
+     * The documents of format 1.0.
+     */
+    private void describe10()
     {
         DocumentSettings plain = DocumentSettings.builder().build();
         document("dedicated paths", plain, 200, EVERY_KIND);
@@ -188,11 +271,18 @@ public class GoldenDocumentsTest
         document("strings of 64 bytes", DocumentSettings.builder().maxExactBytes(64).build(), 1,
                  "{\"a\":\"" + Strings.repeat("x", 63) + "\u20ac\",\"b\":\"" + Strings.repeat("x", 65) + "\"}");
         document("one dedicated path", plain, 1, "{\"n\":null,\"a\":1,\"b\":2}");
+        DocumentSettings edges = DocumentSettings.builder().maxExactBytes(EDGE_BYTES).build();
+        document("edges at dedicated paths", edges, 200, EDGES);
+        document("edges at catch-all paths", edges, 0, EDGES);
+        document("cut at a path of more than 64 bytes",
+                 DocumentSettings.builder().limits(DocumentLimits.builder().maxDepth(2).build()).build(), 200,
+                 "{\"" + Strings.repeat("p", 65) + "\":{\"b\":{\"c\":1}}}");
 
         id("text key of 65 bytes", UTF8Type.instance, Strings.repeat("k", 65), "{\"_id\":0}");
         id("bigint key", LongType.instance, -9007199254740993L, "{}");
         id("float key", FloatType.instance, 0.1f, "{}");
         id("double key that is not a number", DoubleType.instance, Double.NaN, "{}");
+        id("double key -0.0", DoubleType.instance, -0.0, "{}");
         id("boolean key", BooleanType.instance, true, "{}");
         id("timestamp key, text too large", TimestampType.instance, new Date(-5), "{\"a\":123456}");
         id("uuid key", UUIDType.instance, new UUID(1, 2), "{}");
@@ -201,6 +291,13 @@ public class GoldenDocumentsTest
         id("ascii key", AsciiType.instance, "k", "{}");
         id("varint key of 2^63", IntegerType.instance, BigInteger.TWO.pow(63), "{}");
         id("decimal key", DecimalType.instance, new BigDecimal("5.00"), "{}");
+        id("decimal key with a fraction", DecimalType.instance, new BigDecimal("-0.50"), "{}");
+        id("decimal key beyond a double", DecimalType.instance, new BigDecimal("1E+400"), "{}");
+        // a bigint would have the bytes of the double -0.0
+        id("decimal key of -2^63", DecimalType.instance, BigDecimal.valueOf(Long.MIN_VALUE), "{}");
+        id("boolean key false", BooleanType.instance, false, "{}");
+        id("text key of 64 bytes", UTF8Type.instance, Strings.repeat("k", 64), "{}");
+        id("text key with a control character and a surrogate pair", UTF8Type.instance, "\u0000\ud83d\ude00", "{}");
 
         document("4 values, depth 3, 5 characters of path",
                  DocumentSettings.builder()
@@ -221,6 +318,21 @@ public class GoldenDocumentsTest
                  "{\"a\":[1],\"b\":2}");
         document("cut below a sort path only", sorted("a").limits(indexedValues(1)).build(), 200,
                  "{\"b\":0,\"a\":[1,2]}");
+
+        List<String> kinds = List.of("missing", "null", "object", "binary", "true", "false", "date", "uuid",
+                                     "unrepresentable", "negative", "zero", "small", "max", "min", "rounded up", "16",
+                                     "17", "across", "array");
+        List<SortPath> sortPaths = new ArrayList<>();
+        for (String kind : kinds)
+            sortPaths.add(new SortPath(SORT, kind));
+        document("sort keys of every kind", DocumentSettings.builder().sortPaths(sortPaths).sortKeyBytes(16).build(),
+                 200,
+                 "{\"null\":null,\"object\":{},\"binary\":{\"$binary\":\"QQ==\"},\"true\":true,\"false\":false," +
+                 "\"date\":{\"$date\":-1},\"uuid\":{\"$uuid\":\"01234567-89ab-cdef-0123-456789abcdef\"}," +
+                 "\"unrepresentable\":1e400,\"negative\":-0.5,\"zero\":-0.0,\"small\":5," +
+                 "\"max\":9223372036854775807,\"min\":-9223372036854775808,\"rounded up\":9007199254740995," +
+                 "\"16\":\"0123456789abcdef\",\"17\":\"0123456789abcdefg\",\"across\":\"0123456789abcde\u00e9\"," +
+                 "\"array\":[-0.5,-0.5,1,[1e400,\"x\",\"x\"],{\"$date\":-1},{\"$date\":-1},true,false,null,{}]}");
 
         DocumentSettings all = DocumentSettings.builder()
                                                .limits(DocumentLimits.builder().maxDocumentBytes(100).build())
@@ -247,6 +359,14 @@ public class GoldenDocumentsTest
         add("path indexes", all, "{\"a\":{\"b\":[1,[\"x\",{\"$date\":2}]]},\"c\":9007199254740993}", false, vector);
         add("analyzer, without a vector", all, "{\"c\":\"0123456789abcdefg\"}", false, text);
         add("late, to recheck", all, "{}", true, PathIndexValues.NONE);
+        add("vector with -0.0 and a component not exact in a float", all, "{}", false,
+            PathIndexValues.builder()
+                          .vector(VECTOR, VECTOR_ID + 1, Encodings.vectorHash(new float[]{ -0.0f, (float) 0.1 }))
+                          .build());
+        add("analyzer with a path at position 258", all, "{}", false,
+            PathIndexValues.builder()
+                          .text(ANALYZER, List.of(token("eel", 1)), List.of(pathToken(258, "eel", 1)), false)
+                          .build());
         add("too large", all, "{\"a\":\"" + Strings.repeat("x", 100) + "\"}", false, vector);
         add("not valid, late", all, "{\"a\":}", true, vector);
 
@@ -264,15 +384,17 @@ public class GoldenDocumentsTest
         add("placeholder that keeps the version and the vector", all,
             builder.placeholder(KEY, stamp(ByteBufferUtil.bytes("{}"), false).version, vector));
         add("placeholder during a backfill", all, builder.placeholder(KEY, null, PathIndexValues.NONE));
+        add("key of 1,024 bytes", all, builder.tombstone(DocumentBuilder.key(ByteBuffer.allocate(1024), 0),
+                                                    DELETION));
         add("key of 1,025 bytes", all, builder.tombstone(DocumentBuilder.key(ByteBuffer.allocate(1025), 0),
                                                     DELETION));
     }
 
     /** The lines of the file but the comments. */
-    private static List<String> golden() throws Exception
+    private static List<String> golden(Path file) throws IOException
     {
         List<String> golden = new ArrayList<>();
-        for (String line : Files.readAllLines(FILE, StandardCharsets.UTF_8))
+        for (String line : Files.readAllLines(file, StandardCharsets.UTF_8))
         {
             if (!line.startsWith("#"))
                 golden.add(line);
@@ -393,6 +515,7 @@ public class GoldenDocumentsTest
     private void add(String title, String settings, String json, DocumentDescription document)
     {
         documents.add(document);
+        assertThat(titled.put(title, document)).as("title " + title).isNull();
         lines.add("");
         lines.add("== " + title);
         if (settings != null)

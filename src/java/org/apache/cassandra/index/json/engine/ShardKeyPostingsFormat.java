@@ -85,6 +85,8 @@ public final class ShardKeyPostingsFormat extends PostingsFormat
 
     private final PostingsFormat delegate = new Lucene90PostingsFormat();
     private final int writtenVersion;
+    private final int bitsPerKey;
+    private final int hashCount;
 
     /** For the lookup by name. */
     public ShardKeyPostingsFormat()
@@ -98,8 +100,19 @@ public final class ShardKeyPostingsFormat extends PostingsFormat
     @VisibleForTesting
     ShardKeyPostingsFormat(int writtenVersion)
     {
+        this(writtenVersion, KeyBloomFilter.BITS_PER_KEY, KeyBloomFilter.HASH_COUNT);
+    }
+
+    /**
+     * For the tests: writes another version, and filters with other bits per key and number of hashes.
+     */
+    @VisibleForTesting
+    ShardKeyPostingsFormat(int writtenVersion, int bitsPerKey, int hashCount)
+    {
         super(NAME);
         this.writtenVersion = writtenVersion;
+        this.bitsPerKey = bitsPerKey;
+        this.hashCount = hashCount;
     }
 
     private static String fileName(String segment, String suffix)
@@ -126,7 +139,7 @@ public final class ShardKeyPostingsFormat extends PostingsFormat
     @Override
     public FieldsConsumer fieldsConsumer(SegmentWriteState state) throws IOException
     {
-        return new Consumer(delegate.fieldsConsumer(state), state, writtenVersion);
+        return new Consumer(delegate.fieldsConsumer(state), state, writtenVersion, bitsPerKey, hashCount);
     }
 
     @Override
@@ -200,17 +213,21 @@ public final class ShardKeyPostingsFormat extends PostingsFormat
         private final FieldsConsumer postings;
         private final SegmentWriteState state;
         private final int version;
+        private final int bitsPerKey;
+        private final int hashCount;
         private final List<Integer> numbers = new ArrayList<>();
         private final List<KeyBloomFilter.Writer> filters = new ArrayList<>();
         /** False after a failed write: the segment is given up, and no file of filters is written. */
         private boolean written = true;
         private boolean closed;
 
-        private Consumer(FieldsConsumer postings, SegmentWriteState state, int version)
+        private Consumer(FieldsConsumer postings, SegmentWriteState state, int version, int bitsPerKey, int hashCount)
         {
             this.postings = postings;
             this.state = state;
             this.version = version;
+            this.bitsPerKey = bitsPerKey;
+            this.hashCount = hashCount;
         }
 
         @Override
@@ -225,7 +242,8 @@ public final class ShardKeyPostingsFormat extends PostingsFormat
                 if (terms == null)
                     continue;
                 // a key has one document: there are no more keys than documents
-                KeyBloomFilter.Writer filter = new KeyBloomFilter.Writer(state.segmentInfo.maxDoc());
+                KeyBloomFilter.Writer filter =
+                    new KeyBloomFilter.Writer(state.segmentInfo.maxDoc(), bitsPerKey, hashCount);
                 filters.add(filter);
                 numbers.add(state.fieldInfos.fieldInfo(field).number);
                 TermsEnum iterator = terms.iterator();

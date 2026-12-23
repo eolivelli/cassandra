@@ -78,6 +78,8 @@
                  <exclude name="test/data/jmxdump/cassandra-*-jmx.yaml"/>
                  <exclude name="test/data/dse-compat/conf/**"/>
                  <exclude name="test/data/dse-compat/**/*_txn_*.log"/>
+                 <!-- Lucene files of the golden shards of the JSON index -->
+                 <exclude name="test/data/json-index/shard-*/**"/>
                  <exclude name=".github/**"/>
                  <!-- Documentation files -->
                  <exclude name=".github/pull_request_template.md"/>

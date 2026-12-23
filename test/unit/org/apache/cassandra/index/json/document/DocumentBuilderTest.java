@@ -475,7 +475,7 @@ public class DocumentBuilderTest
                                    nested(1001)))
         {
             DocumentDescription document = document(json, true, true, values);
-            assertThat(DescriptionPrinter.print(document)).as(json).hasSize(8);
+            assertThat(DescriptionPrinter.print(document)).as(json).hasSize(9);
             assertThat(fields(document)).as(json).containsExactly("_late", "_vord:" + NONCE);
             assertThat(values(document, "_vord:" + NONCE)).containsExactly(hex(-1));
             assertThat(values(document, "_doc")).isEmpty();
@@ -910,7 +910,7 @@ public class DocumentBuilderTest
         DocumentBuilder builder = new DocumentBuilder(settings.build(), paths);
         DocumentDescription placeholder = builder.placeholder(KEY, null, PathIndexValues.NONE);
         assertThat(DescriptionPrinter.print(placeholder))
-        .containsExactly("term 006b6579", "token " + hex(5),
+        .containsExactly("term 006b6579", "key 6b6579", "token " + hex(5),
                          "_ldt INDEXED_LONG_VALUE " + hex(Long.MAX_VALUE),
                          "_pb INDEXED_LONG_VALUE " + hex(Long.MAX_VALUE),
                          "_epoch INDEXED_LONG_VALUE " + hex(0),

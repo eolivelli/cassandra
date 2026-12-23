@@ -522,6 +522,53 @@ public class ShardCodecTest
     }
 
     /**
+     * The bits per key and the number of hashes of a filter are not part of the format: this release reads a filter
+     * written with others, which the file holds.
+     */
+    @Test
+    public void testFiltersWithOtherBitsPerKeyAndHashes() throws Exception
+    {
+        int keys = 500;
+        int[][] parameters = { { 10, 7 }, { 24, 3 } };
+        for (int[] parameter : parameters)
+        {
+            int bitsPerKey = parameter[0];
+            int hashCount = parameter[1];
+            String name = "filter-" + bitsPerKey + '-' + hashCount;
+            PostingsFormat format = new ShardKeyPostingsFormat(ShardKeyPostingsFormat.VERSION_CURRENT, bitsPerKey,
+                                                               hashCount);
+            ShardEngine written = create(shards(codec(format)), name);
+            for (long token = 0; token < keys; token++)
+                apply(written, replace(token, version("v")));
+            written.commit(() -> data("written"));
+            written.close();
+
+            SegmentCommitInfo segment = lastCommit(name).info(0);
+            try (Directory directory = FSDirectory.open(directory(name)))
+            {
+                FieldInfos fields = ShardCodec.fieldInfos(directory, segment);
+                String suffix = fields.fieldInfo(FieldDescription.KEY.name())
+                                      .getAttribute(PerFieldPostingsFormat.PER_FIELD_SUFFIX_KEY);
+                DesignFilter filter = DesignFilter.read(directory, segment.info, KEYS + "_" + suffix, fields,
+                                                        hashCount);
+                assertThat(filter.blocks).isEqualTo((keys * bitsPerKey + 511) / 512);
+                assertThat(filter.blocks).isNotEqualTo(KeyBloomFilter.blocks(keys));
+                for (long token = 0; token < keys; token++)
+                    assertThat(filter.mayContain(new BytesRef(key(token).term().array()))).isTrue();
+            }
+
+            ShardEngine engine = open(name);
+            try (ShardReader reader = engine.acquireReader())
+            {
+                for (long token = 0; token < keys; token++)
+                    assertThat(reader.lookup(key(token))).as(name + " key " + token).isNotNull();
+                for (long token = keys; token < 2 * keys; token++)
+                    assertThat(reader.lookup(key(token))).as(name + " key " + token).isNull();
+            }
+        }
+    }
+
+    /**
      * The blocks start at a multiple of 64 bytes, so no read crosses a chunk of the mapping, which would make it depend
      * on the position of an input that the threads share.
      */
@@ -726,6 +773,19 @@ public class ShardCodecTest
         static DesignFilter read(Directory directory, SegmentInfo segment, String suffix, FieldInfos fields)
         throws IOException
         {
+            return read(directory, segment, suffix, fields, 10);
+        }
+
+        /**
+         * @param expectedHashCount the number of hashes that the file must hold
+         */
+        static DesignFilter read(Directory directory,
+                                 SegmentInfo segment,
+                                 String suffix,
+                                 FieldInfos fields,
+                                 int expectedHashCount)
+        throws IOException
+        {
             try (IndexInput input = directory.openInput(segment.name + "_" + suffix + ".pkb", IOContext.READONCE))
             {
                 CodecUtil.checksumEntireFile(input);
@@ -734,7 +794,7 @@ public class ShardCodecTest
                 assertThat(input.readVInt()).isEqualTo(1);
                 assertThat(fields.fieldInfo(input.readVInt()).name).isEqualTo(FieldDescription.KEY.name());
                 int hashCount = input.readByte();
-                assertThat(hashCount).isEqualTo(10);
+                assertThat(hashCount).isEqualTo(expectedHashCount);
                 long blocks = input.readVLong();
                 while (input.getFilePointer() % 64 != 0)
                     assertThat(input.readByte()).isZero();
