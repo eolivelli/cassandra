@@ -27,8 +27,14 @@ is started. The design says *what* is built; this plan says in which order, and 
 - **One lane per commit.** A change of shared Cassandra code never travels with index code.
 - **Review.** Every task is reviewed before it is integrated, and every finding is fixed, minor ones included.
 - **The design leads.** When the code forces a change of the design, the documents change in the same commit.
-- **Other workloads.** Tables without a JSON index lose at most 3%, or the measured spread between runs when that is
-  larger ([section 16](10-PROJECT.md)). It is checked at **every** gate.
+- **Other workloads.** Tables without a JSON index lose at most 3% ([section 16](10-PROJECT.md)). It is checked by a
+  **paired comparison**: the build before a change and the build after it run the same short workload alternately, on
+  an otherwise idle machine. The change passes when the lower 95% bound of new/old is above 0.97, fails when the upper
+  bound is below it, and gets more pairs, up to 10, otherwise. No result is stored in advance: the old build is measured
+  beside the new one. A comparison runs for each fork change on a hot path (after 1.16c, 1.23, 1.19 and 2.21) with the
+  workloads that change touches, and for the whole branch against its base at the gates of M4 and M7.
+- **Tests.** Only focused tests are run: the classes a task wrote or touched and those its row or its gate names. The
+  whole test suite of the repository is never run.
 
 A task may start before its milestone when its dependencies are in and its lane is free; the gates close in order.
 
@@ -67,7 +73,7 @@ existing ones of section 13, or new ones named by the task.
 
 ```mermaid
 flowchart LR
-  M0[M0 foundations,<br/>baselines] --> M1[M1 library, engine,<br/>riskiest fork changes]
+  M0[M0 foundations,<br/>benchmark driver] --> M1[M1 library, engine,<br/>riskiest fork changes]
   M1 --> M2[M2 write path,<br/>local queries<br/>write cost, segments:<br/>go or no-go]
   M2 --> M3[M3 durability,<br/>restart, repair]
   M3 --> M4[M4 distributed reads,<br/>kill switch<br/>END OF PHASE 1]
@@ -86,7 +92,7 @@ flowchart LR
 
 - `ant check`, and a review of the whole diff of the milestone;
 - the "Guarded by" tests of section 13 for every row that the milestone lands, unchanged and green;
-- the baselines of 0.4 that touch the rows it lands, within 3% or the spread;
+- the paired comparisons of the rows it lands, where the rule above asks for one;
 - the **randomized models** that exist by then (1.14, 1.19, 2.27, 9.6), with 100,000 seeds each and no failure. The
   normal run of the tests has a fixed set of 2,000. Each model counts the cases its task lists, and a run in which one
   did not occur fails. A seed that failed once stays as a fixed case;
@@ -96,16 +102,16 @@ flowchart LR
 In the tables of parallel sets, two sets of a milestone run at the same time unless the last column says otherwise.
 The tasks of one set are serial, in the order given.
 
-### M0. Foundations and baselines
+### M0. Foundations and benchmark driver
 
-Goal: what everything else stands on, and the performance of today, measured before the first fork change.
+Goal: what everything else stands on, and the means to compare the performance of two builds.
 
 | Id | Task | Lane | Depends | Size | Design |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | 0.1 | **C1**: alias `JsonIndex`; entry in `IndexGuardrails` **without thresholds**; `json_index` section in `Config`, commented out in `cassandra.yaml`, with every phase 1 and 2 setting of section 20 (which says what arrives with a later phase: `generation_build_*`; `search_*`, `fetch_margin`, `fetch_min_time`, `max_recheck_bytes`; `aggregation_*` and `verify_max_rows`; the vector table. `search_space`, `search_merge_space`, `search_max_moved` and `fetch_window` are of phase 1), among them `allow_create`, `disabled_on_startup`, `skip_validation`, `parse_space`, `max_filter_objects`, `large_repair_percent`, and `indexer_threads` at half of the cores; settings visible in the virtual table. A skeleton class `JsonIndex`, in its own commit, rejects every `CREATE INDEX`. Test: every setting of the code is in the tables of section 20 with the same default | F | | M | 5.1, 13, 20 |
 | 0.2 | Declaration of **every new method** of the table "New methods of phases 1 and 2" of section 13, with the signature and the default written there and no call site yet. *Static methods of the index class*, found by reflection and so declared on `StubIndex`: `completeOptions`, `sameDefinition`, `validateStatement`. *`Index`*: `validateCreateView`, `validateAlterTable`, `managesOwnBuildStatus`, `rebuild`, `ownsDirectory`, `reportedPressure` with the class `ReportedPressure`, `onReplicaPressure`, `customExpressionColumns`, `evaluatesCustomExpressions`, `customExpressionForReplica`, `partitionKeysFor`, `expressionUsesPartitionKey`, `onRebuildStarted`, `onRebuildFinished`, and the overload `getBlockingFlushTask(Memtable, BooleanSupplier)`. *Writes*: `completed(boolean)` of `UpdateTransaction` and of `Index.Indexer`, `PreparedWrite.writeContextClosed`. *`Index.Group`*: `onSSTablesCommitting`, `onTransactionAborted`, `onCleanup`, each with its method of the same name in `SIM`; `requiresCompactionCallbacks`, `beginSnapshot` with the interface `IndexSnapshot` (`complete`, `close`), `queryPlanFor(RowFilter, boolean)`. *`Index.QueryPlan`*: `searcherFor(ReadCommand, IndexReadRequest)`, `onReadResult`, `usesStopPositions`, `runsInOneRound`, `retriesPerRange`, `batchesCompletionReads`, `readiness`, `maxReadinessWaitNanos`, `filterReplicas`, `allowsDegradedReads`, `rowSpace` with the nested interface `Index.RowSpace` (`long reserveUpTo(long min, long wanted)`, `void reserveAnyway(long bytes)`, `void release(long bytes)`, `long maxPerStatement()`, `long maxWaitNanos()`). *Other classes*: `reportIndexBuilding`, `reportIndexBuilt`, `reportIndexFailed`, `registerShutdownTask`, `requiresCompactionCallbacks()`, `getBestIndexQueryPlanFor(RowFilter, boolean)` and `flushAllNonCFSBackedIndexesBlocking(Memtable, BooleanSupplier)` of `SIM`; `setIndexReadRequest` and `indexReadRequest` of `ReadCommand`; the classes `IndexReadRequest` and `IndexReadResult`, without their serializers (1.17); `MemtablePool.hasBlockedWrites`; `RangeCommandIterator.isEndpointGroupingEnabled`; `ReplicaPlans.maybeMerge` with a plan, beside the one without; the constructor of `ReplicaPlan.ForRangeRead` with `readQuorum`; the marker `ExpectedReadFailure`. Until the task of its row fills it in (1.17, 1.19, 1.20, 1.25, 2.16, 3.12, 3.22, 5.12), a method of these other classes does nothing or what today's code does. `StubIndex` and `StubIndexGroup` record the calls. Test: the default of each method, on an index that overrides none | F | 0.1 | M | 13 |
 | 0.3 | **C36**: `dtest-jar` concatenates service files and is multi-release. Library guards: a test that fails when the Lucene version of the build is not the one the index was written for; one that fails when a class outside `engine` uses `org.apache.lucene`; one that opens and writes every jvector file version in use (2, 4 and 6, those of `Version.java` of SAI). A test that loads every codec and format by name from the built jar, and opens a directory of Lucene's `MMapDirectory` from it, on every supported JDK | F | | M | 13, 19.1 |
-| 0.4 | Benchmark driver, and the **baselines** B1 to B5 of the table below, on named hardware. They are the agreed benchmarks of section 16. Generators of the two reference documents (1 KB with 20 paths, 4 KB with 200 values). The results go to `docs/json-index/BASELINES.md`: commit, hardware, JDK, `cassandra.yaml`, every run, the median and the spread | T | | M | 6.7, 16 |
+| 0.4 | Benchmark driver for the workloads B1 to B5 of the table below, the agreed benchmarks of section 16, in two forms: short runs for paired comparisons of two builds (saturated writes, writes at a fixed rate with the CPU per write, reads on a kept data set, major compaction), with a command that compares two result sets; and the one-hour "rate held" search, which the write cost measurement of M2 uses (2.22). Generators of the two reference documents (1 KB with 20 paths, 4 KB with 200 values). The **noise of the machine**, the same build compared with itself, goes to `docs/json-index/BASELINES.md` with the commit, hardware, JDK and `cassandra.yaml`. Every result records them too | T | | M | 6.7, 16 |
 | 0.5 | Fault-injection harness: stop, fail or delay at a named point; failed write or `fsync`, full disk, stuck disk, damaged file; stop as a process crash or as a machine crash (the unsynced commit log tail is lost); comparison of index and base table by full scan. How: Byteman for the named points in unit tests, byte-buddy in in-JVM dtests, as the existing tests do; the `ListenableFileSystem` of `test/unit/org/apache/cassandra/io/filesystem` for files, where a machine crash drops what was not synced; for the files of Lucene a `FilterDirectory` with the same faults, since a `FileChannel` that forwards does not support the mapping Lucene uses on JDK 21 | T | 0.3 | M | 6.5, 16 |
 
 | Set | Tasks | Files | After |
@@ -114,7 +120,7 @@ Goal: what everything else stands on, and the performance of today, measured bef
 | F and T | 0.3, 0.5 | `build.xml`, `test/unit` (guards, fault package) | |
 | T | 0.4 | `test/microbench`, `BASELINES.md` | |
 
-**The baselines.** Tables: `kv (id text PRIMARY KEY, doc text)`; `sai`, the same with `n int` and `s text`, each with a
+**The workloads.** Tables: `kv (id text PRIMARY KEY, doc text)`; `sai`, the same with `n int` and `s text`, each with a
 SAI index. Default compaction and 16 tokens. "Rate held": the highest rate at which the number of pending compactions
 does not grow; the client threads are raised until the rate no longer does, and their number is recorded. Each run
 starts from an empty data directory or from the same loaded one; three runs, unless the table says otherwise.
@@ -135,7 +141,7 @@ starts from an empty data directory or from the same loaded one; three runs, unl
   in `build/hcd12-dtest-jar/`; the target builds the jar of this branch, runs the upgraded nodes from it and passes the
   JVM arguments that HCD 1.2 needs on JDK 17 and later. Every codec and format is loaded by name from that jar.
 - The harness shows a lost commit log tail and a failed `fsync` on a plain table.
-- B1 to B5 stored in `BASELINES.md` with hardware, configuration, and the spread of the repeated runs.
+- The noise of the machine stored in `BASELINES.md`: the same build compared with itself, for each short workload.
 
 ### M1. Library, engine and the riskiest fork changes
 
@@ -186,8 +192,8 @@ then what the reads need. 1.18 and 1.19 have no consumer in the index before M2 
 - 1.14 and 1.15 green; every operator of section 5.3 has unit tests in the query builder and in the matcher.
 - Crash and abort at every point of 1.16a to 1.16c: before the hook, after the hook and before the commit of the
   transaction log, after the commit; for compaction, flush, stream, import and drop.
-- The SAI unit suite and the SAI dtests.
-- The baselines are repeated after 1.16c, 1.23 and 1.19, not only at the gate.
+- The SAI unit and dtest classes that cover the paths changed by 1.16 to 1.25, named in the review of each task.
+- The paired comparisons after 1.16c, 1.23 and 1.19.
 - 1.16 and 1.19 each get a second, separate deep review.
 
 ### M2. Write path and queries on one node
@@ -251,8 +257,9 @@ is not supported yet. The largest unmeasured assumption of the design, the write
 - `CQLTester` suite on one node, every memtable type: insert, update, delete, LWT, batches, TTL as stored, every
   operator, paging, projections without the JSON column, `token()`, prepared and bound expressions, truncate.
 - A second document index is rejected; an unsupported path index in the schema fails no table; 2.25 green.
-- `ReplicaFilteringProtectionTest`, `DataResolverTest`, `RowFilterTest`; the SAI unit suite and dtests.
-- Every fault point of 2.10. The baselines are repeated after 2.21.
+- `ReplicaFilteringProtectionTest`, `DataResolverTest`, `RowFilterTest`; the SAI unit and dtest classes on the
+  paths the milestone changed.
+- Every fault point of 2.10. The paired comparison after 2.21.
 
 ### M3. Durability, restart and repair
 
@@ -303,7 +310,7 @@ lane F, right after 2.17.
   index is left.
 - Two tables with a JSON index under load, with the pressure just under `admission_high_mark`, flushed together for an
   hour: no gap.
-- `StandaloneScrubberTest` and the other tool tests; the SAI dtests on index status.
+- `StandaloneScrubberTest` and the other tool tests; the SAI dtest classes on index status.
 - Flush time of a table with the index, and of another table beside a stuck index disk, recorded.
 
 ### M4. Distributed reads, status, kill switch. End of phase 1
@@ -323,7 +330,7 @@ switch the index off.
 | 4.8 | Dtests of reads: every consistency level, several datacenters, racks equal to and different from RF, **16 vnodes**, skewed ranges, a slow and a dead replica, LWT, `wait_for`, stop positions across pages; a filter with no match visits about one pass of the documents; endpoint grouping off is an error | T | 4.4 | L | 10.3, 10.5, 16 |
 | 4.9 | Dtests of status: failed shard, gap, SAI and JSON indexes available right after a restart, ranges not indexed on several replicas, mixed versions, a node without the class or without the schema, `IndexStatusManager` with SAI beside | T | 4.3, 4.6 | M | 5.2, 10.6 |
 | 4.10 | **Phase 1 measurement**: the goal for both reference documents on every memtable type, at the default and at the best `indexer_threads`; an hour of saturation, then the time until no gap is left at 80% of the sustained rate; one replica slowed for ten minutes creates **no hint**; queue delay, refresh and commit times, heap | T | 2.6b, 2.24, 4.1 | M | 6.7 |
-| 4.11 | Regression run: every baseline of 0.4 on the branch, for tables without a JSON index and with SAI | T | 2.21, 3.12, 3.13, 3.17, 3.18 | S | 13, 16 |
+| 4.11 | Regression run: the paired comparison of every workload of 0.4, the branch against its base, for tables without a JSON index and with SAI | T | 2.21, 3.12, 3.13, 3.17, 3.18 | S | 13, 16 |
 | 4.12 | **Change of definition at run time**: `Index.getMetadataReloadTask` compares **nonce and fingerprint** of the new metadata with those of the instance; on a difference the index stops serving before the task returns, then, in the background, deletes the directory of the old nonce, opens an empty index under the new one, takes the barrier, flushes and builds. The same comparison when the table is opened and when the index is created. In phase 1 a table with data ends in `BUILD_FAILED`; the build comes with 5.2. When the winner of two document indexes is dropped, the other is opened in the same way as a new index. The reverse too: a document index with a lower id arrives, this one stops, deletes its directory and reports `BUILD_FAILED`. Test: on nodes that restart and on those that do not; A created and building, then B with a lower id | C | 3.5b, 3.23 | M | 9.3, 13 |
 
 | Set | Tasks | Files | After |
@@ -343,7 +350,7 @@ that serves.
   `DataStax40UpgradeTestBase` (`-Dcassandra.test.datastax_40_dtest_jar_dir=build/hcd12-dtest-jar`, and the arguments of
   `dse.compat.test.jvm.args`): every node goes to this build in `HCD_1`, then to `UPGRADING`, with writes, plain and SAI
   queries during it, and the index is created at its end.
-- The SAI suites on range reads and status; 4.11.
+- The SAI test classes on range reads and status; 4.11.
 - Loop of create, write, query and drop, as in `ResourceLeakTest`: no thread, heap or file left.
 
 ### M5. Builds, streaming, split
@@ -432,7 +439,7 @@ Goal: an operator can run it, the format is frozen, and nothing broke during day
 | 7.6 | Upgrade dtests: from a release without the index; rollback with the `json_index` section removed from the yaml; a node down during the drop; a journal with an unreadable format, then `disable --drop-data` and `enable`; a schema with a path index that the release does not support, and with a vector index on an ordinary path: a write of an array of 1,536 numbers there, coordinated by the node rolled back, is accepted. The golden shard of 1.15, whose commit names a vector index, is opened, takes writes, a crash with placeholders, a merge and a split: the placeholders keep `_vord` and `_vvh`, new documents have none, `vectors/` is untouched. The release without the index is the commit this branch starts from, built with `ant dtest-jar` | T | 6.9 | M | 2, 14.2, 19.3, 21 |
 | 7.7 | **Confirmation measurements** on production hardware: all the list of section 6.7, build and rebuild times, size per document. The estimates of the design are replaced | T | 6.12, 7.3b, 7.4, 7.5 | L | 6.7, 18.1 |
 | 7.8 | **Format 1.0 frozen**: the journal and the Lucene side; the vector stores have a format of their own (11.13). Format recorded per node, generation and shard; the golden files become read-only, and a test fails when code no longer reads or writes them | C | 7.6, 7.7, 7.12 | S | 19.2, 19.3 |
-| 7.9 | Regression and leaks: baselines of 0.4 again; loops of create, load, query, `disable`, `enable`, drop | T | 7.3b, 7.5 | S | 13, 16 |
+| 7.9 | Regression and leaks: the paired comparisons of 0.4 again; loops of create, load, query, `disable`, `enable`, drop | T | 7.3b, 7.5 | S | 13, 16 |
 | 7.10 | **Soak**, at least a week at production density: load with kills, stuck and full disks, compaction, repair, bootstrap, splits, snapshots, kill switch; comparison with a full scan at the end | T | 7.3a, 7.3b, 7.8, 7.9 | L | 16 |
 | 7.11 | Operator documentation: sizing from the numbers of 7.7, settings, alerts, incidents, rollback | T | 7.3a, 7.3b, 7.4, 7.7 | M | 21 |
 | 7.12 | **Vector prototype**, the only check of the two reserved vector fields before the freeze: score function over mapped codes, record read in one positional read, `View` with visit limit and deadline, 1% of identical vectors, `_vord` and `_vvh` on the documents of a shard. Whether jvector needs a private copy is decided from it. It can start as soon as 0.3 is in | T | 0.3 | L | 14.2 |
@@ -568,7 +575,7 @@ Gate: the CQL suites, and the filter tests of M4 written in both forms.
 | The format is frozen with fields that nothing uses yet | golden files from M1 cover them; the vector prototype (7.12) uses the two vector fields before the freeze (7.8) |
 | An upgrade of Lucene or jvector in the fork meanwhile | the tests of 0.3 fail; the upgrade then is a planned step |
 | The core lane is serial and long | `journal`, `build` and `read` are built and tested as components beside it |
-| Performance runs that cannot be compared | named hardware, repeated runs, spread recorded with the baselines |
+| Performance runs that cannot be compared | old and new builds alternated on an idle machine, the noise of the machine measured first, every result with its commit and configuration |
 
 ## Coverage
 

@@ -303,9 +303,10 @@ measurements of [section 6.7](04-WRITE-PATH.md) and the matcher-versus-Lucene pr
 measured when the write path of phase 1 is complete, before the rest is built on it; its goal
 ([section 6.7](04-WRITE-PATH.md)) is the gate of phase 1.
 
-**Other workloads.** Proposed limit, at the gate of each milestone: tables without a JSON index (SAI and plain range
-queries, writes, compaction) lose at most **3%** on the agreed benchmarks, or the measured spread between runs when that
-is larger. The agreed benchmarks are the baselines measured in the first milestone of the implementation plan.
+**Other workloads.** Tables without a JSON index (SAI and plain range queries, writes, compaction) lose at most **3%**
+on the agreed benchmarks, the workloads of the first milestone of the implementation plan. It is checked by comparing
+two builds, before and after a change, run alternately on an idle machine: the change passes when the lower 95% bound of
+the ratio new/old is above 0.97. Nothing is measured in advance but the noise of the machine.
 
 ## 17. Decisions
 
@@ -510,7 +511,7 @@ names. Rows H are owner decisions; rows K record the choices that complete them.
 | N87 | Creating an index of another class when the gossiped status is too long logs a warning and is not refused. Section [10.6](06-READ-PATH.md), row C30. |
 | N88 | The request of `aggs` and its result follow OpenSearch for a fixed list of kinds, with fixed date intervals only and no sub-aggregations. Section [11](06-READ-PATH.md). |
 | N89 | `json_index_similarity(doc)` and `json_index_score(doc)` return a `float` and can be selected only with a vector sort and a BM25 sort. Sections [5.2](03-CQL.md), [14](07-SEARCH.md). |
-| N90 | **Proposed:** other workloads lose at most 3% at the gate of each milestone, or the spread between runs when that is larger. Section 16. |
+| N90 | Other workloads lose at most 3%, checked by comparing the builds before and after a change, run alternately: the lower 95% bound of new/old is above 0.97. No stored baselines. Section 16. |
 | H1 | A replica never refuses a write for the index. Overload is refused only on the coordinator, before anything is sent; beyond that the shard records a gap and catches up from the sstables. The base table is never affected by index overload, and no hint is created because of the index. Revises E6, D3, O20; replaces N6. Section [6.3](04-WRITE-PATH.md). Refined by K76. |
 | H2 | Skipping write validation is a separate runtime switch per node, `skip_validation`, not tied to `disable`, with the consequences of [section 4.5](02-DOCUMENT-MODEL.md) stated. Revises E27, N77. Sections [8.2](04-WRITE-PATH.md), [20](09-OPERATIONS.md). Refined by K32. |
 | H3 | `indexer_threads` defaults to half of the cores, at least 2 and at most 32, **to be confirmed by the measurement of the write cost**. Revises N9. Section [20](09-OPERATIONS.md). |
