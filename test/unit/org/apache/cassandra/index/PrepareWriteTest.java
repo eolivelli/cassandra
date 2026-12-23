@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.index;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -26,13 +27,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.After;
 import org.junit.Test;
+import org.junit.runner.RunWith;
 
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.CassandraWriteContext;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.RangeTombstone;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.WriteContext;
@@ -42,8 +46,13 @@ import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.assertj.core.api.Assertions;
+import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMRules;
+import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -57,17 +66,51 @@ import static org.junit.Assert.fail;
  * {@link Index#prepareWrite}: an index that {@linkplain Index#preparesWrites prepares writes} sees each partition
  * update BEFORE the mutation is appended to the commit log, takes the handle it returned back from the
  * {@link CassandraWriteContext} in {@code indexerFor} when the update reaches the memtable, and gets
- * {@link Index#abortWrite} for every handle that is not taken.
+ * {@link Index#abortWrite} for every handle that is not taken. Each indexer of the write path learns the outcome of
+ * the put through {@link Index.Indexer#completed}, and each handle taken learns of the close of the write context.
  */
+@RunWith(BMUnitRunner.class)
+@BMRules(rules = { @BMRule(name = "a failure of the put",
+                           targetClass = "^org.apache.cassandra.db.memtable.Memtable",
+                           isInterface = true,
+                           targetMethod = "put",
+                           targetLocation = "AT ENTRY",
+                           condition = "org.apache.cassandra.index.PrepareWriteTest.failPut",
+                           action = "throw new RuntimeException(\"injected put failure\")"),
+                   @BMRule(name = "a failure after the put",
+                           targetClass = "org.apache.cassandra.db.ColumnFamilyStore",
+                           targetMethod = "invalidateCachedPartition(org.apache.cassandra.db.DecoratedKey)",
+                           targetLocation = "AT ENTRY",
+                           condition = "org.apache.cassandra.index.PrepareWriteTest.failAfterPut",
+                           action = "throw new RuntimeException(\"injected failure after the put\")"),
+                   @BMRule(name = "an interrupt of the wait for memtable space",
+                           targetClass = "org.apache.cassandra.utils.memory.MemtableAllocator",
+                           targetMethod = "awaitRoomToStart",
+                           targetLocation = "AT ENTRY",
+                           condition = "org.apache.cassandra.index.PrepareWriteTest.failRoom",
+                           action = "throw new org.apache.cassandra.utils.concurrent.UncheckedInterruptedException(" +
+                                    "new InterruptedException(\"injected interrupt\"))") })
 public class PrepareWriteTest extends CQLTester
 {
+    public static volatile boolean failPut;
+    public static volatile boolean failAfterPut;
+    public static volatile boolean failRoom;
+
     @After
     public void resetIndexBehaviour()
     {
         PreparingIndex.failAfter.set(-1);
+        PreparingIndex.failIndexerForAfter.set(-1);
         PreparingIndex.takeHandles = true;
         PreparingIndex.prepareNothing = false;
+        PreparingIndex.failCompletion = false;
+        PreparingIndex.failClose = false;
+        PreparingIndex.events.clear();
         ReadOnlyOnFailureIndex.failInitialization = false;
+        failPut = false;
+        failAfterPut = false;
+        failRoom = false;
+        PreparingIndex.failAfterTaking = false;
     }
 
     @Test
@@ -169,6 +212,16 @@ public class PrepareWriteTest extends CQLTester
         assertEquals(1, replayed.rows);
         assertSame(replayed, index.applied.get(1).handle);
         assertNull("no commit log append on replay", index.applied.get(1).position);
+        // the replayed write is told its outcome as any other
+        List<String> outcomes = new ArrayList<>();
+        for (String event : eventsOf("prep_idx_replay"))
+        {
+            if (event.contains("completed") || event.contains("writeContextClosed"))
+                outcomes.add(event);
+        }
+        assertEquals(List.of("prep_idx_replay completed true", "prep_idx_replay writeContextClosed",
+                             "prep_idx_replay completed true", "prep_idx_replay writeContextClosed"),
+                     outcomes);
         assertTrue("the replayed mutation was written before the replay started",
                    appendedAt.compareTo(replayed.commitLogPositionBefore) < 0);
         assertTrue(index.aborted.isEmpty());
@@ -301,6 +354,7 @@ public class PrepareWriteTest extends CQLTester
 
         assertEquals(1, index.taken.size());
         assertNull(index.taken.get(0));
+        assertEquals(List.of(List.of(true)), index.calls.to("completed"));
 
         // Adding a preparing index flips the switch; dropping it flips it back.
         createPreparingIndex("prep_idx_plain");
@@ -309,9 +363,181 @@ public class PrepareWriteTest extends CQLTester
         assertFalse(manager.preparesWrites());
     }
 
+    @Test
+    public void theIndexerLearnsTheOutcomeAfterThePutAndBeforeTheWriteContextCloses() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, PRIMARY KEY (a))");
+        createPreparingIndex("prep_idx_done");
+
+        execute("INSERT INTO %s (a, b) VALUES (?, ?)", 1, 1);
+
+        assertEquals(List.of("prep_idx_done begin", "prep_idx_done insertRow", "prep_idx_done finish",
+                             "prep_idx_done completed true", "prep_idx_done writeContextClosed"),
+                     PreparingIndex.events);
+    }
+
+    @Test
+    public void aFailingIndexerForCompletesTheIndexersAlreadyCreatedWithFailure() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a))");
+        PreparingIndex index1 = createPreparingIndex("prep_idx_first");
+        PreparingIndex index2 = createPreparingIndex("prep_idx_second", "c");
+
+        // which group goes first is not specified: the second indexerFor throws, before it takes its handle
+        PreparingIndex.failIndexerForAfter.set(1);
+        Assertions.assertThatThrownBy(() -> execute("INSERT INTO %s (a, b) VALUES (?, ?)", 1, 1))
+                  .hasStackTraceContaining(PreparingIndex.INDEXER_FAILURE_MESSAGE);
+
+        PreparingIndex created = index1.applied.isEmpty() ? index2 : index1;
+        PreparingIndex failed = created == index1 ? index2 : index1;
+        String name = created.getIndexMetadata().name;
+        assertEquals(1, created.applied.size());
+        assertTrue(failed.applied.isEmpty());
+        // the indexer created learns of the failure without a begin, and its handle of the close
+        assertEquals(List.of(name + " completed false", name + " writeContextClosed"), PreparingIndex.events);
+        assertTrue(created.aborted.isEmpty());
+        // the handle that was not taken is aborted
+        assertEquals(failed.prepared, failed.aborted);
+        assertEmpty(execute("SELECT * FROM %s"));
+    }
+
+    @Test
+    public void anIndexerForThatFailsAfterTakingItsHandleLearnsOfTheCloseOnly() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a))");
+        PreparingIndex index1 = createPreparingIndex("prep_idx_took1");
+        PreparingIndex index2 = createPreparingIndex("prep_idx_took2", "c");
+
+        PreparingIndex.failIndexerForAfter.set(1);
+        PreparingIndex.failAfterTaking = true;
+        Assertions.assertThatThrownBy(() -> execute("INSERT INTO %s (a, b) VALUES (?, ?)", 1, 1))
+                  .hasStackTraceContaining(PreparingIndex.INDEXER_FAILURE_MESSAGE);
+
+        // the index that threw created no indexer: the close of the context is its whole notice
+        List<String> events1 = eventsOf("prep_idx_took1");
+        PreparingIndex created = events1.contains("prep_idx_took1 completed false") ? index1 : index2;
+        PreparingIndex failed = created == index1 ? index2 : index1;
+        String createdName = created.getIndexMetadata().name;
+        String failedName = failed.getIndexMetadata().name;
+        assertEquals(List.of(createdName + " completed false", createdName + " writeContextClosed"),
+                     eventsOf(createdName));
+        assertEquals(List.of(failedName + " writeContextClosed"), eventsOf(failedName));
+        assertTrue(index1.aborted.isEmpty());
+        assertTrue(index2.aborted.isEmpty());
+        assertEmpty(execute("SELECT * FROM %s"));
+    }
+
+    @Test
+    public void aLegacyIndexBesideAPreparingIndexTellsTheOutcomeOnce() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a))");
+        createIndex("CREATE INDEX ON %s(c) USING 'legacy_local_table'");
+        createPreparingIndex("prep_idx_legacy");
+
+        execute("INSERT INTO %s (a, b, c) VALUES (?, ?, ?)", 1, 1, 1);
+
+        // the nested write of the legacy index table tells nothing more
+        assertEquals(List.of("prep_idx_legacy begin", "prep_idx_legacy insertRow", "prep_idx_legacy finish",
+                             "prep_idx_legacy completed true", "prep_idx_legacy writeContextClosed"),
+                     PreparingIndex.events);
+        assertRows(execute("SELECT a, b, c FROM %s WHERE c = 1"), row(1, 1, 1));
+    }
+
+    @Test
+    public void anInterruptedWaitForMemtableSpaceCompletesTheIndexerWithFailure() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, PRIMARY KEY (a))");
+        createPreparingIndex("prep_idx_room");
+
+        failRoom = true;
+        Assertions.assertThatThrownBy(() -> execute("INSERT INTO %s (a, b) VALUES (?, ?)", 1, 1))
+                  .hasStackTraceContaining("injected interrupt");
+        failRoom = false;
+
+        assertEquals(List.of("prep_idx_room completed false", "prep_idx_room writeContextClosed"),
+                     PreparingIndex.events);
+        assertEmpty(execute("SELECT * FROM %s"));
+    }
+
+    @Test
+    public void aFailingPutCompletesEveryIndexerWithFailure() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a))");
+        createPreparingIndex("prep_idx_put1");
+        createPreparingIndex("prep_idx_put2", "c");
+
+        failPut = true;
+        Assertions.assertThatThrownBy(() -> execute("INSERT INTO %s (a, b) VALUES (?, ?)", 1, 1))
+                  .hasStackTraceContaining("injected put failure");
+        failPut = false;
+
+        assertEquals(4, PreparingIndex.events.size());
+        for (String name : List.of("prep_idx_put1", "prep_idx_put2"))
+        {
+            List<String> events = eventsOf(name);
+            assertEquals(List.of(name + " completed false", name + " writeContextClosed"), events);
+        }
+        assertEmpty(execute("SELECT * FROM %s"));
+    }
+
+    @Test
+    public void aFailureAfterThePutCompletesTheIndexerWithSuccess() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, PRIMARY KEY (a))");
+        createPreparingIndex("prep_idx_after");
+
+        failAfterPut = true;
+        Assertions.assertThatThrownBy(() -> execute("INSERT INTO %s (a, b) VALUES (?, ?)", 1, 1))
+                  .hasStackTraceContaining("injected failure after the put");
+        failAfterPut = false;
+
+        // the memtable holds the update, which the indexer was told
+        assertEquals(List.of("prep_idx_after begin", "prep_idx_after insertRow", "prep_idx_after finish",
+                             "prep_idx_after completed true", "prep_idx_after writeContextClosed"),
+                     PreparingIndex.events);
+        assertRows(execute("SELECT a, b FROM %s"), row(1, 1));
+    }
+
+    @Test
+    public void anIndexFailingToHandleTheOutcomeOrTheCloseFailsNeitherTheWriteNorTheOthers() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a))");
+        createPreparingIndex("prep_idx_bad1");
+        createPreparingIndex("prep_idx_bad2", "c");
+
+        PreparingIndex.failCompletion = true;
+        PreparingIndex.failClose = true;
+        execute("INSERT INTO %s (a, b) VALUES (?, ?)", 1, 1);
+
+        for (String name : List.of("prep_idx_bad1", "prep_idx_bad2"))
+        {
+            List<String> events = eventsOf(name);
+            assertEquals(List.of(name + " completed true", name + " writeContextClosed"),
+                         events.subList(events.size() - 2, events.size()));
+        }
+        assertRows(execute("SELECT a, b FROM %s"), row(1, 1));
+    }
+
+    private static List<String> eventsOf(String index)
+    {
+        List<String> events = new ArrayList<>();
+        for (String event : PreparingIndex.events)
+        {
+            if (event.startsWith(index + ' '))
+                events.add(event);
+        }
+        return events;
+    }
+
     private PreparingIndex createPreparingIndex(String name)
     {
-        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(b) USING '%s'", name, PreparingIndex.class.getName()));
+        return createPreparingIndex(name, "b");
+    }
+
+    private PreparingIndex createPreparingIndex(String name, String column)
+    {
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(%s) USING '%s'",
+                                  name, column, PreparingIndex.class.getName()));
         return (PreparingIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name);
     }
 
@@ -336,17 +562,31 @@ public class PrepareWriteTest extends CQLTester
     /** What one prepareWrite call saw; doubles as the handle taken back in indexerFor. */
     static final class Prepared implements Index.PreparedWrite
     {
+        final String index;
         final CommitLogPosition commitLogPositionBefore;
         final WriteOptions options;
         final WriteOrigin origin;
         final int rows;
 
-        Prepared(CommitLogPosition commitLogPositionBefore, WriteOptions options, WriteOrigin origin, int rows)
+        Prepared(String index,
+                 CommitLogPosition commitLogPositionBefore,
+                 WriteOptions options,
+                 WriteOrigin origin,
+                 int rows)
         {
+            this.index = index;
             this.commitLogPositionBefore = commitLogPositionBefore;
             this.options = options;
             this.origin = origin;
             this.rows = rows;
+        }
+
+        @Override
+        public void writeContextClosed()
+        {
+            PreparingIndex.events.add(index + " writeContextClosed");
+            if (PreparingIndex.failClose)
+                throw new IllegalStateException("writeContextClosed is configured to fail");
         }
     }
 
@@ -368,8 +608,18 @@ public class PrepareWriteTest extends CQLTester
     public static class PreparingIndex extends StubIndex
     {
         static final String FAILURE_MESSAGE = "prepareWrite is configured to fail";
+        static final String INDEXER_FAILURE_MESSAGE = "indexerFor is configured to fail";
         /** Shared by all instances: when non-negative, the prepareWrite call that reaches zero throws. */
         static final AtomicInteger failAfter = new AtomicInteger(-1);
+        /** Shared by all instances: when non-negative, the indexerFor call of a write that reaches zero throws. */
+        static final AtomicInteger failIndexerForAfter = new AtomicInteger(-1);
+        /** Whether the failing indexerFor call throws after it took its handle rather than before. */
+        static volatile boolean failAfterTaking = false;
+        /** Whether the indexers of the write path and the handles throw when told of the outcome and the close. */
+        static volatile boolean failCompletion = false;
+        static volatile boolean failClose = false;
+        /** What the indexers of the write path and the handles of all instances were told, in order. */
+        static final List<String> events = new CopyOnWriteArrayList<>();
         /** Whether indexerFor takes the handle back from the write context. */
         static volatile boolean takeHandles = true;
         /** When set, prepareWrite declines every write (returns null) instead of preparing it. */
@@ -405,7 +655,8 @@ public class PrepareWriteTest extends CQLTester
             int rows = 0;
             for (@SuppressWarnings("unused") Object row : update.rows())
                 rows++;
-            Prepared p = new Prepared(CommitLog.instance.getCurrentPosition(), options, origin, rows);
+            Prepared p = new Prepared(getIndexMetadata().name, CommitLog.instance.getCurrentPosition(), options, origin,
+                                      rows);
             prepared.add(p);
             return p;
         }
@@ -424,13 +675,95 @@ public class PrepareWriteTest extends CQLTester
                                   IndexTransaction.Type transactionType,
                                   Memtable memtable)
         {
-            if (memtable != null) // the write path; the build/compaction/cleanup paths carry no handle
-            {
-                PreparedWrite handle = takeHandles ? ctx.takePreparedWrite(this) : null;
-                PreparedWrite secondTake = takeHandles ? ctx.takePreparedWrite(this) : null;
-                applied.add(new Applied(handle, secondTake, CassandraWriteContext.fromContext(ctx).getPosition()));
-            }
-            return super.indexerFor(key, columns, nowInSec, ctx, transactionType, memtable);
+            if (memtable == null) // the build/compaction/cleanup paths carry no handle
+                return super.indexerFor(key, columns, nowInSec, ctx, transactionType, memtable);
+
+            boolean fails = failIndexerForAfter.get() >= 0 && failIndexerForAfter.getAndDecrement() == 0;
+            if (fails && !failAfterTaking)
+                throw new IllegalStateException(INDEXER_FAILURE_MESSAGE);
+            PreparedWrite handle = takeHandles ? ctx.takePreparedWrite(this) : null;
+            PreparedWrite secondTake = takeHandles ? ctx.takePreparedWrite(this) : null;
+            applied.add(new Applied(handle, secondTake, CassandraWriteContext.fromContext(ctx).getPosition()));
+            if (fails)
+                throw new IllegalStateException(INDEXER_FAILURE_MESSAGE);
+            return new RecordingIndexer(getIndexMetadata().name,
+                                        super.indexerFor(key, columns, nowInSec, ctx, transactionType, memtable));
+        }
+    }
+
+    /** Records the calls of the write path in {@link PreparingIndex#events} and passes them on. */
+    static final class RecordingIndexer implements Index.Indexer
+    {
+        private final String index;
+        private final Index.Indexer delegate;
+
+        RecordingIndexer(String index, Index.Indexer delegate)
+        {
+            this.index = index;
+            this.delegate = delegate;
+        }
+
+        private void record(String event)
+        {
+            PreparingIndex.events.add(index + ' ' + event);
+        }
+
+        @Override
+        public void begin()
+        {
+            record("begin");
+            delegate.begin();
+        }
+
+        @Override
+        public void partitionDelete(DeletionTime deletionTime)
+        {
+            record("partitionDelete");
+            delegate.partitionDelete(deletionTime);
+        }
+
+        @Override
+        public void rangeTombstone(RangeTombstone tombstone)
+        {
+            record("rangeTombstone");
+            delegate.rangeTombstone(tombstone);
+        }
+
+        @Override
+        public void insertRow(Row row)
+        {
+            record("insertRow");
+            delegate.insertRow(row);
+        }
+
+        @Override
+        public void updateRow(Row oldRowData, Row newRowData)
+        {
+            record("updateRow");
+            delegate.updateRow(oldRowData, newRowData);
+        }
+
+        @Override
+        public void removeRow(Row row)
+        {
+            record("removeRow");
+            delegate.removeRow(row);
+        }
+
+        @Override
+        public void finish()
+        {
+            record("finish");
+            delegate.finish();
+        }
+
+        @Override
+        public void completed(boolean success)
+        {
+            record("completed " + success);
+            delegate.completed(success);
+            if (PreparingIndex.failCompletion)
+                throw new IllegalStateException("completed is configured to fail");
         }
     }
 

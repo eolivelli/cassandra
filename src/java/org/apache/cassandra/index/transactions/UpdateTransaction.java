@@ -87,8 +87,11 @@ public interface UpdateTransaction extends IndexTransaction
     void onComplexColumnDeletion(ColumnMetadata column, DeletionTime deletionTime);
 
     /// The outcome of the update, called exactly once, after the put in the memtable returned or threw. After a failure
-    /// it can come without `start()` or `commit()`. Runs on the mutation thread, before the write context is closed.
-    /// Must not throw nor block.
+    /// it can come without `start()` or `commit()`. Runs on the mutation thread, inside the write order group, before
+    /// the write context is closed. Must not throw nor block, except that at commit log replay it may wait for room in
+    /// the index's own queue. The write order group is still open then, and its barrier is shared by every table, so
+    /// the threads that free that room must never wait for a flush, for memtable space or for anything that needs a
+    /// write barrier.
     ///
     /// @param success true if the put returned normally; false if the put threw; the memtable may or may not hold the
     ///                update

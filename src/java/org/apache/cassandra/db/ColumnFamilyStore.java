@@ -1872,23 +1872,34 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
         try
         {
             Memtable mt = data.getMemtableFor(opGroup, commitLogPosition);
+            // a failure of newUpdateTransaction completes the indexers it had created
             UpdateTransaction indexer = newUpdateTransaction(update, context, updateIndexes, mt);
             long timeDelta;
-            // Nesting is tracked on the context; updateIndexes cannot identify it, as index build and compaction cleanup also pass false. See Memtable#checkSpaceAndPut.
-            if (context.enterMemtableWrite())
+            boolean success = false;
+            try
             {
-                try
+                // Nesting is tracked on the context; updateIndexes cannot identify it, as index build and compaction
+                // cleanup also pass false. See Memtable#checkSpaceAndPut.
+                if (context.enterMemtableWrite())
                 {
-                    timeDelta = mt.checkSpaceAndPut(update, indexer, opGroup);
+                    try
+                    {
+                        timeDelta = mt.checkSpaceAndPut(update, indexer, opGroup);
+                    }
+                    finally
+                    {
+                        context.exitMemtableWrite();
+                    }
                 }
-                finally
+                else
                 {
-                    context.exitMemtableWrite();
+                    timeDelta = mt.put(update, indexer, opGroup);
                 }
+                success = true;
             }
-            else
+            finally
             {
-                timeDelta = mt.put(update, indexer, opGroup);
+                indexer.completed(success);
             }
             DecoratedKey key = update.partitionKey();
             invalidateCachedPartition(key);

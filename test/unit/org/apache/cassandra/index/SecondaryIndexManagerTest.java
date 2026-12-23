@@ -46,7 +46,10 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
@@ -55,6 +58,7 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.io.FSReadError;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
@@ -1162,6 +1166,42 @@ public class SecondaryIndexManagerTest extends CQLTester
         Memtable memtable = getCurrentColumnFamilyStore().getCurrentMemtable();
         manager.flushAllNonCFSBackedIndexesBlocking(memtable, () -> true);
         assertEquals(List.of(memtable), flushed);
+    }
+
+    @Test
+    public void groupWithoutAnIndexerForAWriteLeavesTheOthersTheOutcome()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v1 int, v2 int)");
+        String stubName = createIndex(String.format("CREATE CUSTOM INDEX ON %%s(v1) USING '%s'",
+                                                    StubIndex.class.getName()));
+        createIndex(String.format("CREATE CUSTOM INDEX ON %%s(v2) USING '%s'", NoIndexerIndex.class.getName()));
+        StubIndex stub = (StubIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(stubName);
+        stub.calls.clear();
+
+        execute("INSERT INTO %s (k, v1, v2) VALUES (?, ?, ?)", 1, 1, 1);
+
+        assertEquals(List.of(List.of(true)), stub.calls.to("completed"));
+        assertRows(execute("SELECT k FROM %s WHERE v1 = 1"), row(1));
+    }
+
+    /** An index that has no indexer for any write. */
+    public static class NoIndexerIndex extends StubIndex
+    {
+        public NoIndexerIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public Indexer indexerFor(DecoratedKey key,
+                                  RegularAndStaticColumns columns,
+                                  long nowInSec,
+                                  WriteContext ctx,
+                                  IndexTransaction.Type transactionType,
+                                  Memtable memtable)
+        {
+            return null;
+        }
     }
 
     @Test

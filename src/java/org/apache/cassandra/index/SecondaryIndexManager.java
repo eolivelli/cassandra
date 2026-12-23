@@ -20,6 +20,7 @@ package org.apache.cassandra.index;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Constructor;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -1873,25 +1874,83 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     }
 
     /**
-     * Transaction for updates on the write path.
+     * Tells the index that the write context of the mutation whose handle it took back in {@link Index#indexerFor}
+     * is closed (see {@link Index.PreparedWrite#writeContextClosed}). Never throws: a failure of the index is logged,
+     * at most once a minute for an index.
+     */
+    public static void closePreparedWrite(Index index, Index.PreparedWrite handle)
+    {
+        try
+        {
+            handle.writeContextClosed();
+        }
+        catch (Throwable t)
+        {
+            JVMStabilityInspector.inspectThrowable(t);
+            String name = index.getIndexMetadata().name;
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, name + "/writeContextClosed", 1, TimeUnit.MINUTES,
+                             "Index {} failed to handle the close of a write context", name, t);
+        }
+    }
+
+    /**
+     * Transaction for updates on the write path. When a group throws, the indexers already created are
+     * {@linkplain Index.Indexer#completed completed} with failure before the exception propagates.
      */
     public UpdateTransaction newUpdateTransaction(PartitionUpdate update, WriteContext ctx, long nowInSec, Memtable memtable)
     {
         if (!hasIndexes())
             return UpdateTransaction.NO_OP;
 
-        Index.Indexer[] indexers = listIndexGroups().stream()
-                                                    .map(g -> g.indexerFor(writableIndexSelector(),
-                                                                           update.partitionKey(),
-                                                                           update.columns(),
-                                                                           nowInSec,
-                                                                           ctx,
-                                                                           IndexTransaction.Type.UPDATE,
-                                                                           memtable))
-                                                    .filter(Objects::nonNull)
-                                                    .toArray(Index.Indexer[]::new);
+        Set<Index.Group> groups = listIndexGroups();
+        Predicate<Index> selector = writableIndexSelector();
+        Index.Indexer[] indexers = new Index.Indexer[groups.size()];
+        int count = 0;
+        try
+        {
+            for (Index.Group group : groups)
+            {
+                Index.Indexer indexer = group.indexerFor(selector,
+                                                         update.partitionKey(),
+                                                         update.columns(),
+                                                         nowInSec,
+                                                         ctx,
+                                                         IndexTransaction.Type.UPDATE,
+                                                         memtable);
+                if (indexer != null)
+                    indexers[count++] = indexer;
+            }
+            if (count == 0)
+                return UpdateTransaction.NO_OP;
+            return new WriteTimeTransaction(count == indexers.length ? indexers : Arrays.copyOf(indexers, count));
+        }
+        catch (Throwable t)
+        {
+            completeIndexers(indexers, count, false);
+            throw t;
+        }
+    }
 
-        return indexers.length == 0 ? UpdateTransaction.NO_OP : new WriteTimeTransaction(indexers);
+    /**
+     * Tells the first {@code count} indexers the outcome of the write. Never throws: an indexer failing is logged, at
+     * most once a minute for a class of indexer, and the others are still told.
+     */
+    private static void completeIndexers(Index.Indexer[] indexers, int count, boolean success)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            try
+            {
+                indexers[i].completed(success);
+            }
+            catch (Throwable t)
+            {
+                JVMStabilityInspector.inspectThrowable(t);
+                String indexer = indexers[i].getClass().getName();
+                NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, indexer + "/completed", 1, TimeUnit.MINUTES,
+                                 "The indexer {} failed to handle the outcome of a write", indexer, t);
+            }
+        }
     }
 
     private Predicate<Index> writableIndexSelector()
@@ -2315,6 +2374,12 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
             maybeCompleteRow();
             for (Index.Indexer indexer : indexers)
                 indexer.finish();
+        }
+
+        @Override
+        public void completed(boolean success)
+        {
+            completeIndexers(indexers, indexers.length, success);
         }
 
         private boolean shouldCleanupOldValue(Cell oldCell, Cell newCell)

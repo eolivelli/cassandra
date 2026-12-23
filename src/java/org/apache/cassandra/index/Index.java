@@ -1122,7 +1122,10 @@ public interface Index
          * returned or threw. Unlike the other notifications it also comes after a failure, possibly before
          * {@link #begin()}: the put had then not started, so the memtable does not hold the update.
          * </p>
-         * Runs on the mutation thread, before the write context is closed. Must not throw nor block.
+         * Runs on the mutation thread, inside the write order group, before the write context is closed. Must not throw
+         * nor block, except that at commit log replay it may wait for room in the index's own queue. The write order
+         * group is still open then, and its barrier is shared by every table, so the threads that free that room must
+         * never wait for a flush, for memtable space or for anything that needs a write barrier.
          *
          * @param success true if the put returned normally; false if the put threw; the memtable may or may not hold
          *                the update

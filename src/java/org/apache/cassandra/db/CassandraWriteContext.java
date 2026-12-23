@@ -42,6 +42,12 @@ public class CassandraWriteContext implements WriteContext
      * or is aborted in {@link #close()}, never both.
      */
     private final @Nullable Map<Index, Index.PreparedWrite> preparedWrites;
+    /**
+     * The indexes and the handles that left {@link #preparedWrites} in {@link #takePreparedWrite}, in pairs, created
+     * with the first one; {@link #takenCount} pairs are set.
+     */
+    private @Nullable Object[] takenWrites;
+    private int takenCount;
 
     // set while a mutation from this context is being applied to a memtable; a context is confined to the
     // thread that applies it, so this needs no synchronisation
@@ -122,9 +128,10 @@ public class CassandraWriteContext implements WriteContext
 
     /**
      * Hands {@code index} the handle it returned from {@link Index#prepareWrite} for the enclosing mutation --
-     * captured by the keyspace write handler BEFORE the commit log append -- and forgets it: a second call
-     * returns null, and a handle taken here is not {@linkplain Index#abortWrite aborted} when the context is
-     * closed. Meant to be called from the index's own {@code indexerFor}, on the mutation thread.
+     * captured by the keyspace write handler BEFORE the commit log append: a second call returns null, and a
+     * handle taken here is not {@linkplain Index#abortWrite aborted} when the context is closed, but told of the
+     * close through {@link Index.PreparedWrite#writeContextClosed}. Meant to be called from the index's own
+     * {@code indexerFor}, on the mutation thread.
      *
      * @return the handle, or null if the index returned none, was not asked (indexing skipped for this write,
      * index not writable, context not opened for a mutation), or already took it
@@ -132,7 +139,19 @@ public class CassandraWriteContext implements WriteContext
     @Override
     public @Nullable Index.PreparedWrite takePreparedWrite(Index index)
     {
-        return preparedWrites == null ? null : preparedWrites.remove(index);
+        if (preparedWrites == null)
+            return null;
+        Index.PreparedWrite handle = preparedWrites.remove(index);
+        if (handle != null)
+        {
+            // a handle is taken at most once, so the pairs fit in twice the handles the map held
+            if (takenWrites == null)
+                takenWrites = new Object[2 * (preparedWrites.size() + 1)];
+            takenWrites[2 * takenCount] = index;
+            takenWrites[2 * takenCount + 1] = handle;
+            takenCount++;
+        }
+        return handle;
     }
 
     /**
@@ -164,13 +183,18 @@ public class CassandraWriteContext implements WriteContext
     /**
      * Ends the write: whatever handles the indexes did not {@linkplain #takePreparedWrite take back} -- the
      * write failed after they were prepared, the table was dropped, the index was not asked for an indexer or
-     * did not take it -- are {@linkplain Index#abortWrite aborted}, then the write order group is closed.
+     * did not take it -- are {@linkplain Index#abortWrite aborted}, the handles they took are told through
+     * {@link Index.PreparedWrite#writeContextClosed}, then the write order group is closed.
      */
     @Override
     public void close()
     {
         try
         {
+            for (int i = 0; i < takenCount; i++)
+                SecondaryIndexManager.closePreparedWrite((Index) takenWrites[2 * i],
+                                                         (Index.PreparedWrite) takenWrites[2 * i + 1]);
+            takenCount = 0;
             if (preparedWrites != null && !preparedWrites.isEmpty())
             {
                 SecondaryIndexManager.abortPreparedWrites(preparedWrites);
