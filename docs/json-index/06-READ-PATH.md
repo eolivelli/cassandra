@@ -777,9 +777,10 @@ it, every valid document), an optional `token()` range. Rejected: other selected
 **Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match the
 filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries ([section
 7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject (lossy strings,
-`_trunc` documents, placeholders). A text over `max_document_bytes` or `max_parsed_values` is counted even when it is
-not valid JSON, since it is not parsed. `SELECT count(*)` is checked against the base rows and bounded ([section
-5.2](03-CQL.md)); it is still subject to guarantee 2.
+`_trunc` documents, placeholders, and the numbers with the same nearest `double` as the bound of a range, when that is
+an integer of magnitude 2^53 or more within the `long` range, or 2^63: [section 4.4](02-DOCUMENT-MODEL.md)). A text over
+`max_document_bytes` or `max_parsed_values` is counted even when it is not valid JSON, since it is not parsed. `SELECT
+count(*)` is checked against the base rows and bounded ([section 5.2](03-CQL.md)); it is still subject to guarantee 2.
 
 - **Without a filter no posting is read**: per segment, the live documents inside the request's doc-id intervals are
   counted from the live-document bits, or from the segment's counters when it lies wholly inside. Only a segment that

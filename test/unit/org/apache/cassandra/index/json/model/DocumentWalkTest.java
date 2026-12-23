@@ -357,7 +357,7 @@ public class DocumentWalkTest
     {
         visitor = new RecordingVisitor();
         return DocumentWalk.walk(ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8)), limits.build(),
-                                 PathTree.of(vectors), PathTree.of(declared), TestNumbers.CLASSIFIER, visitor);
+                                 PathTree.of(vectors), PathTree.of(declared), visitor);
     }
 
     private static String members(int count)

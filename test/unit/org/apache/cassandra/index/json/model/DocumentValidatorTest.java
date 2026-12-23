@@ -297,8 +297,7 @@ public class DocumentValidatorTest
 
     private static void accept(String text, DocumentLimits.Builder limits) throws InvalidJsonException
     {
-        DocumentValidator.validate(ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8)), limits.build(), VECTORS,
-                                   TestNumbers.CLASSIFIER);
+        DocumentValidator.validate(ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8)), limits.build(), VECTORS);
     }
 
     private static void reject(String text, String message)

@@ -80,7 +80,6 @@ public final class DocumentParser
     private final JsonParser parser;
     private final int maxNumberLength;
     private final int maxParsedValues;
-    private final NumberClassifier numbers;
     private final boolean keepsId;
     /** The numbers of one digit: the text of an array of them is much smaller than one object for each. */
     private final NumberValue[] digits = new NumberValue[10];
@@ -91,13 +90,11 @@ public final class DocumentParser
     private DocumentParser(JsonParser parser,
                            int maxNumberLength,
                            int maxParsedValues,
-                           NumberClassifier numbers,
                            boolean keepsId)
     {
         this.parser = parser;
         this.maxNumberLength = maxNumberLength;
         this.maxParsedValues = maxParsedValues;
-        this.numbers = numbers;
         this.keepsId = keepsId;
     }
 
@@ -144,8 +141,7 @@ public final class DocumentParser
      */
     public static ParsedDocument parse(ByteBuffer utf8,
                                        int maxNumberLength,
-                                       int maxParsedValues,
-                                       NumberClassifier numbers) throws InvalidJsonException
+                                       int maxParsedValues) throws InvalidJsonException
     {
         CharBuffer text;
         try
@@ -159,7 +155,7 @@ public final class DocumentParser
 
         try (JsonParser parser = FACTORY.createParser(text.array(), text.arrayOffset(), text.length()))
         {
-            return new DocumentParser(parser, maxNumberLength, maxParsedValues, numbers, false).parse();
+            return new DocumentParser(parser, maxNumberLength, maxParsedValues, false).parse();
         }
         catch (IOException e)
         {
@@ -172,12 +168,11 @@ public final class DocumentParser
      *
      * @param maxNumberLength the characters above which a number is unrepresentable
      */
-    public static ParsedDocument parseExpression(String text, int maxNumberLength, NumberClassifier numbers)
-    throws InvalidJsonException
+    public static ParsedDocument parseExpression(String text, int maxNumberLength) throws InvalidJsonException
     {
         try (JsonParser parser = FACTORY.createParser(text))
         {
-            return new DocumentParser(parser, maxNumberLength, UNLIMITED_VALUES, numbers, true).parse();
+            return new DocumentParser(parser, maxNumberLength, UNLIMITED_VALUES, true).parse();
         }
         catch (IOException e)
         {
@@ -305,8 +300,7 @@ public final class DocumentParser
 
     private NumberValue newNumber(String text)
     {
-        // the text of a longer number is not parsed: the time is quadratic in the digits
-        return new NumberValue(text, text.length() > maxNumberLength ? null : numbers.canonical(text));
+        return new NumberValue(text, Numbers.canonical(text, maxNumberLength));
     }
 
     /**

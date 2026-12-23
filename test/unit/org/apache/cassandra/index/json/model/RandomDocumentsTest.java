@@ -192,7 +192,7 @@ public class RandomDocumentsTest
     {
         try
         {
-            DocumentValidator.validate(utf8(text), limits.build(), VECTOR_PATHS, TestNumbers.CLASSIFIER);
+            DocumentValidator.validate(utf8(text), limits.build(), VECTOR_PATHS);
             return true;
         }
         catch (InvalidJsonException e)
@@ -318,7 +318,7 @@ public class RandomDocumentsTest
         {
             try
             {
-                cuts = DocumentWalk.walk(utf8(text), limits, VECTOR_PATHS, declared, TestNumbers.CLASSIFIER, visitor);
+                cuts = DocumentWalk.walk(utf8(text), limits, VECTOR_PATHS, declared, visitor);
             }
             catch (InvalidJsonException e)
             {

@@ -214,10 +214,9 @@ public class DocumentParserTest
             try
             {
                 for (String nested : List.of(text, nested(99)))
-                    DocumentWalk.walk(utf8(nested), limits, PathTree.EMPTY, PathTree.EMPTY, TestNumbers.CLASSIFIER,
-                                      new RecordingVisitor());
-                DocumentValidator.validate(utf8(text), limits, PathTree.of(List.of("a")), TestNumbers.CLASSIFIER);
-                DocumentValidator.validate(utf8(nested(99)), limits, PathTree.EMPTY, TestNumbers.CLASSIFIER);
+                    DocumentWalk.walk(utf8(nested), limits, PathTree.EMPTY, PathTree.EMPTY, new RecordingVisitor());
+                DocumentValidator.validate(utf8(text), limits, PathTree.of(List.of("a")));
+                DocumentValidator.validate(utf8(nested(99)), limits, PathTree.EMPTY);
             }
             catch (Throwable t)
             {
@@ -249,8 +248,6 @@ public class DocumentParserTest
             assertThat(canonical(prefix + Strings.repeat("0", MAX_NUMBER_LENGTH - prefix.length()))).isNotNull();
             assertThat(canonical(prefix + Strings.repeat("0", MAX_NUMBER_LENGTH - prefix.length() + 1))).isNull();
         }
-        // a longer number is not given to the classifier
-        DocumentParser.parseExpression("{\"a\":123456}", 5, text -> { throw new AssertionError(text); });
     }
 
     @Test
@@ -522,12 +519,12 @@ public class DocumentParserTest
 
     private static ParsedDocument parse(String text) throws InvalidJsonException
     {
-        return DocumentParser.parseExpression(text, MAX_NUMBER_LENGTH, TestNumbers.CLASSIFIER);
+        return DocumentParser.parseExpression(text, MAX_NUMBER_LENGTH);
     }
 
     private static ParsedDocument parse(ByteBuffer utf8, int maxParsedValues) throws InvalidJsonException
     {
-        return DocumentParser.parse(utf8, MAX_NUMBER_LENGTH, maxParsedValues, TestNumbers.CLASSIFIER);
+        return DocumentParser.parse(utf8, MAX_NUMBER_LENGTH, maxParsedValues);
     }
 
     private static ByteBuffer utf8(String text)

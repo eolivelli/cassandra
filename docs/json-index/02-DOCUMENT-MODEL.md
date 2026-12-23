@@ -218,8 +218,10 @@ million numbers around every boundary, the four steps gave no difference.
 **Equality is "same class and same value"; order is the exact mathematical order of the canonical values**, also
 between a `long` and a `double`. Both are total and transitive, which hashes, element terms, `$in` and aggregation
 keys need. They are not the order of the numbers as written: `1152921504606847076.5` (2^60 + 100.5) is rounded to
-2^60 and compares below the integer 2^60 + 50. Two decimals that differ beyond the precision of a `double` are equal
-here; the Data API compares them exactly.
+2^60 and compares below the integer 2^60 + 50. A literal is rounded in the same way before it is compared, so
+`$gt 1152921504606847076.5` matches 2^60 + 50. Two decimals that differ beyond the precision of a `double` are equal
+here; the Data API compares them exactly. Decimals down to -2^63 - 1024 are rounded to -2^63 and equal it; 2^63 stays a
+`double`, above `Long.MAX_VALUE`.
 
 **An unrepresentable number** is rejected by `Index.validate` (except in `_id` and in the reserved fields), and is an
 error as a query literal. In a document that bypassed validation it exists, equals nothing, is outside every range,
@@ -529,12 +531,16 @@ compare in the wrong order. Compared pairwise on 4,000 numbers, the byte order i
 | :--- | :--- |
 | `TV(5.0)` | `308000000000000005` |
 | `TV(0.1)` | `31bfb999999999999a` |
+| `TV(-1)` | `307fffffffffffffff` |
+| `TV(-0.1)` | `314046666666666665` |
+| `TV(9223372036854775808)` | `31c3e0000000000000` |
 | `TV({"$date": 5})` | `408000000000000005` |
 | `HA([])` | `48bfe6d7a4da65ee726ac13429cac11a` |
 | `HO({})` | `8de8cd75798aab2cec56bcc45f463021` |
 | `HA([1])` | `70903b08d343e7dc1d11eeb3fa0fe67f` |
 | `HO({"a":"x"})` | `fbcb1e14387813c733c15e6169d80f15` |
 | `HA([1,["x"],{}])` | `f410c41a08677480c10808ab08c0434e` |
+| `HA([1e400])` | `1c8bfe03e8e787af46126e86fa356046` |
 | `_any`, `"status": "active"` | `073c1634c496cdb649d1afe0a312bbb4` `01` `50616374697665` |
 | `PT(p)`, `p` = 64 times `a` | `61` × 64 |
 | `PT(p)`, `p` = 65 times `a` | `ff635361c48bb9eab14198e76ea8ab7f1a` |
@@ -546,3 +552,6 @@ compare in the wrong order. Compared pairwise on 4,000 numbers, the byte order i
 | sort key of 5 | `20c014000000000000` |
 | sort key of 9223372036854775807 | `20c3dfffffffffffffffffffffffffffff` |
 | sort key of 9223372036854775808 | `20c3e0000000000000` |
+| sort key of -5 | `203febffffffffffff` |
+| sort key of -9007199254740993 | `203cbffffffffffffe7fdfffffffffffff` |
+| sort key of -9223372036854775808 | `203c1fffffffffffff0000000000000000` |

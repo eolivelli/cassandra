@@ -47,14 +47,14 @@ public final class DocumentValidator extends DocumentTraversal<InvalidJsonExcept
      * @param vectorPaths the paths of all the vector indexes of the table
      * @throws InvalidJsonException if the document is not valid JSON, exceeds a limit or breaks a rule of the index
      */
-    public static void validate(ByteBuffer utf8, DocumentLimits limits, PathTree vectorPaths, NumberClassifier numbers)
+    public static void validate(ByteBuffer utf8, DocumentLimits limits, PathTree vectorPaths)
     throws InvalidJsonException
     {
         if (limits.isTooLarge(utf8))
             throw new InvalidJsonException("The document has " + utf8.remaining() + " bytes, more than " +
                                            limits.maxDocumentBytes);
 
-        ParsedDocument document = DocumentParser.parse(utf8, limits.maxNumberLength, limits.maxParsedValues, numbers);
+        ParsedDocument document = DocumentParser.parse(utf8, limits.maxNumberLength, limits.maxParsedValues);
         if (document.duplicateMember() != null)
             throw InvalidJsonException.at(document.duplicateMember(), "Duplicate member name");
         if (document.loneSurrogate() != null)

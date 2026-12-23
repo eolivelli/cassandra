@@ -100,7 +100,6 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
                                 DocumentLimits limits,
                                 PathTree vectorPaths,
                                 PathTree declaredPaths,
-                                NumberClassifier numbers,
                                 Visitor visitor) throws InvalidJsonException
     {
         if (limits.isTooLarge(utf8))
@@ -109,7 +108,7 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
         ParsedDocument document;
         try
         {
-            document = DocumentParser.parse(utf8, limits.maxNumberLength, limits.maxParsedValues, numbers);
+            document = DocumentParser.parse(utf8, limits.maxNumberLength, limits.maxParsedValues);
         }
         catch (TooManyValuesException e)
         {
