@@ -1,0 +1,843 @@
+#
+# Copyright IBM Corp.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# A journal file in the format 1.0 with Murmur3 tokens: its header, a checkpoint with items of every kind and two of
+# kinds unknown to the format, one record of every other type, an `add` with a cause and an sstable id of kinds unknown
+# to the format, a `replace` written in three parts, a `flush` in two parts whose gap continues from the first to the
+# second, and one record of a type unknown to the format, each in its frame.
+# One field by line: its bytes in hexadecimal, then its name. Each record says that the one before it was durable.
+4a534f4e4a524e4c # magic
+0001 # header version
+0060 # header length
+0001 # format major
+0000 # format minor
+0123456789abcdeffedcba9876543210 # table id
+00112233445566778899aabbccddeeff # creation nonce
+a1b2c3d4e5f60718293a4b5c6d7e8f90 # definition hash
+0000000000000003 # file number
+0000002a # boot counter
+00000000000003e8 # checkpoint sequence
+5a175a175a175a17 # salt
+77f12273 # header checksum
+0000003e # payload length
+01 # type checkpoint
+00000000000003e8 # sequence
+00000000000003e7 # durable sequence
+0000018bcfe56800 # wall clock
+64ade292 # head checksum
+ffffffffffffffffff # time
+00 # next generation id
+ff7fffffffffffffff # next shard id
+ff7fffffffffffffff # low-water mark
+01 # truncate marker present
+0a # truncate marker length
+01 # truncate marker.step
+ffffffffffffffffff # truncate marker.truncatedAt
+15 # settings length
+01 # settings.disabled
+00 # settings.reads disabled
+01 # settings.builds paused
+02 # settings.overrides count
+00 # settings.overrides[0].key length
+00 # settings.overrides[0].value length
+06 # settings.overrides[1].key length
+6d61785fc3a9 # settings.overrides[1].key
+03 # settings.overrides[1].value length
+e282ac # settings.overrides[1].value
+01 # settings.format.major
+c0ffff # settings.format.minor
+830a3151 # frame checksum
+0000000000 # padding
+00000378 # payload length
+02 # type checkpoint-data
+00000000000003e8 # sequence
+00000000000003e7 # durable sequence
+0000018bcfe56800 # wall clock
+53a23eac # head checksum
+01 # item 0.kind
+7b # item 0.length
+ff7fffffffffffffff # item 0 generation.id
+00 # item 0 generation.state
+4b # item 0 generation.document index length
+07 # item 0 generation.document index.name length
+646f635f696478 # item 0 generation.document index.name
+00112233445566778899aabbccddeeff # item 0 generation.document index.nonce
+02 # item 0 generation.document index.options count
+05 # item 0 generation.document index.options[0].key length
+6e6f6e6365 # item 0 generation.document index.options[0].key
+20 # item 0 generation.document index.options[0].value length
+3030313132323333343435353636373738383939616162626363646465656666 # item 0 generation.document index.options[0].value
+06 # item 0 generation.document index.options[1].key length
+746172676574 # item 0 generation.document index.options[1].key
+03 # item 0 generation.document index.options[1].value length
+646f63 # item 0 generation.document index.options[1].value
+01 # item 0 generation.path indexes count
+15 # item 0 generation.path indexes[0] length
+03 # item 0 generation.path indexes[0].name length
+e282ac # item 0 generation.path indexes[0].name
+ffffffffffffffffffffffffffffffff # item 0 generation.path indexes[0].nonce
+00 # item 0 generation.path indexes[0].options count
+01 # item 0 generation.analyzer versions count
+08 # item 0 generation.analyzer versions[0].key length
+7374616e64617264 # item 0 generation.analyzer versions[0].key
+01 # item 0 generation.analyzer versions[0].value length
+31 # item 0 generation.analyzer versions[0].value
+01 # item 0 generation.format.major
+00 # item 0 generation.format.minor
+01 # item 1.kind
+73 # item 1.length
+00 # item 1 generation.id
+01 # item 1 generation.state
+4b # item 1 generation.document index length
+07 # item 1 generation.document index.name length
+646f635f696478 # item 1 generation.document index.name
+00112233445566778899aabbccddeeff # item 1 generation.document index.nonce
+02 # item 1 generation.document index.options count
+05 # item 1 generation.document index.options[0].key length
+6e6f6e6365 # item 1 generation.document index.options[0].key
+20 # item 1 generation.document index.options[0].value length
+3030313132323333343435353636373738383939616162626363646465656666 # item 1 generation.document index.options[0].value
+06 # item 1 generation.document index.options[1].key length
+746172676574 # item 1 generation.document index.options[1].key
+03 # item 1 generation.document index.options[1].value length
+646f63 # item 1 generation.document index.options[1].value
+01 # item 1 generation.path indexes count
+15 # item 1 generation.path indexes[0] length
+03 # item 1 generation.path indexes[0].name length
+e282ac # item 1 generation.path indexes[0].name
+ffffffffffffffffffffffffffffffff # item 1 generation.path indexes[0].nonce
+00 # item 1 generation.path indexes[0].options count
+01 # item 1 generation.analyzer versions count
+08 # item 1 generation.analyzer versions[0].key length
+7374616e64617264 # item 1 generation.analyzer versions[0].key
+01 # item 1 generation.analyzer versions[0].value length
+31 # item 1 generation.analyzer versions[0].value
+01 # item 1 generation.format.major
+00 # item 1 generation.format.minor
+02 # item 2.kind
+4e # item 2.length
+ff7fffffffffffffff # item 2 shard.id
+00 # item 2 shard.generation
+00000008 # item 2 shard.slice.left length
+8000000000000000 # item 2 shard.slice.left
+00000008 # item 2 shard.slice.right length
+8000000000000000 # item 2 shard.slice.right
+0b # item 2 shard.data directory length
+2f64617461c3a92fe282ac # item 2 shard.data directory
+f07fffffff # item 2 shard.split factor
+06 # item 2 shard.Lucene version length
+31302e332e32 # item 2 shard.Lucene version
+02 # item 2 shard.state
+02 # item 2 shard.replaces count
+00 # item 2 shard.replaces[0]
+ff7fffffffffffffff # item 2 shard.replaces[1]
+01 # item 2 shard.failure present
+00 # item 2 shard.failure length
+01 # item 2 shard.corrupt
+f07fffffff # item 2 shard.attempts
+02 # item 3.kind
+2a # item 3.length
+00 # item 3 shard.id
+ff7fffffffffffffff # item 3 shard.generation
+00000008 # item 3 shard.slice.left length
+0000000000000000 # item 3 shard.slice.left
+00000008 # item 3 shard.slice.right length
+0000000000000064 # item 3 shard.slice.right
+00 # item 3 shard.data directory length
+00 # item 3 shard.split factor
+00 # item 3 shard.Lucene version length
+01 # item 3 shard.state
+00 # item 3 shard.replaces count
+00 # item 3 shard.failure present
+00 # item 3 shard.corrupt
+00 # item 3 shard.attempts
+03 # item 4.kind
+01 # item 4.length
+00 # item 4 ended epoch
+03 # item 5.kind
+09 # item 5.length
+ff7fffffffffffffff # item 5 ended epoch
+04 # item 6.kind
+21 # item 6.length
+00 # item 6 known sstable.id.kind
+04 # item 6 known sstable.id.length
+00000007 # item 6 known sstable.id.bytes
+00 # item 6 known sstable.data length
+00 # item 6 known sstable.check kind
+00 # item 6 known sstable.check length
+00000008 # item 6 known sstable.first length
+8000000000000000 # item 6 known sstable.first
+00000008 # item 6 known sstable.last length
+7fffffffffffffff # item 6 known sstable.last
+04 # item 7.kind
+75 # item 7.length
+02 # item 7 known sstable.id.kind
+10 # item 7 known sstable.id.length
+0000018b2f5e3a401234567890abcdef # item 7 known sstable.id.bytes
+ff7fffffffffffffff # item 7 known sstable.data length
+03 # item 7 known sstable.check kind
+40 # item 7 known sstable.check length
+000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ff # item 7 known sstable.check
+00000008 # item 7 known sstable.first length
+ffffffffffffffff # item 7 known sstable.first
+00000008 # item 7 known sstable.last length
+0000000000000001 # item 7 known sstable.last
+05 # item 8.kind
+45 # item 8.length
+3a # item 8 pending entry length
+02 # item 8 pending entry.target length
+00 # item 8 pending entry.target.kind
+00 # item 8 pending entry.target.id
+01 # item 8 pending entry.ranges count
+00000008 # item 8 pending entry.ranges[0].left length
+8000000000000000 # item 8 pending entry.ranges[0].left
+00000008 # item 8 pending entry.ranges[0].right length
+8000000000000000 # item 8 pending entry.ranges[0].right
+01 # item 8 pending entry.has source
+01 # item 8 pending entry.source.kind
+10 # item 8 pending entry.source.length
+01111111111111112222222222222222 # item 8 pending entry.source.bytes
+06 # item 8 pending entry.cause
+00 # item 8 pending entry.report
+ffffffffffffffffff # item 8 pending entry.since
+01 # item 8 sequences count
+ff7fffffffffffffff # item 8 sequences[0]
+05 # item 9.kind
+4d # item 9.length
+49 # item 9 pending entry length
+0a # item 9 pending entry.target length
+01 # item 9 pending entry.target.kind
+ff7fffffffffffffff # item 9 pending entry.target.id
+02 # item 9 pending entry.ranges count
+00000008 # item 9 pending entry.ranges[0].left length
+fffffffffffffffb # item 9 pending entry.ranges[0].left
+00000008 # item 9 pending entry.ranges[0].right length
+0000000000000005 # item 9 pending entry.ranges[0].right
+00000008 # item 9 pending entry.ranges[1].left length
+000000000000000a # item 9 pending entry.ranges[1].left
+00000008 # item 9 pending entry.ranges[1].right length
+fffffffffffffff6 # item 9 pending entry.ranges[1].right
+00 # item 9 pending entry.has source
+01 # item 9 pending entry.mode
+08 # item 9 pending entry.cause
+01 # item 9 pending entry.report
+fffffffffffffffffe # item 9 pending entry.since
+02 # item 9 sequences count
+00 # item 9 sequences[0]
+01 # item 9 sequences[1]
+06 # item 10.kind
+23 # item 10.length
+09 # item 10 truncated sstables.data directory length
+2f646174612fe282ac # item 10 truncated sstables.data directory
+02 # item 10 truncated sstables.ids count
+00 # item 10 truncated sstables.ids[0].kind
+04 # item 10 truncated sstables.ids[0].length
+00000007 # item 10 truncated sstables.ids[0].bytes
+01 # item 10 truncated sstables.ids[1].kind
+10 # item 10 truncated sstables.ids[1].length
+01111111111111112222222222222222 # item 10 truncated sstables.ids[1].bytes
+06 # item 11.kind
+14 # item 11.length
+00 # item 11 truncated sstables.data directory length
+01 # item 11 truncated sstables.ids count
+02 # item 11 truncated sstables.ids[0].kind
+10 # item 11 truncated sstables.ids[0].length
+0000018b2f5e3a401234567890abcdef # item 11 truncated sstables.ids[0].bytes
+07 # item 12.kind
+7d # item 12.length
+ff7fffffffffffffff # item 12 open transaction.sequence
+08 # item 12 open transaction.type
+72 # item 12 open transaction.payload length
+0123456789ab1def8123456789abcdef00ff7fffffffffffffff0133011001111111111111112222222222222222d0000001040badf00d00000008fffffffffffffff9000000080000000000000007021c020001010000000800000000000000000000000800000000000000010402010200 # item 12 open transaction.payload
+07 # item 13.kind
+07 # item 13.length
+00 # item 13 open transaction.sequence
+80ff # item 13 open transaction.type
+03 # item 13 open transaction.payload length
+010203 # item 13 open transaction.payload
+00 # item 14.kind
+01 # item 14.length
+09 # item 14 of an unknown kind
+f07fffffff # item 15.kind
+00 # item 15.length
+a55a1546 # frame checksum
+000000 # padding
+00000007 # payload length
+03 # type checkpoint-end
+00000000000003e8 # sequence
+00000000000003e7 # durable sequence
+0000018bcfe56800 # wall clock
+0b4f26e9 # head checksum
+10 # items
+8378 # bytes
+a328e54f # checksum of the items
+131772ba # frame checksum
+00000000 # padding
+00000086 # payload length
+04 # type generation
+00000000000003e9 # sequence
+00000000000003e8 # durable sequence
+0000018bcfe56800 # wall clock
+59746e51 # head checksum
+ff7fffffffffffffff # id
+01 # generation present
+7b # generation length
+ff7fffffffffffffff # generation.id
+00 # generation.state
+4b # generation.document index length
+07 # generation.document index.name length
+646f635f696478 # generation.document index.name
+00112233445566778899aabbccddeeff # generation.document index.nonce
+02 # generation.document index.options count
+05 # generation.document index.options[0].key length
+6e6f6e6365 # generation.document index.options[0].key
+20 # generation.document index.options[0].value length
+3030313132323333343435353636373738383939616162626363646465656666 # generation.document index.options[0].value
+06 # generation.document index.options[1].key length
+746172676574 # generation.document index.options[1].key
+03 # generation.document index.options[1].value length
+646f63 # generation.document index.options[1].value
+01 # generation.path indexes count
+15 # generation.path indexes[0] length
+03 # generation.path indexes[0].name length
+e282ac # generation.path indexes[0].name
+ffffffffffffffffffffffffffffffff # generation.path indexes[0].nonce
+00 # generation.path indexes[0].options count
+01 # generation.analyzer versions count
+08 # generation.analyzer versions[0].key length
+7374616e64617264 # generation.analyzer versions[0].key
+01 # generation.analyzer versions[0].value length
+31 # generation.analyzer versions[0].value
+01 # generation.format.major
+00 # generation.format.minor
+c5774bff # frame checksum
+0000000000 # padding
+00000122 # payload length
+05 # type shards
+00000000000003ea # sequence
+00000000000003e9 # durable sequence
+0000018bcfe56801 # wall clock
+4bdd6499 # head checksum
+02 # removed count
+00 # removed[0]
+ff7fffffffffffffff # removed[1]
+02 # added count
+4e # added[0] length
+ff7fffffffffffffff # added[0].id
+00 # added[0].generation
+00000008 # added[0].slice.left length
+8000000000000000 # added[0].slice.left
+00000008 # added[0].slice.right length
+8000000000000000 # added[0].slice.right
+0b # added[0].data directory length
+2f64617461c3a92fe282ac # added[0].data directory
+f07fffffff # added[0].split factor
+06 # added[0].Lucene version length
+31302e332e32 # added[0].Lucene version
+02 # added[0].state
+02 # added[0].replaces count
+00 # added[0].replaces[0]
+ff7fffffffffffffff # added[0].replaces[1]
+01 # added[0].failure present
+00 # added[0].failure length
+01 # added[0].corrupt
+f07fffffff # added[0].attempts
+2a # added[1] length
+00 # added[1].id
+ff7fffffffffffffff # added[1].generation
+00000008 # added[1].slice.left length
+0000000000000000 # added[1].slice.left
+00000008 # added[1].slice.right length
+0000000000000064 # added[1].slice.right
+00 # added[1].data directory length
+00 # added[1].split factor
+00 # added[1].Lucene version length
+01 # added[1].state
+00 # added[1].replaces count
+00 # added[1].failure present
+00 # added[1].corrupt
+00 # added[1].attempts
+01 # generation switched present
+ff7fffffffffffffff # generation switched
+02 # entries count
+3a # entries[0] length
+02 # entries[0].target length
+00 # entries[0].target.kind
+00 # entries[0].target.id
+01 # entries[0].ranges count
+00000008 # entries[0].ranges[0].left length
+8000000000000000 # entries[0].ranges[0].left
+00000008 # entries[0].ranges[0].right length
+8000000000000000 # entries[0].ranges[0].right
+01 # entries[0].has source
+01 # entries[0].source.kind
+10 # entries[0].source.length
+01111111111111112222222222222222 # entries[0].source.bytes
+06 # entries[0].cause
+00 # entries[0].report
+ffffffffffffffffff # entries[0].since
+49 # entries[1] length
+0a # entries[1].target length
+01 # entries[1].target.kind
+ff7fffffffffffffff # entries[1].target.id
+02 # entries[1].ranges count
+00000008 # entries[1].ranges[0].left length
+fffffffffffffffb # entries[1].ranges[0].left
+00000008 # entries[1].ranges[0].right length
+0000000000000005 # entries[1].ranges[0].right
+00000008 # entries[1].ranges[1].left length
+000000000000000a # entries[1].ranges[1].left
+00000008 # entries[1].ranges[1].right length
+fffffffffffffff6 # entries[1].ranges[1].right
+00 # entries[1].has source
+01 # entries[1].mode
+08 # entries[1].cause
+01 # entries[1].report
+fffffffffffffffffe # entries[1].since
+01 # moved present
+0a # moved length
+01 # moved.kind
+ff7fffffffffffffff # moved.id
+c6e6a1e8 # frame checksum
+00 # padding
+0000001a # payload length
+06 # type shard-failed
+00000000000003eb # sequence
+00000000000003ea # durable sequence
+0000018bcfe56802 # wall clock
+2c805e52 # head checksum
+ff7fffffffffffffff # shard
+0a # reason length
+e282ac20726561736f6e # reason
+01 # corrupt
+f07fffffff # attempts
+5dc81e25 # frame checksum
+00 # padding
+00000001 # payload length
+07 # type shard-reopened
+00000000000003ec # sequence
+00000000000003eb # durable sequence
+0000018bcfe56803 # wall clock
+51e8d462 # head checksum
+00 # shard
+692c43bd # frame checksum
+0000 # padding
+00000072 # payload length
+08 # type flush
+00000000000003ed # sequence
+00000000000003ec # durable sequence
+0000018bcfe56804 # wall clock
+e9dad88b # head checksum
+0123456789ab1def8123456789abcdef # transaction
+00 # part times 2, plus 1 when more parts follow
+ff7fffffffffffffff # epoch
+01 # sstables count
+33 # sstables[0] length
+01 # sstables[0].id.kind
+10 # sstables[0].id.length
+01111111111111112222222222222222 # sstables[0].id.bytes
+d00000 # sstables[0].data length
+01 # sstables[0].check kind
+04 # sstables[0].check length
+0badf00d # sstables[0].check
+00000008 # sstables[0].first length
+fffffffffffffff9 # sstables[0].first
+00000008 # sstables[0].last length
+0000000000000007 # sstables[0].last
+02 # gaps count
+1c # gaps[0] length
+02 # gaps[0].target length
+00 # gaps[0].target.kind
+01 # gaps[0].target.id
+01 # gaps[0].ranges count
+00000008 # gaps[0].ranges[0].left length
+0000000000000000 # gaps[0].ranges[0].left
+00000008 # gaps[0].ranges[0].right length
+0000000000000001 # gaps[0].ranges[0].right
+04 # gaps[1] length
+02 # gaps[1].target length
+01 # gaps[1].target.kind
+02 # gaps[1].target.id
+00 # gaps[1].ranges count
+967b43d0 # frame checksum
+00 # padding
+00000057 # payload length
+09 # type add
+00000000000003ee # sequence
+00000000000003ed # durable sequence
+0000018bcfe56805 # wall clock
+1d0f9a5a # head checksum
+0123456789ab1def8123456789abcdef # transaction
+00 # part times 2, plus 1 when more parts follow
+01 # cause
+01 # sstables count
+3c # sstables[0] length
+21 # sstables[0].sstable length
+00 # sstables[0].sstable.id.kind
+04 # sstables[0].sstable.id.length
+00000007 # sstables[0].sstable.id.bytes
+00 # sstables[0].sstable.data length
+00 # sstables[0].sstable.check kind
+00 # sstables[0].sstable.check length
+00000008 # sstables[0].sstable.first length
+8000000000000000 # sstables[0].sstable.first
+00000008 # sstables[0].sstable.last length
+7fffffffffffffff # sstables[0].sstable.last
+01 # sstables[0].ranges count
+00000008 # sstables[0].ranges[0].left length
+0000000000000001 # sstables[0].ranges[0].left
+00000008 # sstables[0].ranges[0].right length
+0000000000000002 # sstables[0].ranges[0].right
+01 # sstables[0].report
+01 # not indexed count
+00 # not indexed[0].kind
+04 # not indexed[0].length
+7fffffff # not indexed[0].bytes
+fb70f9f1 # frame checksum
+00000000 # padding
+0000002b # payload length
+0a # type replace
+00000000000003ef # sequence
+00000000000003ee # durable sequence
+0000018bcfe56806 # wall clock
+d8200d56 # head checksum
+0123456789ab1def8123456789abcdef # transaction
+00 # part times 2, plus 1 when more parts follow
+02 # inputs count
+00 # inputs[0].kind
+04 # inputs[0].length
+00000007 # inputs[0].bytes
+01 # inputs[1].kind
+10 # inputs[1].length
+01111111111111112222222222222222 # inputs[1].bytes
+00 # outputs count
+167eae14 # frame checksum
+0000006f # payload length
+0b # type drop
+00000000000003f0 # sequence
+00000000000003ef # durable sequence
+0000018bcfe56807 # wall clock
+8eb1a854 # head checksum
+0123456789ab1def8123456789abcdef # transaction
+00 # part times 2, plus 1 when more parts follow
+01 # ids count
+02 # ids[0].kind
+10 # ids[0].length
+0000018b2f5e3a401234567890abcdef # ids[0].bytes
+01 # entries count
+49 # entries[0] length
+0a # entries[0].target length
+01 # entries[0].target.kind
+ff7fffffffffffffff # entries[0].target.id
+02 # entries[0].ranges count
+00000008 # entries[0].ranges[0].left length
+fffffffffffffffb # entries[0].ranges[0].left
+00000008 # entries[0].ranges[0].right length
+0000000000000005 # entries[0].ranges[0].right
+00000008 # entries[0].ranges[1].left length
+000000000000000a # entries[0].ranges[1].left
+00000008 # entries[0].ranges[1].right length
+fffffffffffffff6 # entries[0].ranges[1].right
+00 # entries[0].has source
+01 # entries[0].mode
+08 # entries[0].cause
+01 # entries[0].report
+fffffffffffffffffe # entries[0].since
+ad7d38e6 # frame checksum
+00000000 # padding
+00000010 # payload length
+0c # type abort
+00000000000003f1 # sequence
+00000000000003f0 # durable sequence
+0000018bcfe56808 # wall clock
+db4af196 # head checksum
+0123456789ab1def8123456789abcdef # transaction
+db093225 # frame checksum
+000000 # padding
+0000002d # payload length
+0d # type built
+00000000000003f2 # sequence
+00000000000003f1 # durable sequence
+0000018bcfe56809 # wall clock
+963748dc # head checksum
+01 # kind
+02 # target length
+00 # target.kind
+00 # target.id
+01 # ranges count
+00000008 # ranges[0].left length
+0000000000000003 # ranges[0].left
+00000008 # ranges[0].right length
+0000000000000004 # ranges[0].right
+01 # read count
+00 # read[0].kind
+04 # read[0].length
+00000007 # read[0].bytes
+ff7fffffffffffffff # start sequence
+7673c5bd # frame checksum
+000000000000 # padding
+0000007f # payload length
+0e # type pending
+00000000000003f3 # sequence
+00000000000003f2 # durable sequence
+0000018bcfe5680a # wall clock
+71eabdae # head checksum
+01 # entries count
+63 # entries[0] length
+49 # entries[0].entry length
+0a # entries[0].entry.target length
+01 # entries[0].entry.target.kind
+ff7fffffffffffffff # entries[0].entry.target.id
+02 # entries[0].entry.ranges count
+00000008 # entries[0].entry.ranges[0].left length
+fffffffffffffffb # entries[0].entry.ranges[0].left
+00000008 # entries[0].entry.ranges[0].right length
+0000000000000005 # entries[0].entry.ranges[0].right
+00000008 # entries[0].entry.ranges[1].left length
+000000000000000a # entries[0].entry.ranges[1].left
+00000008 # entries[0].entry.ranges[1].right length
+fffffffffffffff6 # entries[0].entry.ranges[1].right
+00 # entries[0].entry.has source
+01 # entries[0].entry.mode
+08 # entries[0].entry.cause
+01 # entries[0].entry.report
+fffffffffffffffffe # entries[0].entry.since
+02 # entries[0].replaces count
+01 # entries[0].replaces[0].kind
+10 # entries[0].replaces[0].length
+01111111111111112222222222222222 # entries[0].replaces[0].bytes
+00 # entries[0].replaces[1].kind
+04 # entries[0].replaces[1].length
+00000007 # entries[0].replaces[1].bytes
+01 # kept present
+01 # kept count
+00000008 # kept[0].left length
+8000000000000000 # kept[0].left
+00000008 # kept[0].right length
+0000000000000000 # kept[0].right
+fb1ad4df # frame checksum
+00000000 # padding
+00000009 # payload length
+0f # type confirmed
+00000000000003f4 # sequence
+00000000000003f3 # durable sequence
+0000018bcfe5680b # wall clock
+1275f6aa # head checksum
+ff7fffffffffffffff # epoch
+2b445e6c # frame checksum
+0000 # padding
+00000005 # payload length
+10 # type retired
+00000000000003f5 # sequence
+00000000000003f4 # durable sequence
+0000018bcfe5680c # wall clock
+d649ca49 # head checksum
+01 # kind
+e0ffffff # value
+06597a64 # frame checksum
+000000000000 # padding
+0000008a # payload length
+11 # type truncate
+00000000000003f6 # sequence
+00000000000003f5 # durable sequence
+0000018bcfe5680d # wall clock
+2338a46c # head checksum
+02 # step
+fffffffffffffffffe # truncatedAt
+01 # sstables count
+0a # sstables[0] length
+02 # sstables[0].data directory length
+2f64 # sstables[0].data directory
+01 # sstables[0].ids count
+00 # sstables[0].ids[0].kind
+04 # sstables[0].ids[0].length
+00000007 # sstables[0].ids[0].bytes
+01 # entries count
+3a # entries[0] length
+02 # entries[0].target length
+00 # entries[0].target.kind
+00 # entries[0].target.id
+01 # entries[0].ranges count
+00000008 # entries[0].ranges[0].left length
+8000000000000000 # entries[0].ranges[0].left
+00000008 # entries[0].ranges[0].right length
+8000000000000000 # entries[0].ranges[0].right
+01 # entries[0].has source
+01 # entries[0].source.kind
+10 # entries[0].source.length
+01111111111111112222222222222222 # entries[0].source.bytes
+06 # entries[0].cause
+00 # entries[0].report
+ffffffffffffffffff # entries[0].since
+01 # removed count
+01 # removed[0]
+01 # added count
+2a # added[0] length
+00 # added[0].id
+ff7fffffffffffffff # added[0].generation
+00000008 # added[0].slice.left length
+0000000000000000 # added[0].slice.left
+00000008 # added[0].slice.right length
+0000000000000064 # added[0].slice.right
+00 # added[0].data directory length
+00 # added[0].split factor
+00 # added[0].Lucene version length
+01 # added[0].state
+00 # added[0].replaces count
+00 # added[0].failure present
+00 # added[0].corrupt
+00 # added[0].attempts
+01 # retired count
+ff7fffffffffffffff # retired[0]
+006bb4ca # frame checksum
+00 # padding
+00000015 # payload length
+12 # type settings
+00000000000003f7 # sequence
+00000000000003f6 # durable sequence
+0000018bcfe5680e # wall clock
+e873e249 # head checksum
+01 # settings.disabled
+00 # settings.reads disabled
+01 # settings.builds paused
+02 # settings.overrides count
+00 # settings.overrides[0].key length
+00 # settings.overrides[0].value length
+06 # settings.overrides[1].key length
+6d61785fc3a9 # settings.overrides[1].key
+03 # settings.overrides[1].value length
+e282ac # settings.overrides[1].value
+01 # settings.format.major
+c0ffff # settings.format.minor
+5b180c8f # frame checksum
+000000000000 # padding
+00000019 # payload length
+09 # type add
+00000000000003f8 # sequence
+00000000000003f7 # durable sequence
+0000018bcfe5680f # wall clock
+b02bbf4d # head checksum
+0123456789ab1def8123456789abcdef # transaction
+00 # part times 2, plus 1 when more parts follow
+09 # cause
+00 # sstables count
+01 # not indexed count
+03 # not indexed[0].kind
+03 # not indexed[0].length
+010203 # not indexed[0].bytes
+1ac83b59 # frame checksum
+0000 # padding
+00000019 # payload length
+0a # type replace
+00000000000003f9 # sequence
+00000000000003f8 # durable sequence
+0000018bcfe56810 # wall clock
+acccf873 # head checksum
+0123456789ab1def8123456789abcdef # transaction
+01 # part times 2, plus 1 when more parts follow
+01 # inputs count
+00 # inputs[0].kind
+04 # inputs[0].length
+00000007 # inputs[0].bytes
+00 # outputs count
+e663c0c7 # frame checksum
+0000 # padding
+00000025 # payload length
+0a # type replace
+00000000000003fa # sequence
+00000000000003f9 # durable sequence
+0000018bcfe56811 # wall clock
+e22b0eab # head checksum
+0123456789ab1def8123456789abcdef # transaction
+03 # part times 2, plus 1 when more parts follow
+01 # inputs count
+02 # inputs[0].kind
+10 # inputs[0].length
+0000018b2f5e3a401234567890abcdef # inputs[0].bytes
+00 # outputs count
+4d9a6b1e # frame checksum
+000000000000 # padding
+00000019 # payload length
+0a # type replace
+00000000000003fb # sequence
+00000000000003fa # durable sequence
+0000018bcfe56812 # wall clock
+1fafea5b # head checksum
+0123456789ab1def8123456789abcdef # transaction
+04 # part times 2, plus 1 when more parts follow
+01 # inputs count
+00 # inputs[0].kind
+04 # inputs[0].length
+00000007 # inputs[0].bytes
+00 # outputs count
+0cf9b15f # frame checksum
+0000 # padding
+00000049 # payload length
+08 # type flush
+00000000000003fc # sequence
+00000000000003fb # durable sequence
+0000018bcfe56813 # wall clock
+4407c90f # head checksum
+0123456789ab1def8123456789abcdef # transaction
+01 # part times 2, plus 1 when more parts follow
+05 # epoch
+00 # sstables count
+01 # gaps count
+34 # gaps[0] length
+02 # gaps[0].target length
+01 # gaps[0].target.kind
+02 # gaps[0].target.id
+02 # gaps[0].ranges count
+00000008 # gaps[0].ranges[0].left length
+0000000000000000 # gaps[0].ranges[0].left
+00000008 # gaps[0].ranges[0].right length
+0000000000000001 # gaps[0].ranges[0].right
+00000008 # gaps[0].ranges[1].left length
+0000000000000002 # gaps[0].ranges[1].left
+00000008 # gaps[0].ranges[1].right length
+0000000000000003 # gaps[0].ranges[1].right
+37fc438a # frame checksum
+0000 # padding
+00000031 # payload length
+08 # type flush
+00000000000003fd # sequence
+00000000000003fc # durable sequence
+0000018bcfe56814 # wall clock
+5c9a47b4 # head checksum
+0123456789ab1def8123456789abcdef # transaction
+02 # part times 2, plus 1 when more parts follow
+05 # epoch
+00 # sstables count
+01 # gaps count
+1c # gaps[0] length
+02 # gaps[0].target length
+01 # gaps[0].target.kind
+02 # gaps[0].target.id
+01 # gaps[0].ranges count
+00000008 # gaps[0].ranges[0].left length
+0000000000000004 # gaps[0].ranges[0].left
+00000008 # gaps[0].ranges[0].right length
+0000000000000005 # gaps[0].ranges[0].right
+d20c7b12 # frame checksum
+0000 # padding
+00000005 # payload length
+c8 # type unknown
+00000000000003fe # sequence
+00000000000003fd # durable sequence
+0000018bcfe56815 # wall clock
+8ba7cd79 # head checksum
+0102030405 # payload of an unknown type
+3a1dd92d # frame checksum
+000000000000 # padding
