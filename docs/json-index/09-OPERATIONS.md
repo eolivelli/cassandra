@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: format versions, settings and operations
 
-Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 12): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 19, 20, 21; section numbers are shared by all the documents.
 
 ## 19. Format versions and upgrades
@@ -228,15 +228,15 @@ Every limit and budget is configurable, except the constants listed near the end
 | `build_share` | 20% of indexer time | runtime | 50% for a shard whose range is not indexed; what live writes leave idle is always lent to builds |
 | `indexing_buffer_space` | 1/16 of the heap | restart | Lucene indexing buffers of all shards |
 | `version_map_space` | 1/64 of the heap | restart | reaching a shard's share forces its refresh |
-| `flush_wait_timeout` | 30 s, at least 15 s | runtime | longest time a flush thread waits for the index in total, 5 s of it kept for the journal record; then the sstable is pending for the shards behind. Also the longest wait for any other journal record; a journal copy that does not answer within it is dropped from use (sections [6.5](04-WRITE-PATH.md), [9.3](05-BUILDS-LIFECYCLE.md)) |
+| `flush_wait_timeout` | 30 s, at least 15 s | runtime | longest time a flush thread waits for the index in total, 5 s of it kept for the journal record; then the sstable is pending for the shards behind. Also the longest wait for any other journal record; a journal copy that has not synced a record this long after it was handed to its thread is dropped from use, also when the caller stopped waiting earlier (sections [6.5](04-WRITE-PATH.md), [9.3](05-BUILDS-LIFECYCLE.md)) |
 | `shard_stall_timeout` | 120 s | runtime | time observed by the detector without progress: the shard is failed. A pause of the process does not count (section 21.2) |
-| `shard_rebuild_max_attempts`, `shard_rebuild_backoff` | 3, 1 minute | runtime | the back-off doubles at each attempt, up to 1 hour. Waiting for the old writer to close is not an attempt ([section 6.6](04-WRITE-PATH.md)). A failure after the shard has been open for 1 hour counts as the first ([section 9.3](05-BUILDS-LIFECYCLE.md)) |
+| `shard_rebuild_max_attempts`, `shard_rebuild_backoff` | 3, 1 minute | runtime | the back-off doubles at each attempt, up to 1 hour. Waiting for the old writer to close is not an attempt ([section 6.6](04-WRITE-PATH.md)). A failure after the shard has been open for 1 hour counts as the first. A shard that replaces a failed one takes its count ([section 9.3](05-BUILDS-LIFECYCLE.md)) |
 | `enable_rebuild_percent` | 50 | runtime | at `enable`, the pending share of the table above which the shards are rebuilt instead ([section 8.2](04-WRITE-PATH.md)) |
 | `max_startup_placeholders` | 5 million | runtime | per shard; beyond, it is rebuilt at startup ([section 6.5](04-WRITE-PATH.md)) |
 | `min_free_space` | 5% of the disk but at most 100 GiB, and never less than `max_segment_size` × `merge_threads` | runtime | a size per data directory: builds pause below twice this, the shards of the directory below it ([section 6.6](04-WRITE-PATH.md)). On a small disk that is nearly full, set it lower, down to the second term |
 | `journal_file_size` | 16 MiB | restart | size at which a journal file is replaced, and of the spare file kept for a full disk ([section 9.3](05-BUILDS-LIFECYCLE.md)) |
 | `orphan_retention` | 1 day | runtime | how long directories that the journal does not name are kept ([section 9.3](05-BUILDS-LIFECYCLE.md)) |
-| `max_mapped_files_percent` | 80 | runtime | of `vm.max_map_count`; beyond, no shard is split, no generation and no rebuild beside a serving shard is started, and the coordinator refuses `CREATE INDEX`. Initial shards and replacements of lost shards are always created ([section 12](05-BUILDS-LIFECYCLE.md)) |
+| `max_mapped_files_percent` | 80 | runtime | of `vm.max_map_count`, read at startup: the budget of the index for the effective backlog limit ([section 6.3](04-WRITE-PATH.md)); the rest is the reserve for the sstables. When the process is beyond it, or when an effective limit of 22 would not fit with the shards to add, no shard is split, no generation and no rebuild beside a serving shard is started, and the coordinator refuses `CREATE INDEX`. Initial shards and replacements of lost shards are always created ([section 12](05-BUILDS-LIFECYCLE.md)) |
 | `max_unindexed_percent` | 25 | runtime | share of the node's token span not built yet after a bootstrap, a replace or a first build, beyond which the table's indexes are not queryable on the node. Failed shards and gaps are not counted: their ranges are reported one by one ([section 10.6](06-READ-PATH.md)) |
 | `refresh_interval_ms`, `refresh_min_bytes`, `refresh_max_interval_ms` | 1000, 1 MiB, 5000 | override | raise the interval on dense nodes with many updates ([section 18.1](08-SCALABILITY.md)) |
 | `refresh_wait_max_requests` | 1024 | runtime | parked `"refresh": "wait_for"` requests; each waits at most `refresh_max_interval_ms` |
@@ -250,7 +250,7 @@ Every limit and budget is configurable, except the constants listed near the end
 | `merge_threads` | cores / 4, at least 2, at most 16 | restart | smallest merges first, one slot reserved for them; round-robin over tables |
 | `merge_throughput` | per data directory: 400 MiB/s, or 100 MiB/s when `disk_optimization_strategy` is `spinning` | runtime | its own limiter. Set it to what the disk sustains: a SATA SSD does not reach the default |
 | `merge_live_share` | 60% | runtime | of the rate, guaranteed to merges of live indexing; the rest to builds, splits, relocations and rebuilds. A share that is not used is lent |
-| `max_merge_backlog_segments` | 100 | runtime | per shard. Counts only the segments that a merge can still reduce, those below half of `max_segment_size`: a fully merged shard has a backlog near zero whatever its size. Above the limit live merges take the share of builds; above 1.5 times the shard is at full pressure, which closes admission; above 3 times its queue counts as full, so live entries open a gap, and builds into the shard wait (sections [6.3](04-WRITE-PATH.md), [6.7](04-WRITE-PATH.md)) |
+| `max_merge_backlog_segments` | 100 | runtime | per shard. Counts only the segments that a merge can still reduce, those below half of `max_segment_size`: a fully merged shard has a backlog near zero whatever its size. At least 30. The shards use the **effective limit**, which is lower when the node has many shards for its maps or its heap: every serving shard at 3 times the limit, and every shard not serving yet at the limit, must fit in `max_mapped_files_percent` and in 1/8 of the heap for reader state; never below 22. Above it live merges take the share of builds, and builds into the shard wait; above 1.5 times the shard is at full pressure, which closes admission; above 3 times it counts as full (a shard not serving yet: above 1 time), so live entries open a gap (sections [6.3](04-WRITE-PATH.md), [6.7](04-WRITE-PATH.md)) |
 | `max_segment_size` | 5 GiB; 1 GiB when the heap is below 8 GB | restart | a fully merged shard has 30 to 60 segments with 5 GiB, up to about 220 with 1 GiB ([section 3.1](01-ARCHITECTURE.md)) |
 | `deletes_percent_allowed` | 20 | override | 5 to 50 |
 | `build_threads` | cores / 4, at least 2, at most 16 | restart | node-wide pool of the threads that scan the base table. A build divides the token range of a shard into sub-ranges, so several threads can work on one shard ([sections 6.6](04-WRITE-PATH.md), [9.1](05-BUILDS-LIFECYCLE.md)) |
@@ -278,14 +278,14 @@ Every limit and budget is configurable, except the constants listed near the end
 | `count_max_rows` | 1000 | runtime | aggregates on the row path |
 | `search_max_moved` | 2 | runtime | an attempt is moved for slowness only when at most this many are unanswered |
 | `search_max_concurrent` | 2 × `search_threads` | restart | slots; a request costs the part of the node's ranges it covers, at least 1/8 slot. Vector requests are admitted by estimated cost instead ([section 14.2](07-SEARCH.md)) |
-| `search_queue_timeout` | 250 ms | runtime | wait for a slot before the replica answers overloaded |
+| `search_queue_timeout` | 250 ms | runtime | wait for a slot before the replica answers overloaded; also how long a statement of the coordinator waits for its first reservation in `search_space` |
 | `search_max_statements` | a quarter of `native_transport_max_threads` (32), at least 1 | runtime | sorted, BM25 and vector statements a coordinator runs at once; each holds a native request thread. Beyond, `INDEX_OVERLOADED` at once |
 | `aggregation_max_statements` | 8, at most an eighth of `native_transport_max_threads`, at least 1 | runtime | the same for `json_index_count` and `json_index_aggs`, which can last `aggregation_timeout`. The sum of the two is at most half of `native_transport_max_threads`. At startup larger values are lowered to fit, neither below 1, with a warning: the node never refuses to start for them. `set` refuses a value that breaks the rule |
 | `search_threads` | cores / 2, at least 2, at most 32 | restart | the only threads that run search-verb requests; one request holds at most half |
 | `search_max_limit` | 10,000 | runtime | largest `LIMIT + skip` of a sorted query, largest single request to a replica |
 | `fetch_margin`, `fetch_window`, `fetch_min_time` | 10% (at least 10), 128, 500 ms | runtime | [section 10.4](06-READ-PATH.md); `fetch_window` also bounds the batches of completion reads |
-| `search_space` | 1/32 of the heap | restart | all coordinator requests of the node, unsorted filters included |
-| `search_merge_space` | 64 MiB, at most a quarter of `search_space` | restart | per coordinator request. A request reserves what it is expected to need (entries × entry size), not the maximum. A filter may pass it by one row per attempt; it starts with the page × the average row size and grows ([section 10.3](06-READ-PATH.md)) |
+| `search_space` | 1/32 of the heap | restart | all coordinator requests of the node, unsorted filters included. A filter sent to N replicas at once needs N × 64 KiB for its first requests: with 48 replicas 3 MiB, so on a 4 GB heap (128 MB) about 42 such filters run at full width at once, and the others send fewer requests at a time ([section 10.3](06-READ-PATH.md)) |
+| `search_merge_space` | 64 MiB, at most a quarter of `search_space` | restart | per coordinator request. A request reserves what it is expected to need (a sort: entries × entry size; a filter: the page × the average row size, at least 64 KiB) and grows up to this value. A filter may pass it by one row per attempt, a sort by one entry per attempt; both are reserved in `search_space` all the same ([sections 10.3, 10.4](06-READ-PATH.md)) |
 | `aggregation_space` | 64 MiB per replica request, at most a quarter of its node-wide limit of 1/32 of the heap | restart | reserved in the same way |
 | `aggregation_timeout` | 60 s | runtime | `json_index_count` and `json_index_aggs`, instead of the range timeout; the timeout of the driver must match |
 | `aggregation_max_concurrent`, `aggregation_max_queued` | 1, 16 | runtime | requests per node: running, waiting. Beyond, overloaded. 2 running is the largest value recommended |
@@ -325,12 +325,12 @@ becomes a setting; adding one is not a change of format unless the last row name
 | Area | Constants |
 | :--- | :--- |
 | Shards ([3.1](01-ARCHITECTURE.md)) | split factor between 1.5 and 2.5, drawn per shard; split also at 25% of Lucene's document limit; merge below half of the target; at most 8 initial shards per table, at least one per directory; an eighth of the target as the size from which `max_shards_per_node` counts a shard; one split, shard merge or relocation at a time on a node |
-| Indexer threads ([6.3](04-WRITE-PATH.md)) | two at most per serving shard, the second from half of `shard_target_size`, all the idle ones for a shard being built; with several data directories the shards of one never occupy the last thread; a directory is stalled after 10 seconds without an I/O call completed or an entry applied; the output of merges is synced every 64 MiB; the stall detector counts each interval between its ticks at most twice its period |
-| Admission ([6.3](04-WRITE-PATH.md)) | a third of `flush_wait_timeout` as the pressure limit; more than half of the local replicas under pressure, the coordinator's own shard included; pressure at its limit above 1.5 × `max_merge_backlog_segments`, the queue full above 3 × and until it is under 1.5 × again; a segment counts below half of `max_segment_size`; 128 KiB above `max_document_bytes` in the guaranteed share of a table; half of `refresh_queue_space` for the stale keys of coordinators |
-| Refresh and flush ([6.3, 6.5](04-WRITE-PATH.md)) | back-off of failed reads of refresh entries from 1 minute to 1 hour; a flush to close a gap is asked when the pressure is below half of `admission_high_mark`; 256 token slices per shard for the counts of placeholders; a third of `flush_wait_timeout` plus 10 seconds (20 seconds by default) for the flushes beyond `memtable_flush_writers` − 1; 5 seconds of `flush_wait_timeout` kept for the journal record, 1 second once a write is parked for memtable space |
+| Indexer threads ([6.3](04-WRITE-PATH.md)) | two at most per serving shard, the second from half of `shard_target_size`, all the idle ones for a shard being built; with several data directories the shards of one never occupy the last thread; a directory is stalled after 10 seconds without an I/O call completed or an entry applied; a shard's directory syncs every file larger than 64 MiB in steps of that size; the stall detector counts each interval between its ticks at most twice its period |
+| Admission ([6.3](04-WRITE-PATH.md)) | a third of `flush_wait_timeout` as the pressure limit; more than half of the local replicas under pressure, the coordinator's own shard included; the effective backlog limit: 25 maps per segment, 1/8 of the heap for reader state, 1 MB per segment when no shard is open, at least 22, computed again once a minute; builds wait above 1 ×, pressure at its limit above 1.5 ×, the queue full above 3 × and until it is under 1.5 × again, for a shard not serving yet above 1 ×; a segment counts below half of `max_segment_size`; 128 KiB above `max_document_bytes` in the guaranteed share of a table; half of `refresh_queue_space` for the stale keys of coordinators |
+| Refresh and flush ([6.3, 6.5](04-WRITE-PATH.md)) | back-off of failed reads of refresh entries from 1 minute to 1 hour; a flush to close a gap is asked when the pressure is below half of `admission_high_mark`; 256 token slices per shard for the counts of placeholders; a third of `flush_wait_timeout` plus 10 seconds (20 seconds by default) for the flushes beyond `memtable_flush_writers` − 1; 5 seconds of `flush_wait_timeout` kept for the journal record, at most 1 second more once a write is parked for memtable space; writes parked for 500 ms without interruption, with the sstable writers of the flush finished, end the wait for the shards |
 | Disk space ([6.6](04-WRITE-PATH.md)) | twice `min_free_space`: builds pause below it, shards that were paused open again above it |
 | Builds and journal ([9.2, 9.3, 9.4](05-BUILDS-LIFECYCLE.md)) | a journal file is replaced only when it is also twice as large as its own checkpoint; the half of a range's data beyond which pending sstables are built by one range build; the lease of a node in the build record, 10 minutes, renewed every minute, and its poll every minute; three passes over what is pending before a rebuilt shard or a new generation is switched in; 1 hour open, after which the failures of a shard are counted from one again |
-| Filters ([5.3, 5.5](03-CQL.md), [10.1, 10.3](06-READ-PATH.md)) | 512 tokens in a `$match` or BM25 text; 256 terms walked for the cost of a range or a set of terms; the row estimate on the 8 largest segments, kept 10 seconds; at most 1,000 sub-ranges per list in an answer |
+| Filters ([5.3, 5.5](03-CQL.md), [10.1, 10.3](06-READ-PATH.md)) | 512 tokens in a `$match` or BM25 text; 256 terms walked for the cost of a range or a set of terms; the row estimate on the 8 largest segments, kept 10 seconds; at most 1,000 sub-ranges per list in an answer; 64 KiB, or the largest row received when that is less, as the smallest byte limit of a request |
 | Slow attempts ([10.3, 10.4](06-READ-PATH.md)) | 3 × the expected time, at least 100 ms; a third of the statement's timeout when none has answered; a tenth of the read timeout before another replica is asked for a row when the table has no speculative retry |
 | Search protocol ([10.4](06-READ-PATH.md)) | 1.5 × the share with a floor of 32 entries, growth by 4; a term walk is abandoned at 4 × its estimate; 1,000 keys per stale-keys message; half of `search_merge_space` for the entries out of place of a sort; 1 KiB as the row size assumed by a coordinator without data of the table |
 | Remembered ranges ([10.6](06-READ-PATH.md)) | 10,000 per table |
@@ -352,13 +352,18 @@ becomes a setting; adding one is not a change of format unless the last row name
 | **Sum** | **46%, 57% with vectors** | 1.8, 2.3 GB | 14.3, 17.7 GB |
 
 - Outside the budgets: reader state and live-document bitsets ([section 6.7](04-WRITE-PATH.md)), up to about 3 GB on the
-  largest reference node while it builds a generation ([section 18.1](08-SCALABILITY.md)); the parsed trees of the
-  indexer threads, about 10 × `parse_space`, 1% of the heap; the trees of the matchers on the read stage, one document
-  at a time per read thread; the live set of the vector stores, one bit per stored vector (20 MB for 125 million,
-  [section 14.2](07-SEARCH.md)); and Cassandra's own requests in flight (10%) and repair sessions (up to 6%).
-- **A startup check** adds the budgets, the memtables and the estimated reader state and bitsets of the shards it
-  opens, logs the sum, and warns above 70% of the heap. It also warns when a JSON index exists and
-  `memtable_flush_writers` is 1. It never refuses to start.
+  largest reference node while it builds a generation ([section 18.1](08-SCALABILITY.md)). When merges fall behind the
+  effective backlog limit keeps the reader state within 1/8 of the heap, 0.5 GB of 4 and 3.9 GB of 31, unless not even
+  its floor of 22 fits; the parsed trees of the indexer threads, about 10 × `parse_space`, 1% of the heap; the trees of
+  the matchers on the read stage, one document at a time per read thread; the live set of the vector stores, one bit per
+  stored vector (20 MB for 125 million, [section 14.2](07-SEARCH.md)); and Cassandra's own requests in flight (10%) and
+  repair sessions (up to 6%).
+- **A startup check** adds the budgets, the memtables and the estimated reader state and bitsets of the shards it opens,
+  logs the sum, and warns above 70% of the heap. It also warns when a JSON index exists and the value of
+  `memtable_flush_writers` is 1. It never refuses to start. It logs the effective backlog limit, and warns when even 22
+  does not fit: `JSON index: <n> open shards do not fit in <maps | reader state>: <needed> needed, <budget> available.
+  Raise vm.max_map_count (now <value>) | the heap (now <value>), or drop an index`. The node starts, and is not
+  protected when all its shards fall behind ([section 6.7](04-WRITE-PATH.md)).
 
 **Threads and effective values** on three machines:
 
@@ -422,7 +427,7 @@ every metric of the phases delivered so far exists. The thresholds are the start
 | `ValidationSkipped` | gauge | node | `skip_validation` is true | 1 for 1 hour |
 | `RejectedDocuments`, `TruncatedDocuments`, `LateDocuments`, `AnalysisCutDocuments` | gauge | table | documents Lucene rejected; cut at a limit; applied after the purge of their tombstone; with a text cut by the analysis | rejected growing; no alert |
 | `EntriesDropped`, `Gaps`, `GapAge` | meter, gauge, gauge | table | entries that left a gap; shards that have one; age of the oldest | `GapAge` over 15 minutes |
-| `GapsNeedRestart` | gauge | table | gaps of an epoch whose flush failed, which only a restart ends | over 0 at once |
+| `GapsNeedRestart` | gauge | table | gaps of an epoch whose flush failed, which only a restart ends; the switch of a rebuilt shard or of a new generation may wait for it ([section 9.1](05-BUILDS-LIFECYCLE.md)) | over 0 at once |
 | `StalledDirectories` | gauge | node | data directories in which an indexer thread or a commit does nothing | over 0 for 1 minute |
 | `IndexerBusyPercent` | gauge | node | share of the indexer threads that work | over 80% for 1 hour; over 50%: do not start a generation build |
 | `MergeRateUsedPercent` | gauge | directory, live or other | share of `merge_throughput` in use | live over 50%: do not start a generation build |
@@ -431,7 +436,7 @@ every metric of the phases delivered so far exists. The thresholds are the start
 | `PendingSSTables`, `PendingSSTablesAge` | gauge | table | sstables not indexed yet, age of the oldest | age over 1 hour outside a bootstrap |
 | `UnindexedPercent` | gauge | table, cause | share of the node's tokens not indexed, in all and by cause: bootstrap and first build, which count toward `max_unindexed_percent`; failed shard; gap; other | over 0 for 1 hour; at once when the node's indexes are not queryable |
 | `FailedShards`, `ShardsNeedOperator`, `PausedShards` | gauge | table | failed shards; shards that no longer retry; shards paused for space | over 0 for 30 minutes; the last two at once |
-| `ShardLimitReached` | gauge | node | `max_shards_per_node` reached: no split, no generation build | 1 at once |
+| `ShardLimitReached` | gauge | node | `max_shards_per_node` reached, or an effective backlog limit of 22 does not fit with the open shards: no split, no generation build, and in the second case no `CREATE INDEX` and no rebuild beside a serving shard | 1 at once |
 | `NotOwnedBytes` | gauge | table | index data outside the ranges of the node, until a cleanup | none |
 | `Placeholders`, `RecheckDocuments` | gauge | table | documents to refresh; documents always checked against the row | placeholders not falling for 1 hour |
 | `FlushWaitsExpired` | meter | table | flushes that did not wait for every shard | more than 1 per hour |
@@ -445,6 +450,7 @@ every metric of the phases delivered so far exists. The thresholds are the start
 | `BudgetUsedPercent` | gauge | node, budget | each heap budget of section 20 | over 95% for 15 minutes |
 | `ReaderStateBytes`, `LiveDocsBytes` | gauge | node | heap outside the budgets; the second includes the live set of the vector stores | sum with the budgets over 70% of the heap |
 | `MappedFiles` | gauge | node | mapped index files, beside `vm.max_map_count` | over 70% of the limit; at `max_mapped_files_percent` splits and builds are refused |
+| `MergeBacklogLimit` | gauge | node | the effective backlog limit in segments per shard ([section 6.3](04-WRITE-PATH.md)) | 22, the floor, for 10 minutes: no room for more shards; raise `vm.max_map_count` or the heap |
 | `Queries` | timer | table, kind | index queries: filter, sort, BM25, vector, count, aggregation | the service's own target |
 | `QueriesFailed` | meter | table, reason | one per failure reason | any reason above 1% of `Queries` |
 | `DegradedReads` | meter | table | reads answered with fewer replicas ([section 10.5](06-READ-PATH.md)) | any, unless expected |
@@ -484,4 +490,4 @@ every metric of the phases delivered so far exists. The thresholds are the start
 | Schema disagreement | `QueriesFailed` with `INDEX_NOT_AVAILABLE` while `nodetool describecluster` shows several schema versions | the base table's rule: resolve the disagreement; no action on the index |
 | A shard in "needs operator" | `ShardsNeedOperator` | `verify` tells corruption from an environment problem; correct the disk or the space, then `rebuild` with the shard's token range. The range is served by the other replicas meanwhile |
 | Sustained overload | `WritesRefusedByCoordinator`, `QueueDelay`, `Gaps` | the overload rule of section 21; gaps repair themselves when the load falls |
-| Mapped files near the limit, splits refused | `MappedFiles` | raise `vm.max_map_count` to Cassandra's recommended value (1,048,575) |
+| Mapped files near the limit, splits or `CREATE INDEX` refused, builds that wait | `MappedFiles`, `MergeBacklogLimit`, `ShardLimitReached` | raise `vm.max_map_count` to Cassandra's recommended value (1,048,575); when reader state is the limit, a larger heap or fewer indexed tables |

@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: write path, TTL and index compaction
 
-Part of the JSON index design (draft 11): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 12): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 6, 7, 8; section numbers are shared by all the documents.
 
 ## 6. Write path
@@ -169,15 +169,56 @@ shard is the highest of:
   half ([section 20](09-OPERATIONS.md)). An entry larger than the space left is taken when its table has nothing queued;
 - the merge backlog: the segments that a merge can still reduce, those below half of `max_segment_size`. The merge
   policy leaves the larger ones alone, so a large shard is not behind because of them. The term is 100% when the backlog
-  is above 1.5 × `max_merge_backlog_segments`, which closes admission, and 0 below.
+  is above 1.5 × the **effective backlog limit** (below), which closes admission, and 0 below.
 
 The queue is **full** at 100% on the first or the third term, or on the second for the shards that hold more than the
-average of it. It also counts as full when the merge backlog passes 3 × `max_merge_backlog_segments`, until the backlog
-is back under 1.5 times. Admission does not protect one slow replica, or a remote datacenter, and without this limit
-their segments, and the files they map, would grow until the node has no mapping left for its sstables. It holds for
-every producer: write entries are dropped with a gap, refresh entries as for a full space, and builds into the shard,
-the other tasks inside `build_queue_space` and the replacements of the purge pass wait. Once what is already queued has
-been applied, no new segment is made until the merges have caught up.
+average of it. A serving shard also **counts as full** when its merge backlog passes 3 × the effective backlog limit,
+until it is back under 1.5 times. Admission does not protect one slow replica, or a remote datacenter, and without this
+limit their segments, and the files they map, would grow until the node has no mapping left for its sstables.
+
+**The effective backlog limit** is one value for all the shards of a node, because merge threads and disks are shared
+and all the shards can fall behind together. It is the smaller of `max_merge_backlog_segments` and the largest value for
+which the node stays inside both budgets when every serving shard stands at 3 times the limit and every shard that does
+not serve yet at the limit:
+
+> (budget in segments − segments that do not count in the backlog) / (3 × serving shards + shards not serving yet),
+> rounded down
+
+| Budget | In segments |
+| :--- | :--- |
+| Maps: `max_mapped_files_percent` of the `vm.max_map_count` read at startup. The rest is the reserve for the sstables | divided by 25 maps per segment |
+| Reader state: 1/8 of the heap | divided by the average reader state per segment of the open shards, 1 MB when there is none |
+
+- It is computed at startup, whenever the number of open shards of the node changes, and once a minute, because new
+  paths and large segments change it too; the shards of a generation or of a rebuild count as soon as they are open.
+- **It is never below 22**, one more than the small segments a healthy shard can hold (section 6.7). What would add
+  shards for which even 22 does not fit is refused: `CREATE INDEX`, by the coordinator after checking its own node; a
+  split; a generation build and a rebuild beside a serving shard, with an error that names the two budgets, what each
+  needs and what it has. They must fit while they are built, with the large segments of the shards they replace, and
+  once they serve. Existing shards are still opened, and the initial shards and the replacements of lost shards created
+  ([section 12](05-BUILDS-LIFECYCLE.md)); the node then reports `ShardLimitReached`, and logs a warning at startup.
+- The metric `MergeBacklogLimit` gives the value. Section 6.7 has it for the reference nodes.
+
+Live entries of a full shard are lost to it: write entries are dropped with a gap, refresh entries as for a full space.
+Once what is already queued has been applied, no new segment is made until the merges have caught up.
+
+- **Builds stop earlier.** Builds into the shard, the other tasks inside `build_queue_space` and the replacements of the
+  purge pass wait while the backlog is above the effective limit, or the shard is full. Admission closes only at 1.5
+  times, so a build alone does not close it. The limit of 3 times thus concerns live entries.
+- **A shard that does not serve yet**, of a generation under construction or built beside a serving shard, counts as
+  full above the effective limit itself, until it is back at it. Live entries beyond that leave a gap, which the build
+  repairs ([section 9.1](05-BUILDS-LIFECYCLE.md)). Its windows wait as said above and go on: they do not fail, or the
+  segments of a build could make its own windows fail again and again. The wait ends: with its merges done a shard is
+  under the limit, which is never below 22 (section 6.7), and the merges are asked for as below. They need a share of
+  the merge rate: a build stands still while live merges take the share of builds (section 6.7).
+- **A full shard holds no build thread.** No window is started for a full shard; a window that meets one that serves
+  gives its thread back, and the slice stays pending. Otherwise a few full shards would stop the builds of all the
+  others.
+- A shard that is being built beside a serving one reports no pressure.
+- **A full shard merges without a write.** Lucene looks for merges after a flush that wrote something, after a merge and
+  on `maybeMerge()`, not when a writer is opened; and a full shard flushes nothing. The index therefore calls
+  `maybeMerge()` when it opens a writer, and again at every tick of the refresh scheduler while the shard counts as full
+  and has no merge pending or running.
 
 A vector insert queue that is full ([section 14.2](07-SEARCH.md)) counts as service time of the shard that feeds it:
 the shard leaves the run list of the indexer threads until the insert queue is half empty, and they take other shards;
@@ -198,9 +239,9 @@ never creates a hint.
   proposal**: nothing was proposed, the refusal costs that round, and the next round supersedes the ballot left behind.
 - **Reported pressure.** A replica whose shard is above `admission_high_mark` adds to its response the table, the token
   slice of the shard and the pressure, as an entry of the message's custom parameters, which older nodes skip
-  ([section 13](10-PROJECT.md), C9). Every response to a message that applied a write carries it, those of Paxos commits
-  included: a table written only by LWTs has no other. The entry has the key `json_index.pressure` and this value, in
-  which a reader ignores the bytes after those it knows:
+  ([section 13](10-PROJECT.md), C9). Every response to a client write carries it, those of Paxos commits included: a
+  table written only by LWTs has no other. Hints and read repair need none. The entry has the key `json_index.pressure`
+  and this value, in which a reader ignores the bytes after those it knows:
 
   | Field | Type |
   | :--- | :--- |
@@ -258,8 +299,8 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
 
 - **A stuck disk must not take every thread.** With several data directories, the shards of one directory never occupy
   the last indexer thread. A directory is **stalled** when a thread or a commit working in it has done nothing for 10
-  seconds: no entry applied, no I/O call completed, measured by the detector below. No call is large: the output of
-  merges is synced in steps (section 6.5), so a big file is not taken for a stuck disk. The shards of a stalled
+  seconds: no entry applied, no I/O call completed, measured by the detector below. No call is large: every big file is
+  synced in steps (section 6.5), so it is not taken for a stuck disk. The shards of a stalled
   directory are given to no thread until that work moves again. With a single directory nothing can be spared: a stuck
   disk stops the indexing of every table of the node, and gaps open.
 - **A refresh entry may read another disk**: shards do not move when the disk boundaries change. A thread blocked in the
@@ -279,7 +320,8 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   checks that the stored version is still the one it saw.
 - **Builds have a guaranteed share** of indexer time (`build_share`, default 20%), raised to 50% for a shard whose
   absence makes ranges not indexed, so a rebuild finishes under sustained live load. They wait when their space
-  (`build_queue_space`) is full and cannot make client writes fail.
+  (`build_queue_space`) is full, and for the merge backlog of the shard as said under *Pressure*, so a build alone
+  does not make client writes fail.
 - Range operations (cleanup, split, truncate, purge) put a **barrier** in the queues of the shards they touch. A
   barrier covers every lane and counts entries taken by a thread but not yet applied. The flush wait counts the same.
   An entry enqueued behind the barrier is routed by token when it is dequeued. An alert is raised when a barrier waits
@@ -398,7 +440,8 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
 - **Opening a closed shard: the gap is marked before the queue takes any entry.** The state of a shard and its marks
   change under the lock of the journal's state ([section 9.3](05-BUILDS-LIFECYCLE.md)), and the hook of a flush reads
   both under it:
-  1. the writer is opened at the last commit and the shard goes from *closed* to *opening*. An opening shard still drops
+  1. the writer is opened at the last commit, with a call of `maybeMerge()` (section 6.3), and the shard goes from
+     *closed* to *opening*. An opening shard still drops
      every entry and marks its gap, also when the index was disabled until now, and every hook still lists it;
   2. a barrier on `Keyspace.writeOrder` is issued and awaited: no write that saw a disabled index is still running;
   3. in one step under the lock, the gap is marked for every epoch open at that instant and the shard starts to take
@@ -410,6 +453,8 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
   `flush` record is already written, as a truncate can do, is recorded by a `pending` record that names its sstables.
   The gap does not cover the entries of a build, which have epoch 0: a window or source scan that was running for the
   shard when it closed has failed, and its range stays pending ([section 9.1](05-BUILDS-LIFECYCLE.md)).
+  **An empty shard that serves in place of a corrupt one** on a running node goes through the same states: it is
+  *opening* from the record that adds it until step 3 ([section 9.1](05-BUILDS-LIFECYCLE.md)).
 - **While a shard has a gap for an epoch, the other entries of that epoch are dropped too**, queued ones included:
   their sstable will be scanned for the shard anyway. This frees an overloaded shard at once instead of making it read
   each row. Entries of later epochs are queued as usual, so the shard is current again from the next memtable on.
@@ -438,7 +483,7 @@ written) this section relies on:
 
 | Record | What it says here | Written |
 | :--- | :--- | :--- |
-| `flush` | the epoch, its sstables (possibly none), the token ranges with a gap for each target (the serving generation, one being built, a shard being built beside a serving one) | synced **before** the flush transaction commits. One record ends the epoch and makes its sstables pending for the gaps. The epoch is confirmed when the transaction has committed and the sstables are in the tracker |
+| `flush` | the epoch, its sstables (possibly none), the token ranges with a gap for each target (the serving generation, one being built, a shard being built beside a serving one) | synced **before** the flush transaction commits, or still queued when the wait for it ended (flush step 3). One record ends the epoch and makes its sstables pending for the gaps. The epoch is confirmed when the transaction has committed and the sstables are in the tracker |
 | `confirmed` | the flush transaction of the epoch has committed and its sstables are live | without a sync of its own: when it is lost, startup finds out from the live sstables |
 | `retired` | an epoch that nothing will confirm (a clean memtable; a truncate retires its epochs in its own record), or every boot up to one | the first without a sync of its own; a boot after the placeholders are committed |
 | `built` | a pending sstable is indexed for some ranges | after the commit of the shards that hold them |
@@ -448,23 +493,30 @@ written) this section relies on:
 Gaps are recorded as token ranges, not as shard numbers, so a split or a merge changes nothing.
 
 **Flush.** `getBlockingFlushTask(Memtable)` runs after the write barrier of the memtable, on a flush thread the whole
-node shares, so the index does as little as possible there. When the memtable is switched out, the shards start
-writing their indexing buffers on the indexer threads. Then, for epoch E:
+node shares, while the sstable writers of the flush work on others, so the index does as little as possible there; it
+can ask whether these writers have finished ([section 13](10-PROJECT.md), C50). When the memtable is switched out, the
+shards start writing their indexing buffers on the indexer threads. Then, for epoch E:
 
 1. wait until no queue holds an entry of an epoch up to E, refresh entries that belong to a write included;
 2. ask the index's **commit executor** (`commit_threads`) to commit every shard that applied entries since its last
    commit, in parallel per data directory. Lucene's commit runs and syncs on its caller, so it must not be the flush
    thread: one stuck disk would stop the flushes of every table;
 3. the flush thread waits for the index at most `flush_wait_timeout` (default 30 s) **in total**: 5 seconds are kept for
-   the record of step 4, the rest is for steps 1 and 2. The wait also ends **as soon as a write of any table is parked
-   for memtable space**: this memtable, and those flushed after it, give their memory back only when this flush ends,
-   and a parked write would time out and be hinted. The record of step 4 then has 1 second. Commit log replay, in which
-   no client waits, does not end the wait. **When the wait ends, the shards that are behind get a gap for E**; they are
-   not failed, and what they have queued for E is dropped;
+   the record of step 4, the rest is for steps 1 and 2. This memtable, and those flushed after it, give their memory
+   back only when this flush ends, and a write parked for memtable space would time out and be hinted. So:
+   - the wait for steps 1 and 2 also ends when writes of any table have been parked for memtable space for 500 ms
+     without interruption **and the sstable writers of this flush have finished**. Before that the end of the wait would
+     free nothing: a short park is the normal back-pressure of Cassandra;
+   - the wait for the record ends too: once a write is parked, whenever that happens, the record has at most 1 second
+     more, and none once one copy of the journal has synced it;
+   - commit log replay, in which no client waits, ends neither wait.
+
+   **When the wait for steps 1 and 2 ends, the shards that are behind get a gap for E**; they are not failed, and what
+   they have queued for E is dropped;
 4. when the sstables are written, the lifecycle hook writes the `flush` record. Its ranges with a gap are those of the
    shards that have a mark for E (step 3, a dropped entry, a shard opened again) and those that are not open: failed,
    paused, disabled or opening;
-5. the flush transaction commits, the tracker receives the sstables, E is confirmed.
+5. the flush transaction commits, the tracker receives the sstables, E is confirmed once the record is durable.
 
 - **The index task never throws, and the hook never fails the flush.**
 - **It does not hold the flush threads for a stuck disk.**
@@ -482,13 +534,16 @@ writing their indexing buffers on the indexer threads. Then, for epoch E:
   a JSON index exists and the value is 1.
 - A commit syncs the files it has not synced yet: the shard's directory remembers what it already synced, where Lucene
   would call `fsync` on every file of every segment again. It writes and syncs a new live-documents file for each
-  segment that received deletions. **The output of a merge is synced on the merge thread**, every 64 MiB as it is
-  written and completely before the merged segment is published. A commit is thus left with the small files of the
+  segment that received deletions. **The directory syncs any file larger than 64 MiB in steps of that size, as it is
+  written**, whoever writes it: a refresh, a flush for memory, a merge. **The output of a merge is synced on the merge
+  thread**, completely before the merged segment is published. A commit is thus left with the small files of the
   refreshes, and its time does not depend on merges. `setMaxFullFlushMergeWaitMillis(0)` is set: by default Lucene waits
   up to 500 ms for merges in each commit, for each shard.
-- A journal copy that has not synced the `flush` record when the wait ends is dropped from use, and the record is
-  durable with the other copy.
-- **If the `flush` record cannot be written** on any copy, or not in time, the flush proceeds, the journal is
+- **The end of the wait for the `flush` record is not a failure of the journal.** The flush proceeds, the record stays
+  queued, the indexes stay queryable, and E is confirmed when the record is durable. Only a journal copy that has not
+  synced the record `flush_wait_timeout` after it was queued is dropped from use; the record is then durable with the
+  other copy.
+- **If the `flush` record cannot be written** on any copy, or no copy has synced it in that time, the journal is
   unavailable and the table's JSON indexes are not queryable until it works again
   ([section 9.3](05-BUILDS-LIFECYCLE.md)). E is not confirmed before that. After a crash in this state the documents
   of E become placeholders, and its sstable is unknown to the journal, so it is built, and its ranges are reported by
@@ -507,9 +562,10 @@ here:
    a `replace`, in a `drop` or the list of a truncate, or as read by a `built`; a pending entry proves nothing.
    Otherwise the flush never happened: the record is ignored, with the entries that name its sstables, and the epoch
    stays open. A gap of the earlier boot needs no other form: its epochs either have a `flush` record or are replayed.
-3. **Open the shards** at their last commit. One that cannot be opened is discarded and replaced by an empty one, to
-   be built. One already marked failed: with corrupt files it is replaced in the same way; with attempts left it is
-   opened at its last commit; with none left it stays failed, for the operator.
+3. **Open the shards** at their last commit. One with no attempts left stays failed, for the operator, whether its files
+   are corrupt or not. Of the others, one that cannot be opened, or that is marked failed with corrupt files, is
+   discarded and replaced by an empty one, to be built; one marked failed without corruption is opened at its last
+   commit.
 4. **Placeholders.** In each shard find the documents whose epoch belongs to an earlier boot and is still open (a
    points query on `_epoch`), replace each by a placeholder, and commit. When **every** shard has committed or was
    discarded, write `retired` for the earlier boots: from here no document carries an open epoch of an earlier boot.
@@ -573,7 +629,7 @@ it is durable.
 | Between the steps of opening a closed shard | *opening* was in memory only | the records written meanwhile list the shard; the epochs without a record are replayed |
 | Between the steps of `enable` | the journal still says disabled | the node starts disabled, and every flush record lists every range. `enable` is given again |
 | `enable` while a flush is between its index task and its hook, then a crash | the `flush` record lists every shard, not open or marked | pending for all shards |
-| The journal was unavailable during a flush | the sstable is live and unknown, the epoch open | documents of the epoch become placeholders; the sstable is pending, reported by its size |
+| The journal was unavailable during a flush, or no copy had synced the `flush` record, still queued, when the flush went on | the sstable is live and unknown, the epoch open | documents of the epoch become placeholders; the sstable is pending, reported by its size |
 | A shard being built beside a serving one had a gap | the record names the shard being built as the target | pending for that shard only; the serving range is not affected |
 | A shard with a gap was split or merged | the ranges of the gap are in the record; before that, both halves, or the merged shard, inherit the marks | pending for the same tokens |
 | A flush failed while a shard had a gap for its epoch | the epoch is open, the gap was in memory | the gap is gone, replay delivers the epoch |
@@ -621,10 +677,11 @@ clean.
   less than 11 minutes at 400 MiB/s; the largest shard, 2.5 targets, takes 2.5 times as long
   ([sections 9.1](05-BUILDS-LIFECYCLE.md), [18.1](08-SCALABILITY.md)).
 - A shard that fails again for the same reason backs off (`shard_rebuild_backoff`); after `shard_rebuild_max_attempts`
-  it stays **failed, needs operator**.
-- **After a restart** a failed shard with corrupt files is replaced by an empty one, one whose attempts are exhausted
-  stays failed, and any other is opened at its last commit ([section 9.3](05-BUILDS-LIFECYCLE.md)). "Paused" (below) is
-  not recorded: free space is tested again.
+  it stays **failed, needs operator**. The empty shard that replaces a failed one takes its count ([section
+  9.3](05-BUILDS-LIFECYCLE.md)).
+- **After a restart** a failed shard whose attempts are exhausted stays failed, whether its files are corrupt or not; of
+  the others, one with corrupt files is replaced by an empty one and one without is opened at its last commit ([section
+  9.3](05-BUILDS-LIFECYCLE.md)). "Paused" (below) is not recorded: free space is tested again.
 - A per-table metric counts `_recheck`, `_trunc`, `_reindex` and `_late` documents and rejected documents.
 
 **Low disk space** in a data directory. `min_free_space` is a margin: 5% of the disk but at most 100 GiB, and never less
@@ -685,10 +742,38 @@ one NVMe directory the defaults (400 MiB/s, `merge_live_share` 60%) sustain that
 update rate needs more directories, a higher limit, or a higher `deletes_percent_allowed` (5 to 50), which trades disk
 for merge work.
 
-When live merges fall behind, segments accumulate. Above `max_merge_backlog_segments` in a shard (default 100, against
-30 to 60 segments in steady state) live merges also take the share of builds; above 1.5 times that, the backlog counts
-as full pressure and closes admission; above 3 times, the shard takes no entry until it is under 1.5 times again
-(section 6.3). Only segments below half of `max_segment_size` count.
+When live merges fall behind, segments accumulate. Above the effective backlog limit of a shard (section 6.3; at most
+`max_merge_backlog_segments`, default 100, against 30 to 60 segments in steady state) live merges also take the share of
+builds, and builds into the shard wait; above 1.5 times that, the backlog counts as full pressure and closes admission;
+above 3 times, the shard takes no entry until it is under 1.5 times again. Only segments below half of
+`max_segment_size` count.
+
+**The effective limit of some nodes**, with every serving shard at 3 times its limit (estimates: 25 maps per segment,
+0.5 to 1 MB of reader state per segment with 200 paths and 0.1 MB with 20, 20 large segments in a shard of 64 GiB, none
+in a small one):
+
+| Node | Effective limit | The node then holds |
+| :--- | :--- | :--- |
+| 31 GB heap, 30 shards of 200 paths, 1,048,575 maps | 37 to 81, from the heap | 3.9 GB of reader state; with the budgets, the memtables and Cassandra's requests about 22 of the 31 GB. 98,000 to 197,000 maps |
+| The same node during a generation build, 1 MB per segment: 30 shards serve, 30 do not yet | 28 at the start, 23 when the new shards have their large segments; 56 to 61 with 0.5 MB | 3.9 GB of reader state |
+| 31 GB heap, 124 shards of 20 paths, 1,048,575 maps | 83, from the maps | 834,000 maps, 3.3 GB of reader state |
+| 31 GB heap, 32 tables of 8 small shards, 20 paths, 1,048,575 maps | 43, from the maps | 826,000 maps, 3.2 GB |
+| 4 GB heap, 16 small shards of 20 paths, 65,530 maps (the default of Linux) | 43, from the maps | 52,000 maps, 0.2 GB |
+| 31 GB heap, 30 shards of 200 paths, 65,530 maps | 22: **does not fit**, room for 24 shards | 64,500 maps, above the budget of 52,000 |
+| 31 GB heap, 32 tables of 8 small shards, 200 paths | 22: **does not fit**, room for 60 to 120 shards: the 8th to the 16th table is refused | a node that already has the 256: 8 to 16 GB of reader state |
+
+- The reader state per segment is an estimate, 0.5 to 1 MB with 200 paths, and decides the rows limited by the heap; it
+  is one of the measurements of phase 1.
+- What is already queued when a shard becomes full adds about 2 segments to it. The reserve for the sstables covers
+  their maps.
+- **The floor of 22** is the largest number of small segments that a fully merged shard holds, plus one. With a lower
+  limit its builds would wait with no merge left to do, and its admission would close. The figure, 21, was measured with
+  Lucene 9.8 and the settings of the merge policy on a model with sizes 1:1000, for `max_segment_size` of 1 and 5 GiB;
+  the measurements of phase 1 confirm or change it.
+- **A node that does not fit at the floor is not protected.** Its shards are opened and the metric and the startup
+  warning report it, but when all of them fall behind it can pass its budgets, as in the last two rows, until `mmap`
+  fails or the heap is exhausted. The operator raises `vm.max_map_count` to 1,048,575, gives it a larger heap, or keeps
+  fewer indexed tables on it.
 
 To measure from phase 1, on every memtable type: the goal above for both reference documents; CPU and allocation per
 write for 10, 100 and 1000 values; saturation throughput over an hour with refresh and merges on, and the **recovery
@@ -877,8 +962,9 @@ What happens in the base table without telling the index:
   reasons to use the switch) the index is disabled in memory, and the command says that the state will not survive a
   restart and points to `disabled_on_startup`. With `disabled_on_startup` the journal is opened, if it can be, and keeps
   recording. `enable` logs a warning when `disabled_on_startup` is still true: the next restart would disable the node
-  again, so set it back to false. A `pause` that cannot be recorded also takes effect in memory, with the same message:
-  it is the first step on a full disk.
+  again, so set it back to false. **A disable, a pause and its `resume` change the memory in any case**, with the same
+  message when they cannot be recorded; they are not undone, and are in the next checkpoint of the journal. A pause is
+  the first step on a full disk.
 - **`enable`**: (1) opens the shards and runs startup steps 3 to 5 (section 6.5) when the node was started disabled; (2)
   opens every shard as section 6.5 says for a closed one: the gap covers every open epoch before the first entry is
   taken, because writes made while disabled may still be in a memtable; (3) records the state and flushes the table; (4)
