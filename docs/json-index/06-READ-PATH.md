@@ -97,24 +97,44 @@ sent to such a peer. A replica that does not know them does not know the index e
 | Parameter | On | Content |
 | :--- | :--- | :--- |
 | `INDEX_READ_REQUEST` | the request | row limit of this replica, byte limit of this replica, time elapsed since the query started (for `"refresh": "wait_for"`, [section 6.4](04-WRITE-PATH.md)) |
-| `INDEX_READ_RESULT` | the successful answer | **stop position**: a token, or "ranges complete"; sub-ranges **not indexed**; sub-ranges **incomplete** (section 10.6), at most 1,000 of each; time the request was **queued**, from its arrival at the replica until it ran |
+| `INDEX_READ_RESULT` | the successful answer | **stop position**: a token, or "ranges complete"; sub-ranges **not indexed**; sub-ranges **incomplete** (section 10.6), bounded together (below); time the request was **queued**, from its arrival at the replica until it ran |
 
-These parameters travel in the header of the message, which must fit its first frame (128 KiB). So the replica merges
-adjacent sub-ranges of a list and, above 1,000, joins the nearest ones: it reports more than necessary, never less.
+These parameters travel in the header of the message, which the receiver must find whole in its first frame. An answer
+with many rows goes on the large-message connection, which guarantees 32 KiB for that frame (128 KiB is only the frame
+of small messages). So the value of `INDEX_READ_RESULT` takes at most 16 KiB, half of it, the rest being left to the
+other parameters of the answer (tracing, sensors, warnings). The replica merges adjacent sub-ranges of a list and drops
+the incomplete sub-ranges that a sub-range not indexed contains. Beyond 1,022 sub-ranges in the two lists together, it
+joins the nearest incomplete sub-ranges first, and the nearest sub-ranges not indexed only when the incomplete ones are
+a single one, since a replica is not used at all where it is not indexed: it reports more than necessary, never less,
+and a short list leaves its room to the other. An incomplete sub-range can still overlap one not indexed, partly or once
+joined: a token in both lists counts as not indexed. The value of `INDEX_READ_REQUEST` takes at most 25 bytes. Before it
+sends an answer, the replica measures its header, at the messaging version of the coordinator, with the size of the
+payload that follows it in the first frame: when the other parameters leave less room, it joins the nearest sub-ranges
+further until the header fits, and as a last resort reports the whole ring not indexed; when even that does not fit, it
+answers with a failure.
+
+A joined sub-range can span tokens between the ranges asked of the replica. The coordinator therefore intersects a
+report with the ranges it asked of that replica before it uses or remembers it (section 10.6).
 
 Layout. Each value is a version byte (1), the length of the rest as an unsigned vint, then the fields in this order.
-Later versions only append fields; a reader ignores the bytes after those it knows.
+Later versions only append fields; a reader ignores the bytes after those it knows, and accepts more sub-ranges than
+1,022, as many as the length holds, which it joins down. A value is read while the header of its message is parsed,
+where an exception would close the connection and drop every message in flight on it. So a value that a node cannot
+read (unknown version, shorter than its known fields, a field out of its range, more sub-ranges than its length holds)
+is skipped to the end of its length and fails only its message: a replica answers a malformed request with a failure,
+and a coordinator fails the answer that carries a malformed result.
 
 | Parameter | Fields |
 | :--- | :--- |
 | `INDEX_READ_REQUEST` | row limit, byte limit, elapsed milliseconds: unsigned vints |
-| `INDEX_READ_RESULT` | one byte, 0 for "ranges complete" or 1 for a stop token, then that token; the sub-ranges not indexed, then those incomplete: each list is its size, an unsigned vint, and for each sub-range `(left, right]` its two tokens. A token is written by `Token.serializer`; then queued milliseconds, an unsigned vint |
+| `INDEX_READ_RESULT` | one byte, 0 for "ranges complete" or 1 for a stop token, then that token; the sub-ranges not indexed, then those incomplete: each list is its size, an unsigned vint, and for each sub-range `(left, right]` its two tokens. A token is its long value, in 8 bytes: the index requires Murmur3, and a result with other tokens is refused when it is built; then queued milliseconds, an unsigned vint |
 
 The byte limit is in bytes of `Row.dataSize()`, summed over the rows. The replica stops by this measure, and the
 coordinator reserves and releases the rows it holds by the same one.
 
 An answer to a request that carried the first parameter always carries the second; without it the attempt is
-treated as failed.
+treated as failed. The result describes the rows of the answer: a read that a warning rejects answers with no rows and
+no result, and the coordinator does not hand the plan the result of an answer that a read warning fails.
 
 - **Per-replica limits with a stop position.** The row limit is the replica's share of the page with a margin of
   half; the first byte limit of an attempt, a substitute included, is what the statement reserved at its start (below)
@@ -648,8 +668,8 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   cause of the table above are not counted: with 4 shards on a node, or one disk of two lost, the node keeps serving
   the rest.
 
-**Remembered ranges.** A coordinator remembers the ranges reported by each peer, with their kind, for
-`range_status_ttl` (default 10 s), in the JSON index group of the table; at most 10,000 ranges per table, the oldest
+**Remembered ranges.** A coordinator remembers the ranges reported by each peer, with their kind, intersected with
+the ranges it asked of that peer (a report may be wider, section 10.3), for `range_status_ttl` (default 10 s), in the JSON index group of the table; at most 10,000 ranges per table, the oldest
 dropped first. A report is kept with its scope (all queries, sorts by path, one vector index) and only queries of that
 scope use it. A normal answer for a range removes the reports of the scopes that apply to the query answered, so a
 filter does not erase what a sort needs. The first query after the expiry asks the replica again, so a repaired range
