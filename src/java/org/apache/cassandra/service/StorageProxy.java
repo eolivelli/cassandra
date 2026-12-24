@@ -2899,8 +2899,8 @@ public class StorageProxy implements StorageProxyMBean
                 }
                 else if (t instanceof ExpectedReadFailure)
                 {
-                    handler.onFailure(FBUtilities.getBroadcastAddressAndPort(), ((ExpectedReadFailure) t).getReason());
                     ExpectedReadFailure.logAtLimitedRate(t);
+                    handler.onFailure(FBUtilities.getBroadcastAddressAndPort(), ((ExpectedReadFailure) t).getReason());
                 }
                 else
                 {
