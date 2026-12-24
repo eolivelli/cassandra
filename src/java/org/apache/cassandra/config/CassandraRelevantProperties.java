@@ -611,6 +611,11 @@ public enum CassandraRelevantProperties
     /** Java Virtual Machine implementation name */
     JAVA_VM_NAME("java.vm.name"),
     JOIN_RING("cassandra.join_ring", "true"),
+    /**
+     * The largest number of entries that {@code CREATE INDEX} accepts in the {@code dedicated_paths} option of the JSON
+     * indexes of a table. Only the coordinator of the statement reads it.
+     */
+    JSON_INDEX_MAX_DEDICATED_PATHS("cassandra.json_index.max_dedicated_paths", "256"),
     /** startup checks properties */
     LIBJEMALLOC("cassandra.libjemalloc"),
     /** Line separator ("\n" on UNIX). */

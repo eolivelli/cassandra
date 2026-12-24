@@ -34,6 +34,8 @@ import org.apache.cassandra.dht.OrderPreservingPartitioner;
 import org.apache.cassandra.dht.RandomPartitioner;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.lifecycle.IndexOptions;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static org.apache.cassandra.index.json.journal.JournalSamples.PARTITIONER;
@@ -47,6 +49,40 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class JournalRecordsTest
 {
+    /**
+     * The hash of a definition leaves out the creation nonce, whatever the options call it.
+     */
+    @Test
+    public void testNonceIsNotHashed()
+    {
+        assertThat(JournalHeader.UNHASHED_OPTIONS).contains(IndexOptions.NONCE);
+    }
+
+    /**
+     * The size of a definition, which bounds the definitions of a table at its creation, is what its record writes.
+     */
+    @Test
+    public void testDefinitionSize() throws Exception
+    {
+        Map<String, String> options = new HashMap<>();
+        options.put(IndexOptions.NONCE, JournalSamples.NONCE);
+        options.put("dedicated_paths", "caf\u00e9, " + "x".repeat(200));
+        for (int i = 0; i < 130; i++)
+            options.put("option" + i, String.valueOf(i));
+        for (String name : new String[]{ "d", "\u00e9".repeat(70) })
+        {
+            IndexDefinition definition = new IndexDefinition(name, JournalSamples.NONCE, options);
+            try (DataOutputBuffer buffer = new DataOutputBuffer())
+            {
+                PayloadOutput out = new PayloadOutput(buffer);
+                out.writeString(definition.name());
+                out.writeHex(definition.nonce());
+                out.writeMap(definition.options());
+                assertThat(IndexDefinition.serializedSize(name, options)).isEqualTo(buffer.getLength());
+            }
+        }
+    }
+
     @Test
     public void testEveryTypeHasSamples()
     {
@@ -342,7 +378,7 @@ public class JournalRecordsTest
         Map<String, String> stored = new java.util.LinkedHashMap<>(options);
         stored.put("class_name", "JsonIndex");
         stored.put("target", "doc");
-        stored.put(JournalHeader.NONCE_OPTION, JournalSamples.NONCE);
+        stored.put(IndexOptions.NONCE, JournalSamples.NONCE);
         assertThat(JournalHeader.definitionHash(stored)).isEqualTo("77bd997e9a9964765019b353eb1a1d7d");
 
         assertThat(KnownSSTable.statisticsCheck(ByteBuffer.wrap(bytes(1, 2, 3)), ByteBuffer.wrap(bytes(0xff, 0xff, 0xff, 0xff, 0xff)),

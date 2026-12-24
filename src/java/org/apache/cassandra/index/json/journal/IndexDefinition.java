@@ -16,9 +16,12 @@
 
 package org.apache.cassandra.index.json.journal;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Objects;
 import java.util.SortedMap;
+
+import org.apache.cassandra.utils.vint.VIntCoding;
 
 /**
  * The definition of a JSON index in a generation: its name, its creation nonce and its options.
@@ -37,6 +40,24 @@ public final class IndexDefinition extends JournalValue
         this.name = Objects.requireNonNull(name);
         this.nonce = Ids.hex(nonce, 16);
         this.options = Ids.map(options);
+    }
+
+    /**
+     * @return the bytes that a definition takes in a record: its name and its options, each string with its length
+     * before it, and the nonce
+     */
+    public static long serializedSize(String name, Map<String, String> options)
+    {
+        long bytes = stringSize(name) + 16 + VIntCoding.computeUnsignedVIntSize(options.size());
+        for (Map.Entry<String, String> option : options.entrySet())
+            bytes += stringSize(option.getKey()) + stringSize(option.getValue());
+        return bytes;
+    }
+
+    private static long stringSize(String value)
+    {
+        int length = value.getBytes(StandardCharsets.UTF_8).length;
+        return VIntCoding.computeUnsignedVIntSize(length) + length;
     }
 
     public String name()

@@ -1,0 +1,99 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.status;
+
+import javax.annotation.Nullable;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.SecondaryIndexManager;
+
+/**
+ * The build status of a JSON index, which the index reports itself: building from its registration, failed with a
+ * reason when it cannot serve. The status is sent to the other nodes; the reason stays on this node. An inert index
+ * reports nothing.
+ */
+public final class IndexStatus
+{
+    private static final Logger logger = LoggerFactory.getLogger(IndexStatus.class);
+
+    private final Index index;
+    @Nullable
+    private final SecondaryIndexManager manager;
+    @Nullable
+    private volatile String failure;
+
+    /**
+     * @param manager the index manager of the table, null for an inert index
+     */
+    public IndexStatus(Index index, @Nullable SecondaryIndexManager manager)
+    {
+        this.index = index;
+        this.manager = manager;
+    }
+
+    /** @see Index#managesOwnBuildStatus() */
+    public boolean managesOwnBuildStatus()
+    {
+        return true;
+    }
+
+    /**
+     * No JSON index serves queries yet: a document index has no shards to search, and this release supports no path
+     * index.
+     *
+     * @see Index#isQueryable(Index.Status)
+     */
+    public boolean isQueryable(Index.Status status)
+    {
+        return false;
+    }
+
+    /**
+     * Reports that the index is building.
+     */
+    public void building()
+    {
+        failure = null;
+        if (manager != null)
+            manager.reportIndexBuilding(index);
+    }
+
+    /**
+     * Reports that the index cannot serve, and why.
+     */
+    public void failed(String reason)
+    {
+        if (manager == null)
+            return;
+        if (!reason.equals(failure))
+            logger.warn("JSON index {} cannot serve: {}", index.getIndexMetadata().name, reason);
+        failure = reason;
+        manager.reportIndexFailed(index);
+    }
+
+    /**
+     * @return why the index cannot serve, or null if it can
+     */
+    @Nullable
+    public String failure()
+    {
+        return failure;
+    }
+}

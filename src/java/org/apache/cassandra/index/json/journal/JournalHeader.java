@@ -42,8 +42,8 @@ public final class JournalHeader extends JournalValue
     /** The length of the hash of the definition. */
     public static final int DEFINITION_HASH_BYTES = 16;
 
-    /** The name of the option that holds the creation nonce of an index. */
-    public static final String NONCE_OPTION = "nonce";
+    /** The option of the creation nonce of an index, which the options of the index name alike. */
+    private static final String NONCE_OPTION = "nonce";
 
     /** The options that the hash of the definition leaves out: they do not shape the index. */
     static final Set<String> UNHASHED_OPTIONS = Set.of("class_name", "target", NONCE_OPTION);

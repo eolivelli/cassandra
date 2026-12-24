@@ -1,0 +1,204 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.lifecycle;
+
+import javax.annotation.Nullable;
+
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.TargetParser;
+import org.apache.cassandra.index.json.journal.JournalHeader;
+import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.model.PathTree;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.Pair;
+
+/**
+ * What a JSON index is, as the schema of its table says at one time: its frozen options and role, the vector paths of
+ * the table, and the rule that the table breaks, if any. Immutable: a change of the schema makes a new one.
+ */
+public final class IndexView
+{
+    /** What an index does in its table. */
+    public enum Role
+    {
+        /** The document index of the table, which indexes and validates the documents. */
+        DOCUMENT,
+        /** A document index created at once with another one of a lower id: it owns nothing and handles no write. */
+        LOSING_DOCUMENT,
+        /** A path index, which this release registers as not queryable. */
+        PATH,
+        /** An index whose options this release cannot read. */
+        UNREADABLE
+    }
+
+    private final IndexMetadata metadata;
+    private final Role role;
+    @Nullable
+    private final IndexOptions options;
+    @Nullable
+    private final String definitionHash;
+    @Nullable
+    private final ColumnMetadata column;
+    private final DocumentLimits limits;
+    private final PathTree vectorPaths;
+    @Nullable
+    private final String failure;
+
+    private IndexView(IndexMetadata metadata,
+                      Role role,
+                      @Nullable IndexOptions options,
+                      @Nullable ColumnMetadata column,
+                      DocumentLimits limits,
+                      PathTree vectorPaths,
+                      @Nullable String failure)
+    {
+        this.metadata = metadata;
+        this.role = role;
+        this.options = options;
+        boolean documentIndex = options != null && options.isDocumentIndex();
+        this.definitionHash = documentIndex ? JournalHeader.definitionHash(metadata.options) : null;
+        this.column = column;
+        this.limits = limits;
+        this.vectorPaths = vectorPaths;
+        this.failure = failure;
+    }
+
+    /**
+     * @param index the metadata of the index, which may be newer than the table if it is being reloaded
+     */
+    public static IndexView of(TableMetadata table, IndexMetadata index)
+    {
+        TableIndexes indexes = TableIndexes.of(table);
+        IndexOptions options;
+        ColumnMetadata column;
+        try
+        {
+            options = IndexOptions.read(index.options);
+            column = column(table, index.options.get(IndexTarget.TARGET_OPTION_NAME));
+        }
+        catch (RuntimeException e)
+        {
+            // the schema of another node or release: the index fails, not the table
+            return new IndexView(index, Role.UNREADABLE, null, null, indexes.documentLimits(), indexes.vectorPathTree(),
+                                 "The options of the index cannot be read: " + TableIndexes.reason(e));
+        }
+
+        if (!options.isDocumentIndex())
+            return new IndexView(index, Role.PATH, options, column, indexes.documentLimits(), indexes.vectorPathTree(),
+                                 null);
+
+        IndexMetadata document = indexes.documentIndex();
+        if (document != null && !document.name.equals(index.name))
+            return new IndexView(index, Role.LOSING_DOCUMENT, options, column, options.limits(),
+                                 indexes.vectorPathTree(),
+                                 "The table has the document index " + document.name + ", created at the same time " +
+                                 "with a lower id: drop this index");
+
+        return new IndexView(index, Role.DOCUMENT, options, column, options.limits(), indexes.vectorPathTree(),
+                             TableRules.brokenRule(table, column));
+    }
+
+    private static ColumnMetadata column(TableMetadata table, @Nullable String target)
+    {
+        Pair<ColumnMetadata, IndexTarget.Type> parsed = target == null ? null : TargetParser.parse(table, target);
+        if (parsed == null)
+            throw new InvalidRequestException("the target " + target + " names no column of the table");
+        return parsed.left;
+    }
+
+    public IndexMetadata metadata()
+    {
+        return metadata;
+    }
+
+    public Role role()
+    {
+        return role;
+    }
+
+    /**
+     * @return the frozen options, null if this release cannot read them
+     */
+    @Nullable
+    public IndexOptions options()
+    {
+        return options;
+    }
+
+    /**
+     * @return the creation nonce, null if the options cannot be read
+     */
+    @Nullable
+    public String nonce()
+    {
+        return options == null ? null : options.nonce();
+    }
+
+    /**
+     * @return the hash of the definition of a document index, null for another index
+     */
+    @Nullable
+    public String definitionHash()
+    {
+        return definitionHash;
+    }
+
+    /**
+     * @return the column of the documents, null if the options cannot be read
+     */
+    @Nullable
+    public ColumnMetadata column()
+    {
+        return column;
+    }
+
+    /**
+     * @return the limits of the documents of the table
+     */
+    public DocumentLimits limits()
+    {
+        return limits;
+    }
+
+    /**
+     * @return the paths of the vector indexes of the table, in the escaped form of the expressions
+     */
+    public PathTree vectorPaths()
+    {
+        return vectorPaths;
+    }
+
+    /**
+     * @return why the index cannot serve, or null if nothing keeps it from serving
+     */
+    @Nullable
+    public String failure()
+    {
+        return failure;
+    }
+
+    /**
+     * @return whether the index validates and indexes the documents of the table
+     */
+    public boolean handlesDocuments()
+    {
+        return role == Role.DOCUMENT;
+    }
+}

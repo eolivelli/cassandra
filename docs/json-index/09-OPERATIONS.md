@@ -177,6 +177,8 @@ Every limit and budget is configurable, except the constants listed near the end
 
 - **Frozen in the index options** at `CREATE INDEX` (they shape documents or validation; every node must agree):
   changing one is a new index.
+- **A system property**, `cassandra.json_index.max_dedicated_paths`: the ceiling of `dedicated_paths`, which only the
+  coordinator of `CREATE INDEX` reads ([section 5.1](03-CQL.md)).
 - **Node-wide**, in `cassandra.yaml` under `json_index`. The column "Change" says how:
   - `restart`: read at startup;
   - `runtime`: also `nodetool json_index set <setting> <value>`, which changes the running node only, as other
@@ -203,7 +205,7 @@ Every limit and budget is configurable, except the constants listed near the end
 
 | Setting | Default |
 | :--- | :--- |
-| `sort_paths`, `dedicated_paths` | none; at most 64 and 256 entries ([section 5.1](03-CQL.md)) |
+| `sort_paths`, `dedicated_paths` | none; at most 64 entries, and at most `cassandra.json_index.max_dedicated_paths` entries (a system property, 256 by default, read only by the coordinator of `CREATE INDEX`) ([section 5.1](03-CQL.md)) |
 | `max_paths` | 200 undeclared dedicated paths per shard; 0 to 1,000 |
 | `max_exact_bytes` | 1024; 64 to 8,192 |
 | `sort_key_bytes` | 256; 16 to 1,024 |
@@ -215,7 +217,7 @@ Every limit and budget is configurable, except the constants listed near the end
 
 | Setting | Default | Change | Notes |
 | :--- | :--- | :--- | :--- |
-| `allow_create` | false | runtime | consent of the operator, read only by the coordinator of a `CREATE INDEX` of this type ([section 2](01-ARCHITECTURE.md)) |
+| `allow_create` | false | runtime | consent of the operator, read only by the coordinator of a `CREATE INDEX` of this type ([section 2](01-ARCHITECTURE.md)). Set it only once every node runs a release with the index: the coordinator cannot detect an HCD 2 build without it (section 21, K160) |
 | `disabled_on_startup` | false | restart | the kill switch, on at startup ([section 8.2](04-WRITE-PATH.md)). It stays on at every restart until it is set back to false: `enable` logs a warning about it |
 | `skip_validation` | false | runtime | `Index.validate` returns at once for the writes this node coordinates: no document check, and no refusal under pressure. For a fault or a cost in validation itself; it does not disable the index. Set it on every coordinator, or in `cassandra.yaml` for a node that validation keeps from working at startup. Consequences: sections [4.5](02-DOCUMENT-MODEL.md), [8.2](04-WRITE-PATH.md) |
 | `shard_target_size`, `shard_target_documents` | 64 GiB, 200 million | override | split at 1.5 to 2.5 times the target |
@@ -342,6 +344,7 @@ becomes a setting; adding one is not a change of format unless the last row name
 | Slow attempts ([10.3, 10.4](06-READ-PATH.md)) | 3 × the expected time, at least 100 ms; a third of the statement's timeout when none has answered; a tenth of the read timeout before another replica is asked for a row when the table has no speculative retry |
 | Search protocol ([10.4](06-READ-PATH.md)) | 1.5 × the share with a floor of 32 entries, growth by 4; a term walk is abandoned at 4 × its estimate; 1,000 keys per stale-keys message; half of `search_merge_space` for the entries out of place of a sort; 1 KiB as the row size assumed by a coordinator without data of the table |
 | Remembered ranges ([10.6](06-READ-PATH.md)) | 10,000 per table |
+| Index options ([5.1](03-CQL.md)) | 64 sort paths per table: the bounds of `parse_space` were compared with documents of at most 64 sort paths ([6.3](04-WRITE-PATH.md)) |
 | Vector stores ([14.2](07-SEARCH.md)) | compaction tiers of 4, segments 75% full; exact rerank reads in groups of 16; a pooled searcher is dropped above 1 MiB; runs of 2 million ids in filters and liveness passes; 1 million ids set aside per store; graph records kept per segment search, 1.25 × the beam; a bitmap instead of a list of ordinals above 1 match in 32; codebooks trained again at ten times the size; a search repeated with 4 times the K |
 | JSON ([4.3, 4.5](02-DOCUMENT-MODEL.md)) | 100 `_trunc` terms per document from the limits, besides one per path index; 1,000 levels of nesting in any JSON the index reads |
 | Part of the format ([4.7](02-DOCUMENT-MODEL.md), [5.5](03-CQL.md)) | the position gap of 100 between the elements of an analyzed array; the 8,192 bytes beyond which an analyzed token is dropped; the 64 bytes up to which `_exists`, `_null` and `_trunc` hold the path |
@@ -407,7 +410,8 @@ What an operator has to know, in one place; the runbook is written with the firs
 | Density | up to 1 billion documents per node with every query shape; the sizing rule is in [section 18.1](08-SCALABILITY.md) |
 | Disk headroom | on each data directory: twice the shard being split (up to 160 GiB each) + `max_segment_size` × `merge_threads` + sstable compaction + the sstables kept while pending (at most `build_threads` × `build_window_bytes`) + 2 × `min_free_space`, below which builds pause. On a node that builds a generation: a second copy of the Lucene side (checked before the build starts; a build that runs out of space pauses). Vector stores: 1.4 × the live vectors ([section 14.2](07-SEARCH.md)), which covers dead vectors, logs and compaction outputs beside their inputs. Each retained snapshot that includes the index: up to a full copy of it |
 | Memory | about 100 bytes of page cache per document for keys and versions, out of RAM − heap − `memtable_offheap_space` − `file_cache_size` − locked vector codes, beside what sstables need ([section 18.1](08-SCALABILITY.md)); heap as section 20. `RLIMIT_MEMLOCK` unlimited, or at least `vector_codes_space`. Vector searches use direct memory: 20 MB with 64 threads, 72 MB with `traversal_codes: disk`. The bloom filters of the segments being written use native memory: about 107 MB per 5 GiB segment, at most (`merge_threads` − 1) × 107 MB + 5 MB for the merges ([section 6.7](04-WRITE-PATH.md)) |
-| Before the first JSON index | (1) `storage_compatibility_mode` at `UPGRADING` or `NONE` on every node: the shipped `cassandra.yaml` says `HCD_1`, with which `CREATE INDEX` is rejected. It is a rolling restart that ends the possibility to go back to the 4.x line, with or without an index. (2) `memtable_flush_writers` at least 2: the default is 1 with several data directories, and every flush of an indexed table would hold the flushes of all tables during its commits ([section 6.5](04-WRITE-PATH.md)). (3) `json_index.allow_create` |
+| Before the first JSON index | (1) `storage_compatibility_mode` at `UPGRADING` or `NONE` on every node: the shipped `cassandra.yaml` says `HCD_1`, with which `CREATE INDEX` is rejected. It is a rolling restart that ends the possibility to go back to the 4.x line, with or without an index. (2) `memtable_flush_writers` at least 2: the default is 1 with several data directories, and every flush of an indexed table would hold the flushes of all tables during its commits ([section 6.5](04-WRITE-PATH.md)). (3) `json_index.allow_create`, only once every node runs a release with the index |
+| A node without the index when one is created | the coordinator does not detect an HCD 2 build without the index. On that node the definition is saved in its schema but the index is not created; its schema version stays apart (schema disagreement in `nodetool describecluster`), every later schema change of the table fails there, the writes it coordinates are not validated, `expr` on it fails with a server error, and it **does not start again on its old build**. Recovery: upgrade that node to a release with the index; or start it with `-Dcassandra.index.unknown_custom_class.ignore=true`; or drop the index from another node |
 | Several datacenters | `system_distributed` with `NetworkTopologyStrategy` in every datacenter before the first path index: it is created with `SimpleStrategy`, which can put all the replicas of a build record in one datacenter (a warning at `CREATE INDEX`). Changes of the record are lightweight transactions at `SERIAL` with `QUORUM`, which need a majority across the datacenters ([section 9.4](05-BUILDS-LIFECYCLE.md)) |
 | CPU during a generation build | live writes are indexed twice, plus the scan: start one only when the indexer threads are busy less than half of the time and live merges use less than half of `merge_throughput` |
 | Alerts | section 21.1 |
