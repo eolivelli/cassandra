@@ -454,7 +454,10 @@ public final class IndexOptions
                                                             maxParsedValues));
     }
 
-    private static boolean isNonce(String value)
+    /**
+     * @return whether the value has the form of a creation nonce
+     */
+    public static boolean isNonce(String value)
     {
         if (value.length() != 2 * NONCE_BYTES)
             return false;

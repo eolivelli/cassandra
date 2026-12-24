@@ -16,7 +16,7 @@
 # The dump of the golden shard of the format 1.0, which GoldenShardTest prints: the commit, the segment, the header
 # and the digest of each file, the field infos, then for each document in the order of the segment its terms, doc
 # values, points and norms. In a field name a backslash is doubled and a control character written \uXXXX.
-commit {user:format=1.0, vectors:101112131415161718191a1b1c1d1e1f=} Lucene 9 created by Lucene 9 segments 1
+commit {user:boot_counter=7, user:dedicated_paths=15:title34:tags27:a:b,c😀05:count, user:format=1.0, user:generation=2, user:journal_sequence=1234, user:nonce=a0a1a2a3a4a5a6a7a8a9aaabacadaeaf, user:parents=3,4, user:path_indexes=8:by_title32:b0b1b2b3b4b5b6b7b8b9babbbcbdbebf, user:shard=5, user:slice=4:-1003:200, user:split_factor=175, user:state=serving, vectors:101112131415161718191a1b1c1d1e1f=} Lucene 9 created by Lucene 9 segments 1
 file segments header segments 10
 segment _S0 codec Lucene95 Lucene 9 documents 283 compound false sort <long: "_token"> attributes {Lucene90StoredFieldsFormat.mode=BEST_SPEED}
 deletes 18 soft 4 generations 2 -1 -1

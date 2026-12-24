@@ -531,7 +531,7 @@ Tokens, ranges and sstable ids are not values [v]: they take no length, and no f
 | added sstable | known sstable [v], ranges (list), report (code) |
 | definition | name (string), nonce, options (map) |
 | generation | id, state (code), document index (definition [v]), path indexes (list of definitions [v]), analyzer versions (map), format |
-| shard | id, generation id, slice (range), data directory (string), split factor, created Lucene version (string), state (code), ids of the shards it will replace (list), reason of the last failure (optional string), corrupt (boolean), attempts |
+| shard | id, generation id, slice (range), data directory (string), split factor (in hundredths of the target), created Lucene version (string), state (code), ids of the shards it will replace (list), reason of the last failure (optional string), corrupt (boolean), attempts |
 | settings | disabled, reads disabled, builds paused (three booleans), overrides (map), format written |
 | truncated sstables | data directory (string), ids (list of sstable ids) |
 | truncate head | step (code), `truncatedAt` (time) |
@@ -585,6 +585,32 @@ checkpoint, as it does a truncate head of step cleared in a checkpoint.
 | truncate step | started 0, applied 1, cleared 2 | damage |
 
 `test/data/json-index/journal-1.0.txt` holds a file with a record of every type, one field by line with its name.
+
+**Commit user data** (format 1.0), the content listed under "Commit user data" below. Lucene keeps a map of strings;
+the index stores each entry under `user:` followed by its name, and each maintained vector index under `vectors:`
+followed by its nonce, with an empty value. A *string* below is its length in UTF-16 units, in decimal, a colon and its
+characters, so a name or a path may hold any character. Numbers are in decimal, written as `Long.toString` does.
+
+| Name | Value |
+| :--- | :--- |
+| `nonce` | the creation nonce of the document index, 32 lower-case hexadecimal digits |
+| `format` | `major.minor`, each a number |
+| `generation` | the id of the generation |
+| `path_indexes` | for each path index of the generation, in the increasing order of their names by UTF-16 units: its name and its nonce, two strings |
+| `shard` | the id of the shard |
+| `parents` | the ids of the shards it was made from or will replace, separated by commas; empty when none |
+| `state` | `building` or `serving` |
+| `slice` | the left and the right token of the slice, two strings, as the token factory of the partitioner writes them |
+| `split_factor` | the split factor, in hundredths of the target: a number |
+| `dedicated_paths` | for each dedicated path, in the order in which it was added: one digit, 0 plus 1 for "declared" plus 2 for "both", then the path, a string |
+| `boot_counter` | the boot counter of the node when the commit was made |
+| `journal_sequence` | the last sequence of the journal durable when the commit began |
+
+A reader refuses as damage a commit that lacks one of these entries or has one in another form, the numbers included:
+the shard is then unreadable (startup step 7). It ignores an entry it does not know: a later minor adds entries, and
+changes none. A commit whose `format` has a major the release cannot read is not damage: startup disables the index, as
+for a journal header of that format ([section 19.3](09-OPERATIONS.md)), and neither replaces the shard nor moves it
+aside. `test/data/json-index/shard-1.0` holds a shard whose last commit has every entry.
 
 **Writing.** One journal thread **per data directory** appends and syncs the copies in that directory, for all tables;
 records that arrive together share one sync. A record is durable when every copy in use has synced it. Callers (the
@@ -721,7 +747,9 @@ so it always covers them, with no separate record. Nothing about vector ids or s
    - *A torn tail* is normal: at the first invalid record, if no later valid record says that its sequence was
      durable, the file ends there. The unsynced records of a batch may have reached the disk in any order.
    - If a later record proves it was durable, the copy is **damaged**.
-3. Read the user data of the last commit of every shard directory, those the journal does not name included.
+3. Read the user data of the last commit of every shard directory, those the journal does not name included. A commit
+   with a major format the release cannot read disables the index, as an unreadable journal header does: nothing is
+   written, replaced or moved aside.
 4. The journal is **lost** (below) when every copy is damaged or absent, or when a commit of step 3 carries a pair
    (boot counter, sequence) above that of the journal. The second case is a stale copy: the directory that held the
    good one is gone.

@@ -62,6 +62,7 @@ public final class Shard extends JournalValue
     /**
      * @param dataDirectory the data directory where it was created: a hint, since a shard is looked for in every data
      * directory of the table
+     * @param splitFactor in hundredths of the target: the shard splits when it holds the target times this over 100
      * @param luceneVersion the version of Lucene that created it
      * @param replaces the ids of the shards it will replace
      * @param failure the reason of its last failure, {@code null} when it has none; cut to

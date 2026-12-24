@@ -45,7 +45,10 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.index.json.document.GoldenDocumentsTest;
+import org.apache.cassandra.index.json.shard.GoldenCommit;
+import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.utils.Hex;
 import org.apache.lucene.codecs.CodecUtil;
 import org.apache.lucene.index.BinaryDocValues;
@@ -83,9 +86,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The golden shard of format 1.0: a shard committed by this engine, kept in {@code test/data/json-index/shard-1.0}
  * with its dump in {@code shard-1.0.txt} beside it. It holds the documents of {@code documents-1.0.txt}, each under a
  * key of its own, documents for the structures of Lucene that take several blocks, keys replaced and removed in the
- * same batch, and a commit that names a vector index. All of it comes from that file and from constants of this test,
- * never from the document builder, so that a later change of the builder or of the list of golden documents does not
- * change what the shard is expected to hold.
+ * same batch, and a commit with every entry of the commit data of a shard that names a vector index. All of it comes
+ * from that file and from constants of the tests, never from the document builder, so that a later change of the
+ * builder or of the list of golden documents does not change what the shard is expected to hold.
  * <p>
  * Three checks:
  * <ul>
@@ -140,8 +143,12 @@ public class GoldenShardTest
     private static final Path WRITTEN = BUILD.resolve("shard-" + FORMAT);
     private static final Path WRITTEN_DUMP = BUILD.resolve("shard-" + FORMAT + ".txt");
 
-    private static final CommitData COMMIT = new CommitData(Map.of("format", FORMAT),
-                                                            Set.of(GoldenDocumentsTest.VECTOR));
+    /**
+     * Written through the engine, not through the shard of the index, which names no vector index in this release:
+     * the commit of a release that maintains one is part of the format all the same.
+     */
+    private static final CommitData COMMIT = GoldenCommit.DATA.toCommitData(Murmur3Partitioner.instance,
+                                                                            Set.of(GoldenDocumentsTest.VECTOR));
 
     /** Each is written with the values of {@link #EARLIER}, then replaced: one key with a whole term, one hashed. */
     private static final List<String> REPLACED = List.of("dedicated paths", "key of 1,025 bytes");
@@ -1086,5 +1093,13 @@ public class GoldenShardTest
         {
             return 64L << 20;
         }
+    }
+
+    @Test
+    public void testStoredCommitData() throws IOException
+    {
+        CommitData stored = shards().readLastCommit(GOLDEN);
+        GoldenCommit.assertRead(ShardCommitData.read(stored, Murmur3Partitioner.instance));
+        assertThat(stored.maintainedVectorIndexes()).containsExactly("101112131415161718191a1b1c1d1e1f");
     }
 }
