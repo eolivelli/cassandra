@@ -514,6 +514,47 @@ public class FaultyFileSystemTest
     }
 
     @Test
+    public void testTruncationThatDropsNothingIsNoChangeOutside() throws IOException
+    {
+        Path empty = root.resolve("empty");
+        writeSynced(file, "a");
+        writeSynced(empty, "");
+        syncDirectory(root);
+        // the truncations set the time, which must differ from the one before them
+        FileTime past = FileTime.fromMillis(0);
+        Files.setLastModifiedTime(file, past);
+        Files.setLastModifiedTime(empty, past);
+
+        try (FileChannel channel = open(file))
+        {
+            channel.truncate(1);
+        }
+        Files.write(empty, new byte[0]);
+        crash(CrashKind.MACHINE);
+        assertContent(file, "a");
+        assertContent(empty, "");
+    }
+
+    @Test
+    public void testChangeOutsideBeforeATruncationThatDropsNothingIsRefused() throws IOException
+    {
+        FileSystem real = FileSystems.jimfs();
+        Files.createDirectory(real.getPath("/node"));
+        FaultyFileSystem later = FaultyFileSystem.create(real, faults);
+        Path directory = later.getPath("/node");
+        writeSynced(directory.resolve("file"), "a");
+        Files.write(real.getPath("/node/file"), bytes("b").array());
+        Files.setLastModifiedTime(real.getPath("/node/file"), FileTime.fromMillis(0));
+
+        try (FileChannel channel = open(directory.resolve("file")))
+        {
+            channel.truncate(1);
+        }
+        assertThatThrownBy(() -> later.crash(CrashKind.MACHINE, directory)).isInstanceOf(IllegalStateException.class)
+                                                                         .hasMessageContaining("/node/file");
+    }
+
+    @Test
     public void testLinkDoesNotChangeTheNameOfAFile() throws IOException
     {
         Path links = Files.createDirectory(root.resolve("links"));

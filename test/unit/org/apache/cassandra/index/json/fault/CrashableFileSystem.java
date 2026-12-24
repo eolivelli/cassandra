@@ -1060,14 +1060,17 @@ final class CrashableFileSystem extends ForwardingFileSystem
             synchronized (CrashableFileSystem.this)
             {
                 long freed = Math.max(0, size() - size);
-                if (freed > 0)
-                {
+                // null on a channel for reading, which refuses the truncation
+                if (inode != null)
                     noteChangeOutside(inode);
+                if (freed > 0)
                     inode.keepDurable();
-                }
                 super.truncate(size);
+                // one that drops nothing can still set the time, as ftruncate does
                 if (freed > 0)
                     inode.changed(new Change(size, Change.TRUNCATION));
+                else if (inode.path != null)
+                    inode.readAttributes();
                 return freed;
             }
         }
