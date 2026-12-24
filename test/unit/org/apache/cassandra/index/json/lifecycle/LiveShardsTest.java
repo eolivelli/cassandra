@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -264,15 +265,63 @@ public class LiveShardsTest extends CQLTester
         assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isTrue();
     }
 
-    /** Checks that the index is building, or failed with this reason, and not queryable. */
+    /** Checks that the index is building, or failed with this reason, and not queryable on this node. */
     private void assertNotQueryable(JsonIndex index, @Nullable String failure)
     {
         String name = index.getIndexMetadata().name;
         assertThat(index.status().failure()).isEqualTo(failure);
         assertThat(gossiped(name)).isEqualTo(failure == null ? Index.Status.FULL_REBUILD_STARTED
                                                              : Index.Status.BUILD_FAILED);
-        assertThat(index.isQueryable(Index.Status.BUILD_SUCCEEDED)).isFalse();
+        assertThat(index.isQueryable(gossiped(name))).isFalse();
         assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isFalse();
+    }
+
+    /**
+     * The statuses of the other replicas are judged by the local index as they are: a remote built status can be
+     * queried while the local index is building, and a remote building status cannot while the local one is built.
+     */
+    @Test
+    public void testStatusesOfOtherReplicasAreJudgedAsTheyAre() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
+        JsonIndex building = createJsonIndex("building");
+        assertNotQueryable(building, null);
+        assertThat(building.isQueryable(Index.Status.BUILD_SUCCEEDED)).isTrue();
+
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex built = createJsonIndex("built");
+        assertQueryable(built);
+        assertThat(built.isQueryable(Index.Status.FULL_REBUILD_STARTED)).isFalse();
+        assertThat(built.isQueryable(Index.Status.BUILD_FAILED)).isFalse();
+    }
+
+    /**
+     * An index whose shards are open and that loses the document role to an index created at once with a lower id
+     * queues nothing meanwhile: when the winner is dropped, it fails for good instead of being built again.
+     */
+    @Test
+    public void testIndexThatLosesTheDocumentRoleFailsForGood() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        // the id of an index is made from its name
+        UUID a = UUID.nameUUIDFromBytes("doc_a".getBytes());
+        String low = a.compareTo(UUID.nameUUIDFromBytes("doc_b".getBytes())) < 0 ? "doc_a" : "doc_b";
+        String high = low.equals("doc_a") ? "doc_b" : "doc_a";
+        injectIndex(high);
+        JsonIndex first = awaitInitialized(high);
+        assertQueryable(first);
+
+        injectIndex(low);
+        awaitInitialized(low);
+        assertThat(first.lifecycle().view().handlesDocuments()).isFalse();
+        assertThat(first.isQueryable(Index.Status.BUILD_SUCCEEDED)).isFalse();
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+
+        dropIndex("DROP INDEX %s." + low);
+        assertThat(first.lifecycle().view().handlesDocuments()).isTrue();
+        assertThat(first.lifecycle().shards()).isNotNull();
+        assertNotQueryable(first, IndexLifecycle.LOST_DOCUMENT_ROLE);
     }
 
     @Test

@@ -84,6 +84,10 @@ public final class IndexLifecycle
     public static final String DIRECTORY = "json_index";
 
     @VisibleForTesting
+    static final String LOST_DOCUMENT_ROLE = "The index stopped being the document index of the table while its " +
+                                             "shards were open, so they miss writes: drop and create it again";
+
+    @VisibleForTesting
     static final String BECAME_DOCUMENT_INDEX = "The index became the document index of the table after it was " +
                                                 "initialized, so its shards are not open: drop and create it again";
 
@@ -245,7 +249,7 @@ public final class IndexLifecycle
             long events = uncoveringEvents();
             boolean ended = awaitWritesWithoutIndexer(DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.NANOSECONDS));
             if (!ended)
-                logger.info("JSON index {} on {} stays building: writes that started before its shards opened " +
+                logger.warn("JSON index {} on {} stays building: writes that started before its shards opened " +
                             "still run", current.metadata().name, table.metadata());
             covered(events, ended && holdsNoRow(table));
         }
@@ -408,10 +412,31 @@ public final class IndexLifecycle
         checkTable(view.metadata());
     }
 
+    /**
+     * An index whose shards are open and that stops being the document index queues no write from then on: its shards
+     * miss writes for good, so it fails, also once it is the document index again.
+     */
     private synchronized void checkTable(IndexMetadata metadata)
     {
         view = IndexView.of(table.metadata(), metadata);
+        if (shards != null && !view.handlesDocuments() && shardsFailure == null)
+        {
+            uncoveringEvents++;
+            covered = false;
+            shardsFailure = LOST_DOCUMENT_ROLE;
+        }
         reportStatus();
+    }
+
+    /**
+     * Judges a status that any replica reports, this one or another: a built document index can be queried. This node
+     * reports built only when its shards cover the table.
+     *
+     * @see Index#isQueryable(Index.Status)
+     */
+    public boolean isQueryable(Index.Status status)
+    {
+        return status == Index.Status.BUILD_SUCCEEDED && view.handlesDocuments();
     }
 
     private synchronized void initialized(@Nullable String failure)

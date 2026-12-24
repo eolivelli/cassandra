@@ -27,7 +27,8 @@ import org.apache.cassandra.index.SecondaryIndexManager;
 /**
  * The build status of a JSON index, which the index reports itself: building from its registration, built when its
  * shards hold every row of its table, failed with a reason when it cannot serve. The status is sent to the other nodes;
- * the reason stays on this node. An inert index reports nothing.
+ * the reason stays on this node. An inert index reports nothing. Whether a status can be queried is for
+ * {@code IndexLifecycle#isQueryable}.
  */
 public final class IndexStatus
 {
@@ -38,7 +39,6 @@ public final class IndexStatus
     private final SecondaryIndexManager manager;
     @Nullable
     private volatile String failure;
-    private volatile boolean built;
 
     /**
      * @param manager the index manager of the table, null for an inert index
@@ -56,22 +56,11 @@ public final class IndexStatus
     }
 
     /**
-     * @return whether the index serves queries with this status: only once built, as only a document index whose
-     * shards hold every row of its table reports
-     * @see Index#isQueryable(Index.Status)
-     */
-    public boolean isQueryable(Index.Status status)
-    {
-        return status == Index.Status.BUILD_SUCCEEDED && built;
-    }
-
-    /**
      * Reports that the index is building.
      */
     public void building()
     {
         failure = null;
-        built = false;
         if (manager != null)
             manager.reportIndexBuilding(index);
     }
@@ -82,7 +71,6 @@ public final class IndexStatus
     public void built()
     {
         failure = null;
-        built = true;
         if (manager != null)
             manager.reportIndexBuilt(index);
     }
@@ -97,7 +85,6 @@ public final class IndexStatus
         if (!reason.equals(failure))
             logger.warn("JSON index {} cannot serve: {}", index.getIndexMetadata().name, reason);
         failure = reason;
-        built = false;
         manager.reportIndexFailed(index);
     }
 

@@ -280,7 +280,6 @@ public class LiveShardsFailureTest extends CQLTester
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
 
         assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
-        assertThat(index.isQueryable(Index.Status.BUILD_SUCCEEDED)).isFalse();
         assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isFalse();
         assertThat(execute("SELECT doc FROM %s WHERE k = 1").size()).isEqualTo(1);
         // the row is not in the shards

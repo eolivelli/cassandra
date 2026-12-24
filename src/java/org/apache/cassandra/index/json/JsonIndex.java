@@ -325,7 +325,7 @@ public class JsonIndex implements Index
     @Override
     public boolean isQueryable(Status status)
     {
-        return this.status.isQueryable(status);
+        return lifecycle.isQueryable(status);
     }
 
     // builds
