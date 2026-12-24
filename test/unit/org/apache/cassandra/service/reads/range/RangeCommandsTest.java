@@ -19,8 +19,11 @@
 package org.apache.cassandra.service.reads.range;
 
 import java.nio.ByteBuffer;
+import java.util.Collections;
 
+import com.google.common.collect.Iterators;
 import org.junit.AfterClass;
+import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -33,11 +36,17 @@ import org.apache.cassandra.db.AbstractReadCommandBuilder;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
+import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.DataLimits;
+import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.partitions.CachedPartition;
+import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.StubIndex;
+import org.apache.cassandra.index.StubIndexGroup;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.transport.Dispatcher;
 
@@ -45,6 +54,8 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.MAX_CONCUR
 import static org.apache.cassandra.db.ConsistencyLevel.ONE;
 import static org.apache.cassandra.service.QueryInfoTracker.*;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Tests for {@link RangeCommands}.
@@ -59,6 +70,8 @@ public class RangeCommandsTest extends CQLTester
     public static void defineSchema() throws ConfigurationException
     {
         properties = new WithProperties().set(MAX_CONCURRENT_RANGE_REQUESTS, MAX_CONCURRENCY_FACTOR);
+        // reads grouped by replica reach the replicas, this node included, through messaging
+        requireNetwork();
     }
 
     @AfterClass
@@ -106,6 +119,221 @@ public class RangeCommandsTest extends CQLTester
             assertEquals(1, partitions.concurrencyFactor());
             assertEquals(MAX_CONCURRENCY_FACTOR, partitions.maxConcurrencyFactor());
             assertEquals(5, ranges.size());
+        }
+    }
+
+    @Before
+    public void resetRounds()
+    {
+        RoundsIndex.resetFlags();
+    }
+
+    /**
+     * A plan of a read grouped by replica that asks for one round gets all the ranges at once, beyond the cap of
+     * concurrent range requests; the others keep the cap.
+     */
+    @Test
+    public void oneRoundForTheGroupedPlansThatAsk()
+    {
+        ColumnFamilyStore cfs = roundsTable(RoundsIndex.class.getName());
+        RoundsIndex.grouped = true;
+        for (boolean oneRound : new boolean[]{ false, true })
+        {
+            RoundsIndex.oneRound = oneRound;
+            PartitionRangeReadCommand command = filterCommand(cfs);
+            assertTrue(RangeCommandIterator.isGroupedByEndpoint(command));
+            try (RangeCommandIterator partitions = iterator(command))
+            {
+                assertEquals(oneRound ? 5 : MAX_CONCURRENCY_FACTOR, partitions.maxConcurrencyFactor());
+                assertEquals(oneRound ? 5 : 1, partitions.concurrencyFactor());
+                assertTrue(roundsGroup(cfs).calls.to("runsInOneRound").contains(Collections.singletonList(command)));
+            }
+        }
+    }
+
+    /**
+     * Without endpoint grouping the plan is not asked for one round, and the cap holds as for any other read.
+     */
+    @Test
+    public void noOneRoundWithoutEndpointGrouping()
+    {
+        ColumnFamilyStore cfs = roundsTable(RoundsIndex.class.getName());
+        RoundsIndex.oneRound = true;
+        PartitionRangeReadCommand command = filterCommand(cfs);
+        assertFalse(RangeCommandIterator.isGroupedByEndpoint(command));
+        try (RangeCommandIterator partitions = iterator(command))
+        {
+            assertTrue(partitions instanceof NonGroupingRangeCommandIterator);
+            assertEquals(MAX_CONCURRENCY_FACTOR, partitions.maxConcurrencyFactor());
+            assertEquals(1, partitions.concurrencyFactor());
+            assertTrue(roundsGroup(cfs).calls.to("runsInOneRound").isEmpty());
+        }
+    }
+
+    /**
+     * An SAI range read is grouped by replica and keeps the cap of concurrent range requests.
+     */
+    @Test
+    public void saiReadKeepsTheCap()
+    {
+        ColumnFamilyStore cfs = roundsTable("StorageAttachedIndex");
+        PartitionRangeReadCommand command = filterCommand(cfs);
+        try (RangeCommandIterator partitions = iterator(command))
+        {
+            assertTrue(partitions instanceof EndpointGroupingRangeCommandIterator);
+            assertEquals(MAX_CONCURRENCY_FACTOR, partitions.maxConcurrencyFactor());
+            assertEquals(MAX_CONCURRENCY_FACTOR, partitions.concurrencyFactor());
+        }
+    }
+
+    private ColumnFamilyStore roundsTable(String indexClass)
+    {
+        new TokenUpdater().withTokens("127.0.0.1", 1, 2)
+                          .withTokens("127.0.0.2", 3, 4)
+                          .update();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        createIndex(String.format("CREATE CUSTOM INDEX ON %%s(v) USING '%s'", indexClass));
+        return Keyspace.open(KEYSPACE).getColumnFamilyStore(currentTable());
+    }
+
+    private static PartitionRangeReadCommand filterCommand(ColumnFamilyStore cfs)
+    {
+        return (PartitionRangeReadCommand) Util.cmd(cfs).filterOn("v", Operator.EQ, 0).build();
+    }
+
+    private static RangeCommandIterator iterator(PartitionRangeReadCommand command)
+    {
+        return RangeCommands.rangeCommandIterator(command, ONE, Dispatcher.RequestTime.forImmediateExecution(),
+                                                  ReadTracker.NOOP);
+    }
+
+    /**
+     * The rows returned by a round count once toward the concurrency of the next round for a plan with stop positions,
+     * and twice for the others, SAI included, as they always did; with and without grouping by replica.
+     */
+    @Test
+    public void returnedRowsCountOnceForPlansWithStopPositions()
+    {
+        for (boolean grouped : new boolean[]{ false, true })
+        {
+            for (boolean stopPositions : new boolean[]{ false, true })
+            {
+                RoundsIndex.grouped = grouped;
+                RoundsIndex.stopPositions = stopPositions;
+                assertReturnedRowsCount(RoundsIndex.class.getName(), grouped, stopPositions ? 1 : 2);
+            }
+        }
+        RoundsIndex.resetFlags();
+        assertReturnedRowsCount("StorageAttachedIndex", true, 2);
+    }
+
+    private void assertReturnedRowsCount(String indexClass, boolean grouped, int factor)
+    {
+        RowsPerRange rows = rowsPerRange(indexClass);
+        PartitionRangeReadCommand command = filterCommand(rows.cfs);
+        // one range per round, and the rows of the last round are never counted
+        try (RangeCommandIterator partitions = create(rows.cfs, command, 1, 1))
+        {
+            assertEquals(grouped, partitions instanceof EndpointGroupingRangeCommandIterator);
+            assertEquals(rows.total(), Util.size(partitions));
+            assertEquals(RowsPerRange.RANGES, partitions.batchesRequested());
+            assertEquals(factor * (rows.total() - rows.inRange[RowsPerRange.RANGES - 1]), partitions.liveReturned());
+        }
+    }
+
+    /**
+     * Counted once, the rows of the first round make the next round as wide as the limit calls for; counted twice,
+     * they make it narrower.
+     */
+    @Test
+    public void nextRoundIsWiderForPlansWithStopPositions()
+    {
+        for (boolean grouped : new boolean[]{ false, true })
+        {
+            for (boolean stopPositions : new boolean[]{ false, true })
+            {
+                RoundsIndex.grouped = grouped;
+                RoundsIndex.stopPositions = stopPositions;
+                RowsPerRange rows = rowsPerRange(RoundsIndex.class.getName());
+                int first = rows.inRange[0];
+                assertTrue(first > 0 && rows.inRange[1] > 0);
+                // counted once: (4r - r) / r = 3 ranges, all those left; counted twice: (4r - 2r) / 2r = 1
+                PartitionRangeReadCommand command = (PartitionRangeReadCommand) Util.cmd(rows.cfs)
+                                                                                   .filterOn("v", Operator.EQ, 0)
+                                                                                   .withLimit(4 * first)
+                                                                                   .build();
+                try (RangeCommandIterator partitions = create(rows.cfs, command, 1, RowsPerRange.RANGES))
+                {
+                    // the rows count when they are read
+                    for (int i = 0; i <= first; i++)
+                    {
+                        try (RowIterator partition = partitions.next())
+                        {
+                            assertEquals(1, Iterators.size(partition));
+                        }
+                    }
+                    assertEquals(2, partitions.batchesRequested());
+                    assertEquals(stopPositions ? 3 : 1, partitions.concurrencyFactor());
+                }
+            }
+        }
+    }
+
+    private static RangeCommandIterator create(ColumnFamilyStore cfs,
+                                               PartitionRangeReadCommand command,
+                                               int concurrencyFactor,
+                                               int maxConcurrencyFactor)
+    {
+        ReplicaPlanIterator replicaPlans = new ReplicaPlanIterator(command.dataRange().keyRange(),
+                                                                   command.indexQueryPlan(),
+                                                                   cfs.keyspace,
+                                                                   ONE);
+        return RangeCommandIterator.create(replicaPlans, command, concurrencyFactor, maxConcurrencyFactor,
+                                           RowsPerRange.RANGES, Dispatcher.RequestTime.forImmediateExecution(),
+                                           ReadTracker.NOOP);
+    }
+
+    /**
+     * A table of this node with four ranges, indexed by the given class, and the rows written in each range.
+     */
+    private RowsPerRange rowsPerRange(String indexClass)
+    {
+        long[] tokens = { -5_000_000_000_000_000_000L, 0, 5_000_000_000_000_000_000L };
+        new TokenUpdater().withTokens(tokens).update();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        createIndex(String.format("CREATE CUSTOM INDEX ON %%s(v) USING '%s'", indexClass));
+        int[] inRange = new int[RowsPerRange.RANGES];
+        for (int k = 0; k < 100; k++)
+        {
+            execute("INSERT INTO %s (k, v) VALUES (?, 0)", k);
+            long token = Util.token(k).getLongValue();
+            int range = 0;
+            while (range < tokens.length && token > tokens[range])
+                range++;
+            inRange[range]++;
+        }
+        return new RowsPerRange(Keyspace.open(KEYSPACE).getColumnFamilyStore(currentTable()), inRange);
+    }
+
+    private static final class RowsPerRange
+    {
+        static final int RANGES = 4;
+
+        final ColumnFamilyStore cfs;
+        final int[] inRange;
+
+        RowsPerRange(ColumnFamilyStore cfs, int[] inRange)
+        {
+            this.cfs = cfs;
+            this.inRange = inRange;
+        }
+
+        int total()
+        {
+            int total = 0;
+            for (int rows : inRange)
+                total += rows;
+            return total;
         }
     }
 
@@ -297,6 +525,88 @@ public class RangeCommandsTest extends CQLTester
         public String toCQLString()
         {
             return wrapped.toCQLString();
+        }
+    }
+
+    /**
+     * An index whose plan asks for one round, uses stop positions, or answers reads grouped by replica, as the test
+     * says.
+     */
+    public static final class RoundsIndex extends StubIndex
+    {
+        static volatile boolean oneRound;
+        static volatile boolean stopPositions;
+        static volatile boolean grouped;
+
+        static void resetFlags()
+        {
+            oneRound = false;
+            stopPositions = false;
+            grouped = false;
+        }
+
+        public RoundsIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public void register(IndexRegistry registry)
+        {
+            registry.registerIndex(this, new Index.Group.Key(this), RoundsGroup::new);
+        }
+    }
+
+    static RoundsGroup roundsGroup(ColumnFamilyStore cfs)
+    {
+        for (Index.Group group : cfs.indexManager.listIndexGroups())
+        {
+            if (group instanceof RoundsGroup)
+                return (RoundsGroup) group;
+        }
+        throw new AssertionError("No group of " + RoundsIndex.class.getSimpleName());
+    }
+
+    static final class RoundsGroup extends StubIndexGroup
+    {
+        @Override
+        public Index.QueryPlan queryPlanFor(RowFilter rowFilter)
+        {
+            Index index = getIndexes().iterator().next();
+            for (RowFilter.Expression expression : rowFilter.expressions())
+            {
+                if (index.supportsExpression(expression))
+                    return new RoundsPlan(index, index.getPostIndexQueryFilter(rowFilter));
+            }
+            return null;
+        }
+
+        private final class RoundsPlan extends StubQueryPlan
+        {
+            RoundsPlan(Index index, RowFilter postIndexFilter)
+            {
+                super(index, postIndexFilter);
+            }
+
+            @Override
+            public boolean runsInOneRound(ReadCommand command)
+            {
+                super.runsInOneRound(command);
+                return RoundsIndex.oneRound;
+            }
+
+            @Override
+            public boolean usesStopPositions()
+            {
+                super.usesStopPositions();
+                return RoundsIndex.stopPositions;
+            }
+
+            @Override
+            public boolean supportsMultiRangeReadCommand()
+            {
+                return RoundsIndex.grouped;
+            }
         }
     }
 

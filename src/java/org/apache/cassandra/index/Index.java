@@ -1785,7 +1785,8 @@ public interface Index
         /**
          * Whether a replica may stop before the end of its ranges and report where it stopped. The coordinator then
          * sends an {@link IndexReadRequest} with the limits of each replica, continues each replica from its own stop
-         * position, and does not use short-read protection.
+         * position, and does not use short-read protection. It also counts the rows returned by a round once, instead
+         * of twice, when it computes the concurrency of the next round.
          *
          * @return true if the replicas report stop positions for this plan
          */
@@ -1806,8 +1807,11 @@ public interface Index
         }
 
         /**
-         * Whether the coordinator should send all the ranges of a range read at once. Called when the initial
-         * concurrency of the read is computed.
+         * Whether the coordinator should send all the ranges of a range read at once, beyond the cap of concurrent
+         * range requests. Called once per range command, that is per page, when its initial concurrency is computed,
+         * and only for a read grouped by replica that is not top-K: otherwise the cap holds and this method is not
+         * called. Since every replica then answers in the same round, a plan that answers true must bound the rows the
+         * coordinator holds, through {@link #rowSpace()}.
          *
          * @param command the range read
          * @return true for a single round, false for rounds of growing concurrency

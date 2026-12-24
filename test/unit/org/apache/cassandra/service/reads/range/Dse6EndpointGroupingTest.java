@@ -22,7 +22,12 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.service.QueryInfoTracker.ReadTracker;
+import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.junit.Assert.assertFalse;
@@ -64,6 +69,37 @@ public class Dse6EndpointGroupingTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertFalse(RangeCommandIterator.supportsEndpointGrouping(command));
         assertFalse(RangeCommandIterator.isEndpointGroupingEnabled());
+    }
+
+    /** In DSE 6 compatibility mode a plan that asks for one round is not asked, and the cap holds. */
+    @Test
+    public void noOneRoundInDse6Mode()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        createIndex(String.format("CREATE CUSTOM INDEX ON %%s(v) USING '%s'",
+                                  RangeCommandsTest.RoundsIndex.class.getName()));
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        ReadCommand command = parseReadCommand("SELECT * FROM %s WHERE v = 0");
+        RangeCommandsTest.RoundsIndex.oneRound = true;
+        RangeCommandsTest.RoundsIndex.grouped = true;
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+            PartitionRangeReadCommand rangeRead = (PartitionRangeReadCommand) command;
+            Dispatcher.RequestTime now = Dispatcher.RequestTime.forImmediateExecution();
+            try (RangeCommandIterator partitions = RangeCommands.rangeCommandIterator(rangeRead,
+                                                                                      ConsistencyLevel.ONE,
+                                                                                      now,
+                                                                                      ReadTracker.NOOP))
+            {
+                assertTrue(partitions instanceof NonGroupingRangeCommandIterator);
+                assertTrue(RangeCommandsTest.roundsGroup(cfs).calls.to("runsInOneRound").isEmpty());
+            }
+        }
+        finally
+        {
+            RangeCommandsTest.RoundsIndex.resetFlags();
+        }
     }
 
     /** Nor in DSE 5.1 compatibility mode: Apache Cassandra 3.11, and DSE 5.1, have no multi-range read verb either. */

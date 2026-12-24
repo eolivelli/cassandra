@@ -64,6 +64,10 @@ public abstract class RangeCommandIterator extends AbstractIterator<RowIterator>
     final int totalRangeCount;
     final PartitionRangeReadCommand command;
     final boolean enforceStrictLiveness;
+    // The rows returned by a round are added to liveReturned twice, once in computeNext and once in
+    // updateConcurrencyFactor: an upstream accident that makes later rounds narrower. Plans with stop positions count
+    // them once; nothing changes for the other reads.
+    private final boolean countsReturnedRowsOnce;
 
     protected DataLimits.Counter counter;
     private PartitionIterator sentQueryIterator;
@@ -86,20 +90,21 @@ public abstract class RangeCommandIterator extends AbstractIterator<RowIterator>
                                               Dispatcher.RequestTime requestTime,
                                               QueryInfoTracker.ReadTracker readTracker)
     {
-        return ENDPOINT_GROUPING_ENABLED && supportsEndpointGrouping(command) ? new EndpointGroupingRangeCommandIterator(replicaPlans,
-                                                                                            command,
-                                                                                            concurrencyFactor,
-                                                                                            maxConcurrencyFactor,
-                                                                                            totalRangeCount,
-                                                                                            requestTime,
-                                                                                            readTracker)
-                                                 : new NonGroupingRangeCommandIterator(replicaPlans,
-                                                                                       command,
-                                                                                       concurrencyFactor,
-                                                                                       maxConcurrencyFactor,
-                                                                                       totalRangeCount,
-                                                                                       requestTime,
-                                                                                       readTracker);
+        return isGroupedByEndpoint(command)
+               ? new EndpointGroupingRangeCommandIterator(replicaPlans,
+                                                          command,
+                                                          concurrencyFactor,
+                                                          maxConcurrencyFactor,
+                                                          totalRangeCount,
+                                                          requestTime,
+                                                          readTracker)
+               : new NonGroupingRangeCommandIterator(replicaPlans,
+                                                     command,
+                                                     concurrencyFactor,
+                                                     maxConcurrencyFactor,
+                                                     totalRangeCount,
+                                                     requestTime,
+                                                     readTracker);
     }
 
     RangeCommandIterator(CloseableIterator<ReplicaPlan.ForRangeRead> replicaPlans,
@@ -120,6 +125,8 @@ public abstract class RangeCommandIterator extends AbstractIterator<RowIterator>
         this.readTracker = readTracker;
 
         enforceStrictLiveness = command.metadata().enforceStrictLiveness();
+        Index.QueryPlan queryPlan = command.indexQueryPlan();
+        countsReturnedRowsOnce = queryPlan != null && queryPlan.usesStopPositions();
     }
 
     @Override
@@ -136,7 +143,8 @@ public abstract class RangeCommandIterator extends AbstractIterator<RowIterator>
                 // else, sends the next batch of concurrent queries (after having close the previous iterator)
                 if (sentQueryIterator != null)
                 {
-                    liveReturned += counter.counted();
+                    if (!countsReturnedRowsOnce)
+                        liveReturned += counter.counted();
                     sentQueryIterator.close();
 
                     // It's not the first batch of queries and we're not done, so we we can use what has been
@@ -186,6 +194,14 @@ public abstract class RangeCommandIterator extends AbstractIterator<RowIterator>
     public static boolean isEndpointGroupingEnabled()
     {
         return ENDPOINT_GROUPING_ENABLED && !DseCompat.enabled();
+    }
+
+    /**
+     * Whether a range read is grouped by replica on this node.
+     */
+    static boolean isGroupedByEndpoint(ReadCommand command)
+    {
+        return ENDPOINT_GROUPING_ENABLED && supportsEndpointGrouping(command);
     }
 
     @VisibleForTesting
@@ -254,6 +270,12 @@ public abstract class RangeCommandIterator extends AbstractIterator<RowIterator>
     int rangesQueried()
     {
         return rangesQueried;
+    }
+
+    @VisibleForTesting
+    int liveReturned()
+    {
+        return liveReturned;
     }
 
     @VisibleForTesting

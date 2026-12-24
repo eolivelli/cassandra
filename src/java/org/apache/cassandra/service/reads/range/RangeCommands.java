@@ -83,10 +83,23 @@ public class RangeCommands
         if (command.isTopK())
             return new ScanAllRangesCommandIterator(keyspace, replicaPlans, command, replicaPlans.size(), requestTime, readTracker);
 
-        int maxConcurrencyFactor = Math.min(replicaPlans.size(), MAX_CONCURRENT_RANGE_REQUESTS);
-        int concurrencyFactor = maxConcurrencyFactor;
         Index.QueryPlan queryPlan = command.indexQueryPlan();
-        if (queryPlan == null || queryPlan.shouldEstimateInitialConcurrency())
+        // a plan of a read grouped by replica that asks for one round gets all the ranges at once, beyond the cap of
+        // concurrent range requests
+        boolean oneRound = queryPlan != null
+                           && RangeCommandIterator.isGroupedByEndpoint(command)
+                           && queryPlan.runsInOneRound(command);
+        int maxConcurrencyFactor = oneRound
+                                   ? replicaPlans.size()
+                                   : Math.min(replicaPlans.size(), MAX_CONCURRENT_RANGE_REQUESTS);
+        int concurrencyFactor = maxConcurrencyFactor;
+        if (oneRound)
+        {
+            logger.trace("Requested rows: {}, ranges.size(): {}; one round",
+                         command.limits().count(), replicaPlans.size());
+            Tracing.trace("Submitting range requests on {} ranges in one round", replicaPlans.size());
+        }
+        else if (queryPlan == null || queryPlan.shouldEstimateInitialConcurrency())
         {
             // our estimate of how many result rows there will be per-range
             float resultsPerRange = estimateResultsPerRange(command, keyspace);
