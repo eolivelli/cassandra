@@ -16,13 +16,27 @@
 
 package org.apache.cassandra.index.json.read;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.math.LongMath;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import org.apache.cassandra.concurrent.ImmediateExecutor;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
@@ -30,22 +44,91 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexExpressionUnavailableException;
+import org.apache.cassandra.index.json.document.QueryBuilder;
+import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.lifecycle.IndexView;
+import org.apache.cassandra.index.json.query.FilterLimits;
+import org.apache.cassandra.index.json.query.IdConditions;
+import org.apache.cassandra.index.json.query.IdType;
+import org.apache.cassandra.index.json.query.InvalidExpressionException;
+import org.apache.cassandra.index.json.query.QueryExpression;
+import org.apache.cassandra.index.json.query.QueryExpressionParser;
+import org.apache.cassandra.index.json.query.ReplicaExpression;
+import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.NoSpamLogger;
+
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 
 /**
- * The queries of a JSON index. None is answered yet: the index supports no expression and refuses its custom
- * expressions on the coordinator. A read that arrives at a replica with one gets a plan, so the replica stops at the
- * queryability check (the index is never queryable in this release); the plan itself also refuses it.
+ * The queries of a JSON index: its custom expressions, built from the text of a statement on the coordinator and
+ * from the value of a message on a replica, and the plan of a range read with one, which searches the shards of the
+ * document index on this node. A single-partition read has no plan: the expression evaluates its row.
+ * <p>
+ * A replica fails a read with {@code INDEX_NOT_AVAILABLE} when it cannot evaluate the expression: the index is not
+ * the document index here, the nonce of the expression is not that of the index, the value cannot be read, or no
+ * shard is open. Another replica may serve the read.
  */
 public final class IndexReads
 {
-    private final Index index;
+    private static final Logger logger = LoggerFactory.getLogger(IndexReads.class);
 
-    public IndexReads(Index index)
+    /** For how long the estimate of a filter is kept, so that the pages of a query share it. */
+    @VisibleForTesting
+    static final long ESTIMATE_LIFETIME_SECONDS = 10;
+
+    /** The weight of the estimates kept: each weighs the bytes of its text and {@link #ESTIMATE_ENTRY_BYTES}. */
+    @VisibleForTesting
+    static final long ESTIMATES_MAX_BYTES = 1 << 20;
+
+    /** What an entry of the estimates takes beside its text. */
+    @VisibleForTesting
+    static final int ESTIMATE_ENTRY_BYTES = 64;
+
+    /** The most estimates kept, a consequence of their weight. */
+    @VisibleForTesting
+    static final long ESTIMATES_MAX_ENTRIES = ESTIMATES_MAX_BYTES / ESTIMATE_ENTRY_BYTES;
+
+    /** The estimate of a longer text is not kept, so that one filter cannot evict all the others. */
+    @VisibleForTesting
+    static final int ESTIMATE_MAX_TEXT_BYTES = (int) (ESTIMATES_MAX_BYTES / 16);
+
+    private final Index index;
+    private final Supplier<IndexView> view;
+    private final Supplier<ReadShards> shards;
+    private volatile LongSupplier clock;
+    /** By the text of the filter. */
+    private final Cache<ByteBuffer, Long> estimates;
+
+    /**
+     * @param view the index as the schema of its table says now
+     * @param shards the open shards of the document index, null when none is open
+     */
+    public IndexReads(Index index, Supplier<IndexView> view, Supplier<ReadShards> shards)
+    {
+        this(index, view, shards, approxTime::now);
+    }
+
+    /**
+     * @param clock the approximate clock in nanoseconds against which the reads measure their timeout
+     */
+    @VisibleForTesting
+    IndexReads(Index index, Supplier<IndexView> view, Supplier<ReadShards> shards, LongSupplier clock)
     {
         this.index = index;
+        this.view = view;
+        this.shards = shards;
+        this.clock = clock;
+        this.estimates = Caffeine.newBuilder()
+                                 .expireAfterWrite(ESTIMATE_LIFETIME_SECONDS, TimeUnit.SECONDS)
+                                 .maximumWeight(ESTIMATES_MAX_BYTES)
+                                 .weigher((ByteBuffer text, Long estimate) -> text.remaining() + ESTIMATE_ENTRY_BYTES)
+                                 .executor(ImmediateExecutor.INSTANCE)
+                                 .build();
     }
 
     /** @see Index#supportsExpression(RowFilter.Expression) */
@@ -73,39 +156,122 @@ public final class IndexReads
     }
 
     /**
-     * @throws InvalidRequestException always: the index cannot be queried yet
+     * Parses and checks the text of a statement with the settings of this node, and puts the nonce of the document
+     * index before it for the replicas.
+     *
+     * @throws InvalidRequestException if the expression is not valid, or the index is not a document index
      * @see Index#customExpressionFor(TableMetadata, ByteBuffer)
      */
     public RowFilter.CustomExpression customExpressionFor(TableMetadata table, ByteBuffer value)
     {
-        throw notQueryable();
+        IndexView current = view.get();
+        String name = current.metadata().name;
+        if (value == null)
+            throw new InvalidRequestException("The expression of the JSON index " + name + " is null");
+        if (value == ByteBufferUtil.UNSET_BYTE_BUFFER)
+            throw new InvalidRequestException("The expression of the JSON index " + name + " is unset");
+        if (!value.hasRemaining())
+            throw new InvalidRequestException("The expression of the JSON index " + name + " is empty");
+        if (current.role() == IndexView.Role.PATH)
+            throw new InvalidRequestException("The JSON index " + name + " is a path index: an expression names the " +
+                                              "document index of the table");
+        if (!current.handlesDocuments())
+            throw new InvalidRequestException("The JSON index " + name + " cannot be queried: " + current.failure());
+        try
+        {
+            QueryExpression expression = QueryExpressionParser.parseStatement(value,
+                                                                              current.limits().maxNumberLength,
+                                                                              current.vectorPaths(),
+                                                                              filterLimits());
+            IdConditions ids = new IdConditions(expression, idType(table, current));
+            ByteBuffer encoded = ReplicaExpression.encode(current.nonce(), List.of(), value);
+            ByteBuffer text = encoded.duplicate();
+            text.position(text.limit() - value.remaining());
+            return new JsonExpression(table, current.metadata(), encoded, text.slice(), ids, current.column());
+        }
+        catch (InvalidExpressionException e)
+        {
+            throw new InvalidRequestException("The expression of the JSON index " + name + ": " + e.getMessage());
+        }
+    }
+
+    private static FilterLimits filterLimits()
+    {
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        return FilterLimits.builder()
+                           .maxInValues(settings.max_in_values)
+                           .maxProperties(settings.max_filter_properties)
+                           .maxObjects(settings.max_filter_objects)
+                           .maxDepth(settings.max_filter_depth)
+                           .build();
     }
 
     /**
-     * @throws InvalidRequestException always: the index cannot be queried yet
+     * @return the type of {@code _id}, null when the partition key has several columns
+     */
+    @Nullable
+    private static IdType idType(TableMetadata table, IndexView view)
+    {
+        if (table.partitionKeyColumns().size() != 1)
+            return null;
+        return new IdType(table.partitionKeyColumns().get(0).type, view.limits().maxNumberLength);
+    }
+
+    /**
+     * Parses the value of a message as this node's document index reads it. It depends on nothing that the drop of
+     * the index releases, since the reads in flight call it afterwards.
+     *
+     * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression
      * @see Index#customExpressionForReplica(TableMetadata, ByteBuffer)
      */
     public RowFilter.CustomExpression customExpressionForReplica(TableMetadata table, ByteBuffer value)
     {
-        throw notQueryable();
+        IndexView current = view.get();
+        String name = current.metadata().name;
+        if (!current.handlesDocuments())
+            throw unavailable(table, "the index " + name + " is not the document index of the table here");
+        ReplicaExpression received = value == null ? null : ReplicaExpression.decode(value);
+        if (received == null)
+            throw unavailable(table, "the expression of the index " + name + " does not start with a known layout");
+        // the nonces stand for definitions: this release has no path index
+        if (!received.documentIndexNonce().equals(current.nonce()) || !received.pathIndexNonces().isEmpty())
+            throw unavailable(table, "the expression uses another definition of the index " + name);
+        try
+        {
+            QueryExpression expression = QueryExpressionParser.parseReplica(received, current.limits().maxNumberLength);
+            IdConditions ids = new IdConditions(expression, idType(table, current));
+            return new JsonExpression(table, current.metadata(), value, received.text(), ids, current.column());
+        }
+        catch (InvalidExpressionException e)
+        {
+            throw unavailable(table, "the expression of the index " + name + " cannot be read here: " +
+                                     e.getMessage());
+        }
     }
 
-    private InvalidRequestException notQueryable()
+    private static IndexExpressionUnavailableException unavailable(TableMetadata table, String reason)
     {
-        return new InvalidRequestException("The JSON index " + index.getIndexMetadata().name + " cannot be queried: " +
-                                           "this release does not support queries on JSON indexes yet");
+        return new IndexExpressionUnavailableException("A read of " + table + " cannot be served: " + reason);
     }
 
-    /** @see Index#customExpressionColumns() */
+    /**
+     * @return the column of the documents, which the matcher reads
+     * @see Index#customExpressionColumns()
+     */
     public Set<ColumnMetadata> customExpressionColumns()
     {
-        return Collections.emptySet();
+        ColumnMetadata column = view.get().column();
+        return column == null ? Collections.emptySet() : Collections.singleton(column);
     }
 
-    /** @see Index#evaluatesCustomExpressions() */
+    /**
+     * The replicas build the expression of a message with {@link #customExpressionForReplica}.
+     *
+     * @see Index#evaluatesCustomExpressions()
+     */
     public boolean evaluatesCustomExpressions()
     {
-        return false;
+        return true;
     }
 
     /** @see Index#partitionKeysFor(RowFilter.CustomExpression) */
@@ -164,20 +330,26 @@ public final class IndexReads
     }
 
     /**
-     * @return a plan that refuses the read if the filter has a custom expression of this index, null otherwise
-     * @see Index.Group#queryPlanFor(RowFilter)
+     * Does not parse the expression, since a replica calls it while it reads the message.
+     *
+     * @return the plan of a range read whose filter has a custom expression of this index at its first level, null
+     * otherwise and for a single-partition read
+     * @see Index.Group#queryPlanFor(RowFilter, boolean)
      */
     @Nullable
-    public Index.QueryPlan queryPlanFor(RowFilter filter)
+    public Index.QueryPlan queryPlanFor(RowFilter filter, boolean singlePartition)
     {
+        if (singlePartition)
+            return null;
         String name = index.getIndexMetadata().name;
-        for (RowFilter.Expression expression : filter.expressions())
+        for (RowFilter.Expression expression : filter.root().expressions())
         {
             if (!expression.isCustom())
                 continue;
-            IndexMetadata target = ((RowFilter.CustomExpression) expression).getTargetIndex();
+            RowFilter.CustomExpression custom = (RowFilter.CustomExpression) expression;
+            IndexMetadata target = custom.getTargetIndex();
             if (target != null && target.name.equals(name))
-                return new RefusingPlan(filter);
+                return new JsonQueryPlan(this, index, filter, custom);
         }
         return null;
     }
@@ -195,41 +367,78 @@ public final class IndexReads
     }
 
     /**
-     * The plan of a read with a custom expression of this index, which a coordinator of another release may send:
-     * without a plan the replica would scan the range and accept every row. With it the replica first checks that
-     * the index is queryable, which fails; {@link #validate} and {@link #searcherFor} refuse in any case.
+     * @param expression of the filter of the command, the one of the plan
+     * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression, or has no shard open
      */
-    private final class RefusingPlan implements Index.QueryPlan
+    Index.Searcher searcherFor(ReadCommand command, RowFilter.CustomExpression expression)
     {
-        private final RowFilter filter;
+        // the expression of a statement on its coordinator, else the value of a message
+        TableMetadata table = command.metadata();
+        JsonExpression parsed = expression instanceof JsonExpression
+                                ? (JsonExpression) expression
+                                : (JsonExpression) customExpressionForReplica(table, expression.getValue());
+        ReadShards open = shards.get();
+        if (open == null)
+            throw unavailable(table, "the index " + index.getIndexMetadata().name + " has no shard open");
+        return new JsonSearcher(command, parsed, open, clock);
+    }
 
-        private RefusingPlan(RowFilter filter)
-        {
-            this.filter = filter;
-        }
+    /**
+     * @param clock against which the reads that start from now on measure their timeout
+     */
+    @VisibleForTesting
+    void useClock(LongSupplier clock)
+    {
+        this.clock = clock;
+    }
 
-        @Override
-        public Set<Index> getIndexes()
+    /**
+     * The matches of the expression on this node, from the cost of its lead clause in each shard, as
+     * {@link ShardReader#estimateMatches} gives it. Kept for {@link #ESTIMATE_LIFETIME_SECONDS} by the text of the
+     * filter. A node without an open shard, or whose shards cannot tell, has none and answers 0.
+     */
+    long estimate(JsonExpression expression)
+    {
+        ReadShards open = shards.get();
+        if (open == null)
+            return 0;
+        Long kept = estimates.getIfPresent(expression.text());
+        if (kept != null)
+            return kept;
+        QueryBuilder.PreparedQuery query = new QueryBuilder(open.documentSettings()).prepare(expression.ids()
+                                                                                                       .expression()
+                                                                                                       .filter(),
+                                                                                             expression.ids());
+        long sum = 0;
+        for (IndexShard shard : open.shards())
         {
-            return Collections.singleton(index);
+            try (ShardReader reader = shard.engine().acquireReader())
+            {
+                sum = LongMath.saturatedAdd(sum, reader.estimateMatches(query.bind(shard.dedicatedPaths())));
+            }
+            catch (IOException | IllegalStateException e)
+            {
+                // failed or closed meanwhile
+                NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES,
+                                 "The shard {} of the JSON index {} cannot estimate the matches of a query: {}",
+                                 shard, index.getIndexMetadata().name, e.toString());
+                return 0;
+            }
         }
+        keep(expression.text(), sum);
+        return sum;
+    }
 
-        @Override
-        public void validate(ReadCommand command)
-        {
-            throw notQueryable();
-        }
+    @VisibleForTesting
+    void keep(ByteBuffer text, long estimate)
+    {
+        if (text.remaining() <= ESTIMATE_MAX_TEXT_BYTES)
+            estimates.put(ByteBufferUtil.clone(text), estimate);
+    }
 
-        @Override
-        public Index.Searcher searcherFor(ReadCommand command)
-        {
-            throw notQueryable();
-        }
-
-        @Override
-        public RowFilter postIndexQueryFilter()
-        {
-            return filter;
-        }
+    @VisibleForTesting
+    Cache<ByteBuffer, Long> estimates()
+    {
+        return estimates;
     }
 }

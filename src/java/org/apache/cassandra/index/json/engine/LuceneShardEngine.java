@@ -40,6 +40,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -738,6 +739,15 @@ final class LuceneShardEngine implements ShardEngine
             IOUtils.closeWhileHandlingException(reader);
             throw t;
         }
+    }
+
+    /**
+     * @return the views that are open: the last one while the engine is open, and those that a reader still uses
+     */
+    @VisibleForTesting
+    int openViews()
+    {
+        return openViews.size();
     }
 
     @Override

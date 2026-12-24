@@ -44,6 +44,7 @@ import org.apache.cassandra.index.json.engine.LuceneShards;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.index.json.journal.FormatVersion;
+import org.apache.cassandra.index.json.read.ReadShards;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
@@ -63,9 +64,9 @@ import org.apache.cassandra.utils.Throwables;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
- * The shards of the document index of a table on this node, open for writing, with their queues and their refreshes:
- * the writes that reach the node from {@link #open} on are indexed, and visible to the readers of the shards after the
- * next refresh.
+ * The shards of the document index of a table on this node, open for writing and reading, with their queues and their
+ * refreshes: the writes that reach the node from {@link #open} on are indexed, and visible to the readers of the shards
+ * after the next refresh.
  * <p>
  * Nothing is built: the rows that the table holds before the queues open are not indexed, and neither are the writes
  * whose indexer ran before. Nothing is committed but the first, empty commit of each shard, and no journal names the
@@ -73,9 +74,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * empty shards. That deletion is safe only as long as nothing is committed and no journal names the shards; a startup
  * that opens the shards a journal names must not delete them.
  * <p>
- * Not thread-safe: the {@link IndexLifecycle} of the index opens and closes it.
+ * Not thread-safe: the {@link IndexLifecycle} of the index opens and closes it. A read may find a shard closed.
  */
-public final class LiveShards
+public final class LiveShards implements ReadShards
 {
     private static final Logger logger = LoggerFactory.getLogger(LiveShards.class);
 
@@ -114,7 +115,8 @@ public final class LiveShards
                        IndexWrites writes)
     {
         this.table = table;
-        this.shards = shards;
+        // read by the threads of the reads
+        this.shards = List.copyOf(shards);
         this.shardDirectories = shardDirectories;
         this.indexDirectories = indexDirectories;
         this.queues = queues;
@@ -375,7 +377,7 @@ public final class LiveShards
         return failure;
     }
 
-    @VisibleForTesting
+    @Override
     public List<IndexShard> shards()
     {
         return shards;
@@ -399,7 +401,7 @@ public final class LiveShards
         return settings;
     }
 
-    @VisibleForTesting
+    @Override
     public DocumentSettings documentSettings()
     {
         return documents;

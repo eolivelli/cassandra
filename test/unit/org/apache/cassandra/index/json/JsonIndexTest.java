@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.index.json;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,12 +52,14 @@ import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.OverloadedException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.HeartBeatState;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexBuildInProgressException;
+import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.journal.JournalHeader;
 import org.apache.cassandra.index.json.lifecycle.IndexLifecycle;
@@ -453,19 +457,19 @@ public class JsonIndexTest extends CQLTester
     }
 
     @Test
-    public void testQueriesAreRefused() throws Throwable
+    public void testQueriesOfAnIndexBuiltOnAnEmptyTable() throws Throwable
     {
         createDocumentTable();
         createDocumentIndex("i", "");
-        assertServing("i");
+        awaitStatus("i", Index.Status.BUILD_SUCCEEDED);
         execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
 
-        String refused = "The JSON index i cannot be queried: this release does not support queries on JSON indexes " +
-                         "yet";
-        assertRefused("SELECT * FROM %s WHERE expr(i, '{\"filter\": {\"a\": 1}}')", refused);
-        assertThatThrownBy(() -> executeNet("SELECT * FROM %s WHERE expr(i, ?)", "{}"))
-        .isInstanceOf(InvalidQueryException.class)
-        .hasMessage(refused);
+        // the index answers; the row is visible after the next refresh of its shard
+        assertThat(execute("SELECT k FROM %s WHERE expr(i, '{\"filter\": {\"a\": 2}}')")).isEmpty();
+        // a statement is checked before it is read
+        assertThatThrownBy(() -> execute("SELECT * FROM %s WHERE expr(i, '{\"filter\": {\"a\": {\"$near\": 1}}}')"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageStartingWith("The expression of the JSON index i: ");
 
         // the operators of the column are those of a column without an index
         assertThatThrownBy(() -> execute("SELECT * FROM %s WHERE doc = '{\"a\": 1}'"))
@@ -504,19 +508,53 @@ public class JsonIndexTest extends CQLTester
             }
         }
 
-        String refused = "The JSON index i cannot be queried: this release does not support queries on JSON indexes " +
-                         "yet";
+        // a value without the layout of a node is not read
         assertThat(received.indexQueryPlan()).isNotNull();
-        assertThatThrownBy(received::maybeValidateIndexes).isInstanceOf(InvalidRequestException.class)
-                                                          .hasMessage(refused);
+        received.maybeValidateIndexes();
         assertThatThrownBy(() -> received.indexQueryPlan().searcherFor(received))
-        .isInstanceOf(InvalidRequestException.class)
-        .hasMessage(refused);
+        .isInstanceOf(IndexExpressionUnavailableException.class)
+        .hasMessageContaining("does not start with a known layout");
         // the index is not queryable, so the read stops there, before it would scan the range
         try (ReadExecutionController controller = received.executionController())
         {
             assertThatThrownBy(() -> received.executeLocally(controller))
             .isInstanceOf(IndexBuildInProgressException.class);
+        }
+
+        // a built index reaches the searcher, which cannot read the value
+        createDocumentTable();
+        createDocumentIndex("j", "");
+        awaitStatus("j", Index.Status.BUILD_SUCCEEDED);
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
+        ReadCommand built = received(currentTableMetadata(), "j", UTF8Type.instance.decompose("{}"));
+        try (ReadExecutionController controller = built.executionController())
+        {
+            assertThatThrownBy(() -> built.executeLocally(controller))
+            .isInstanceOf(IndexExpressionUnavailableException.class)
+            .hasMessageContaining("does not start with a known layout")
+            .satisfies(e -> assertThat(((IndexExpressionUnavailableException) e).getReason())
+                            .isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE));
+        }
+    }
+
+    /**
+     * @return a range read of the whole table with the value as the expression of the index, as a replica receives it
+     */
+    private static ReadCommand received(TableMetadata table, String index, ByteBuffer value) throws IOException
+    {
+        RowFilter.CustomExpression expression = new RowFilter.CustomExpression(table, table.indexes.get(index).get(),
+                                                                               value);
+        RowFilter filter = RowFilter.builder(false).add(expression).build();
+        ReadCommand sent = PartitionRangeReadCommand.create(table, FBUtilities.nowInSeconds(), ColumnFilter.all(table),
+                                                            filter, DataLimits.NONE,
+                                                            DataRange.allData(table.partitioner));
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            ReadCommand.serializer.serialize(sent, out, MessagingService.current_version);
+            try (DataInputBuffer in = new DataInputBuffer(out.getData()))
+            {
+                return ReadCommand.serializer.deserialize(in, MessagingService.current_version);
+            }
         }
     }
 

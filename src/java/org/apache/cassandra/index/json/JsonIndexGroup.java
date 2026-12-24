@@ -131,20 +131,20 @@ public class JsonIndexGroup implements Index.Group
     @Override
     public Index.QueryPlan queryPlanFor(RowFilter rowFilter)
     {
-        // a custom expression names its index, which may be a path index
-        for (JsonIndex index : indexes)
-        {
-            Index.QueryPlan plan = index.reads().queryPlanFor(rowFilter);
-            if (plan != null)
-                return plan;
-        }
-        return null;
+        return queryPlanFor(rowFilter, false);
     }
 
     @Override
     public Index.QueryPlan queryPlanFor(RowFilter filter, boolean singlePartition)
     {
-        return queryPlanFor(filter);
+        // a custom expression names its index, which may be a path index
+        for (JsonIndex index : indexes)
+        {
+            Index.QueryPlan plan = index.reads().queryPlanFor(filter, singlePartition);
+            if (plan != null)
+                return plan;
+        }
+        return null;
     }
 
     @Override

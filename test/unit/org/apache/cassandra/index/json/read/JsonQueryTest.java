@@ -1,0 +1,506 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+
+package org.apache.cassandra.index.json.read;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+
+import org.awaitility.Awaitility;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.exceptions.ReadTimeoutException;
+import org.apache.cassandra.config.Config;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryOptions;
+import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.cql3.statements.SelectStatement;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.dht.BootStrapper;
+import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexBuildInProgressException;
+import org.apache.cassandra.index.IndexStatusManager;
+import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.engine.EngineProbe;
+import org.apache.cassandra.index.json.engine.ShardEngine;
+import org.apache.cassandra.index.json.lifecycle.IndexOptions;
+import org.apache.cassandra.index.json.lifecycle.LiveShards;
+import org.apache.cassandra.index.json.lifecycle.TableIndexes;
+import org.apache.cassandra.index.json.matcher.JsonMatcher;
+import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.write.RefreshScheduler;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.transport.messages.ResultMessage;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Queries through CQL on the document index of a table, whose shards are in two data directories. Each result is
+ * compared with the matcher applied to every row of the table, in the order of the ring.
+ * <p>
+ * The timer of the refreshes ticks once an hour here: the test makes the ticks.
+ */
+public class JsonQueryTest extends CQLTester
+{
+    private static final long INTERVAL_MS = TimeUnit.HOURS.toMillis(1);
+    private static final int ROWS = 500;
+    /** Longer than the exact bytes of a string, 1024 by default. */
+    private static final String LONG_PREFIX = "p".repeat(1030);
+
+    /** The filters of each kind; the matcher accepts some rows but not all for each. */
+    private static final String[] FILTERS = { "{}",
+                                              "{\"filter\": {\"name\": \"n1\"}}",
+                                              "{\"filter\": {\"age\": {\"$gte\": 10, \"$lt\": 20}}}",
+                                              "{\"filter\": {\"name\": {\"$in\": [\"n1\", \"n3\"]}}}",
+                                              "{\"filter\": {\"name\": {\"$nin\": [\"n1\", \"n3\"]}}}",
+                                              "{\"filter\": {\"name\": {\"$ne\": \"n2\"}}}",
+                                              "{\"filter\": {\"age\": {\"$exists\": false}}}",
+                                              "{\"filter\": {\"age\": {\"$exists\": true}}}",
+                                              "{\"filter\": {\"age\": {\"$ne\": 10}}}",
+                                              "{\"filter\": {\"age\": {\"$nin\": [10, 11]}}}",
+                                              "{\"filter\": {\"tags\": \"t2\"}}",
+                                              "{\"filter\": {\"tags\": {\"$all\": [\"t0\", \"t1\"]}}}",
+                                              "{\"filter\": {\"tags\": {\"$size\": 3}}}",
+                                              "{\"filter\": {\"$not\": {\"tags\": {\"$size\": 2}}}}",
+                                              "{\"filter\": {\"$not\": {\"tags\": {\"$all\": [\"t0\", \"t1\"]}}}}",
+                                              "{\"filter\": {\"address.city\": \"Rome\", \"flag\": true}}",
+                                              "{\"filter\": {\"address\": {\"city\": \"Paris\", \"zip\": 1003}}}",
+                                              "{\"filter\": {\"$or\": [{\"name\": \"n0\"}, {\"age\": {\"$lte\": 3}}]}}",
+                                              "{\"filter\": {\"$not\": {\"address.city\": \"Rome\"}}}",
+                                              "{\"filter\": {\"nested.0.a\": 1}}",
+                                              "{\"filter\": {\"nothing\": null}}",
+                                              "{\"filter\": {\"num\": 1}}",
+                                              "{\"filter\": {\"num\": 1.0}}",
+                                              "{\"filter\": {\"big\": 9007199254740993}}",
+                                              "{\"filter\": {\"big\": {\"$lt\": 9007199254740993}}}",
+                                              "{\"filter\": {\"long\": \"" + LONG_PREFIX + "1\"}}",
+                                              "{\"filter\": {\"long\": {\"$gt\": \"" + LONG_PREFIX + "0\"}}}",
+                                              "{\"filter\": {\"_id\": 7}}",
+                                              "{\"filter\": {\"_id\": {\"$in\": [3, 4, 5000]}}}",
+                                              "{\"filter\": {\"_id\": {\"$gt\": 30}, \"name\": \"n2\"}}" };
+
+    /** The filters that the matcher accepts for no row. */
+    private static final String[] MATCHING_NOTHING = { "{\"filter\": {\"name\": \"none\"}}",
+                                                       "{\"filter\": {\"age\": {\"$gt\": 10, \"$lt\": 5}}}",
+                                                       "{\"filter\": {\"absent\": null}}" };
+
+    private StorageCompatibilityMode mode;
+    private boolean allowCreate;
+    private String indexName;
+    private JsonIndex index;
+    /** The time of the last tick that the test made. */
+    private static long lastTick;
+
+    @BeforeClass
+    public static void setUpClass()
+    {
+        DatabaseDescriptor.daemonInitialization(() -> {
+            Config config = DatabaseDescriptor.loadConfig();
+            String first = config.data_file_directories[0];
+            config.data_file_directories = new String[]{ first, first + "-second" };
+            config.json_index.refresh_interval_ms = (int) INTERVAL_MS;
+            config.json_index.refresh_max_interval_ms = (int) INTERVAL_MS;
+            return config;
+        });
+        prePrepareServer();
+        prepareServer();
+        // the disks of a table are split by the tokens of the node
+        TokenMetadata tokens = StorageService.instance.getTokenMetadata();
+        tokens.clearUnsafe();
+        tokens.updateNormalTokens(BootStrapper.getRandomTokens(tokens, 16), FBUtilities.getBroadcastAddressAndPort());
+        requireNetwork();
+    }
+
+    @Before
+    public void allowCreate()
+    {
+        mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        allowCreate = settings().allow_create;
+        settings().allow_create = true;
+    }
+
+    @After
+    public void restore()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        settings().allow_create = allowCreate;
+    }
+
+    private static JsonIndexOptions settings()
+    {
+        return DatabaseDescriptor.getRawConfig().json_index;
+    }
+
+    /** Creates the table and its document index, and waits until the index is built. */
+    private void createTableAndIndex() throws Exception
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text, other int)");
+        indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
+        index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        awaitStatus(Index.Status.BUILD_SUCCEEDED);
+    }
+
+    private void awaitStatus(Index.Status status)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> status() == status);
+    }
+
+    private Index.Status status()
+    {
+        return IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(), KEYSPACE,
+                                                          indexName);
+    }
+
+    private LiveShards live()
+    {
+        LiveShards shards = index.lifecycle().shards();
+        assertThat(shards).isNotNull();
+        return shards;
+    }
+
+    /** Waits until the indexer threads have applied what the shards have queued, then refreshes every shard. */
+    private void refresh() throws Exception
+    {
+        for (ShardQueue queue : live().queues().queues())
+            assertThat(queue.barrier().await(1, TimeUnit.MINUTES)).isTrue();
+        long interval = TimeUnit.MILLISECONDS.toNanos(INTERVAL_MS);
+        lastTick = Math.max(nanoTime(), lastTick) + interval;
+        RefreshScheduler.node().tick(lastTick).get(1, TimeUnit.MINUTES);
+    }
+
+    private static String document(int k)
+    {
+        StringBuilder json = new StringBuilder("{\"name\": \"n").append(k % 5).append('"');
+        if (k % 7 != 0)
+            json.append(", \"age\": ").append(k);
+        json.append(", \"tags\": [\"t").append(k % 3).append("\", \"t").append(k % 4).append('"');
+        if (k % 5 == 0)
+            json.append(", \"t5\"");
+        json.append(']');
+        json.append(", \"address\": {\"city\": \"").append(k % 2 == 0 ? "Rome" : "Paris")
+            .append("\", \"zip\": ").append(1000 + k).append('}');
+        json.append(", \"flag\": ").append(k % 3 == 0);
+        json.append(", \"nested\": [{\"a\": ").append(k % 2).append("}]");
+        if (k % 11 == 0)
+            json.append(", \"nothing\": null");
+        json.append(", \"num\": ").append(k % 4 == 0 ? "1" : k % 4 == 1 ? "1.0" : "2");
+        if (k % 3 == 0)
+            json.append(", \"big\": ").append(k % 2 == 0 ? "9007199254740993" : "9007199254740992");
+        json.append(", \"long\": \"").append(LONG_PREFIX).append(k % 3).append('"');
+        return json.append('}').toString();
+    }
+
+    private void writeRows() throws Throwable
+    {
+        for (int k = 0; k < ROWS; k++)
+            execute("INSERT INTO %s (k, doc, other) VALUES (?, ?, ?)", k, document(k), k % 2);
+    }
+
+    private String select(String columns)
+    {
+        return "SELECT " + columns + " FROM %s WHERE expr(" + indexName + ", ?)";
+    }
+
+    private List<Integer> query(String filter) throws Throwable
+    {
+        return keys(execute(select("k"), filter));
+    }
+
+    private static List<Integer> keys(UntypedResultSet rows)
+    {
+        List<Integer> keys = new ArrayList<>();
+        for (UntypedResultSet.Row row : rows)
+            keys.add(row.getInt("k"));
+        return keys;
+    }
+
+    private static List<Integer> keys(ResultSet rows)
+    {
+        List<Integer> keys = new ArrayList<>();
+        for (com.datastax.driver.core.Row row : rows)
+            keys.add(row.getInt("k"));
+        return keys;
+    }
+
+    /**
+     * @return the keys of the rows of the table whose documents the matcher accepts, in the order of the ring
+     */
+    private List<Integer> expected(String filter, Predicate<UntypedResultSet.Row> also) throws Throwable
+    {
+        ByteBuffer text = ByteBuffer.wrap(filter.getBytes(StandardCharsets.UTF_8));
+        JsonExpression expression = (JsonExpression) index.customExpressionFor(currentTableMetadata(), text);
+        JsonMatcher matcher = new JsonMatcher(expression.ids());
+        List<DecoratedKey> matching = new ArrayList<>();
+        for (UntypedResultSet.Row row : execute("SELECT * FROM %s"))
+        {
+            DecoratedKey key = currentTableMetadata().partitioner.decorateKey(row.getBytes("k"));
+            ByteBuffer document = row.has("doc") ? row.getBytes("doc") : null;
+            if (also.test(row) && matcher.matches(key.getKey(), document, () -> false))
+                matching.add(key);
+        }
+        matching.sort(Comparator.naturalOrder());
+        List<Integer> keys = new ArrayList<>();
+        for (DecoratedKey key : matching)
+            keys.add(Int32Type.instance.compose(key.getKey()));
+        return keys;
+    }
+
+    private List<Integer> expected(String filter) throws Throwable
+    {
+        return expected(filter, row -> true);
+    }
+
+    @Test
+    public void testFilterOfEachKind() throws Throwable
+    {
+        createTableAndIndex();
+        writeRows();
+        // the rows are visible after the next refresh
+        assertThat(query("{}")).isEmpty();
+        refresh();
+        for (String filter : FILTERS)
+        {
+            List<Integer> expected = expected(filter);
+            assertThat(expected).as(filter).isNotEmpty().hasSizeLessThan(ROWS + 1);
+            assertThat(query(filter)).as(filter).isEqualTo(expected);
+            assertThat(keys(executeNet(select("k"), filter))).as(filter).isEqualTo(expected);
+        }
+        for (String filter : MATCHING_NOTHING)
+        {
+            assertThat(expected(filter)).as(filter).isEmpty();
+            assertThat(query(filter)).as(filter).isEmpty();
+        }
+
+        // the results come from both data directories: the first shard is in the first, the last in the second
+        List<IndexShard> shards = live().shards();
+        assertThat(live().indexDirectories()).hasSize(2);
+        Set<IndexShard> withResults = new HashSet<>();
+        for (int k : query("{}"))
+        {
+            DecoratedKey key = currentTableMetadata().partitioner.decorateKey(Int32Type.instance.decompose(k));
+            for (IndexShard shard : shards)
+            {
+                if (shard.lastCommit().slice().contains(key.getToken()))
+                    withResults.add(shard);
+            }
+        }
+        assertThat(withResults).contains(shards.get(0), shards.get(shards.size() - 1));
+
+        // a row written after the refresh waits for the next one
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", ROWS, "{\"name\": \"late\"}");
+        String late = "{\"filter\": {\"name\": \"late\"}}";
+        assertThat(query(late)).isEmpty();
+        refresh();
+        assertThat(query(late)).containsExactly(ROWS);
+    }
+
+    @Test
+    public void testPaging() throws Throwable
+    {
+        createTableAndIndex();
+        writeRows();
+        refresh();
+        for (String filter : new String[]{ "{}", "{\"filter\": {\"name\": {\"$ne\": \"n2\"}}}" })
+        {
+            List<Integer> expected = expected(filter);
+            for (int pageSize = 3; pageSize <= 7; pageSize++)
+            {
+                List<Integer> paged = keys(executeNetWithPaging(select("k"), pageSize, filter));
+                assertThat(paged).as("%s by %d", filter, pageSize).isEqualTo(expected);
+            }
+        }
+    }
+
+    @Test
+    public void testLimits() throws Throwable
+    {
+        createTableAndIndex();
+        writeRows();
+        refresh();
+        String filter = "{\"filter\": {\"tags\": \"t1\"}}";
+        List<Integer> expected = expected(filter);
+        assertThat(keys(execute(select("k") + " LIMIT 1", filter))).isEqualTo(expected.subList(0, 1));
+        assertThat(keys(execute(select("k") + " LIMIT 5", filter))).isEqualTo(expected.subList(0, 5));
+        assertThat(keys(executeNet(select("k") + " LIMIT 5", filter))).isEqualTo(expected.subList(0, 5));
+
+        // with a restriction on another column, applied after the index and before the limit
+        List<Integer> filtered = expected(filter, row -> row.getInt("other") == 1);
+        assertThat(filtered.size()).isGreaterThan(3).isLessThan(expected.size());
+        String both = "SELECT k FROM %s WHERE other = 1 AND expr(" + indexName + ", ?)";
+        assertThat(keys(execute(both + " LIMIT 3 ALLOW FILTERING", filter))).isEqualTo(filtered.subList(0, 3));
+        assertThat(keys(execute(both + " ALLOW FILTERING", filter))).isEqualTo(filtered);
+    }
+
+    @Test
+    public void testChangedRows() throws Throwable
+    {
+        createTableAndIndex();
+        for (int k = 0; k < 6; k++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, '{\"a\": 1}')", k);
+        execute("INSERT INTO %s (k, doc) VALUES (6, '{\"a\": 2}')");
+        execute("INSERT INTO %s (k, doc) VALUES (7, '{\"a\": 1}') USING TTL 100");
+        refresh();
+        String filter = "{\"filter\": {\"a\": 1}}";
+        assertThat(query(filter)).containsExactlyInAnyOrder(0, 1, 2, 3, 4, 5, 7);
+
+        // a row that stops matching disappears at once, one that starts matching appears after the refresh
+        execute("UPDATE %s SET doc = '{\"a\": 2}' WHERE k = 0");
+        execute("UPDATE %s SET doc = '{\"a\": 1}' WHERE k = 6");
+        assertThat(query(filter)).containsExactlyInAnyOrder(1, 2, 3, 4, 5, 7);
+        refresh();
+        assertThat(query(filter)).containsExactlyInAnyOrder(1, 2, 3, 4, 5, 6, 7);
+
+        // deleted rows and documents are gone at once
+        execute("DELETE FROM %s WHERE k = 1");
+        execute("DELETE doc FROM %s WHERE k = 2");
+        assertThat(query(filter)).containsExactlyInAnyOrder(3, 4, 5, 6, 7);
+
+        // a document whose time to live has passed at the time of the read
+        SelectStatement select = (SelectStatement) parseStatement("SELECT k FROM %s WHERE expr(" + indexName +
+                                                                  ", '" + filter + "')");
+        ResultMessage.Rows later = select.executeInternal(QueryState.forInternalCalls(), QueryOptions.DEFAULT,
+                                                          FBUtilities.nowInSeconds() + 200,
+                                                          Dispatcher.RequestTime.forImmediateExecution());
+        assertThat(keys(UntypedResultSet.create(later.result))).containsExactlyInAnyOrder(3, 4, 5, 6);
+    }
+
+    @Test
+    public void testPointRead() throws Throwable
+    {
+        createTableAndIndex();
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
+        // before any refresh: the expression evaluates the row
+        String point = "SELECT k FROM %s WHERE k = ? AND expr(" + indexName + ", ?)";
+        assertRows(execute(point, 1, "{\"filter\": {\"a\": 1}}"), row(1));
+        assertEmpty(execute(point, 1, "{\"filter\": {\"a\": 2}}"));
+        assertEmpty(execute(point, 2, "{}"));
+        assertThat(keys(executeNet(point, 1, "{\"filter\": {\"a\": 1}}"))).containsExactly(1);
+    }
+
+    @Test
+    public void testRefusedStatementsAndDrop() throws Throwable
+    {
+        createTableAndIndex();
+        writeRows();
+        refresh();
+        assertThatThrownBy(() -> query("{\"filter\": {\"a\": {\"$near\": 1}}}"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageStartingWith("The expression of the JSON index " + indexName + ": ");
+        assertThatThrownBy(() -> query("{\"filter\": {\"a\": 1, \"a\": 2}}"))
+        .isInstanceOf(InvalidRequestException.class);
+
+        // a path index, as a later release adds it
+        injectPathIndex("p", "a");
+        assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE expr(p, '{}')"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("is a path index");
+
+        assertThat(query("{}")).hasSize(ROWS);
+        List<ShardEngine> engines = new ArrayList<>();
+        for (IndexShard shard : live().shards())
+            engines.add(shard.engine());
+        dropIndex("DROP INDEX %s." + indexName);
+        assertThatThrownBy(() -> query("{}")).isInstanceOf(InvalidRequestException.class);
+        // no read kept a reader of a shard
+        for (ShardEngine engine : engines)
+            assertThat(EngineProbe.openViews(engine)).isZero();
+    }
+
+    private void injectPathIndex(String name, String path)
+    {
+        Map<String, String> options = new HashMap<>();
+        options.put("class_name", "JsonIndex");
+        options.put("path", path);
+        options.put("sortable", "true");
+        TableMetadata table = currentTableMetadata();
+        Map<String, String> completed = IndexOptions.complete(options, TableIndexes.of(table).documentLimits(),
+                                                              Integer.MAX_VALUE);
+        completed.put("target", "doc");
+        IndexMetadata index = IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM, completed);
+        TableMetadata withIndex = table.unbuild().indexes(table.indexes.with(index)).build();
+        // as a schema that comes from another node, without its validation
+        Schema.instance.transform(schema -> {
+            KeyspaceMetadata keyspace = schema.getNullable(withIndex.keyspace);
+            return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(withIndex)));
+        }, false);
+    }
+
+    @Test
+    public void testTableWithRowsBeforeTheIndex() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text, other int)");
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
+        indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
+        index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        awaitStatus(Index.Status.FULL_REBUILD_STARTED);
+        assertThatThrownBy(() -> query("{}")).isInstanceOf(IndexBuildInProgressException.class);
+    }
+
+    @Test
+    public void testTimeout() throws Throwable
+    {
+        createTableAndIndex();
+        writeRows();
+        refresh();
+        String filter = "{\"filter\": {\"name\": \"n1\"}}";
+        List<Integer> expected = expected(filter);
+        // the timeout of the read has passed when the search asks
+        index.reads().useClock(() -> approxTime.now() + TimeUnit.DAYS.toNanos(1));
+        try
+        {
+            assertThatThrownBy(() -> executeNet(select("k"), filter)).isInstanceOf(ReadTimeoutException.class);
+        }
+        finally
+        {
+            index.reads().useClock(approxTime::now);
+        }
+        assertThat(keys(executeNet(select("k"), filter))).isEqualTo(expected);
+    }
+}

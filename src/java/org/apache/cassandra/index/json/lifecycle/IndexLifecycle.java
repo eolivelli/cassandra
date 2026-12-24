@@ -346,7 +346,6 @@ public final class IndexLifecycle
     /**
      * @return the open shards, null when none is open
      */
-    @VisibleForTesting
     @Nullable
     public LiveShards shards()
     {
