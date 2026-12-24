@@ -22,7 +22,10 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
+import com.google.common.base.Preconditions;
+
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.CassandraWriteContext;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.WriteContext;
@@ -50,23 +53,75 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
  * The writes of a JSON index: the validation of the documents of the writes that this node coordinates, and the
- * indexers of the writes that reach it. Only the document index of a table handles them, and an inert index none.
+ * indexers of the writes that reach it, which queue their entries for the open shards of the table. Only the document
+ * index of a table handles them, and an inert index none.
  */
 public final class IndexWrites
 {
+    private final Index index;
     private final Supplier<IndexView> view;
     private final boolean inert;
     private final Supplier<ParseSpace> space;
+    /** Null while no shard is open. */
+    @Nullable
+    private volatile TableQueues queues;
 
     /**
+     * @param index the index whose writes these are, which takes its handles back from the write context
      * @param view the index as the schema says now
      * @param space the space of the validation
      */
-    public IndexWrites(Supplier<IndexView> view, boolean inert, Supplier<ParseSpace> space)
+    public IndexWrites(Index index, Supplier<IndexView> view, boolean inert, Supplier<ParseSpace> space)
     {
+        this.index = index;
         this.view = view;
         this.inert = inert;
         this.space = space;
+    }
+
+    /**
+     * The writes are queued for these shards from now on: a write prepared before has no handle, and queues a refresh
+     * entry when it completes. Once.
+     *
+     * @param queues opened with the shards of the table
+     */
+    public synchronized void open(TableQueues queues)
+    {
+        Preconditions.checkArgument(queues.hasShards(), "%s has no shard", queues);
+        Preconditions.checkState(this.queues == null, "The writes of %s are queued already", queues);
+        this.queues = queues;
+    }
+
+    /**
+     * No write is queued from now on, and the queues are {@linkplain TableQueues#close closed}.
+     *
+     * @return the queues that were open, whose barriers the caller waits for before it closes the shards; null when
+     * none was
+     */
+    @Nullable
+    public synchronized TableQueues close()
+    {
+        TableQueues current = queues;
+        queues = null;
+        if (current != null)
+            current.close();
+        return current;
+    }
+
+    /**
+     * @return the queues of the open shards, null while none is open
+     */
+    @Nullable
+    public TableQueues queues()
+    {
+        return queues;
+    }
+
+    @Nullable
+    private TableQueues writableQueues()
+    {
+        TableQueues current = queues;
+        return current == null || inert || !view.get().handlesDocuments() ? null : current;
     }
 
     /**
@@ -141,7 +196,9 @@ public final class IndexWrites
     }
 
     /**
-     * No document is indexed yet.
+     * The indexer of an update of the write path: it takes back the handle of {@link #prepareWrite}, notes the epoch
+     * of the memtable and queues the entry when the write completes. An update without a handle, or with one of queues
+     * closed since, gets a refresh entry.
      *
      * @see Index#indexerFor
      */
@@ -153,7 +210,22 @@ public final class IndexWrites
                                     IndexTransaction.Type transactionType,
                                     Memtable memtable)
     {
-        return null;
+        TableQueues current = writableQueues();
+        // the updates of builds and of rebuild_index have no memtable, and are not followed
+        if (current == null || memtable == null || !handles(transactionType))
+            return null;
+        Index.PreparedWrite handle = context instanceof CassandraWriteContext
+                                     ? ((CassandraWriteContext) context).takePreparedWrite(index)
+                                     : null;
+        if (handle instanceof PreparedEntry)
+        {
+            PreparedEntry prepared = (PreparedEntry) handle;
+            if (prepared.table() == current)
+                return prepared.indexer(memtable);
+            // prepared on queues closed since: they give its bytes back, and the current ones read the row
+            prepared.abort();
+        }
+        return PreparedEntry.withoutHandle(current, key, memtable);
     }
 
     /** @see Index.Group#indexerFor */
@@ -166,31 +238,44 @@ public final class IndexWrites
                                     IndexTransaction.Type transactionType,
                                     Memtable memtable)
     {
-        return null;
+        return indexerFor(key, columns, nowInSec, context, transactionType, memtable);
     }
 
-    /** @see Index.Group#handles(IndexTransaction.Type) */
+    /**
+     * Only the updates of the write path: compactions and cleanups are not followed.
+     *
+     * @see Index.Group#handles(IndexTransaction.Type)
+     */
     public boolean handles(IndexTransaction.Type type)
     {
-        return true;
+        return type == IndexTransaction.Type.UPDATE;
     }
 
     /** @see Index#preparesWrites() */
     public boolean preparesWrites()
     {
-        return false;
+        return !inert;
     }
 
-    /** @see Index#prepareWrite */
+    /**
+     * Makes the entry of the update on the write thread, and charges it to the share of the table when there is
+     * room. Never waits.
+     *
+     * @return null while no shard is open, or for an index that does not handle the documents
+     * @see Index#prepareWrite
+     */
     @Nullable
     public Index.PreparedWrite prepareWrite(PartitionUpdate update, WriteOptions options, WriteOrigin origin)
     {
-        return null;
+        TableQueues current = writableQueues();
+        return current == null ? null : current.prepare(update);
     }
 
     /** @see Index#abortWrite */
     public void abortWrite(Index.PreparedWrite prepared)
     {
+        if (prepared instanceof PreparedEntry)
+            ((PreparedEntry) prepared).abort();
     }
 
     /** @see Index#reportedPressure */

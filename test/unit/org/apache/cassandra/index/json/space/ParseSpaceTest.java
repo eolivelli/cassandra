@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.space;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.Test;
 
@@ -148,5 +149,65 @@ public class ParseSpaceTest
         thread.setDaemon(true);
         thread.start();
         return permit;
+    }
+
+    /**
+     * A request without a time limit keeps its place until it is granted: a later request that would fit does not
+     * overtake it. Cancelled and woken up, it leaves the queue with nothing.
+     */
+    @Test
+    public void testRequestWithoutTimeLimitKeepsItsPlace() throws Exception
+    {
+        ParseSpace space = new ParseSpace(100);
+        ParseSpace.Permit held = space.acquire(40, 0, TimeUnit.SECONDS);
+        AtomicBoolean cancelled = new AtomicBoolean();
+        CompletableFuture<ParseSpace.Permit> large =
+            CompletableFuture.supplyAsync(() -> acquire(space, 100, cancelled));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> space.waiting() == 1);
+        CompletableFuture<ParseSpace.Permit> small = CompletableFuture.supplyAsync(() -> {
+            try
+            {
+                return space.acquire(10, 1, TimeUnit.MINUTES);
+            }
+            catch (InterruptedException e)
+            {
+                throw new AssertionError(e);
+            }
+        });
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> space.waiting() == 2);
+        // a wake-up without a cancellation changes nothing
+        space.wakeUp();
+        assertThat(space.waiting()).isEqualTo(2);
+
+        held.close();
+        ParseSpace.Permit granted = large.get(1, TimeUnit.MINUTES);
+        assertThat(granted.bytes()).isEqualTo(100);
+        assertThat(small).isNotDone();
+        granted.close();
+        small.get(1, TimeUnit.MINUTES).close();
+
+        held = space.acquire(100, 0, TimeUnit.SECONDS);
+        CompletableFuture<ParseSpace.Permit> stopped =
+            CompletableFuture.supplyAsync(() -> acquire(space, 1, cancelled));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> space.waiting() == 1);
+        cancelled.set(true);
+        space.wakeUp();
+        assertThat(stopped.get(1, TimeUnit.MINUTES)).isNull();
+        assertThat(space.waiting()).isZero();
+        assertThat(acquire(space, 0, cancelled)).isNull();
+        held.close();
+        assertThat(space.available()).isEqualTo(100);
+    }
+
+    private static ParseSpace.Permit acquire(ParseSpace space, long bytes, AtomicBoolean cancelled)
+    {
+        try
+        {
+            return space.acquire(bytes, cancelled::get);
+        }
+        catch (InterruptedException e)
+        {
+            throw new AssertionError(e);
+        }
     }
 }

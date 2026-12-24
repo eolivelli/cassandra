@@ -93,7 +93,7 @@ public class JsonIndex implements Index
         boolean inert = isInert(table);
         status = new IndexStatus(this, inert ? null : table.indexManager);
         lifecycle = new IndexLifecycle(this, table, metadata, status, inert);
-        writes = new IndexWrites(lifecycle::view, inert, ParseSpace::validation);
+        writes = new IndexWrites(this, lifecycle::view, inert, ParseSpace::validation);
         reads = new IndexReads(this);
         builds = new IndexBuilds();
     }
@@ -194,7 +194,7 @@ public class JsonIndex implements Index
         return lifecycle.view();
     }
 
-    IndexWrites writes()
+    public IndexWrites writes()
     {
         return writes;
     }

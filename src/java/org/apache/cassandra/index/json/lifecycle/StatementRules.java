@@ -49,7 +49,7 @@ public final class StatementRules
     /** Above this, the heap that indexing a document of {@code max_document_bytes} may take is worth a warning. */
     static final long LARGE_DOCUMENT_BOUND = 256_000_000L;
     /** Above {@code max_document_bytes}, in the share of {@code queue_space} that each indexed table is guaranteed. */
-    static final long QUEUE_SHARE_MARGIN = 128L << 10;
+    public static final long QUEUE_SHARE_MARGIN = 128L << 10;
     /** The first major version of {@code storage_compatibility_mode} in which an index can be created. */
     private static final int MIN_STORAGE_MAJOR = 5;
     /**

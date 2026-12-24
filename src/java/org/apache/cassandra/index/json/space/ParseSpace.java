@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.space;
 import java.util.ArrayDeque;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -97,7 +98,7 @@ public final class ParseSpace
      * @return the requests that wait for a permit
      */
     @VisibleForTesting
-    synchronized int waiting()
+    public synchronized int waiting()
     {
         return waiting.size();
     }
@@ -112,12 +113,34 @@ public final class ParseSpace
     @Nullable
     public Permit acquire(long bytes, long timeout, TimeUnit unit) throws InterruptedException
     {
+        return acquire(bytes, nanoTime() + unit.toNanos(timeout), () -> false);
+    }
+
+    /**
+     * Waits for a permit without a time limit, in the order of the requests: the request keeps its place until it is
+     * granted or cancelled.
+     *
+     * @param bytes the bytes wanted; more than the whole space takes the whole space
+     * @param cancelled read before the request is queued and at every wake-up; {@link #wakeUp} wakes it
+     * @return the permit, or null once cancelled
+     * @throws InterruptedException if the thread is interrupted while it waits; it then has no permit
+     */
+    @Nullable
+    public Permit acquire(long bytes, BooleanSupplier cancelled) throws InterruptedException
+    {
+        return acquire(bytes, Long.MAX_VALUE, cancelled);
+    }
+
+    @Nullable
+    private Permit acquire(long bytes, long deadline, BooleanSupplier cancelled) throws InterruptedException
+    {
         Preconditions.checkArgument(bytes >= 0, "%s bytes", bytes);
         long amount = Math.min(bytes, capacity);
-        long deadline = nanoTime() + unit.toNanos(timeout);
         Object request = new Object();
         synchronized (this)
         {
+            if (cancelled.getAsBoolean())
+                return null;
             if (waiting.isEmpty() && available >= amount)
                 return grant(amount);
 
@@ -126,6 +149,13 @@ public final class ParseSpace
             {
                 while (waiting.peekFirst() != request || available < amount)
                 {
+                    if (cancelled.getAsBoolean())
+                        return null;
+                    if (deadline == Long.MAX_VALUE)
+                    {
+                        wait();
+                        continue;
+                    }
                     long left = deadline - nanoTime();
                     if (left <= 0)
                         return null;
@@ -135,11 +165,19 @@ public final class ParseSpace
             }
             finally
             {
-                // granted, timed out or interrupted: the next request may go now
+                // granted, cancelled, timed out or interrupted: the next request may go now
                 waiting.remove(request);
                 notifyAll();
             }
         }
+    }
+
+    /**
+     * Wakes the requests that wait, so that they read whether they are cancelled.
+     */
+    public synchronized void wakeUp()
+    {
+        notifyAll();
     }
 
     private Permit grant(long amount)

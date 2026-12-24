@@ -1,0 +1,569 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.write;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+
+import org.junit.After;
+import org.junit.BeforeClass;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.index.json.document.Fields;
+import org.apache.cassandra.index.json.engine.DocumentUpdate;
+import org.apache.cassandra.index.json.engine.FieldDescription;
+import org.apache.cassandra.index.json.engine.FieldValue;
+import org.apache.cassandra.index.json.engine.IoListener;
+import org.apache.cassandra.index.json.engine.ShardEngine;
+import org.apache.cassandra.index.json.engine.ShardRole;
+
+import static org.apache.cassandra.index.json.write.QueueFixture.COLUMN;
+import static org.apache.cassandra.index.json.write.QueueFixture.decorated;
+import static org.apache.cassandra.index.json.write.QueueFixture.update;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The queue of one shard, driven by the test in place of the indexer threads, which are not started.
+ */
+public class ShardQueueTest
+{
+    private static final long NO_TARGET = Long.MAX_VALUE;
+
+    @Rule
+    public final TemporaryFolder folder = new TemporaryFolder();
+
+    private QueueFixture fixture;
+
+    @BeforeClass
+    public static void setUp()
+    {
+        DatabaseDescriptor.daemonInitialization();
+    }
+
+    @After
+    public void close() throws Exception
+    {
+        if (fixture != null)
+            fixture.close();
+    }
+
+    private ShardQueue queue(ShardRole role, int threads) throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), threads, 1L << 30, NO_TARGET, 1);
+        fixture.addShard("data", role, 10);
+        fixture.open();
+        return fixture.shards.get(0).queue;
+    }
+
+    private static QueueEntry entry(int key, long epoch)
+    {
+        QueueEntry entry = QueueEntry.of(update(key, "{}", 1), COLUMN);
+        entry.setEpoch(epoch);
+        return entry;
+    }
+
+    private static List<Integer> keys(List<QueueEntry> entries)
+    {
+        List<Integer> keys = new ArrayList<>();
+        for (QueueEntry entry : entries)
+            keys.add(entry.key().getKey().getInt(0));
+        return keys;
+    }
+
+    @Test
+    public void testLanesAreServedInOrder() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        queue.offer(entry(1, 0), Lane.BUILD);
+        queue.offer(QueueEntry.refresh(entry(2, 0).key(), 0), Lane.REFRESH);
+        queue.offer(entry(3, 5), Lane.LIVE);
+        queue.offer(entry(4, 6), Lane.LIVE);
+        queue.offer(entry(5, 5), Lane.LIVE);
+        // the entries of a memtable being flushed go first, those queued later too
+        queue.flushing(6);
+        queue.offer(entry(6, 6), Lane.LIVE);
+        queue.flushed(6);
+        queue.offer(entry(7, 6), Lane.LIVE);
+
+        int part = queue.claim(1, NO_TARGET);
+        assertThat(part).isZero();
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(keys(batch)).containsExactly(4, 6, 3, 5, 7, 2, 1);
+        assertThat(batch.get(0).lane).isEqualTo(Lane.FLUSHING);
+        queue.release(part, batch);
+        assertThat(queue.pending()).isZero();
+    }
+
+    @Test
+    public void testBatchIsBoundedByItsParseBound() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        for (int key = 0; key < 5; key++)
+            queue.offer(entry(key, 0), Lane.LIVE);
+        long bound = queue.parseBound(entry(0, 0));
+        int part = queue.claim(1, NO_TARGET);
+
+        List<QueueEntry> batch = queue.take(part, 100, 2 * bound + 1);
+        assertThat(batch).hasSize(2);
+        queue.release(part, batch);
+        // a batch always has one entry
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 100, 1);
+        assertThat(batch).hasSize(1);
+        queue.release(part, batch);
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 1, Long.MAX_VALUE);
+        assertThat(batch).hasSize(1);
+        queue.release(part, batch);
+        assertThat(queue.pending()).isEqualTo(1);
+    }
+
+    @Test
+    public void testBarrierCountsTheEntriesInFlight() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        assertThat(queue.barrier().isPassed()).isTrue();
+
+        queue.offer(entry(1, 0), Lane.LIVE);
+        queue.offer(entry(2, 0), Lane.BUILD);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> first = queue.take(part, 1, Long.MAX_VALUE);
+        ShardQueue.Barrier barrier = queue.barrier();
+        // behind the barrier
+        queue.offer(entry(3, 0), Lane.FLUSHING);
+        assertThat(barrier.isPassed()).isFalse();
+
+        queue.release(part, first);
+        assertThat(barrier.isPassed()).isFalse();
+        part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> second = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(keys(second)).containsExactly(3, 2);
+        assertThat(barrier.isPassed()).isFalse();
+        queue.release(part, second);
+        assertThat(barrier.isPassed()).isTrue();
+    }
+
+    @Test
+    public void testDivisionChangesOnlyWithNothingInFlight() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.BUILDING, 4);
+        for (int key = 0; key < 40; key++)
+            queue.offer(entry(key, 0), Lane.BUILD);
+
+        int part = queue.claim(1, NO_TARGET);
+        assertThat(queue.parts()).isEqualTo(1);
+        // more threads are idle now, but a part is taken
+        assertThat(queue.claim(3, NO_TARGET)).isEqualTo(-1);
+        assertThat(queue.parts()).isEqualTo(1);
+        queue.release(part, queue.take(part, 1, Long.MAX_VALUE));
+
+        // a shard being built takes every idle thread
+        assertThat(queue.claim(3, NO_TARGET)).isZero();
+        assertThat(queue.parts()).isEqualTo(3);
+        assertThat(queue.claim(1, NO_TARGET)).isEqualTo(1);
+        assertThat(queue.claim(1, NO_TARGET)).isEqualTo(2);
+        assertThat(queue.claim(1, NO_TARGET)).isEqualTo(-1);
+        assertThat(queue.parts()).isEqualTo(3);
+
+        // the parts hold disjoint buckets
+        List<QueueEntry> zero = queue.take(0, 100, Long.MAX_VALUE);
+        List<QueueEntry> one = queue.take(1, 100, Long.MAX_VALUE);
+        List<QueueEntry> two = queue.take(2, 100, Long.MAX_VALUE);
+        assertThat(zero.size() + one.size() + two.size()).isEqualTo(39);
+        for (QueueEntry entry : one)
+            assertThat(keys(zero)).doesNotContain(entry.key().getKey().getInt(0));
+        queue.release(0, zero);
+        queue.release(1, one);
+        queue.release(2, two);
+        assertThat(queue.pending()).isZero();
+    }
+
+    @Test
+    public void testServingShardAboveHalfTheTargetHasTwoParts() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 4);
+        queue.offer(entry(1, 0), Lane.LIVE);
+        int part = queue.claim(4, NO_TARGET);
+        assertThat(queue.parts()).isEqualTo(1);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        queue.apply(batch);
+        queue.release(part, batch);
+        queue.shard().engine().refresh();
+        queue.shard().commit(0, 0);
+        queue.measure();
+
+        long size = queue.shard().engine().statistics().diskBytes();
+        assertThat(size).isPositive();
+        queue.offer(entry(2, 0), Lane.LIVE);
+        part = queue.claim(4, 2 * size);
+        assertThat(queue.parts()).isEqualTo(1);
+        queue.release(part, queue.take(part, 100, Long.MAX_VALUE));
+        queue.offer(entry(3, 0), Lane.LIVE);
+        part = queue.claim(4, 2 * size - 1);
+        assertThat(queue.parts()).isEqualTo(2);
+        queue.release(part, queue.take(part, 100, Long.MAX_VALUE));
+    }
+
+    @Test
+    public void testFailedShardDropsItsEntries() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        TableQueues table = fixture.table;
+        fixture.write(1, "{}");
+        fixture.write(2, "{}");
+        fixture.write(3, "{}");
+        long used = fixture.writes.used();
+        assertThat(used).isPositive();
+
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> inFlight = queue.take(part, 1, Long.MAX_VALUE);
+        ShardQueue.Barrier barrier = queue.barrier();
+        queue.fail(new RuntimeException("test"));
+        assertThat(queue.hasFailed()).isTrue();
+        assertThat(queue.pending()).isEqualTo(1);
+        assertThat(fixture.writes.used()).isEqualTo(inFlight.get(0).bytes());
+        assertThat(barrier.isPassed()).isFalse();
+        assertThat(queue.claim(1, NO_TARGET)).isEqualTo(-1);
+
+        queue.release(part, inFlight);
+        assertThat(barrier.isPassed()).isTrue();
+        assertThat(fixture.writes.used()).isZero();
+
+        // what comes later is dropped
+        fixture.write(4, "{}");
+        assertThat(queue.pending()).isZero();
+        assertThat(table.droppedEntries()).isEqualTo(1);
+        assertThat(fixture.writes.used()).isZero();
+    }
+
+    /**
+     * A refresh entry follows a write of its key, applied since the last refresh: it replaces the document, on both
+     * engines, without keeping the vectors of a document that the key may no longer have.
+     */
+    @Test
+    public void testRefreshAfterWriteInMemory() throws Exception
+    {
+        testRefreshAfterWrite(QueueFixture::factory);
+    }
+
+    @Test
+    public void testRefreshAfterWriteOnLucene() throws Exception
+    {
+        testRefreshAfterWrite(QueueFixture::lucene);
+    }
+
+    private void testRefreshAfterWrite(Function<IoListener, ShardEngine.Factory> engines) throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, NO_TARGET, 1, engines);
+        QueueFixture.Shard shard = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        ShardQueue queue = shard.queue;
+        int key = shard.key(0);
+        fixture.write(key, "{\"a\":1}");
+        fixture.table.enqueueRefresh(decorated(key), 0);
+
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).extracting(QueueEntry::kind).containsExactly(QueueEntry.Kind.WRITE, QueueEntry.Kind.REFRESH);
+        queue.apply(batch);
+        queue.release(part, batch);
+        assertThat(shard.applied).extracting(DocumentUpdate::kind)
+                                 .containsExactly(DocumentUpdate.Kind.REPLACE, DocumentUpdate.Kind.REPLACE);
+        assertThat(has(shard.applied.get(1), Fields.REINDEX)).isTrue();
+        assertThat(shard.shard.engine().failure()).isNull();
+        assertThat(shard.shard.engine().refresh()).isTrue();
+        assertThat(shard.shard.engine().statistics().liveDocuments()).isEqualTo(1);
+    }
+
+    private static boolean has(DocumentUpdate update, FieldDescription field)
+    {
+        for (FieldValue value : update.document().values())
+        {
+            if (value.field().equals(field))
+                return true;
+        }
+        return false;
+    }
+
+    private static FieldValue valueOf(DocumentUpdate update, FieldDescription field)
+    {
+        for (FieldValue value : update.document().values())
+        {
+            if (value.field().equals(field))
+                return value;
+        }
+        throw new AssertionError(field + " is not in " + update);
+    }
+
+    /**
+     * The entries that a flush moves to the flushing lane keep their order of arrival among those queued there.
+     */
+    @Test
+    public void testFlushingLaneKeepsTheOrderOfArrival() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        queue.offer(entry(1, 2), Lane.LIVE);
+        queue.flushing(1);
+        queue.offer(entry(2, 1), Lane.LIVE);
+        queue.offer(entry(3, 2), Lane.LIVE);
+        queue.offer(entry(4, 1), Lane.LIVE);
+        queue.flushing(2);
+
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(keys(batch)).containsExactly(1, 2, 3, 4);
+        assertThat(batch).extracting(entry -> entry.lane).containsOnly(Lane.FLUSHING);
+        queue.release(part, batch);
+    }
+
+    /**
+     * The refresh entries that carry the epoch of a memtable being flushed are served after its write entries and
+     * before the live writes, those queued before the flush and after.
+     */
+    @Test
+    public void testRefreshEntriesOfAFlushingMemtableGoFirst() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        queue.offer(entry(1, 0), Lane.LIVE);
+        queue.offer(QueueEntry.refresh(decorated(2), 7), Lane.REFRESH);
+        queue.offer(entry(3, 7), Lane.LIVE);
+        queue.flushing(7);
+        queue.offer(QueueEntry.refresh(decorated(4), 7), Lane.REFRESH);
+        queue.offer(QueueEntry.refresh(decorated(5), 8), Lane.REFRESH);
+
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(keys(batch)).containsExactly(3, 2, 4, 1, 5);
+        assertThat(batch).extracting(entry -> entry.lane)
+                         .containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.FLUSHING_REFRESH, Lane.LIVE,
+                                          Lane.REFRESH);
+        queue.release(part, batch);
+    }
+
+    /**
+     * An entry that does not fit in the bound of a batch keeps the entries of later lanes of its bucket, which could be
+     * of its key, out of the batch: a refresh entry, or a live write behind a flushing one.
+     */
+    @Test
+    public void testEntryThatDoesNotFitHoldsBackItsBucket() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        StringBuilder large = new StringBuilder("{\"t\":\"");
+        for (int i = 0; i < 20000; i++)
+            large.append('x');
+        large.append("\"}");
+        QueueEntry small = entry(1, 1);
+        QueueEntry write = QueueEntry.of(update(2, large.toString(), 10), COLUMN);
+        write.setEpoch(1);
+        QueueEntry refresh = QueueEntry.refresh(decorated(2), 2);
+        queue.offer(small, Lane.LIVE);
+        queue.offer(write, Lane.LIVE);
+        queue.offer(refresh, Lane.REFRESH);
+
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, queue.parseBound(small) + queue.parseBound(refresh));
+        assertThat(batch).containsExactly(small);
+        queue.release(part, batch);
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).containsExactly(write, refresh);
+        queue.release(part, batch);
+
+        QueueEntry flushing = QueueEntry.of(update(3, large.toString(), 10), COLUMN);
+        flushing.setEpoch(1);
+        queue.offer(flushing, Lane.LIVE);
+        queue.flushing(1);
+        QueueEntry live = entry(3, 2);
+        queue.offer(live, Lane.LIVE);
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 100, queue.parseBound(live));
+        assertThat(batch).containsExactly(flushing);
+        queue.release(part, batch);
+        part = queue.claim(1, NO_TARGET);
+        assertThat(queue.take(part, 100, Long.MAX_VALUE)).containsExactly(live);
+    }
+
+    /**
+     * A batch that is given back goes to the head of its lanes, in the lane that a flush moved its epoch to meanwhile,
+     * keeps its charge, and holds the barriers until it is applied.
+     */
+    @Test
+    public void testBatchGivenBackStaysQueued() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        queue.offer(entry(1, 5), Lane.LIVE);
+        queue.offer(entry(2, 6), Lane.LIVE);
+        queue.offer(entry(3, 6), Lane.LIVE);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 2, Long.MAX_VALUE);
+        assertThat(keys(batch)).containsExactly(1, 2);
+        ShardQueue.Barrier barrier = queue.barrier();
+        queue.offer(entry(4, 5), Lane.LIVE);
+        queue.flushing(6);
+
+        queue.giveBack(part, batch);
+        assertThat(barrier.isPassed()).isFalse();
+        assertThat(queue.pending()).isEqualTo(4);
+        part = queue.claim(1, NO_TARGET);
+        assertThat(part).isZero();
+        batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(keys(batch)).containsExactly(2, 3, 1, 4);
+        queue.release(part, batch);
+        assertThat(barrier.isPassed()).isTrue();
+    }
+
+    /**
+     * A closed queue drops what it holds and what comes later, also a batch given back to it; a batch in flight is
+     * waited for by its barrier.
+     */
+    @Test
+    public void testClosedQueueDropsItsEntries() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        fixture.write(1, "{}");
+        fixture.write(2, "{}");
+        fixture.write(3, "{}");
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> inFlight = queue.take(part, 1, Long.MAX_VALUE);
+        ShardQueue.Barrier barrier = queue.barrier();
+
+        assertThat(queue.close()).isEqualTo(2);
+        assertThat(queue.close()).isZero();
+        assertThat(queue.hasFailed()).isFalse();
+        assertThat(fixture.writes.used()).isEqualTo(inFlight.get(0).bytes());
+        assertThat(barrier.isPassed()).isFalse();
+        assertThat(queue.claim(1, NO_TARGET)).isEqualTo(-1);
+        fixture.write(4, "{}");
+        assertThat(fixture.table.droppedEntries()).isEqualTo(1);
+
+        queue.giveBack(part, inFlight);
+        assertThat(barrier.isPassed()).isTrue();
+        assertThat(queue.pending()).isZero();
+        assertThat(fixture.writes.used()).isZero();
+    }
+
+    /**
+     * A document that the engine rejects is replaced by a rejected document with the stamp of its entry, which every
+     * query rechecks; the other documents of the batch are applied.
+     */
+    @Test
+    public void testRejectedDocumentIsReplaced() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        AtomicBoolean once = new AtomicBoolean();
+        shard.reject = update -> has(update, Fields.DOCUMENT) && once.compareAndSet(false, true);
+        int rejected = shard.key(0);
+        int accepted = shard.key(rejected + 1);
+        fixture.write(rejected, "{\"a\":1}");
+        fixture.write(accepted, "{\"a\":2}");
+
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        queue.apply(batch);
+        queue.release(part, batch);
+        assertThat(queue.rejectedDocuments()).isEqualTo(1);
+        assertThat(shard.appliedKeys()).containsExactly(rejected, accepted, rejected);
+        DocumentUpdate original = shard.applied.get(0);
+        DocumentUpdate replacement = shard.applied.get(2);
+        assertThat(replacement.kind()).isEqualTo(DocumentUpdate.Kind.REPLACE);
+        assertThat(has(replacement, Fields.RECHECK)).isTrue();
+        assertThat(has(replacement, Fields.DOCUMENT)).isFalse();
+        assertThat(has(replacement, Fields.REINDEX)).isFalse();
+        assertThat(valueOf(replacement, Fields.VERSION)).isEqualTo(valueOf(original, Fields.VERSION));
+        assertThat(shard.shard.engine().refresh()).isTrue();
+        assertThat(shard.shard.engine().statistics().liveDocuments()).isEqualTo(2);
+    }
+
+    /**
+     * A placeholder, or a rejected document, that the engine rejects fails the batch rather than leave the key with
+     * the document it had.
+     */
+    @Test
+    public void testRejectedPlaceholderOrRejectedDocumentFails() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        shard.reject = update -> has(update, Fields.REINDEX);
+        fixture.table.enqueueRefresh(decorated(1), 0);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> refresh = queue.take(part, 100, Long.MAX_VALUE);
+        assertThatThrownBy(() -> queue.apply(refresh)).isInstanceOf(IllegalStateException.class)
+                                                       .hasMessageContaining("placeholder");
+        queue.release(part, refresh);
+
+        shard.reject = update -> true;
+        fixture.write(2, "{}");
+        part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> write = queue.take(part, 100, Long.MAX_VALUE);
+        assertThatThrownBy(() -> queue.apply(write)).isInstanceOf(IllegalStateException.class)
+                                                     .hasMessageContaining("rejected document");
+        queue.release(part, write);
+        assertThat(queue.rejectedDocuments()).isEqualTo(1);
+    }
+
+    /**
+     * A size that cannot be measured keeps the last one, and does not fail the shard.
+     */
+    @Test
+    public void testFailedMeasureKeepsTheLastSize() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 4);
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        queue.offer(entry(1, 0), Lane.LIVE);
+        int part = queue.claim(4, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        queue.apply(batch);
+        queue.release(part, batch);
+        queue.shard().engine().refresh();
+        queue.shard().commit(0, 0);
+        queue.measure();
+        long size = queue.shard().engine().statistics().diskBytes();
+        assertThat(size).isPositive();
+
+        shard.statisticsFailure = new IllegalStateException("closing");
+        queue.measure();
+        assertThat(queue.failedMeasures()).isEqualTo(1);
+        assertThat(queue.hasFailed()).isFalse();
+        queue.offer(entry(2, 0), Lane.LIVE);
+        queue.claim(4, 2 * size - 1);
+        assertThat(queue.parts()).isEqualTo(2);
+    }
+
+    @Test
+    public void testEntryKeepsItsEnqueueTime() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        QueueEntry entry = entry(1, 0);
+        long before = nanoTime();
+        queue.offer(entry, Lane.LIVE);
+        long after = nanoTime();
+        assertThat(entry.enqueuedNanos()).isBetween(before, after);
+
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        queue.giveBack(part, batch);
+        assertThat(entry.enqueuedNanos()).isBetween(before, after);
+    }
+}

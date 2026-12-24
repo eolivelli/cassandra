@@ -1,0 +1,414 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.write;
+
+import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.nio.ByteBuffer;
+import java.lang.reflect.Proxy;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.Predicate;
+
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.document.DocumentSettings;
+import org.apache.cassandra.index.json.engine.AppliedBatch;
+import org.apache.cassandra.index.json.engine.CommitData;
+import org.apache.cassandra.index.json.engine.DocumentUpdate;
+import org.apache.cassandra.index.json.engine.EngineSettings;
+import org.apache.cassandra.index.json.engine.InMemoryMergeExecutor;
+import org.apache.cassandra.index.json.engine.IoListener;
+import org.apache.cassandra.index.json.engine.InMemoryShards;
+import org.apache.cassandra.index.json.engine.LuceneShards;
+import org.apache.cassandra.index.json.engine.MergeGuard;
+import org.apache.cassandra.index.json.engine.MergeTask;
+import org.apache.cassandra.index.json.engine.ShardEngine;
+import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.journal.FormatVersion;
+import org.apache.cassandra.index.json.lifecycle.IndexView;
+import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.shard.ShardCommitData;
+import org.apache.cassandra.index.json.shard.ShardPaths;
+import org.apache.cassandra.index.json.space.ParseSpace;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
+
+/**
+ * A table with shards, in memory unless the test gives the engines, their queues and a pool of indexer threads, for
+ * the tests of the queues. The engine of each shard calls the hook of the shard before it applies a batch, records
+ * what it was given, and rejects the updates that the shard says.
+ */
+final class QueueFixture implements AutoCloseable
+{
+    static final Murmur3Partitioner PARTITIONER = Murmur3Partitioner.instance;
+    static final String NONCE = "0123456789abcdef0123456789abcdef";
+    static final TableMetadata TABLE = TableMetadata.builder("ks", "docs")
+                                                    .partitioner(PARTITIONER)
+                                                    .addPartitionKeyColumn("k", Int32Type.instance)
+                                                    .addRegularColumn("doc", UTF8Type.instance)
+                                                    .build();
+    static final ColumnMetadata COLUMN = TABLE.getColumn(ByteBufferUtil.bytes("doc"));
+    static final DocumentLimits LIMITS = DocumentLimits.builder().build();
+
+    /** Called before the engine of a shard applies a batch. */
+    interface Hook
+    {
+        void beforeApply(List<DocumentUpdate> updates) throws Exception;
+    }
+
+    final class Shard
+    {
+        final Path dataDirectory;
+        final Path directory;
+        final IndexShard shard;
+        final ShardQueue queue;
+        final List<DocumentUpdate> applied = Collections.synchronizedList(new ArrayList<>());
+        final List<String> threads = Collections.synchronizedList(new ArrayList<>());
+        volatile Hook hook = updates -> {};
+        /** The updates that the engine rejects, without giving them to the engine. */
+        volatile Predicate<DocumentUpdate> reject = update -> false;
+        /** What the statistics of the engine throw, when not null. */
+        volatile Throwable statisticsFailure;
+
+        Shard(Path dataDirectory, Path directory, IndexShard shard, int sortPaths)
+        {
+            this.dataDirectory = dataDirectory;
+            this.directory = directory;
+            this.shard = shard;
+            this.queue = new ShardQueue(pool, shard, DocumentSettings.builder().limits(LIMITS).build(), directory,
+                                        dataDirectory, LIMITS, sortPaths);
+        }
+
+        /** @return a key of this shard, the first from the given one on whose bucket is as asked */
+        int key(int from, int bucket, int buckets)
+        {
+            for (int k = from; ; k++)
+            {
+                Token token = token(k);
+                int bucketOf = Math.floorMod(Long.hashCode(token.getLongValue()), buckets);
+                if (queue.slice().contains(token) && bucketOf == bucket)
+                    return k;
+            }
+        }
+
+        int key(int from)
+        {
+            return key(from, 0, 1);
+        }
+
+        /** @return the keys of the documents applied, in order */
+        List<Integer> appliedKeys()
+        {
+            List<Integer> keys = new ArrayList<>();
+            synchronized (applied)
+            {
+                for (DocumentUpdate update : applied)
+                    keys.add(ByteBuffer.wrap(update.key().key().array()).getInt(0));
+            }
+            return keys;
+        }
+    }
+
+    final Path root;
+    final IndexerPool pool;
+    final ParseSpace parseSpace;
+    final QueueSpace writes;
+    final QueueSpace refreshes;
+    final List<Shard> shards = new ArrayList<>();
+    final int shardCount;
+    final ShardEngine.Factory factory;
+    TableQueues table;
+
+    /**
+     * @param shardCount the shards that {@link #addShard} adds, which share the ring evenly
+     */
+    QueueFixture(Path root, int threads, long parseSpaceBytes, long targetShardBytes, int shardCount)
+    {
+        this(root, threads, parseSpaceBytes, targetShardBytes, shardCount, QueueFixture::factory);
+    }
+
+    /**
+     * @param engines the factory of the engines, given the listener of their I/O calls
+     */
+    QueueFixture(Path root,
+                 int threads,
+                 long parseSpaceBytes,
+                 long targetShardBytes,
+                 int shardCount,
+                 Function<IoListener, ShardEngine.Factory> engines)
+    {
+        this.root = root;
+        this.shardCount = shardCount;
+        this.parseSpace = new ParseSpace(parseSpaceBytes);
+        this.pool = new IndexerPool(threads, parseSpace, () -> targetShardBytes);
+        this.writes = new QueueSpace(64L << 20);
+        this.refreshes = new QueueSpace(1L << 20);
+        this.factory = engines.apply(pool);
+    }
+
+    /** @return a factory of in-memory shards, whose merges run at once */
+    static InMemoryShards factory(IoListener listener)
+    {
+        return new InMemoryShards(settings(), listener, mergeExecutor());
+    }
+
+    /** @return an executor that runs every merge at once, on the thread that submits it */
+    static InMemoryMergeExecutor mergeExecutor()
+    {
+        return new InMemoryMergeExecutor(new MergeGuard()
+        {
+            @Override
+            public boolean tryStart(MergeTask task)
+            {
+                return true;
+            }
+
+            @Override
+            public void ended(MergeTask task)
+            {
+            }
+        });
+    }
+
+    /**
+     * Adds the next shard, in the order of the ring.
+     */
+    Shard addShard(String dataDirectory, ShardRole role, int maxPaths) throws IOException
+    {
+        int id = shards.size();
+        Path data = root.resolve(dataDirectory);
+        Path directory = ShardPaths.shardDirectory(data, NONCE, 1, id);
+        Range<Token> slice = new Range<>(boundary(id), boundary(id + 1));
+        ShardCommitData first = new ShardCommitData(NONCE, FormatVersion.V1_0, 1, Map.of(), id, List.of(), role, slice,
+                                                    200, List.of(), 0, 0);
+        Shard[] made = new Shard[1];
+        IndexShard shard = IndexShard.create(hooked(made), directory, first, PARTITIONER, maxPaths);
+        made[0] = new Shard(data, directory, shard, 0);
+        shards.add(made[0]);
+        return made[0];
+    }
+
+    /** A factory whose engines tell the shard, made after the engine, what they apply. */
+    private ShardEngine.Factory hooked(Shard[] shard)
+    {
+        return new ShardEngine.Factory()
+        {
+            @Override
+            public ShardEngine create(Path directory, CommitData data, ShardRole role) throws IOException
+            {
+                return hook(factory.create(directory, data, role), shard);
+            }
+
+            @Override
+            public ShardEngine open(Path directory, ShardRole role) throws IOException
+            {
+                return hook(factory.open(directory, role), shard);
+            }
+
+            @Override
+            public CommitData readLastCommit(Path directory) throws IOException
+            {
+                return factory.readLastCommit(directory);
+            }
+        };
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ShardEngine hook(ShardEngine engine, Shard[] shard)
+    {
+        return (ShardEngine) Proxy.newProxyInstance(ShardEngine.class.getClassLoader(),
+                                                    new Class<?>[]{ ShardEngine.class }, (proxy, method, args) -> {
+            if (method.getName().equals("apply"))
+            {
+                List<DocumentUpdate> updates = (List<DocumentUpdate>) args[0];
+                shard[0].threads.add(Thread.currentThread().getName());
+                shard[0].hook.beforeApply(updates);
+                shard[0].applied.addAll(updates);
+                List<DocumentUpdate> accepted = new ArrayList<>();
+                List<AppliedBatch.Rejection> rejections = new ArrayList<>();
+                for (DocumentUpdate update : updates)
+                {
+                    if (shard[0].reject.test(update))
+                        rejections.add(new AppliedBatch.Rejection(update, new IllegalArgumentException("test")));
+                    else
+                        accepted.add(update);
+                }
+                AppliedBatch applied = engine.apply(accepted);
+                rejections.addAll(applied.rejections());
+                return new AppliedBatch(applied.sequence(), rejections);
+            }
+            if (method.getName().equals("statistics") && shard[0].statisticsFailure != null)
+                throw shard[0].statisticsFailure;
+            try
+            {
+                return method.invoke(engine, args);
+            }
+            catch (InvocationTargetException e)
+            {
+                throw e.getCause();
+            }
+        });
+    }
+
+    /**
+     * One shard over the whole ring for the index of a table of the node, with its queue, whose writes are queued from
+     * now on; the pool is not started. Closed by {@link #close}.
+     */
+    static final class OnTable implements AutoCloseable
+    {
+        final IndexShard shard;
+        final ShardQueue queue;
+        final TableQueues queues;
+        private final JsonIndex index;
+
+        OnTable(ColumnFamilyStore table, JsonIndex index, IndexerPool pool, Path data) throws IOException
+        {
+            this.index = index;
+            IndexView view = index.lifecycle().view();
+            Path directory = ShardPaths.shardDirectory(data, view.nonce(), 1, 0);
+            Token min = table.getPartitioner().getMinimumToken();
+            ShardCommitData first = new ShardCommitData(view.nonce(), FormatVersion.V1_0, 1, Map.of(), 0, List.of(),
+                                                        ShardRole.SERVING, new Range<>(min, min), 200, List.of(), 0, 0);
+            shard = IndexShard.create(factory(pool), directory, first, table.getPartitioner(), 10);
+            queue = new ShardQueue(pool, shard, DocumentSettings.builder().limits(view.limits()).build(), directory,
+                                   data, view.limits(), 0);
+            queues = TableQueues.of(table, view, pool, 1);
+            queues.open(List.of(queue), table.getPartitioner());
+            index.writes().open(queues);
+        }
+
+        @Override
+        public void close() throws IOException
+        {
+            index.writes().close();
+            shard.close();
+        }
+    }
+
+    /** Opens the queues of the table with its shards; the pool is not started. */
+    TableQueues open()
+    {
+        table = new TableQueues(TABLE.toString(), pool, writes.register("docs", 1L << 20),
+                                refreshes.register("docs", 0), new MemtableEpochs(0, List::of), COLUMN);
+        List<ShardQueue> queues = new ArrayList<>();
+        for (Shard shard : shards)
+            queues.add(shard.queue);
+        table.open(queues, PARTITIONER);
+        return table;
+    }
+
+    private Token boundary(int index)
+    {
+        if (index == 0 || index == shardCount)
+            return PARTITIONER.getMinimumToken();
+        long step = Long.divideUnsigned(-1L, shardCount);
+        return new LongToken(Long.MIN_VALUE + step * index);
+    }
+
+    static Token token(int key)
+    {
+        return PARTITIONER.getToken(Int32Type.instance.decompose(key));
+    }
+
+    static PartitionUpdate update(int key, String json, long timestamp)
+    {
+        PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(TABLE, key).timestamp(timestamp);
+        builder.row().add("doc", json);
+        return builder.build();
+    }
+
+    static DecoratedKey decorated(int key)
+    {
+        return PARTITIONER.decorateKey(Int32Type.instance.decompose(key));
+    }
+
+    /** Writes a document through a handle, as the write path does when the put returns. */
+    PreparedEntry write(int key, String json)
+    {
+        PreparedEntry prepared = table.prepare(update(key, json, 1));
+        prepared.begin();
+        prepared.completed(true);
+        return prepared;
+    }
+
+    @Override
+    public void close() throws Exception
+    {
+        pool.stop();
+        if (table != null)
+            table.close();
+        for (Shard shard : shards)
+            shard.shard.close();
+    }
+
+    /** @return a factory of Lucene shards, whose merges run at once */
+    static ShardEngine.Factory lucene(IoListener listener)
+    {
+        return new LuceneShards(settings(), listener, mergeExecutor());
+    }
+
+    static EngineSettings settings()
+    {
+        return new EngineSettings()
+        {
+            @Override
+            public String tableName()
+            {
+                return "ks.docs";
+            }
+
+            @Override
+            public long maxSegmentBytes()
+            {
+                return 5L << 30;
+            }
+
+            @Override
+            public int deletesPercentAllowed()
+            {
+                return 20;
+            }
+
+            @Override
+            public int purgeMergeThresholdPercent()
+            {
+                return 10;
+            }
+
+            @Override
+            public long maxBufferedBytes()
+            {
+                return 64L << 20;
+            }
+        };
+    }
+}

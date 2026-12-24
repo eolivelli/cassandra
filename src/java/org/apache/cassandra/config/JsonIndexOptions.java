@@ -84,8 +84,9 @@ public class JsonIndexOptions
     public DataStorageSpec.LongBytesBound queue_space;
 
     /**
-     * Heap of the parsed trees and descriptions of the documents that the indexer threads build at once; the validation
-     * on the coordinator has as much of its own, for its trees. Default: 30/1024 of the heap, at least 120 MiB.
+     * Heap of the parsed trees of the documents and of their descriptions, with the Lucene fields made of them, that
+     * the indexer threads hold at once; the validation on the coordinator has as much of its own, for its trees.
+     * Default: 30/1024 of the heap, at least 120 MiB.
      */
     @Nullable
     public DataStorageSpec.LongBytesBound parse_space;
