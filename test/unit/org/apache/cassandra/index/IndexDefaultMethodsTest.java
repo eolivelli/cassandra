@@ -136,6 +136,12 @@ public class IndexDefaultMethodsTest
     }
 
     @Test
+    public void reportsPressure()
+    {
+        assertThat(index.reportsPressure()).isFalse();
+    }
+
+    @Test
     public void reportedPressure()
     {
         assertThat(index.reportedPressure(mock(PartitionUpdate.class))).isNull();

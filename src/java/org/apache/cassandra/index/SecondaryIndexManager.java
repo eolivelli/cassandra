@@ -239,6 +239,12 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     private volatile boolean preparesWrites;
 
     /**
+     * The registered indexes that answer true to {@link Index#reportsPressure()}, recomputed when an index is
+     * registered or removed, and emptied when the indexes are dropped or unloaded with their table.
+     */
+    private volatile List<Index> pressureReporters = Collections.emptyList();
+
+    /**
      * The groups of all the registered indexes
      */
     private final ConcurrentMap<Index.Group.Key, Index.Group> indexGroups = Maps.newConcurrentMap();
@@ -474,6 +480,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         if (null != removed)
         {
             updatePreparesWrites();
+            updatePressureReporters(false);
             removed.unregister(this);
 
             markIndexRemoved(removed);
@@ -1169,6 +1176,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     public void dropAllIndexes(boolean dropData)
     {
+        updatePressureReporters(true);
         markAllIndexesRemoved();
         if (dropData)
             invalidateAllIndexesBlocking();
@@ -1182,6 +1190,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     public void unloadAllIndexes()
     {
+        updatePressureReporters(true);
         stopStatusReports();
         executeAllBlocking(indexes.values(), Index::getUnloadTask, null);
         indexGroups.forEach((key, group) -> group.unload());
@@ -1700,6 +1709,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         String name = index.getIndexMetadata().name;
         indexes.put(name, index);
         updatePreparesWrites();
+        updatePressureReporters(false);
         logger.trace("Registered index {}", name);
 
         // instantiate and add the index group if it hasn't been already added
@@ -1820,6 +1830,85 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         for (Index index : indexes.values())
             any |= index.preparesWrites();
         preparesWrites = any;
+    }
+
+    /**
+     * Whether an index of the table reports pressure ({@link Index#reportsPressure()}). A volatile read.
+     */
+    boolean reportsPressure()
+    {
+        return !pressureReporters.isEmpty();
+    }
+
+    /**
+     * @param released whether the indexes are dropped or unloaded with their table, and so report nothing more
+     */
+    private synchronized void updatePressureReporters(boolean released)
+    {
+        List<Index> reporters = new ArrayList<>(1);
+        for (Index index : released ? Collections.<Index>emptyList() : indexes.values())
+        {
+            if (index.reportsPressure())
+                reporters.add(index);
+        }
+        boolean reported = !pressureReporters.isEmpty();
+        pressureReporters = reporters.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(reporters);
+        if (reported != !reporters.isEmpty())
+            ReplicaPressure.onReportingManagers(reported ? -1 : 1);
+    }
+
+    /**
+     * Adds to {@code pressure} the pressure that each index that reports pressure reports for {@code update} (see
+     * {@link Index#reportedPressure}). An index that throws is logged and skipped.
+     *
+     * @param pressure the pressures collected so far for the answer, or null if none yet
+     * @return {@code pressure}, or the object created for the first pressure; null if there is still none
+     */
+    @Nullable
+    ReplicaPressure reportedPressure(PartitionUpdate update, @Nullable ReplicaPressure pressure)
+    {
+        for (Index index : pressureReporters)
+        {
+            Index.ReportedPressure reported;
+            try
+            {
+                reported = index.reportedPressure(update);
+            }
+            catch (Throwable t)
+            {
+                JVMStabilityInspector.inspectThrowable(t);
+                NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES,
+                                 "Index {} failed to report its pressure", index.getIndexMetadata().name, t);
+                continue;
+            }
+            if (reported == null)
+                continue;
+            if (pressure == null)
+                pressure = new ReplicaPressure();
+            pressure.add(update.metadata(), reported, index.getIndexMetadata().name);
+        }
+        return pressure;
+    }
+
+    /**
+     * Gives each index that reports pressure a pressure that {@code replica} reported for this table
+     * ({@link Index#onReplicaPressure}). An index that throws is logged and skipped.
+     */
+    void onReplicaPressure(InetAddressAndPort replica, Index.ReportedPressure pressure)
+    {
+        for (Index index : pressureReporters)
+        {
+            try
+            {
+                index.onReplicaPressure(replica, pressure);
+            }
+            catch (Throwable t)
+            {
+                JVMStabilityInspector.inspectThrowable(t);
+                NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES,
+                                 "Index {} failed to take the pressure of {}", index.getIndexMetadata().name, replica, t);
+            }
+        }
     }
 
     /**

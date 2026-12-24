@@ -866,9 +866,32 @@ public interface Index
     }
 
     /**
-     * The pressure to report to the coordinator of a write. Called on a replica after a client write was applied and
-     * before it is answered: the pressure travels in the answer and reaches {@link #onReplicaPressure}. Called for each
-     * write, so it must be cheap.
+     * Whether this index reports a pressure ({@link #reportedPressure}) and receives those of the replicas
+     * ({@link #onReplicaPressure}). Off by default, and cached by the index manager when the index is registered, so
+     * that a node none of whose indexes reports pays one volatile read per write and per answer, and nothing more.
+     * Neither method is called on an index that answers {@code false}.
+     */
+    default boolean reportsPressure()
+    {
+        return false;
+    }
+
+    /**
+     * The pressure to report to the coordinator of a write, when {@link #reportsPressure} is true. Called on a
+     * replica, on the mutation stage and concurrently, possibly while the index is being dropped, after an update was
+     * applied and before its answer is sent: the pressure travels in the answer and reaches {@link #onReplicaPressure}
+     * on the coordinator. Called for each update, so it must be cheap and must not block.
+     * <p>
+     * It is called for the updates that {@code MutationVerbHandler} applies (client writes, batchlog replays,
+     * forwarded mutations, materialized view updates sent to paired replicas, and the commits of the second variant of
+     * Paxos to other datacenters, {@code PAXOS2_COMMIT_REMOTE_REQ}) and for the commits of Paxos, the missing commit
+     * that a prepare refresh applies included, which may have been applied before. It is not called for hints, read
+     * repair, counter writes (the answer of the leader of a counter write carries nothing) or a write that the
+     * coordinator applies locally. The answer is not sent to a node older than version 4.0.
+     * <p>
+     * The slice is written with the partitioner of the table: a slice of another kind of token is dropped, as is a
+     * negative percent. If this method throws, the error is logged and the answer goes without the pressure of this
+     * index; the other indexes are not affected.
      *
      * @param update the update that was applied
      * @return the pressure on the slice of the update, or {@code null} if it is too low to be reported
@@ -880,9 +903,12 @@ public interface Index
     }
 
     /**
-     * Called on a coordinator when the answer to a write carries a pressure reported by {@link #reportedPressure}, so
-     * that {@link #validate(PartitionUpdate, ClientState)} can refuse the next writes before they are sent. Called on a
-     * messaging thread, concurrently, possibly after the write has ended; it must not block.
+     * Called on a coordinator, when {@link #reportsPressure} is true, for each pressure that the answer of a replica
+     * carries for the table of this index, so that {@link #validate(PartitionUpdate, ClientState)} can refuse the next
+     * writes before they are sent. Every index of the table that reports pressure receives every pressure reported for
+     * the table, by any index of the replica. Called on the response stage, concurrently, before the callback of the
+     * answer and possibly after the write has ended; it must not block. If it throws, the error is logged, and the other
+     * indexes and the callback are not affected.
      *
      * @param replica the replica that reported the pressure
      * @param pressure the reported pressure

@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.exceptions.WriteTimeoutException;
+import org.apache.cassandra.index.ReplicaPressure;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.ForwardingInfo;
@@ -57,6 +58,7 @@ public class MutationVerbHandler extends AbstractMutationVerbHandler<Mutation>
         Message.Builder<NoPayload> response = respondToMessage.emptyResponseBuilder();
         // no need to calculate outbound internode bytes because the response is NoPayload
         SensorsCustomParams.addSensorsToInternodeResponse(requestSensors, response);
+        ReplicaPressure.addToResponse(respondToMessage.payload.getPartitionUpdates(), response, respondToAddress);
         MessagingService.instance().send(response.build(), respondToAddress);
     }
 

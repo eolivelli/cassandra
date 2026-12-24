@@ -32,6 +32,7 @@ import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.WriteOrigin;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.index.ReplicaPressure;
 import org.apache.cassandra.locator.EndpointsForToken;
 import org.apache.cassandra.locator.InOurDc;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -353,6 +354,7 @@ public class PaxosCommit<OnDone extends Consumer<? super PaxosCommit.Status>> ex
                 // no need to calculate outbound internode bytes because the response is NoPayload
                 sensors.syncAllSensors();
                 SensorsCustomParams.addSensorsToInternodeResponse(sensors, reply);
+                ReplicaPressure.addToResponse(message.payload.update, reply, message.from());
                 MessagingService.instance().send(reply.build(), message.from());
             }
             else

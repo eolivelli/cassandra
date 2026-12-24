@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.db.WriteOrigin;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.WriteTimeoutException;
+import org.apache.cassandra.index.ReplicaPressure;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
@@ -198,6 +199,7 @@ public class PaxosPrepareRefresh implements RequestCallbackWithFailure<PaxosPrep
                 sensors.incrementSensor(context, Type.INTERNODE_BYTES, size);
                 sensors.syncAllSensors();
                 SensorsCustomParams.addSensorsToInternodeResponse(sensors, reply);
+                ReplicaPressure.addToResponse(message.payload.missingCommit.update, reply, message.from());
                 MessagingService.instance().send(reply.build(), message.from());
             }
             else

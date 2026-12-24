@@ -252,16 +252,24 @@ never creates a hint.
 - **Reported pressure.** A replica whose shard is above `admission_high_mark` adds to its response the table, the token
   slice of the shard and the pressure, as an entry of the message's custom parameters, which older nodes skip
   ([section 13](10-PROJECT.md), C9). Every response to a client write carries it, those of Paxos commits included: a
-  table written only by LWTs has no other. Hints and read repair need none. The entry has the key `json_index.pressure`
-  and this value, in which a reader ignores the bytes after those it knows:
+  table written only by LWTs has no other. Hints and read repair need none, and the answer of the leader of a counter
+  write carries nothing. The entry is not sent to a node older than 4.0. An index takes part only when
+  `Index.reportsPressure()` is true. The entry has the key `index.pressure` and this value:
 
   | Field | Type |
   | :--- | :--- |
   | version of the layout, 1 | 1 byte |
   | number of items, one per shard above the mark | unsigned vint |
+  | item: its length, the bytes that follow up to the next item | unsigned vint |
   | item: table id | 16 bytes |
-  | item: token slice, start (exclusive) and end (inclusive) | 2 × 8 bytes |
+  | item: token slice, start (exclusive) and end (inclusive), each as its length and its bytes in the token factory of the table's partitioner | 2 × (unsigned vint + 8 bytes for Murmur3) |
   | item: pressure in percent | unsigned vint |
+
+  The first byte is the version of the layout: a reader ignores the whole value when it does not know the version, and
+  a writer changes it only for a change that older readers cannot skip. Each item starts with its length. A reader
+  ignores the bytes of an item after the fields it knows, an item of a table it does not have, and the bytes of the
+  value after the last item. A value takes at most 2 KiB: beyond, the items of the lowest pressures are dropped and
+  counted.
 
   A coordinator keeps the last value per replica, table and slice for
   `admission_pressure_ttl` (default 1 s), also from an answer that comes after the write has ended. A refused write

@@ -27,6 +27,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.db.IMutation;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.index.ReplicaPressure;
 import org.apache.cassandra.sensors.Context;
 import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.Sensor;
@@ -49,6 +50,8 @@ public class ResponseVerbHandler implements IVerbHandler
     @Override
     public void doVerb(Message message)
     {
+        // first, so that an answer whose callback was removed still counts, and whether sensors are on or not
+        ReplicaPressure.onResponse(message);
         RequestCallbacks.CallbackInfo callbackInfo = MessagingService.instance().callbacks.remove(message.id(), message.from());
         if (callbackInfo == null)
         {

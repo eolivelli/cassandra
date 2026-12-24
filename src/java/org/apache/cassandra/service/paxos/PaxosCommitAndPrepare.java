@@ -24,6 +24,7 @@ import java.util.Set;
 import org.apache.cassandra.db.WriteOrigin;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
+import org.apache.cassandra.index.ReplicaPressure;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -157,6 +158,7 @@ public class PaxosCommitAndPrepare
                 sensors.incrementSensor(context, Type.INTERNODE_BYTES, size);
                 sensors.syncAllSensors();
                 SensorsCustomParams.addSensorsToInternodeResponse(sensors, reply);
+                ReplicaPressure.addToResponse(message.payload.commit.update, reply, message.from());
                 MessagingService.instance().send(reply.build(), message.from());
             }
             else
