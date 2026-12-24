@@ -25,6 +25,9 @@ import org.apache.cassandra.db.filter.TombstoneOverwhelmingException;
 import org.apache.cassandra.index.IndexBuildInProgressException;
 import org.apache.cassandra.index.IndexNotAvailableException;
 import org.apache.cassandra.index.FeatureNeedsIndexRebuildException;
+import org.apache.cassandra.index.IndexOverloadedException;
+import org.apache.cassandra.index.IndexRangeIncompleteException;
+import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.sai.utils.AbortedOperationException;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
@@ -55,7 +58,13 @@ public enum RequestFailureReason
      * The problematic old index version can be being used by either the entire index or only some sstables.
      * Enabling the feature requires setting the right index version and running a sstable upgrade.
      */
-    FEATURE_NEEDS_INDEX_REBUILD(504);
+    FEATURE_NEEDS_INDEX_REBUILD(504),
+    /** The index refused a read beyond its limits; another replica may serve it. */
+    INDEX_OVERLOADED         (505),
+    /** The result of an index read does not fit in the memory the index allows for it. */
+    INDEX_RESULT_TOO_LARGE   (506),
+    /** The index does not cover the whole range of a read that asked for a complete one. */
+    INDEX_RANGE_INCOMPLETE   (507);
 
     public static final Serializer serializer = new Serializer();
 
@@ -94,6 +103,9 @@ public enum RequestFailureReason
         exceptionToReasonMap.put(UnknownTableException.class, UNKNOWN_TABLE);
         exceptionToReasonMap.put(IndexBuildInProgressException.class, INDEX_BUILD_IN_PROGRESS);
         exceptionToReasonMap.put(FeatureNeedsIndexRebuildException.class, FEATURE_NEEDS_INDEX_REBUILD);
+        exceptionToReasonMap.put(IndexOverloadedException.class, INDEX_OVERLOADED);
+        exceptionToReasonMap.put(IndexResultTooLargeException.class, INDEX_RESULT_TOO_LARGE);
+        exceptionToReasonMap.put(IndexRangeIncompleteException.class, INDEX_RANGE_INCOMPLETE);
 
         if (exceptionToReasonMap.size() != reasons.length-5)
             throw new RuntimeException("A new RequestFailureReasons was probably added and you may need to update the exceptionToReasonMap");
@@ -110,6 +122,9 @@ public enum RequestFailureReason
 
     public static RequestFailureReason forException(Throwable t)
     {
+        if (t instanceof ExpectedReadFailure)
+            return ((ExpectedReadFailure) t).getReason();
+
         RequestFailureReason r = exceptionToReasonMap.get(t.getClass());
         if (r != null)
             return r;

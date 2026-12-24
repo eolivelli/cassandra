@@ -17,6 +17,12 @@
 package org.apache.cassandra.exceptions;
 import org.junit.Test;
 
+import org.apache.cassandra.index.IndexOverloadedException;
+import org.apache.cassandra.index.IndexRangeIncompleteException;
+import org.apache.cassandra.index.IndexResultTooLargeException;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableId;
 
 import static org.junit.Assert.assertEquals;
@@ -40,7 +46,10 @@ public class RequestFailureReasonTest
     { 501, "UNKNOWN_TABLE" },
     { 502, "REMOTE_STORAGE_FAILURE" },
     { 503, "INDEX_BUILD_IN_PROGRESS" },
-    { 504, "FEATURE_NEEDS_INDEX_REBUILD" }
+    { 504, "FEATURE_NEEDS_INDEX_REBUILD" },
+    { 505, "INDEX_OVERLOADED" },
+    { 506, "INDEX_RESULT_TOO_LARGE" },
+    { 507, "INDEX_RANGE_INCOMPLETE" }
     };
     @Test
     public void testEnumCodesAndNames()
@@ -105,5 +114,76 @@ public class RequestFailureReasonTest
         // Test unmapped exception returns UNKNOWN
         assertEquals(RequestFailureReason.UNKNOWN, 
                      RequestFailureReason.forException(new RuntimeException("test")));
+    }
+
+    @Test
+    public void testExpectedReadFailuresKeepTheirReason()
+    {
+        RuntimeException[] failures = { new IndexOverloadedException("overloaded"),
+                                        new IndexResultTooLargeException("too large"),
+                                        new IndexRangeIncompleteException("incomplete"),
+                                        new UnmappedExpectedReadFailure() };
+        RequestFailureReason[] reasons = { RequestFailureReason.INDEX_OVERLOADED,
+                                           RequestFailureReason.INDEX_RESULT_TOO_LARGE,
+                                           RequestFailureReason.INDEX_RANGE_INCOMPLETE,
+                                           RequestFailureReason.INDEX_NOT_AVAILABLE };
+        for (int i = 0; i < failures.length; i++)
+        {
+            assertTrue(failures[i] instanceof ExpectedReadFailure);
+            assertEquals(reasons[i], ((ExpectedReadFailure) failures[i]).getReason());
+            assertEquals(reasons[i], RequestFailureReason.forException(failures[i]));
+        }
+    }
+
+    @Test
+    public void testWrappedExpectedReadFailureIsUnknown()
+    {
+        assertEquals(RequestFailureReason.UNKNOWN,
+                     RequestFailureReason.forException(new RuntimeException(new IndexOverloadedException("wrapped"))));
+    }
+
+    @Test
+    public void testUnmarkedReasonIsNotUsed()
+    {
+        UnknownKeyspaceException failure = new UnknownKeyspaceException("ks");
+        assertEquals(RequestFailureReason.INCOMPATIBLE_SCHEMA, failure.getReason());
+        assertEquals(RequestFailureReason.UNKNOWN, RequestFailureReason.forException(failure));
+    }
+
+    @Test
+    public void testSerializationRoundTrip() throws Exception
+    {
+        int[] versions = { MessagingService.VERSION_40, MessagingService.VERSION_50, MessagingService.VERSION_DS_10,
+                           MessagingService.VERSION_DS_11, MessagingService.VERSION_DS_12,
+                           MessagingService.VERSION_DS_20 };
+        for (int version : versions)
+        {
+            for (RequestFailureReason reason : REASONS)
+            {
+                try (DataOutputBuffer out = new DataOutputBuffer())
+                {
+                    RequestFailureReason.serializer.serialize(reason, out, version);
+                    assertEquals(RequestFailureReason.serializer.serializedSize(reason, version), out.getLength());
+                    if (reason.code >= 505)
+                        assertEquals(2, out.getLength());
+                    try (DataInputBuffer in = new DataInputBuffer(out.getData()))
+                    {
+                        assertEquals(reason, RequestFailureReason.serializer.deserialize(in, version));
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A marked exception that {@code exceptionToReasonMap} does not know.
+     */
+    private static final class UnmappedExpectedReadFailure extends RuntimeException implements ExpectedReadFailure
+    {
+        @Override
+        public RequestFailureReason getReason()
+        {
+            return RequestFailureReason.INDEX_NOT_AVAILABLE;
+        }
     }
 }

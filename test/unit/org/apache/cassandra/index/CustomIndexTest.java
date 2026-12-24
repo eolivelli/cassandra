@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -48,6 +49,12 @@ import org.junit.Assume;
 import com.google.common.util.concurrent.Uninterruptibles;
 import org.junit.Assert;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
+
+import com.github.benmanes.caffeine.cache.Ticker;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.IThrowableProxy;
+import ch.qos.logback.core.read.ListAppender;
 
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.QueryValidationException;
@@ -75,6 +82,7 @@ import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.CassandraWriteContext;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ColumnFamilyStore.FlushReason;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.Keyspace;
@@ -89,7 +97,10 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.exceptions.ExceptionCode;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.ReadFailureException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.internal.CassandraIndex;
 import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.io.sstable.SSTableFlushObserver;
@@ -105,7 +116,9 @@ import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.messages.ErrorMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 
 import static org.apache.cassandra.cql3.statements.schema.IndexTarget.CUSTOM_INDEX_OPTION_NAME;
@@ -615,6 +628,133 @@ public class CustomIndexTest extends CQLTester
             super.validateAlterTable(current, updated);
             if (failure != null)
                 throw failure;
+        }
+    }
+
+    /**
+     * The local replica's expected refusal of a read reaches the coordinator with its reason and is logged at WARN at a
+     * limited rate, without a stack trace; any other failure of the local read is still reported as
+     * {@link RequestFailureReason#UNKNOWN} and logged with its stack trace.
+     */
+    @Test
+    public void testLocalReadFailureReason() throws Throwable
+    {
+        requireNetwork(); // the coordinator needs the ring to find the local replica
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_read_refusing";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  indexName, ReadRefusingIndex.class.getName()));
+        execute("INSERT INTO %s (a, b, c) VALUES (0, 0, 0)");
+        String table = KEYSPACE + '.' + currentTable();
+        String rangeRead = String.format("SELECT * FROM %s WHERE expr(%s, 'x')", table, indexName);
+        String pointRead = String.format("SELECT * FROM %s WHERE a = 0 AND expr(%s, 'x')", table, indexName);
+
+        AtomicLong nowNanos = new AtomicLong(Clock.Global.nanoTime());
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        // the uncaught exception handler that logs a rethrown failure depends on the environment
+        ch.qos.logback.classic.Logger rootLogger =
+            (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        rootLogger.addAppender(appender);
+        NoSpamLogger.unsafeSetClock(nowNanos::get);
+        // the rate-limited logger of the refusals is built at the first one, so its statements expire by the same clock
+        NoSpamLogger.unsafeSetTicker(nowNanos::get);
+        try
+        {
+            RuntimeException[] failures = { new IndexOverloadedException("local refusal: overloaded"),
+                                            new IndexResultTooLargeException("local refusal: too large"),
+                                            new IndexRangeIncompleteException("local refusal: incomplete"),
+                                            new IllegalStateException("local read failed") };
+            RequestFailureReason[] reasons = { RequestFailureReason.INDEX_OVERLOADED,
+                                               RequestFailureReason.INDEX_RESULT_TOO_LARGE,
+                                               RequestFailureReason.INDEX_RANGE_INCOMPLETE,
+                                               RequestFailureReason.UNKNOWN };
+            for (int i = 0; i < failures.length; i++)
+            {
+                RuntimeException failure = failures[i];
+                ReadRefusingIndex.failure = failure;
+                appender.list.clear();
+                nowNanos.addAndGet(TimeUnit.SECONDS.toNanos(1) + 1);
+                for (String query : new String[]{ rangeRead, pointRead })
+                {
+                    ReadFailureException e =
+                        Assertions.catchThrowableOfType(() -> QueryProcessor.execute(query, ConsistencyLevel.ONE),
+                                                        ReadFailureException.class);
+                    assertNotNull(query, e);
+                    assertEquals(query, ImmutableMap.of(FBUtilities.getBroadcastAddressAndPort(), reasons[i]),
+                                 e.failureReasonByEndpoint);
+                }
+                if (reasons[i] == RequestFailureReason.UNKNOWN)
+                {
+                    // rethrown, and logged with its stack trace by the uncaught exception handler
+                    Util.spinAssertEquals(2, () -> loggedWithCause(appender, failure), 10);
+                }
+                else
+                {
+                    String line = failure.getClass().getSimpleName() + ": " + failure.getMessage();
+                    List<String> logged = new ArrayList<>();
+                    for (ILoggingEvent event : appender.list)
+                    {
+                        if (event.getLoggerName().equals(ExpectedReadFailure.class.getName()))
+                            logged.add(event.getLevel() + " " + event.getFormattedMessage());
+                    }
+                    assertEquals(0, loggedWithCause(appender, failure));
+                    assertEquals(Collections.singletonList("WARN " + line), logged);
+                }
+            }
+        }
+        finally
+        {
+            ReadRefusingIndex.failure = null;
+            NoSpamLogger.unsafeSetClock(Clock.Global::nanoTime);
+            NoSpamLogger.unsafeSetTicker(Ticker.systemTicker());
+            rootLogger.detachAppender(appender);
+        }
+    }
+
+    private static int loggedWithCause(ListAppender<ILoggingEvent> appender, Throwable failure)
+    {
+        int count = 0;
+        for (ILoggingEvent event : appender.list)
+        {
+            for (IThrowableProxy cause = event.getThrowableProxy(); cause != null; cause = cause.getCause())
+            {
+                if (failure.getClass().getName().equals(cause.getClassName())
+                    && failure.getMessage().equals(cause.getMessage()))
+                {
+                    count++;
+                    break;
+                }
+            }
+        }
+        return count;
+    }
+
+    /**
+     * A {@link StubIndex} whose searches fail with {@link #failure} when it is set.
+     */
+    public static final class ReadRefusingIndex extends StubIndex
+    {
+        static volatile RuntimeException failure;
+
+        public ReadRefusingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public Searcher searcherFor(ReadCommand command)
+        {
+            return new Searcher(command)
+            {
+                @Override
+                public UnfilteredPartitionIterator search(ReadExecutionController executionController)
+                {
+                    if (failure != null)
+                        throw failure;
+                    return super.search(executionController);
+                }
+            };
         }
     }
 

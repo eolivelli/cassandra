@@ -78,6 +78,22 @@ public class ErrorMessageTest extends EncodeAndDecodeTestBase<ErrorMessage>
     }
 
     @Test
+    public void testIndexReadFailureReasons() throws UnknownHostException
+    {
+        Map<InetAddressAndPort, RequestFailureReason> reasons = new HashMap<>();
+        reasons.put(InetAddressAndPort.getByName("127.0.0.1"), RequestFailureReason.INDEX_OVERLOADED);
+        reasons.put(InetAddressAndPort.getByName("127.0.0.2"), RequestFailureReason.INDEX_RESULT_TOO_LARGE);
+        reasons.put(InetAddressAndPort.getByName("127.0.0.3"), RequestFailureReason.INDEX_RANGE_INCOMPLETE);
+        ReadFailureException rfe = new ReadFailureException(ConsistencyLevel.ALL, 0, 3, false, reasons);
+
+        ErrorMessage v5 = encodeThenDecode(ErrorMessage.fromException(rfe), ProtocolVersion.V5);
+        assertEquals(reasons, ((ReadFailureException) v5.error).failureReasonByEndpoint);
+
+        ErrorMessage v4 = encodeThenDecode(ErrorMessage.fromException(rfe), ProtocolVersion.V4);
+        assertTrue(((ReadFailureException) v4.error).failureReasonByEndpoint.isEmpty());
+    }
+
+    @Test
     public void testV5WriteFailureSerDeser()
     {
         int receivedBlockFor = 3;
