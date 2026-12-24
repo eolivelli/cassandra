@@ -59,7 +59,7 @@ joined by `.`.
 | `_pk` | partition key: lookup, upsert, key retrieval, equality on `_id`. The term holds the serialized key, or its hash when it is longer than 1024 bytes; the binary doc value always holds the full key |
 | `_token` | token-range restriction, index sort. Every document, tombstones included, carries exactly one |
 | `_ver` | one binary doc value holding the version: timestamp, local deletion time, TTL, purge base, value hash. One read per lookup. Absent only on a placeholder that keeps no version |
-| `_ldt` | local deletion time: expiration of a TTL cell, deletion time of a tombstone, else `Long.MAX_VALUE`. `_ldt` and `_pb` are the values inside `_ver`, except on a placeholder; so the version of a legacy cell with an invalid deletion time says that it never expires: both are `Long.MAX_VALUE` there, and the TTL is 0 |
+| `_ldt` | local deletion time: expiration of a TTL cell, deletion time of a tombstone, else `Long.MAX_VALUE`. `_ldt` and `_pb` are the values inside `_ver`, except on a placeholder; so the version of a legacy cell with an invalid deletion time says that it never expires: both are `Long.MAX_VALUE` there, and the TTL is that of the cell |
 | `_pb` | purge base: the later of the time the deletion was written (`_ldt` of a tombstone, `_ldt - ttl` of an expiring cell) and the cell's timestamp in seconds; `Long.MAX_VALUE` for a value that does not expire ([section 7](04-WRITE-PATH.md)) |
 | `_epoch` | epoch of the memtable that holds the version; 0 when an sstable holds it, and on a placeholder ([section 6.5](04-WRITE-PATH.md)) |
 | `_dead` | Lucene soft-deletes field: tombstone documents ([section 7](04-WRITE-PATH.md)) |
@@ -544,7 +544,7 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | Field | Bytes |
 | :--- | :--- |
 | `_pk` | `00` ‖ serialized key, up to 1024 bytes; else `01` ‖ `H16`(serialized key) |
-| `_ver` | timestamp (8) ‖ local deletion time (8) ‖ TTL (4) ‖ purge base (8) ‖ `H16`(bytes of the cell value) (16): 44 bytes, plain two's complement. The TTL is 0 for a cell without one, for a deletion and for a legacy cell with an invalid deletion time. Without a value (a deletion) the hash is zero; an empty value has the hash of no bytes |
+| `_ver` | timestamp (8) ‖ local deletion time (8) ‖ TTL (4) ‖ purge base (8) ‖ `H16`(bytes of the cell value) (16): 44 bytes, plain two's complement. The TTL is 0 for a cell without one and for a deletion; a legacy cell with an invalid deletion time keeps its TTL. Without a value (a deletion) the hash is zero; an empty value has the hash of no bytes |
 | `_epoch` | the 64-bit epoch of [section 6.5](04-WRITE-PATH.md), as a `long` |
 | `_dead` | 1 |
 | `_exists`, `_null` | `PT(p)` |

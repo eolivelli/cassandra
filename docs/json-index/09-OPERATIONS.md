@@ -236,7 +236,7 @@ Every limit and budget is configurable, except the constants listed near the end
 | `build_queue_space` | 1/32 of the heap | restart | builds, streams, reconcile, placeholders |
 | `build_share` | 20% of indexer time | runtime | 50% for a shard whose range is not indexed; what live writes leave idle is always lent to builds |
 | `indexing_buffer_space` | 1/16 of the heap | restart | Lucene indexing buffers of all shards |
-| `version_map_space` | 1/64 of the heap | restart | reaching a shard's share forces its refresh |
+| `version_map_space` | 1/64 of the heap | restart | equal shares for the open shards; reaching a shard's share forces its refresh, and a shard holds up to twice its share while that refresh runs |
 | `flush_wait_timeout` | 30 s, at least 15 s | runtime | longest time a flush thread waits for the index in total, 5 s of it kept for the journal record; then the sstable is pending for the shards behind. Also the longest wait for any other journal record; a journal copy that has not synced a record this long after it was handed to its thread is dropped from use, also when the caller stopped waiting earlier (sections [6.5](04-WRITE-PATH.md), [9.3](05-BUILDS-LIFECYCLE.md)) |
 | `shard_stall_timeout` | 120 s | runtime | time observed by the detector without progress: the shard is failed. A pause of the process does not count (section 21.2) |
 | `shard_rebuild_max_attempts`, `shard_rebuild_backoff` | 3, 1 minute | runtime | the back-off doubles at each attempt, up to 1 hour. Waiting for the old writer to close is not an attempt ([section 6.6](04-WRITE-PATH.md)). A failure after the shard has been open for 1 hour counts as the first. A shard that replaces a failed one takes its count ([section 9.3](05-BUILDS-LIFECYCLE.md)) |
