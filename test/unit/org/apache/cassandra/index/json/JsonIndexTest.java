@@ -166,9 +166,15 @@ public class JsonIndexTest extends CQLTester
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> status(index) == status);
     }
 
+    /**
+     * Waits until the index serves: building, or built when it is the document index of a table that held no row when
+     * its shards opened.
+     */
     private void assertServing(String index)
     {
-        awaitStatus(index, Index.Status.FULL_REBUILD_STARTED);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> status(index) == Index.Status.FULL_REBUILD_STARTED
+                               || status(index) == Index.Status.BUILD_SUCCEEDED);
         assertThat(index(index).status().failure()).isNull();
     }
 
@@ -254,9 +260,10 @@ public class JsonIndexTest extends CQLTester
         assertThat(index.dependsOn(currentTableMetadata().getColumn(ColumnIdentifier.getInterned("other", true))))
         .isFalse();
 
-        // building from its registration, never queryable in this release
-        assertServing("doc_idx");
-        assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable("doc_idx")).isFalse();
+        // the document index of an empty table, once its shards are open
+        awaitStatus("doc_idx", Index.Status.BUILD_SUCCEEDED);
+        assertThat(index.status().failure()).isNull();
+        assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable("doc_idx")).isTrue();
 
         // the same definition, written otherwise
         execute("CREATE CUSTOM INDEX IF NOT EXISTS other_name ON %s (doc) USING 'JsonIndex' " +
@@ -472,9 +479,11 @@ public class JsonIndexTest extends CQLTester
     public void testQueryArrivingAtAReplica() throws Throwable
     {
         createDocumentTable();
+        // a row that the index does not cover, so that it stays building
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
         createDocumentIndex("i", "");
         assertServing("i");
-        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
+        assertThat(status("i")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
 
         // as a coordinator of another release would send it
         TableMetadata table = currentTableMetadata();
@@ -503,7 +512,7 @@ public class JsonIndexTest extends CQLTester
         assertThatThrownBy(() -> received.indexQueryPlan().searcherFor(received))
         .isInstanceOf(InvalidRequestException.class)
         .hasMessage(refused);
-        // the index is never queryable, so the read stops there, before it would scan the range
+        // the index is not queryable, so the read stops there, before it would scan the range
         try (ReadExecutionController controller = received.executionController())
         {
             assertThatThrownBy(() -> received.executeLocally(controller))

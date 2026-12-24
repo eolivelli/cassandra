@@ -1,0 +1,796 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.lifecycle;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
+import javax.annotation.Nullable;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+import org.awaitility.Awaitility;
+
+import org.apache.cassandra.config.DataStorageSpec;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.Directories;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexStatusManager;
+import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.document.DocumentBuilder;
+import org.apache.cassandra.index.json.document.Fields;
+import org.apache.cassandra.index.json.document.QueryBuilder;
+import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.DocumentKey;
+import org.apache.cassandra.index.json.engine.QueryDescription;
+import org.apache.cassandra.index.json.engine.SearchCursor;
+import org.apache.cassandra.index.json.engine.SearchRequest;
+import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.engine.StoredDocument;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.model.PathTree;
+import org.apache.cassandra.index.json.query.FilterLimits;
+import org.apache.cassandra.index.json.query.IdConditions;
+import org.apache.cassandra.index.json.query.IdType;
+import org.apache.cassandra.index.json.query.QueryExpression;
+import org.apache.cassandra.index.json.query.QueryExpressionParser;
+import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.shard.NodeShards;
+import org.apache.cassandra.index.json.shard.ShardSlices;
+import org.apache.cassandra.index.json.shard.TableEngineSettings;
+import org.apache.cassandra.index.json.write.IndexerPool;
+import org.apache.cassandra.index.json.write.QueueSpace;
+import org.apache.cassandra.index.json.write.RefreshScheduler;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableQueues;
+import org.apache.cassandra.io.sstable.Component;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.schema.TableMetadataRef;
+import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The shards that the document index of a table opens on the node: the writes through CQL reach them, a refresh makes
+ * them visible to their readers, and the drop of the index or of the table closes them and deletes their files.
+ * <p>
+ * The timer of the refreshes ticks once an hour here: the test makes the ticks.
+ */
+public class LiveShardsTest extends CQLTester
+{
+    private static final long INTERVAL_MS = TimeUnit.HOURS.toMillis(1);
+    private static final String CREATE = "CREATE CUSTOM INDEX %s ON %%s (doc) USING 'JsonIndex'";
+
+    private StorageCompatibilityMode mode;
+    private boolean allowCreate;
+
+    @BeforeClass
+    public static void slowTimer()
+    {
+        settings().refresh_interval_ms = (int) INTERVAL_MS;
+        settings().refresh_max_interval_ms = (int) INTERVAL_MS;
+    }
+
+    @Before
+    public void allowCreate()
+    {
+        mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        allowCreate = settings().allow_create;
+        settings().allow_create = true;
+    }
+
+    @After
+    public void restore()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        settings().allow_create = allowCreate;
+    }
+
+    private static JsonIndexOptions settings()
+    {
+        return DatabaseDescriptor.getRawConfig().json_index;
+    }
+
+    /** Creates the document index of the current table and waits until its shards are open. */
+    private JsonIndex createJsonIndex(String name) throws Exception
+    {
+        createIndexAsync(String.format(CREATE, name));
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name);
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        return index;
+    }
+
+    private static LiveShards live(JsonIndex index)
+    {
+        LiveShards shards = index.lifecycle().shards();
+        assertThat(shards).isNotNull();
+        return shards;
+    }
+
+    /** Waits until the indexer threads have applied what the shards of the index have queued. */
+    private static void awaitApplied(JsonIndex index) throws InterruptedException
+    {
+        for (ShardQueue queue : live(index).queues().queues())
+            assertThat(queue.barrier().await(1, TimeUnit.MINUTES)).isTrue();
+    }
+
+    /** The time of the last tick that the test made. */
+    private static long lastTick;
+
+    /**
+     * A tick of the timer of the node at least one interval after the last one and after now: every open shard is due.
+     */
+    private static void refresh() throws Exception
+    {
+        long interval = TimeUnit.MILLISECONDS.toNanos(INTERVAL_MS);
+        lastTick = Math.max(nanoTime(), lastTick) + interval;
+        RefreshScheduler.node().tick(lastTick).get(1, TimeUnit.MINUTES);
+    }
+
+    /** @return the documents of the index that are not tombstones, in all its shards, by a scan of each */
+    private static long count(JsonIndex index) throws Exception
+    {
+        long count = 0;
+        for (IndexShard shard : live(index).shards())
+        {
+            SearchRequest request = SearchRequest.builder(QueryDescription.everyDocument(), TokenIntervals.ALL,
+                                                          Integer.MAX_VALUE).build();
+            try (ShardReader reader = shard.engine().acquireReader(); SearchCursor cursor = reader.search(request))
+            {
+                while (cursor.next())
+                    count++;
+                assertThat(cursor.isExhausted()).isTrue();
+            }
+        }
+        return count;
+    }
+
+    /** @return the version that the document of the key keeps */
+    private static Bytes version(JsonIndex index, int key) throws IOException
+    {
+        for (IndexShard shard : live(index).shards())
+        {
+            try (ShardReader reader = shard.engine().acquireReader())
+            {
+                StoredDocument document = reader.lookup(documentKey(key));
+                if (document != null)
+                    return document.bytesValue(Fields.VERSION);
+            }
+        }
+        throw new AssertionError("No document of " + key);
+    }
+
+    private static DocumentKey documentKey(int key)
+    {
+        return DocumentBuilder.key(Int32Type.instance.decompose(key), token(key).getLongValue());
+    }
+
+    /** @return whether the shards hold a document of the key, and whether it is a tombstone */
+    private static String stored(JsonIndex index, int key) throws IOException
+    {
+        String found = "none";
+        for (IndexShard shard : live(index).shards())
+        {
+            try (ShardReader reader = shard.engine().acquireReader())
+            {
+                StoredDocument document = reader.lookup(documentKey(key));
+                if (document != null)
+                {
+                    // in one shard, the one of its token
+                    assertThat(found).isEqualTo("none");
+                    assertThat(shard.lastCommit().slice().contains(token(key))).isTrue();
+                    found = document.isTombstone() ? "tombstone" : "document";
+                }
+            }
+        }
+        return found;
+    }
+
+    private static Token token(int key)
+    {
+        return DatabaseDescriptor.getPartitioner().getToken(Int32Type.instance.decompose(key));
+    }
+
+    /** @return the directory of the JSON indexes of the current table in each data directory */
+    private List<Path> jsonIndexDirectories()
+    {
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        List<Path> directories = new ArrayList<>();
+        for (Directories.DataDirectory data : Directories.dataDirectories.getDataDirectoriesFor(table.metadata()))
+        {
+            Path tableDirectory = table.getDirectories().getLocationForDisk(data).toPath();
+            directories.add(tableDirectory.resolve(IndexLifecycle.DIRECTORY));
+        }
+        return directories;
+    }
+
+    private static Index.Status gossiped(String index)
+    {
+        return IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(), KEYSPACE, index);
+    }
+
+    /** Checks that the index is built and queryable, as it says, as the index manager says and as it gossips. */
+    private void assertQueryable(JsonIndex index)
+    {
+        String name = index.getIndexMetadata().name;
+        assertThat(index.status().failure()).isNull();
+        assertThat(gossiped(name)).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+        assertThat(index.isQueryable(Index.Status.BUILD_SUCCEEDED)).isTrue();
+        assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isTrue();
+    }
+
+    /** Checks that the index is building, or failed with this reason, and not queryable. */
+    private void assertNotQueryable(JsonIndex index, @Nullable String failure)
+    {
+        String name = index.getIndexMetadata().name;
+        assertThat(index.status().failure()).isEqualTo(failure);
+        assertThat(gossiped(name)).isEqualTo(failure == null ? Index.Status.FULL_REBUILD_STARTED
+                                                             : Index.Status.BUILD_FAILED);
+        assertThat(index.isQueryable(Index.Status.BUILD_SUCCEEDED)).isFalse();
+        assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isFalse();
+    }
+
+    @Test
+    public void testIndexOfAnEmptyTableIsQueryable() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        assertQueryable(index);
+
+        // the writes from then on keep it so, and the changes of the schema of the table too
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        alterTable("ALTER TABLE %s WITH comment = 'documents'");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"a\":2}");
+        assertQueryable(index);
+        awaitApplied(index);
+        refresh();
+        assertThat(count(index)).isEqualTo(2);
+    }
+
+    @Test
+    public void testIndexOfATableWithAnSSTableStaysBuilding() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
+        getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        assertThat(getCurrentColumnFamilyStore().getLiveSSTables()).hasSize(1);
+        JsonIndex index = createJsonIndex("docs");
+        assertNotQueryable(index, null);
+        alterTable("ALTER TABLE %s WITH comment = 'documents'");
+        assertNotQueryable(index, null);
+    }
+
+    /**
+     * An sstable that the table gets by an import holds rows that the shards miss: the index is building again.
+     */
+    @Test
+    public void testImportedSSTableMakesTheIndexBuilding() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        String source = currentTable();
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
+        ColumnFamilyStore sourceTable = getCurrentColumnFamilyStore();
+        sourceTable.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        assertQueryable(index);
+
+        // the importer takes the keyspace and the table from the two last directories of the path
+        Path temp = Files.createTempDirectory("json-index-import");
+        PathUtils.deleteRecursiveOnExit(temp);
+        Path copy = Files.createDirectories(temp.resolve(KEYSPACE).resolve(currentTable()));
+        for (SSTableReader sstable : sourceTable.getLiveSSTables())
+        {
+            for (Component component : sstable.components())
+            {
+                Path file = sstable.descriptor.fileFor(component).toPath();
+                Files.copy(file, copy.resolve(file.getFileName()));
+            }
+        }
+        assertThat(source).isNotEqualTo(currentTable());
+        assertThat(getCurrentColumnFamilyStore().importNewSSTables(Set.of(copy.toString()), false, false, false,
+                                                                   false, false, false, false)).isEmpty();
+        assertThat(execute("SELECT k FROM %s").size()).isEqualTo(1);
+        assertNotQueryable(index, null);
+    }
+
+    /** A shard that fails makes the index failed, with the reason, before a refresh shows what it misses. */
+    @Test
+    public void testFailedShardFailsTheIndex() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        assertQueryable(index);
+        ShardQueue queue = live(index).queues().queues().get(0);
+        queue.fail(new IllegalStateException("broken"));
+        refresh();
+        assertNotQueryable(index, "The shard " + queue + " failed and takes no entry any more");
+        // a change of the schema keeps the failure
+        alterTable("ALTER TABLE %s WITH comment = 'documents'");
+        assertNotQueryable(index, "The shard " + queue + " failed and takes no entry any more");
+    }
+
+    /**
+     * Of two document indexes created at once, the one with the higher id loses and opens nothing; when the winner
+     * is dropped, the loser becomes the document index, which it cannot serve without its shards.
+     */
+    @Test
+    public void testIndexThatBecomesTheDocumentIndexFails() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        IndexMetadata first = injectIndex("doc_a");
+        IndexMetadata second = injectIndex("doc_b");
+        IndexMetadata winner = first.id.compareTo(second.id) < 0 ? first : second;
+        IndexMetadata loser = winner == first ? second : first;
+        JsonIndex winning = awaitInitialized(winner.name);
+        JsonIndex losing = awaitInitialized(loser.name);
+        assertThat(winning.lifecycle().shards()).isNotNull();
+        assertThat(losing.lifecycle().shards()).isNull();
+
+        dropIndex("DROP INDEX %s." + winner.name);
+        assertThat(losing.lifecycle().view().handlesDocuments()).isTrue();
+        assertThat(losing.lifecycle().shards()).isNull();
+        assertNotQueryable(losing, IndexLifecycle.BECAME_DOCUMENT_INDEX);
+    }
+
+    private JsonIndex awaitInitialized(String name) throws Exception
+    {
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name);
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        return index;
+    }
+
+    /** Adds a document index to the table in the schema without validating it, as a schema from another node. */
+    private IndexMetadata injectIndex(String name)
+    {
+        Map<String, String> options = new HashMap<>();
+        options.put("class_name", "JsonIndex");
+        TableMetadata table = currentTableMetadata();
+        Map<String, String> completed = IndexOptions.complete(options, TableIndexes.of(table).documentLimits(),
+                                                              Integer.MAX_VALUE);
+        completed.put("target", "doc");
+        IndexMetadata index = IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM, completed);
+        TableMetadata updated = table.unbuild().indexes(table.indexes.with(index)).build();
+        Schema.instance.transform(schema -> {
+            KeyspaceMetadata keyspace = schema.getNullable(updated.keyspace);
+            return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(updated)));
+        }, false);
+        return index;
+    }
+
+    /** The unload of the table closes the shards and stops their refreshes, and keeps their files. */
+    @Test
+    public void testUnloadKeepsTheFiles() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        int openBefore = NodeShards.node().openShards();
+        JsonIndex index = createJsonIndex("docs");
+        LiveShards shards = live(index);
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        awaitApplied(index);
+        Path directory = shards.indexDirectories().get(0);
+
+        index.getUnloadTask().call();
+        assertThat(index.lifecycle().shards()).isNull();
+        assertThat(index.writes().queues()).isNull();
+        assertThat(RefreshScheduler.node().tables()).doesNotContain(currentTableMetadata().toString());
+        assertThat(NodeShards.node().openShards()).isEqualTo(openBefore);
+        assertThat(QueueSpace.writes().used()).isZero();
+        for (IndexShard shard : shards.shards())
+            assertThatThrownBy(() -> shard.engine().acquireReader()).isInstanceOf(IllegalStateException.class);
+        assertThat(directory).isDirectory();
+        assertThat(Files.list(directory.resolve(Long.toString(LiveShards.GENERATION))).count())
+        .isEqualTo(shards.shards().size());
+    }
+
+    /**
+     * A change of {@code filter_read_space} reaches the next count of an open shard, and a count whose filter does
+     * not fit in it is counted as a read in reduced mode.
+     */
+    @Test
+    public void testFilterReadSpaceReachesOpenShards() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        for (int key = 0; key < 100; key++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + ",\"b\":\"v" + key + "\"}");
+        awaitApplied(index);
+        refresh();
+        String filter = "{\"$or\":[{\"a\":{\"$lt\":10}},{\"b\":{\"$in\":[\"v50\",\"v60\"]}}]}";
+        TableEngineSettings engines = live(index).settings();
+        assertThat(count(index, filter)).isEqualTo(12);
+        assertThat(engines.readsInReducedMode()).isZero();
+
+        DataStorageSpec.LongBytesBound readSpace = settings().filter_read_space;
+        try
+        {
+            settings().filter_read_space = new DataStorageSpec.LongBytesBound("1B");
+            assertThat(engines.maxReadBytes()).isEqualTo(1);
+            assertThat(count(index, filter)).isEqualTo(12);
+            assertThat(engines.readsInReducedMode()).isPositive();
+        }
+        finally
+        {
+            settings().filter_read_space = readSpace;
+        }
+        long reduced = engines.readsInReducedMode();
+        assertThat(count(index, filter)).isEqualTo(12);
+        assertThat(engines.readsInReducedMode()).isEqualTo(reduced);
+    }
+
+    /** @return the documents of the index that match the filter, in all its shards */
+    private static long count(JsonIndex index, String filter) throws Exception
+    {
+        LiveShards shards = live(index);
+        int maxNumberLength = index.lifecycle().view().limits().maxNumberLength;
+        ByteBuffer text = ByteBufferUtil.bytes("{\"filter\":" + filter + '}');
+        QueryExpression expression = QueryExpressionParser.parseStatement(text, maxNumberLength, PathTree.EMPTY,
+                                                                          FilterLimits.builder().build());
+        IdConditions ids = new IdConditions(expression, new IdType(Int32Type.instance, maxNumberLength));
+        QueryBuilder.PreparedQuery prepared = new QueryBuilder(shards.documentSettings()).prepare(expression.filter(),
+                                                                                                 ids);
+        long count = 0;
+        for (IndexShard shard : shards.shards())
+        {
+            QueryDescription query = prepared.bind(shard.dedicatedPaths());
+            try (ShardReader reader = shard.engine().acquireReader())
+            {
+                count += reader.count(query, TokenIntervals.ALL, () -> false);
+            }
+        }
+        return count;
+    }
+
+    @Test
+    public void testWritesAreVisibleAfterARefresh() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        // a row written before the index: nothing builds it
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
+        JsonIndex index = createJsonIndex("docs");
+        LiveShards shards = live(index);
+        String nonce = index.lifecycle().view().nonce();
+
+        int expected = ShardSlices.initialCountPerDirectory(IndexerPool.node().threads(), 1);
+        assertThat(shards.shards()).hasSize(expected);
+        List<Path> indexDirectories = shards.indexDirectories();
+        assertThat(indexDirectories).containsExactly(jsonIndexDirectories().get(0).resolve(nonce));
+        for (IndexShard shard : shards.shards())
+        {
+            assertThat(shard.lastCommit().nonce()).isEqualTo(nonce);
+            Path generation = indexDirectories.get(0).resolve(Long.toString(LiveShards.GENERATION));
+            assertThat(generation.resolve(Long.toString(shard.lastCommit().shard()))).isDirectory();
+        }
+        assertThat(RefreshScheduler.node().tables()).contains(currentTableMetadata().toString());
+        assertThat(shards.settings().maxBufferedBytes())
+        .isEqualTo(settings().indexing_buffer_space.toBytes() / NodeShards.node().openShards());
+
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?) USING TIMESTAMP 10", 1, "{\"a\":1}");
+        awaitApplied(index);
+        // applied, not visible before a refresh
+        assertThat(count(index)).isZero();
+        assertThat(stored(index, 1)).isEqualTo("none");
+        refresh();
+        assertThat(count(index)).isEqualTo(1);
+        assertThat(stored(index, 1)).isEqualTo("document");
+        assertThat(stored(index, 0)).isEqualTo("none");
+        Bytes inserted = version(index, 1);
+
+        execute("UPDATE %s USING TIMESTAMP 20 SET doc = ? WHERE k = ?", "{\"a\":2}", 1);
+        awaitApplied(index);
+        assertThat(version(index, 1)).isEqualTo(inserted);
+        refresh();
+        assertThat(count(index)).isEqualTo(1);
+        assertThat(stored(index, 1)).isEqualTo("document");
+        Bytes updated = version(index, 1);
+        assertThat(updated).isNotEqualTo(inserted);
+
+        execute("DELETE FROM %s USING TIMESTAMP 30 WHERE k = ?", 1);
+        awaitApplied(index);
+        refresh();
+        assertThat(count(index)).isZero();
+        assertThat(stored(index, 1)).isEqualTo("tombstone");
+        assertThat(version(index, 1)).isNotEqualTo(updated);
+
+        // building, never queryable: the row written before the index is missing
+        assertNotQueryable(index, null);
+    }
+
+    @Test
+    public void testTwoTables() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        String first = currentTable();
+        JsonIndex firstIndex = createJsonIndex("first_docs");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex secondIndex = createJsonIndex("second_docs");
+
+        execute("INSERT INTO " + KEYSPACE + '.' + first + " (k, doc) VALUES (?, ?)", 1, "{\"t\":1}");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"t\":2}");
+        awaitApplied(firstIndex);
+        awaitApplied(secondIndex);
+        refresh();
+        assertThat(count(firstIndex)).isEqualTo(1);
+        assertThat(stored(firstIndex, 1)).isEqualTo("document");
+        assertThat(stored(firstIndex, 2)).isEqualTo("none");
+        assertThat(count(secondIndex)).isEqualTo(1);
+        assertThat(stored(secondIndex, 2)).isEqualTo("document");
+        assertThat(stored(secondIndex, 1)).isEqualTo("none");
+
+        // the drop of one table leaves the other indexed
+        schemaChange("DROP TABLE " + KEYSPACE + '.' + first);
+        assertThat(firstIndex.lifecycle().shards()).isNull();
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 3, "{\"t\":3}");
+        awaitApplied(secondIndex);
+        refresh();
+        assertThat(count(secondIndex)).isEqualTo(2);
+    }
+
+    @Test
+    public void testDropIndexClosesEverything() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        assertDropClosesEverything(() -> dropIndex("DROP INDEX %s.docs"));
+    }
+
+    @Test
+    public void testDropTableClosesEverything() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        String table = KEYSPACE + '.' + currentTable();
+        assertDropClosesEverything(() -> schemaChange("DROP TABLE " + table));
+    }
+
+    private interface Drop
+    {
+        void run() throws Throwable;
+    }
+
+    private void assertDropClosesEverything(Drop drop) throws Throwable
+    {
+        int openBefore = NodeShards.node().openShards();
+        JsonIndex index = createJsonIndex("docs");
+        LiveShards shards = live(index);
+        TableQueues queues = shards.queues();
+        List<Path> jsonIndex = jsonIndexDirectories();
+        String name = currentTableMetadata().toString();
+        assertThat(NodeShards.node().openShards()).isEqualTo(openBefore + shards.shards().size());
+        for (int key = 0; key < 100; key++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + '}');
+        awaitApplied(index);
+        refresh();
+        assertThat(count(index)).isEqualTo(100);
+        assertThat(Files.isDirectory(shards.indexDirectories().get(0))).isTrue();
+
+        drop.run();
+
+        assertThat(index.lifecycle().shards()).isNull();
+        assertThat(index.writes().queues()).isNull();
+        assertThat(queues.queues()).allSatisfy(queue -> assertThat(queue.pending()).isZero());
+        assertThat(QueueSpace.writes().used()).isZero();
+        assertThat(RefreshScheduler.node().tables()).doesNotContain(name);
+        assertThat(NodeShards.node().openShards()).isEqualTo(openBefore);
+        for (IndexShard shard : shards.shards())
+            assertThatThrownBy(() -> shard.engine().acquireReader()).isInstanceOf(IllegalStateException.class);
+        // the files of the index and the directory of the JSON indexes, now empty, are deleted
+        for (Path directory : shards.indexDirectories())
+            assertThat(directory).doesNotExist();
+        for (Path directory : jsonIndex)
+            assertThat(directory).doesNotExist();
+        // a later initialization opens nothing
+        index.lifecycle().getInitializationTask().call();
+        assertThat(index.lifecycle().shards()).isNull();
+    }
+
+    @Test
+    public void testDropKeepsTheFilesOfAnotherIndex() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        List<Path> jsonIndex = jsonIndexDirectories();
+        // files of another index of the table, which the drop must keep
+        Path other = jsonIndex.get(0).resolve("ffffffffffffffffffffffffffffffff");
+        Files.createDirectories(other);
+        Files.write(other.resolve("file"), new byte[]{ 1 });
+        Path own = live(index).indexDirectories().get(0);
+
+        dropIndex("DROP INDEX %s.docs");
+        assertThat(own).doesNotExist();
+        assertThat(other.resolve("file")).exists();
+    }
+
+    @Test
+    public void testFilesOfAnEarlierStartAreDeleted() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        LiveShards shards = live(index);
+        Path directory = shards.indexDirectories().get(0);
+        index.lifecycle().closeShards(false);
+        // closed and kept, as a node that stops leaves them
+        assertThat(directory).isDirectory();
+        Path stale = directory.resolve("stale");
+        Files.write(stale, new byte[]{ 1 });
+
+        LiveShards reopened = LiveShards.open(getCurrentColumnFamilyStore(), index.lifecycle().view(), index.writes(),
+                                              reason -> {});
+        try
+        {
+            assertThat(stale).doesNotExist();
+            assertThat(reopened.shards()).hasSize(shards.shards().size());
+        }
+        finally
+        {
+            reopened.close(1, TimeUnit.MINUTES, true);
+        }
+        assertThat(directory).doesNotExist();
+    }
+
+    /** Waits until the writer has written this many rows, or failed. */
+    private static void awaitWritten(AtomicInteger written, int count, AtomicReference<Throwable> failure)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> written.get() >= count || failure.get() != null);
+        assertThat(failure.get()).isNull();
+    }
+
+    /**
+     * The index is dropped and created again while writes go on: no write fails, the dropped index gives its space
+     * back, and the new one indexes the writes that start after its shards are open. Those that started before are
+     * not indexed, so it stays building.
+     */
+    @Test
+    public void testCreateDropCreateWhileWriting() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex first = createJsonIndex("docs");
+        String firstNonce = first.lifecycle().view().nonce();
+        Path firstDirectory = live(first).indexDirectories().get(0);
+
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        AtomicInteger written = new AtomicInteger();
+        Thread writer = new Thread(() -> {
+            try
+            {
+                while (!stop.get())
+                {
+                    int key = written.getAndIncrement();
+                    execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"w\":" + key + '}');
+                }
+            }
+            catch (Throwable t)
+            {
+                failure.set(t);
+            }
+        });
+        writer.start();
+        JsonIndex second;
+        int opened;
+        try
+        {
+            awaitWritten(written, 20, failure);
+            dropIndex("DROP INDEX %s.docs");
+            awaitWritten(written, written.get() + 20, failure);
+            second = createJsonIndex("docs");
+            opened = written.get();
+            assertThat(second).isNotSameAs(first);
+            assertThat(second.lifecycle().view().nonce()).isNotEqualTo(firstNonce);
+            awaitWritten(written, opened + 20, failure);
+        }
+        finally
+        {
+            stop.set(true);
+            writer.join();
+        }
+        assertThat(failure.get()).isNull();
+
+        awaitApplied(second);
+        refresh();
+        // the keys from the one after the count at the opening on were written after the shards opened
+        int last = written.get() - 1;
+        for (int key = opened + 1; key < last; key++)
+            assertThat(stored(second, key)).as("key %s", key).isEqualTo("document");
+        assertThat(count(second)).isBetween((long) last - opened - 1, (long) last + 1);
+        assertNotQueryable(second, null);
+        assertThat(firstDirectory).doesNotExist();
+        assertThat(first.lifecycle().shards()).isNull();
+        assertThat(QueueSpace.writes().used()).isZero();
+    }
+
+    /**
+     * An index of a table opened without its sstables, as offline tools open it, is inert: it opens no shard, queues
+     * nothing, and neither its drop nor its unload touches the files of the live index.
+     */
+    @Test
+    public void testInertInstanceOpensNothing() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex live = createJsonIndex("docs");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        awaitApplied(live);
+        Map<Path, Long> files = files(jsonIndexDirectories().get(0));
+        assertThat(files).isNotEmpty();
+        int open = NodeShards.node().openShards();
+        List<String> refreshed = RefreshScheduler.node().tables();
+
+        TableMetadataRef metadata = Schema.instance.getTableMetadataRef(KEYSPACE, currentTable());
+        ColumnFamilyStore offline = ColumnFamilyStore.createColumnFamilyStore(Keyspace.open(KEYSPACE), currentTable(),
+                                                                              metadata,
+                                                                              new Directories(metadata.get()),
+                                                                              false, false, true);
+        JsonIndex inert = (JsonIndex) offline.indexManager.getIndexByName("docs");
+        assertThat(inert.lifecycle().isInert()).isTrue();
+        assertThat(inert.getInitializationTask()).isNull();
+        assertThat(inert.lifecycle().shards()).isNull();
+        assertThat(inert.writes().queues()).isNull();
+        inert.getUnloadTask().call();
+        inert.getInvalidateTask().call();
+
+        assertThat(files(jsonIndexDirectories().get(0))).isEqualTo(files);
+        assertThat(NodeShards.node().openShards()).isEqualTo(open);
+        assertThat(RefreshScheduler.node().tables()).isEqualTo(refreshed);
+        assertThat(live(live).shards()).isNotEmpty();
+    }
+
+    /** @return the files under the directory, with their sizes and times of modification */
+    private static Map<Path, Long> files(Path directory) throws IOException
+    {
+        Map<Path, Long> files = new TreeMap<>();
+        try (Stream<Path> paths = Files.walk(directory))
+        {
+            for (Path path : (Iterable<Path>) paths::iterator)
+            {
+                long modified = Files.getLastModifiedTime(path).toMillis();
+                files.put(path, Files.isDirectory(path) ? modified : Files.size(path) * 31 + modified);
+            }
+        }
+        return files;
+    }
+}

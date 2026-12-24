@@ -280,6 +280,15 @@ final class QueueFixture implements AutoCloseable
     }
 
     /**
+     * Closes the shards that the index opened when it started, so that a test can open its own.
+     */
+    static void closeLiveShards(JsonIndex index) throws Exception
+    {
+        index.lifecycle().initialization().get();
+        index.lifecycle().closeShards(false);
+    }
+
+    /**
      * One shard over the whole ring for the index of a table of the node, with its queue, whose writes are queued from
      * now on; the pool is not started. Closed by {@link #close}.
      */

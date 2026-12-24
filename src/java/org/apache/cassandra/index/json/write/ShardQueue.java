@@ -660,7 +660,7 @@ public final class ShardQueue
      * The shard takes no entry any more: those queued are dropped, and the barriers pass once those in flight are
      * applied. What the shard missed is for its rebuild.
      */
-    void fail(Throwable cause)
+    public void fail(Throwable cause)
     {
         List<QueueEntry> dropped;
         synchronized (this)

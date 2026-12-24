@@ -16,9 +16,12 @@
 
 package org.apache.cassandra.index.json.lifecycle;
 
+import java.io.IOException;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -27,25 +30,51 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.json.status.IndexStatus;
+import org.apache.cassandra.index.json.write.IndexWrites;
+import org.apache.cassandra.notifications.INotification;
+import org.apache.cassandra.notifications.INotificationConsumer;
+import org.apache.cassandra.notifications.SSTableAddedNotification;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaChangeListener;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.ViewMetadata;
+import org.apache.cassandra.utils.concurrent.AsyncPromise;
+import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.OpOrder;
+
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
  * The life of a JSON index on this node: its registration, the tasks that the index manager runs, and the check of
  * its table when the index opens, at each reload of the schema of the table and when a view of the table is created
  * or dropped. While the table breaks a rule the index reports a failure with the reason, and handles no write.
  * <p>
+ * The document index opens its shards in its initialization task, which the index manager runs on a thread of its own,
+ * after the schema is applied: from then on the writes that reach the node are queued for them (see
+ * {@link LiveShards}). The rows that the table holds already, and the writes whose indexer ran before, are not indexed:
+ * a build or a scan of existing data starts only once the shards are open. A failure to open them leaves nothing open,
+ * and the index reports it as the failure of its initialization. The shards are closed by the invalidate task, at the
+ * drop of the index or of its table, which deletes their files, and by the unload task, which keeps them. Nothing
+ * closes them when the node shuts down: the process ends with them.
+ * <p>
+ * The index reports itself built, and so queryable, only when its shards cover the table: once they are open, the
+ * writes that took no indexer before have ended, and the table then has no sstable and no memtable with a row. Without
+ * a build, nothing covers a table that holds rows: the index stays building. An sstable that the table gets other than
+ * by a flush, as streaming and imports give, makes it building again; a shard that fails or a write dropped without
+ * being indexed makes it failed. A change of the schema of the table keeps what the index reports.
+ * <p>
  * An inert index, outside a running node, registers and does nothing else: it opens nothing, starts nothing, listens
- * to nothing and reports nothing.
+ * to nothing, reports nothing and deletes nothing.
  */
 public final class IndexLifecycle
 {
@@ -54,9 +83,16 @@ public final class IndexLifecycle
     /** The directory of the table that holds the files of its JSON indexes. */
     public static final String DIRECTORY = "json_index";
 
+    @VisibleForTesting
+    static final String BECAME_DOCUMENT_INDEX = "The index became the document index of the table after it was " +
+                                                "initialized, so its shards are not open: drop and create it again";
+
+    private static final long WRITE_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
+
     private final Index index;
     private final ColumnFamilyStore table;
     private final IndexStatus status;
+    private final Supplier<IndexWrites> writes;
     private final boolean inert;
     private final ViewListener viewListener = new ViewListener();
     private final AtomicBoolean listening = new AtomicBoolean();
@@ -64,16 +100,40 @@ public final class IndexLifecycle
     /** Why the last initialization failed; only one that succeeds clears it. */
     @Nullable
     private String initializationFailure;
+    /**
+     * Guards the changes of {@link #shards} and {@link #shardsClosed}, held while they open and close. Taken before
+     * the monitor of this object, never while it is held.
+     */
+    private final Object shardsLock = new Object();
+    @Nullable
+    private volatile LiveShards shards;
+    /** Set by the drop or the unload: nothing opens afterwards. */
+    private volatile boolean shardsClosed;
+    /** Whether the shards hold every row of the table. Guarded by this. */
+    private boolean covered;
+    /** The events that made the shards miss rows of the table so far. Guarded by this. */
+    private long uncoveringEvents;
+    /** Why the shards miss documents for good; nothing clears it. Guarded by this. */
+    @Nullable
+    private String shardsFailure;
+    /** The role of the index at the end of its last initialization, null before. Guarded by this. */
+    @Nullable
+    private IndexView.Role initializedRole;
+    private final INotificationConsumer sstables = this::handleNotification;
+    /** Completed when the last initialization task ends. */
+    private volatile AsyncPromise<Void> initialization = new AsyncPromise<>();
 
     public IndexLifecycle(Index index,
                           ColumnFamilyStore table,
                           IndexMetadata metadata,
                           IndexStatus status,
+                          Supplier<IndexWrites> writes,
                           boolean inert)
     {
         this.index = index;
         this.table = table;
         this.status = status;
+        this.writes = writes;
         this.inert = inert;
         this.view = IndexView.of(table.metadata(), metadata);
     }
@@ -127,7 +187,7 @@ public final class IndexLifecycle
     }
 
     /**
-     * Checks the table, and reports the index as failed if the check fails.
+     * Checks the table and opens the shards of a document index, and reports the index as failed if either fails.
      *
      * @see Index#getInitializationTask()
      */
@@ -136,19 +196,191 @@ public final class IndexLifecycle
     {
         if (inert)
             return null;
+        AsyncPromise<Void> done = new AsyncPromise<>();
+        initialization = done;
         return () -> {
             try
             {
                 checkTable();
+                openShards();
             }
             catch (Throwable t)
             {
                 initialized("The initialization of the index failed: " + t);
+                done.tryFailure(t);
                 throw t;
             }
             initialized(null);
+            done.trySuccess(null);
             return null;
         };
+    }
+
+    /**
+     * @return completed when the last initialization task has ended
+     */
+    @VisibleForTesting
+    public Future<Void> initialization()
+    {
+        return initialization;
+    }
+
+    /**
+     * Opens the shards of the document index, once, also while the table breaks a rule, which a change of the table
+     * may fix, and decides whether they cover the table.
+     */
+    private void openShards() throws IOException
+    {
+        synchronized (shardsLock)
+        {
+            IndexView current = view;
+            if (shardsClosed || shards != null)
+                return;
+            initializedWith(current.role());
+            if (!current.handlesDocuments())
+                return;
+            shards = LiveShards.open(table, current, writes.get(), this::shardsFailed);
+            // subscribed before the check, which an sstable added meanwhile then makes fail
+            table.getTracker().subscribe(sstables);
+            long events = uncoveringEvents();
+            boolean ended = awaitWritesWithoutIndexer(DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.NANOSECONDS));
+            if (!ended)
+                logger.info("JSON index {} on {} stays building: writes that started before its shards opened " +
+                            "still run", current.metadata().name, table.metadata());
+            covered(events, ended && holdsNoRow(table));
+        }
+    }
+
+    /**
+     * Waits for the writes of the node that started before: those that took no indexer, before the shards opened,
+     * have then put their rows in the memtables.
+     *
+     * @return false when one still runs after the timeout, or the thread is interrupted
+     */
+    private static boolean awaitWritesWithoutIndexer(long timeoutNanos)
+    {
+        OpOrder.Barrier barrier = Keyspace.writeOrder.newBarrier();
+        barrier.issue();
+        long deadline = nanoTime() + timeoutNanos;
+        while (!barrier.allPriorOpsAreFinished())
+        {
+            if (nanoTime() - deadline >= 0 || Thread.currentThread().isInterrupted())
+                return false;
+            // the barrier can only be awaited without a bound; a write takes about a millisecond
+            LockSupport.parkNanos(WRITE_POLL_NANOS);
+        }
+        return true;
+    }
+
+    /**
+     * @return whether the table has no sstable and no memtable, live or flushing, with a row
+     */
+    private static boolean holdsNoRow(ColumnFamilyStore table)
+    {
+        View data = table.getTracker().getView();
+        if (!data.liveSSTables().isEmpty())
+            return false;
+        for (Memtable memtable : data.getAllMemtables())
+        {
+            if (!memtable.isClean())
+                return false;
+        }
+        return true;
+    }
+
+    private synchronized void initializedWith(IndexView.Role role)
+    {
+        initializedRole = role;
+    }
+
+    private synchronized long uncoveringEvents()
+    {
+        return uncoveringEvents;
+    }
+
+    /**
+     * @param events the events that made the shards miss rows before the check
+     * @param holdsEveryRow what the check found
+     */
+    private synchronized void covered(long events, boolean holdsEveryRow)
+    {
+        covered = holdsEveryRow && events == uncoveringEvents;
+    }
+
+    /**
+     * The shards miss rows of the table from now on, until a build covers them again.
+     */
+    private synchronized void uncovered(String reason)
+    {
+        uncoveringEvents++;
+        if (!covered)
+            return;
+        covered = false;
+        logger.info("JSON index {} on {} is building again: {}", view.metadata().name, table.metadata(), reason);
+        reportStatus();
+    }
+
+    /**
+     * The shards miss documents for good: the index fails until it is dropped and created again.
+     */
+    private synchronized void shardsFailed(String reason)
+    {
+        uncoveringEvents++;
+        covered = false;
+        if (shardsFailure == null)
+            shardsFailure = reason;
+        reportStatus();
+    }
+
+    private void handleNotification(INotification notification, Object sender)
+    {
+        if (notification instanceof SSTableAddedNotification
+            && !((SSTableAddedNotification) notification).memtable().isPresent())
+            uncovered("the table got sstables whose rows are not indexed");
+    }
+
+    /**
+     * @return the open shards, null when none is open
+     */
+    @VisibleForTesting
+    @Nullable
+    public LiveShards shards()
+    {
+        return shards;
+    }
+
+    /**
+     * Closes the shards, which no later initialization opens again, and deletes the files of a document index when
+     * asked. The waits for what the shards still do are bounded by {@code flush_wait_timeout}.
+     */
+    @VisibleForTesting
+    public void closeShards(boolean deleteFiles) throws IOException
+    {
+        if (inert)
+            return;
+        synchronized (shardsLock)
+        {
+            shardsClosed = true;
+            LiveShards open = shards;
+            try
+            {
+                if (open != null)
+                {
+                    table.getTracker().unsubscribe(sstables);
+                    uncovered("its shards are closed");
+                    long timeout = DatabaseDescriptor.getRawConfig().json_index.flush_wait_timeout.toMilliseconds();
+                    open.close(timeout, TimeUnit.MILLISECONDS, deleteFiles);
+                }
+                else if (deleteFiles && view.options() != null && view.options().isDocumentIndex())
+                {
+                    LiveShards.deleteFiles(table, view.nonce());
+                }
+            }
+            finally
+            {
+                shards = null;
+            }
+        }
     }
 
     /** @see Index#getMetadataReloadTask(IndexMetadata) */
@@ -188,25 +420,53 @@ public final class IndexLifecycle
         reportStatus();
     }
 
+    /**
+     * Reports failed with the reason, else built when the shards of the document index cover the table, else
+     * building. Guarded by this.
+     */
     private void reportStatus()
     {
-        String failure = initializationFailure != null ? initializationFailure : view.failure();
+        IndexView current = view;
+        String failure = initializationFailure != null ? initializationFailure : current.failure();
+        if (failure == null)
+            failure = shardsFailure;
+        if (failure == null && current.handlesDocuments() && shards == null && !shardsClosed
+            && initializedRole != null && initializedRole != IndexView.Role.DOCUMENT)
+            failure = BECAME_DOCUMENT_INDEX;
         if (failure != null)
             status.failed(failure);
+        else if (covered && current.handlesDocuments() && shards != null)
+            status.built();
         else
             status.building();
     }
 
-    /** @see Index#getInvalidateTask() */
+    /**
+     * Closes the shards and deletes the files of the index, at the drop of the index or of its table.
+     *
+     * @see Index#getInvalidateTask()
+     */
     public Callable<?> getInvalidateTask()
     {
-        return this::stopListening;
+        return () -> {
+            stopListening();
+            closeShards(true);
+            return null;
+        };
     }
 
-    /** @see Index#getUnloadTask() */
+    /**
+     * Closes the shards and keeps their files.
+     *
+     * @see Index#getUnloadTask()
+     */
     public Callable<?> getUnloadTask()
     {
-        return this::stopListening;
+        return () -> {
+            stopListening();
+            closeShards(false);
+            return null;
+        };
     }
 
     private Void stopListening()
@@ -237,7 +497,12 @@ public final class IndexLifecycle
         return null;
     }
 
-    /** @see Index#getTruncateTask(long) */
+    /**
+     * Nothing yet: the documents of the truncated rows stay in the shards. A query reads the row of each match and
+     * checks it, so it returns no truncated row; only its estimates and the size of its pages see the documents.
+     *
+     * @see Index#getTruncateTask(long)
+     */
     @Nullable
     public Callable<?> getTruncateTask(long truncatedAt)
     {

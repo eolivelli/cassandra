@@ -130,6 +130,7 @@ public class EntryOwnershipTest extends CQLTester
         createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
         ColumnFamilyStore table = getCurrentColumnFamilyStore();
         JsonIndex index = (JsonIndex) table.indexManager.listIndexes().iterator().next();
+        QueueFixture.closeLiveShards(index);
 
         // the threads are not started: the entries stay queued
         pool = new IndexerPool(1, new ParseSpace(1L << 30), () -> Long.MAX_VALUE);

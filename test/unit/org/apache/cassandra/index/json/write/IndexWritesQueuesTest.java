@@ -81,7 +81,9 @@ public class IndexWritesQueuesTest extends CQLTester
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         // the index stays not queryable: nothing builds it
         createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
-        return (JsonIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        QueueFixture.closeLiveShards(index);
+        return index;
     }
 
     private static IndexerPool pool()

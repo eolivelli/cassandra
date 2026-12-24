@@ -25,9 +25,9 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.SecondaryIndexManager;
 
 /**
- * The build status of a JSON index, which the index reports itself: building from its registration, failed with a
- * reason when it cannot serve. The status is sent to the other nodes; the reason stays on this node. An inert index
- * reports nothing.
+ * The build status of a JSON index, which the index reports itself: building from its registration, built when its
+ * shards hold every row of its table, failed with a reason when it cannot serve. The status is sent to the other nodes;
+ * the reason stays on this node. An inert index reports nothing.
  */
 public final class IndexStatus
 {
@@ -38,6 +38,7 @@ public final class IndexStatus
     private final SecondaryIndexManager manager;
     @Nullable
     private volatile String failure;
+    private volatile boolean built;
 
     /**
      * @param manager the index manager of the table, null for an inert index
@@ -55,14 +56,13 @@ public final class IndexStatus
     }
 
     /**
-     * No JSON index serves queries yet: a document index has no shards to search, and this release supports no path
-     * index.
-     *
+     * @return whether the index serves queries with this status: only once built, as only a document index whose
+     * shards hold every row of its table reports
      * @see Index#isQueryable(Index.Status)
      */
     public boolean isQueryable(Index.Status status)
     {
-        return false;
+        return status == Index.Status.BUILD_SUCCEEDED && built;
     }
 
     /**
@@ -71,8 +71,20 @@ public final class IndexStatus
     public void building()
     {
         failure = null;
+        built = false;
         if (manager != null)
             manager.reportIndexBuilding(index);
+    }
+
+    /**
+     * Reports that the index is built, and so can be queried.
+     */
+    public void built()
+    {
+        failure = null;
+        built = true;
+        if (manager != null)
+            manager.reportIndexBuilt(index);
     }
 
     /**
@@ -85,6 +97,7 @@ public final class IndexStatus
         if (!reason.equals(failure))
             logger.warn("JSON index {} cannot serve: {}", index.getIndexMetadata().name, reason);
         failure = reason;
+        built = false;
         manager.reportIndexFailed(index);
     }
 

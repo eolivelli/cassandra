@@ -1,0 +1,407 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.lifecycle;
+
+import java.io.IOException;
+import java.nio.file.DirectoryNotEmptyException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DiskBoundaries;
+import org.apache.cassandra.db.Directories;
+import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.index.json.document.DedicatedPath;
+import org.apache.cassandra.index.json.document.DocumentSettings;
+import org.apache.cassandra.index.json.document.SortPath;
+import org.apache.cassandra.index.json.engine.LuceneShards;
+import org.apache.cassandra.index.json.engine.ShardEngine;
+import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.journal.FormatVersion;
+import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.shard.NodeShards;
+import org.apache.cassandra.index.json.shard.ShardCommitData;
+import org.apache.cassandra.index.json.shard.ShardPaths;
+import org.apache.cassandra.index.json.shard.ShardSlices;
+import org.apache.cassandra.index.json.shard.TableEngineSettings;
+import org.apache.cassandra.index.json.write.IndexWrites;
+import org.apache.cassandra.index.json.write.IndexerPool;
+import org.apache.cassandra.index.json.write.RefreshScheduler;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableQueues;
+import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.Throwables;
+
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+
+/**
+ * The shards of the document index of a table on this node, open for writing, with their queues and their refreshes:
+ * the writes that reach the node from {@link #open} on are indexed, and visible to the readers of the shards after the
+ * next refresh.
+ * <p>
+ * Nothing is built: the rows that the table holds before the queues open are not indexed, and neither are the writes
+ * whose indexer ran before. Nothing is committed but the first, empty commit of each shard, and no journal names the
+ * shards, so they hold nothing a restart needs: the next opening deletes the files of the index and starts again from
+ * empty shards. That deletion is safe only as long as nothing is committed and no journal names the shards; a startup
+ * that opens the shards a journal names must not delete them.
+ * <p>
+ * Not thread-safe: the {@link IndexLifecycle} of the index opens and closes it.
+ */
+public final class LiveShards
+{
+    private static final Logger logger = LoggerFactory.getLogger(LiveShards.class);
+
+    /** The generation of the shards, which no journal numbers yet. */
+    static final long GENERATION = 0;
+
+    /** The boot counter of the node, the high part of the epochs, until a journal counts the boots. */
+    static final long BOOT_COUNTER = 1;
+
+    /** The sequence of the journal named by the commits, until there is a journal. */
+    private static final long JOURNAL_SEQUENCE = 0;
+
+    private static final int MIN_SPLIT_FACTOR = 150;
+    private static final int MAX_SPLIT_FACTOR = 250;
+
+    private final String table;
+    private final List<IndexShard> shards;
+    private final List<Path> shardDirectories;
+    private final List<Path> indexDirectories;
+    private final TableQueues queues;
+    private final RefreshScheduler.Refreshes refreshes;
+    private final TableEngineSettings settings;
+    private final DocumentSettings documents;
+    private final NodeShards node;
+    private final IndexWrites writes;
+
+    private LiveShards(String table,
+                       List<IndexShard> shards,
+                       List<Path> shardDirectories,
+                       List<Path> indexDirectories,
+                       TableQueues queues,
+                       RefreshScheduler.Refreshes refreshes,
+                       TableEngineSettings settings,
+                       DocumentSettings documents,
+                       NodeShards node,
+                       IndexWrites writes)
+    {
+        this.table = table;
+        this.shards = shards;
+        this.shardDirectories = shardDirectories;
+        this.indexDirectories = indexDirectories;
+        this.queues = queues;
+        this.refreshes = refreshes;
+        this.settings = settings;
+        this.documents = documents;
+        this.node = node;
+        this.writes = writes;
+    }
+
+    /**
+     * Creates the shards of the document index in the data directories of the table, opens their queues and the
+     * writes of the index, and starts their refreshes. Files of the index left by an earlier start are deleted first.
+     * <p>
+     * A failure leaves nothing open and deletes what was created.
+     *
+     * @param view of a document index, whose options can be read
+     * @param writes of the index, which queue nothing yet
+     * @param failed told once, with the reason, when a shard fails or a write is dropped without being indexed
+     */
+    static LiveShards open(ColumnFamilyStore table, IndexView view, IndexWrites writes, Consumer<String> failed)
+    throws IOException
+    {
+        NodeShards node = NodeShards.node();
+        IndexerPool pool = IndexerPool.node();
+        String name = table.metadata().toString();
+        String nonce = view.nonce();
+        IndexOptions options = view.options();
+        IPartitioner partitioner = table.getPartitioner();
+
+        DiskBoundaries boundaries = table.getDiskBoundaries();
+        List<Directories.DataDirectory> dataDirectories = boundaries.directories;
+        // safe while no journal names the shards and nothing but their empty first commit is written: see above
+        List<Path> indexDirectories = deleteFiles(table, nonce);
+        int perDirectory = ShardSlices.initialCountPerDirectory(pool.threads(), dataDirectories.size());
+        List<ShardSlices.Planned> planned = ShardSlices.plan(boundaries, partitioner, perDirectory);
+
+        TableEngineSettings settings = new TableEngineSettings(name, node.settings(), node::openShards);
+        ShardEngine.Factory factory = new LuceneShards(settings, pool, node.merges());
+        List<SortPath> sortPaths = sortPaths(table.metadata(), view);
+        DocumentSettings documents = documentSettings(table.metadata(), view, sortPaths);
+        List<DedicatedPath> declared = new ArrayList<>();
+        for (String path : options.dedicatedPaths().escaped())
+            declared.add(new DedicatedPath(path, true, false));
+        int maxPaths = options.number(IndexOptions.MAX_PATHS);
+
+        List<IndexShard> shards = new ArrayList<>(planned.size());
+        List<Path> shardDirectories = new ArrayList<>(planned.size());
+        List<ShardQueue> shardQueues = new ArrayList<>(planned.size());
+        TableQueues queues = null;
+        RefreshScheduler.Refreshes refreshes = null;
+        try
+        {
+            for (int id = 0; id < planned.size(); id++)
+            {
+                ShardSlices.Planned shard = planned.get(id);
+                Directories.DataDirectory dataDirectory = dataDirectories.get(shard.directory());
+                Path tableDirectory = ShardPaths.tableDirectory(table.getDirectories(), dataDirectory);
+                Path directory = ShardPaths.shardDirectory(tableDirectory, nonce, GENERATION, id);
+                int splitFactor = ThreadLocalRandom.current().nextInt(MIN_SPLIT_FACTOR, MAX_SPLIT_FACTOR + 1);
+                ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, GENERATION, Map.of(), id,
+                                                            List.of(), ShardRole.SERVING, shard.slice(), splitFactor,
+                                                            declared, BOOT_COUNTER, JOURNAL_SEQUENCE);
+                Path data = dataDirectory.location.toPath();
+                // counted before it opens, so that its engine takes its share of the buffer space from the start
+                node.opened(directory, data);
+                IndexShard created;
+                try
+                {
+                    created = createShard(factory, directory, first, partitioner, maxPaths);
+                }
+                catch (Throwable t)
+                {
+                    node.closed(directory);
+                    throw t;
+                }
+                shards.add(created);
+                shardDirectories.add(directory);
+                shardQueues.add(new ShardQueue(pool, created, documents, directory, data, view.limits(),
+                                               sortPaths.size()));
+            }
+            queues = TableQueues.of(table, view, pool, BOOT_COUNTER);
+            queues.open(shardQueues, partitioner);
+            writes.open(queues);
+            refreshes = RefreshScheduler.node().register(queues, failed);
+        }
+        catch (Throwable t)
+        {
+            Throwable failure = t;
+            if (queues != null)
+            {
+                writes.close();
+                queues.close();
+            }
+            if (refreshes != null)
+                refreshes.close(0, TimeUnit.NANOSECONDS);
+            failure = closeShards(shards, shardDirectories, node, failure);
+            failure = deleteFiles(indexDirectories, failure);
+            Throwables.maybeFail(failure, IOException.class);
+        }
+        logger.info("JSON index {} on {} opened {} shards in {}", view.metadata().name, name, shards.size(),
+                    indexDirectories);
+        return new LiveShards(name, shards, shardDirectories, indexDirectories, queues, refreshes, settings, documents,
+                              node, writes);
+    }
+
+    /**
+     * Creates one shard; a method of its own, which the tests make fail.
+     */
+    private static IndexShard createShard(ShardEngine.Factory factory,
+                                          Path directory,
+                                          ShardCommitData first,
+                                          IPartitioner partitioner,
+                                          int maxPaths) throws IOException
+    {
+        return IndexShard.create(factory, directory, first, partitioner, maxPaths);
+    }
+
+    /**
+     * @return the sort paths that the document index declares and keeps against the vector paths of the table: this
+     * release maintains no path index
+     */
+    private static List<SortPath> sortPaths(TableMetadata table, IndexView view)
+    {
+        IndexOptions options = view.options();
+        List<String> normalized = new ArrayList<>(options.sortPaths().normalized());
+        List<String> escaped = options.sortPaths().escaped();
+        List<SortPath> sortPaths = new ArrayList<>();
+        for (Map.Entry<String, IndexMetadata> sortPath : TableIndexes.of(table).sortPaths().entrySet())
+        {
+            int position = normalized.indexOf(sortPath.getKey());
+            if (sortPath.getValue().name.equals(view.metadata().name) && position >= 0)
+                sortPaths.add(new SortPath(options.nonce(), escaped.get(position)));
+        }
+        return sortPaths;
+    }
+
+    /**
+     * @return what the definition of the document index and of the table says of the documents
+     */
+    private static DocumentSettings documentSettings(TableMetadata table, IndexView view, List<SortPath> sortPaths)
+    {
+        IndexOptions options = view.options();
+        DocumentSettings.Builder builder = DocumentSettings.builder()
+                                                           .limits(view.limits())
+                                                           .maxExactBytes(options.number(IndexOptions.MAX_EXACT_BYTES))
+                                                           .sortKeyBytes(options.number(IndexOptions.SORT_KEY_BYTES))
+                                                           .vectorPaths(view.vectorPaths())
+                                                           .sortPaths(sortPaths);
+        if (table.partitionKeyColumns().size() == 1)
+            builder.idType(table.partitionKeyColumns().get(0).type);
+        return builder.build();
+    }
+
+    /**
+     * Stops the refreshes and the writes, waits for the batches that the indexer threads apply, and closes the shards;
+     * their files are deleted when asked. The waits share one time. A shard whose batch still runs after it is failed
+     * first, so that what its batch meets on the closed shard is not reported as a new failure, and then closed with
+     * the others; an interrupt ends the waits the same way, and stays set.
+     *
+     * @param timeout for the waits
+     * @param deleteFiles whether the files of the index go, as for a dropped index or table
+     */
+    void close(long timeout, TimeUnit unit, boolean deleteFiles)
+    {
+        long deadline = nanoTime() + unit.toNanos(timeout);
+        boolean refreshesEnded = refreshes.close(timeout, unit);
+        writes.close();
+        queues.close();
+        List<ShardQueue> running = new ArrayList<>();
+        for (ShardQueue queue : queues.queues())
+        {
+            try
+            {
+                if (Thread.currentThread().isInterrupted()
+                    || !queue.barrier().await(Math.max(0, deadline - nanoTime()), TimeUnit.NANOSECONDS))
+                    running.add(queue);
+            }
+            catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+                running.add(queue);
+            }
+        }
+        if (!refreshesEnded || !running.isEmpty())
+        {
+            logger.warn("After {} ms, {} of {} still apply a batch{}; the shards are closed", unit.toMillis(timeout),
+                        running, table, refreshesEnded ? "" : " and a refresh still runs");
+            for (ShardQueue queue : running)
+                queue.fail(new IllegalStateException("The shard is closed while it applies a batch"));
+        }
+        Throwable failure = closeShards(shards, shardDirectories, node, null);
+        if (deleteFiles)
+        {
+            // a batch or a refresh that was still running may have created a file meanwhile: one more attempt
+            if (deleteFiles(indexDirectories, null) != null)
+                failure = deleteFiles(indexDirectories, failure);
+        }
+        if (failure != null)
+            logger.error("The shards of {} did not close cleanly", table, failure);
+    }
+
+    private static Throwable closeShards(List<IndexShard> shards,
+                                         List<Path> directories,
+                                         NodeShards node,
+                                         @Nullable Throwable failure)
+    {
+        for (int i = 0; i < shards.size(); i++)
+        {
+            failure = Throwables.close(failure, shards.get(i));
+            node.closed(directories.get(i));
+        }
+        return failure;
+    }
+
+    /**
+     * Deletes the files of the index with this nonce in every data directory of the table, those that take no new
+     * file included, and the directory of the JSON indexes of the table where it is left empty.
+     *
+     * @return the directories of the index, which no longer exist
+     */
+    static List<Path> deleteFiles(ColumnFamilyStore table, String nonce) throws IOException
+    {
+        List<Path> indexDirectories = new ArrayList<>();
+        Directories.DataDirectory[] all = Directories.dataDirectories.getDataDirectoriesFor(table.metadata());
+        for (Directories.DataDirectory dataDirectory : all)
+        {
+            Path tableDirectory = ShardPaths.tableDirectory(table.getDirectories(), dataDirectory);
+            indexDirectories.add(ShardPaths.indexDirectory(tableDirectory, nonce));
+        }
+        Throwables.maybeFail(deleteFiles(indexDirectories, null), IOException.class);
+        return indexDirectories;
+    }
+
+    private static Throwable deleteFiles(List<Path> indexDirectories, @Nullable Throwable failure)
+    {
+        for (Path directory : indexDirectories)
+        {
+            try
+            {
+                if (Files.exists(directory))
+                {
+                    logger.info("Deleting the files of the JSON index in {}", directory);
+                    PathUtils.deleteRecursive(directory);
+                }
+                // an index created meanwhile has its files there
+                Files.delete(directory.getParent());
+            }
+            catch (NoSuchFileException | DirectoryNotEmptyException e)
+            {
+                // nothing to delete, or another index has files there
+            }
+            catch (Throwable t)
+            {
+                failure = Throwables.merge(failure, t);
+            }
+        }
+        return failure;
+    }
+
+    @VisibleForTesting
+    public List<IndexShard> shards()
+    {
+        return shards;
+    }
+
+    @VisibleForTesting
+    public TableQueues queues()
+    {
+        return queues;
+    }
+
+    @VisibleForTesting
+    public List<Path> indexDirectories()
+    {
+        return indexDirectories;
+    }
+
+    @VisibleForTesting
+    public TableEngineSettings settings()
+    {
+        return settings;
+    }
+
+    @VisibleForTesting
+    public DocumentSettings documentSettings()
+    {
+        return documents;
+    }
+}

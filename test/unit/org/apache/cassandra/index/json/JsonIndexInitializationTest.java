@@ -93,9 +93,9 @@ public class JsonIndexInitializationTest extends CQLTester
         assertThat(index.status().failure())
         .isEqualTo("The initialization of the index failed: java.lang.IllegalStateException: broken disk");
 
-        // only an initialization that succeeds clears it
+        // only an initialization that succeeds clears it: the shards open on the empty table, which they cover
         index.lifecycle().getInitializationTask().call();
-        assertThat(status()).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        assertThat(status()).isEqualTo(Index.Status.BUILD_SUCCEEDED);
         assertThat(index.status().failure()).isNull();
     }
 
