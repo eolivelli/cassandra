@@ -53,9 +53,11 @@ replica deserializes it.
   through an accessor of the range-read code (a change, [section 13](10-PROJECT.md)).
 - **Fingerprint.** The coordinator adds to the expression a fingerprint of the definitions it used: the creation
   nonces of those indexes, never their names, which can be used again. The nonce of the document index stands for
-  its options, which are frozen. The layout is in [section 5.2](03-CQL.md). A replica accepts it when its serving
-  generation contains them, and fails the read with `INDEX_NOT_AVAILABLE` otherwise. For a point read a replica
-  compares the nonces with its schema only, since it does not use the index.
+  its options, which are frozen. The layout is in [section 5.2](03-CQL.md). A range read accepts it when every shard it
+  reads, those whose slices intersect the asked ranges, was committed with that document-index nonce and holds those
+  path indexes. A shard keeps the data of its commit in memory, and nonce and path indexes are fixed for a shard, so the
+  check costs no I/O and holds for the reader taken later. Otherwise the read fails with `INDEX_NOT_AVAILABLE`. For a
+  point read a replica compares the nonces with its schema only, since it does not use the index.
 - **Unknown index.** A replica that does not know the index yet, or no longer, deserializes the expression as
   unresolvable and fails the read when it executes it, with `INDEX_NOT_AVAILABLE` and one rate-limited log line. The
   coordinator treats this reason as retriable on another replica. An expression that the replica cannot parse, after its
@@ -102,7 +104,7 @@ sent to such a peer. A replica that does not know them does not know the index e
 | Parameter | On | Content |
 | :--- | :--- | :--- |
 | `INDEX_READ_REQUEST` | the request | row limit of this replica, byte limit of this replica, time elapsed since the query started (for `"refresh": "wait_for"`, [section 6.4](04-WRITE-PATH.md)) |
-| `INDEX_READ_RESULT` | the successful answer | **stop position**: a token, or "ranges complete"; sub-ranges **not indexed**; sub-ranges **incomplete** (section 10.6), bounded together (below); time the request was **queued**, from its arrival at the replica until it ran |
+| `INDEX_READ_RESULT` | the successful answer | **stop position**: a token, or "ranges complete"; sub-ranges **not indexed**; sub-ranges **incomplete** (section 10.6), bounded together (below); time the request was **queued**, from its creation on the coordinator, on the replica's clock, until its search started: it includes the transit, and it is 0 when the clocks disagree |
 
 These parameters travel in the header of the message, which the receiver must find whole in its first frame. An answer
 with many rows goes on the large-message connection, which guarantees 32 KiB for that frame (128 KiB is only the frame
@@ -120,6 +122,11 @@ answers with a failure.
 
 A joined sub-range can span tokens between the ranges asked of the replica. The coordinator therefore intersects a
 report with the ranges it asked of that replica before it uses or remembers it (section 10.6).
+
+A replica sets `INDEX_READ_RESULT` only when the request was sent and its search reached the end of its ranges: "ranges
+complete", with the parts that no shard of the node covers. A search closed before its end sets none. Until the plan
+uses stop positions, no request is sent and no result is set. Until incomplete marks exist, the list of incomplete
+sub-ranges is empty.
 
 Layout. Each value is a version byte (1), the length of the rest as an unsigned vint, then the fields in this order.
 Later versions only append fields; a reader ignores the bytes after those it knows, and accepts more sub-ranges than
@@ -266,6 +273,9 @@ no result, and the coordinator does not hand the plan the result of an answer th
 - **Ranges.** A Cassandra range `(a, b]` becomes the token interval `[a + 1, b]`; a range that wraps is two intervals;
   the minimum token on either side is an open end. When the range starts at a key (a following page) the interval
   starts at that key's token and the keys up to it are dropped. Adjacent ranges are merged first.
+- **Shards whose slices overlap** (two generations, a shard and its halves during a split): their keys are merged in
+  ascending order and read once. A part is opened before any key at or after its first token is returned. A key out
+  of order, within a shard or across the merge, fails the read.
 - The intervals become sorted, disjoint doc-id intervals per segment (the shard is sorted by token). They are kept per
   segment for the set of ranges the node replicates, until the ring changes; a request that covers all of them uses
   the kept ones, and skips the check for a segment whose documents all lie inside.
