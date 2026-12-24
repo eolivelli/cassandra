@@ -143,6 +143,46 @@ public class ActiveOperationsTest extends CQLTester
         assertEquals(sstables, mockActiveCompactions.operation.getProgress().sstables());
     }
 
+    /**
+     * The operations of the files of an index have their own type, which writes data and which the user stops by name.
+     */
+    @Test
+    public void testStopIndexMaintenanceByType()
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, a int)");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        assertTrue(OperationType.INDEX_MAINTENANCE.writesData);
+        AbstractTableOperation maintenance = operationOf(cfs, OperationType.INDEX_MAINTENANCE);
+        AbstractTableOperation compaction = operationOf(cfs, OperationType.COMPACTION);
+        try (NonThrowingCloseable c1 = CompactionManager.instance.active.onOperationStart(maintenance);
+             NonThrowingCloseable c2 = CompactionManager.instance.active.onOperationStart(compaction))
+        {
+            CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
+            assertTrue(maintenance.isStopRequested());
+            assertEquals(TableOperation.StopTrigger.USER_STOP, maintenance.trigger());
+            assertFalse(compaction.isStopRequested());
+        }
+    }
+
+    private static AbstractTableOperation operationOf(ColumnFamilyStore cfs, OperationType type)
+    {
+        TimeUUID id = TimeUUID.Generator.nextTimeUUID();
+        TableOperation.Progress progress =
+            new AbstractTableOperation.OperationProgress(cfs.metadata(), type, 0, 1, id, Collections.emptySet());
+        return new AbstractTableOperation()
+        {
+            public Progress getProgress()
+            {
+                return progress;
+            }
+
+            public boolean isGlobal()
+            {
+                return false;
+            }
+        };
+    }
+
     @Test
     public void testIndexSummaryRedistributionTracking() throws Throwable
     {

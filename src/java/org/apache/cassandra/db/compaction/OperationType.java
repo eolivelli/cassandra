@@ -73,7 +73,9 @@ public enum OperationType
     REGION_DECOMMISSION("Region Decommission", false, 6),
     REGION_REPAIR("Region Repair", false, 6),
     SSTABLE_DISCARD("Local-only sstable discard", false, 6, true),
-    INITIAL_LOAD("Local-only sstable loading during node initialization", false, 6, true);
+    INITIAL_LOAD("Local-only sstable loading during node initialization", false, 6, true),
+    // builds and maintenance of the files of an index
+    INDEX_MAINTENANCE("Index build and maintenance", true, 4);
 
     public final String type;
     public final String fileName;
