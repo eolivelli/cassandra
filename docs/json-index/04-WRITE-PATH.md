@@ -1047,7 +1047,9 @@ What happens in the base table without telling the index:
   sstable operations** and do not mark sstables as compacting. By default an operation that names no sstable is
   interrupted by every major compaction, cleanup or strategy change of the table (`AbstractTableOperation.shouldStop`
   returns true), so the index's operations override it to return false. They stop on user request (`nodetool stop`
-  with the new type, or by id) and, through the index's own hooks, on truncate, drop and shutdown. Stopping a build
+  with the new type, or by id), through the index's own hooks on truncate and drop, and at drain, when the compaction
+  manager stops every listed operation. They count as running compactions in the compaction metrics (`PendingTasks`,
+  `PendingTasksByTableName`), so a monitoring that alerts on pending compactions sees them. Stopping a build
   pauses it on this node; it never fails the index; `nodetool json_index resume`, an `enable` or a restart of the
   node restarts it. A build that fails on its own is retried with back-off ([section 9.2](05-BUILDS-LIFECYCLE.md)).
 - `nodetool json_index`. Unless said otherwise a command acts on the node it is sent to. `<table>` is always

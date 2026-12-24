@@ -189,9 +189,13 @@ no result, and the coordinator does not hand the plan the result of an answer th
     - The *floor* is the smallest byte limit worth a request: 64 KiB, for every request. Only a request to a
       substitute ([section 13](10-PROJECT.md), C26) may go under it, down to the largest row the round has received
       when that is less.
-    - The round fails with `INDEX_OVERLOADED` only when the floor is not free at its start, after a wait of
-      `search_queue_timeout`, which the shared code reads as `maxWaitNanos()`, and no later than the deadline of the
-      request; that much it keeps until the round ends.
+    - The round fails only when the floor is not free at its start, after a wait of `search_queue_timeout`, which
+      the shared code reads as `maxWaitNanos()`, and no later than the deadline of the request; that much it keeps
+      until the round ends. In the first round of a page nothing of the statement has been sent, so the client gets
+      the protocol's overloaded error (`OverloadedException`), whose message names `search_space`, which a driver
+      retries on another coordinator when the statement is marked idempotent. It is logged at WARN at most once per
+      second, traced, and counted in `unavailables`, not in the read failures. A later round of the page fails with
+      a read failure of reason `INDEX_OVERLOADED`, as do the refusals of replicas.
     - What these rules let it hold beyond its reservation, such as the row over the limit of an answer, is reserved
       too, whatever is free, so the other statements see it.
     - The `close()` of the coordinator releases everything, the byte limits of unanswered requests included.
@@ -431,7 +435,8 @@ then its key bytes. Positions are total: two entries never tie.
 
 **Memory of the coordinator**, per statement. "The space" is `search_merge_space` (default 64 MiB), not the amount
 reserved. A sort reserves from `search_space`, node-wide, what it expects to need (entries × entry size), after a wait
-of at most `search_queue_timeout`, or fails with `INDEX_OVERLOADED`. It grows its reservation up to the space, as a
+of at most `search_queue_timeout`, or fails with the protocol's overloaded error, which names `search_space`
+(section 10.3). It grows its reservation up to the space, as a
 filter does (section 10.3):
 
 - each request carries a byte limit: the free part of the space divided by the requests being sent. A replica that
@@ -503,8 +508,8 @@ filter does (section 10.3):
 | :--- | :--- |
 | Threads | never the read stage. The verb handler only admits the request; its segments run on the search executor (`search_threads`, half of the cores by default), and the last one sends the answer. Segments of different requests take turns, and one request holds at most half of the threads. Segments of a vector search run on their own executor (`vector_search_threads`) |
 | Admission on the replica | `search_max_concurrent` slots; a request costs the part of the node's ranges it covers, at least an eighth of a slot. Beyond, it waits at most `search_queue_timeout` (default 250 ms), then answers `INDEX_OVERLOADED`. A vector request takes no slot: it is admitted by its estimated cost ([section 14.2](07-SEARCH.md)) |
-| Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once** per statement; a second overload fails it with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which drivers retry on the next coordinator |
-| Admission at the coordinator | a statement holds a thread of the native request stage until it ends, so their number is limited: `search_max_statements` (default a quarter of `native_transport_max_threads`, 32) sorted, BM25 and vector statements, and `aggregation_max_statements` (default 8, at most an eighth of those threads and at least 1) counts and aggregations. Beyond, the statement fails at once with `INDEX_OVERLOADED`. The sum of the two is at most half of `native_transport_max_threads`: at startup larger values are lowered to fit, neither below 1, with a warning; `nodetool json_index set` refuses them |
+| Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once** per statement; a second overload fails it with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which a driver retries on another coordinator when the statement is marked idempotent. A filter or a sort whose coordinator cannot make its first reservation in `search_space`, and a statement refused by the limits below, get that error instead: another coordinator may have room (section 10.3) |
+| Admission at the coordinator | a statement holds a thread of the native request stage until it ends, so their number is limited: `search_max_statements` (default a quarter of `native_transport_max_threads`, 32) sorted, BM25 and vector statements, and `aggregation_max_statements` (default 8, at most an eighth of those threads and at least 1) counts and aggregations. Beyond, the statement fails at once with the protocol's overloaded error, which names the setting. The sum of the two is at most half of `native_transport_max_threads`: at startup larger values are lowered to fit, neither below 1, with a warning; `nodetool json_index set` refuses them |
 | Slow attempts | the rule of section 10.3, with the same `search_max_moved`; the unit of choice is the whole attempt: either its own answer or those of all its substitutes, whichever is complete first |
 | Not supported | `NODE_LOCAL`, `SERIAL` and `LOCAL_SERIAL`, transient replicas: rejected |
 | Metrics | per kind: statements, attempts, continuations, moved attempts, overloaded answers, entries received and dropped, rows fetched, incomplete ranges used, latency of search and fetch, time queued, stale entries of a supplier that read repair will not correct |

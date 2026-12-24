@@ -692,8 +692,11 @@ it cannot tell an index from one dropped and created again.
 - **They are compared every time the index instance receives its metadata**, and a mismatch discards the index data and
   builds the index:
   - *when the table is opened*: directories of `json_index/` with another nonce are deleted, and with no JSON index in
-    the schema the whole directory is. This covers a node that was down during a drop, and a crash inside a drop. A
-    journal whose nonce or definition hash does not match the schema is discarded with its data;
+    the schema the whole directory is (C42 of [section 13](10-PROJECT.md)). This covers the files that the drop of the
+    last JSON index did not delete, because the node died inside the drop or the deletion failed. A node that was down
+    during a drop still has the index in its schema when it opens the table, so it keeps the directory, and deletes
+    the files when the drop reaches it by schema pull, as every drop does. A journal whose nonce or definition hash
+    does not match the schema is discarded with its data;
   - *when an index is created on a running node*: the new instance uses only the directory of its own nonce; what a
     dropped index has not deleted yet is in another one;
   - *when the schema of an existing index is reloaded*. A drop and a re-creation under the same name that reach the node
