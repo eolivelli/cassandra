@@ -582,6 +582,8 @@ public class StorageProxy implements StorageProxyMBean
             consistencyForPaxos.validateForCas(keyspaceName, clientState);
             consistencyForCommit.validateForCasCommit(Keyspace.open(keyspaceName).getReplicationStrategy(), keyspaceName, clientState);
 
+            // the deadline of the paxos round, which doPaxos computes alike
+            long casDeadline = requestTime.computeDeadline(DatabaseDescriptor.getCasContentionTimeout(NANOSECONDS));
             Function<Ballot, Pair<PartitionUpdate, RowIterator>> updateProposer = ballot ->
             {
                 long startTimeNanos = Clock.Global.nanoTime();
@@ -609,7 +611,7 @@ public class StorageProxy implements StorageProxyMBean
                     }
 
                     // Create the desired updates
-                    PartitionUpdate updates = request.makeUpdates(current, clientState, ballot);
+                    PartitionUpdate updates = request.makeUpdates(current, clientState, ballot, casDeadline);
 
                     // Update the metrics before triggers potentially add mutations.
                     ClientRequestSizeMetrics.recordRowAndColumnCountMetrics(updates);

@@ -94,7 +94,7 @@ final class SingleTableUpdatesCollector implements UpdatesCollector
      * @return a collection containing all the mutations.
      */
     @Override
-    public List<IMutation> toMutations(ClientState state)
+    public List<IMutation> toMutations(ClientState state, long deadlineNanos)
     {
         List<IMutation> ms = new ArrayList<>(puBuilders.size());
         for (PartitionUpdate.Builder builder : puBuilders.values())
@@ -108,7 +108,7 @@ final class SingleTableUpdatesCollector implements UpdatesCollector
             else
                 mutation = new Mutation(builder.build());
 
-            mutation.validateIndexedColumns(state);
+            mutation.validateIndexedColumns(state, deadlineNanos);
             mutation.validateSize(StorageCompatibilityMode.current().commitLogMessagingVersion(),
                                   CommitLogSegment.ENTRY_OVERHEAD_SIZE);
             ms.add(mutation);

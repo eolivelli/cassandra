@@ -31,6 +31,7 @@ import java.util.NavigableSet;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.StringJoiner;
+import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 
 import com.google.common.collect.HashMultiset;
@@ -39,6 +40,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.auth.Permission;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Attributes;
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.ColumnIdentifier;
@@ -823,7 +825,17 @@ public abstract class ModificationStatement implements CQLStatement.SingleKeyspa
         HashMultiset<ByteBuffer> perPartitionKeyCounts = HashMultiset.create(keys);
         SingleTableUpdatesCollector collector = new SingleTableUpdatesCollector(metadata, updatedColumns, perPartitionKeyCounts);
         addUpdates(collector, keys, state, options, local, timestamp, nowInSeconds, requestTime);
-        return collector.toMutations(state);
+        return collector.toMutations(state, writeDeadline(requestTime, isCounter()));
+    }
+
+    /**
+     * @return the time after which the client no longer waits for a write that started at the given time
+     */
+    static long writeDeadline(Dispatcher.RequestTime requestTime, boolean counter)
+    {
+        long timeoutNanos = counter ? DatabaseDescriptor.getCounterWriteRpcTimeout(TimeUnit.NANOSECONDS)
+                                    : DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.NANOSECONDS);
+        return requestTime.computeDeadline(timeoutNanos);
     }
 
     final void addUpdates(UpdatesCollector collector,

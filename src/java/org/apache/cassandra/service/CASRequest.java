@@ -44,4 +44,16 @@ public interface CASRequest
      * are passed as argument.
      */
     public PartitionUpdate makeUpdates(FilteredPartition current, ClientState clientState, Ballot ballot) throws InvalidRequestException;
+
+    /**
+     * Like {@link #makeUpdates(FilteredPartition, ClientState, Ballot)}, for a request that must be answered by a
+     * deadline, by which the indexes validate the updates. The default ignores the deadline.
+     */
+    default PartitionUpdate makeUpdates(FilteredPartition current,
+                                        ClientState clientState,
+                                        Ballot ballot,
+                                        long deadlineNanos) throws InvalidRequestException
+    {
+        return makeUpdates(current, clientState, ballot);
+    }
 }

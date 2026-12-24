@@ -410,6 +410,15 @@ public interface IndexRegistry
     void validate(PartitionUpdate update, ClientState state);
 
     /**
+     * Like {@link #validate(PartitionUpdate, ClientState)}, for an update of a request that must be answered by a
+     * deadline, see {@link Index#validate(PartitionUpdate, ClientState, long)}. The default ignores the deadline.
+     */
+    default void validate(PartitionUpdate update, ClientState state, long deadlineNanos)
+    {
+        validate(update, state);
+    }
+
+    /**
      * Returns the {@code IndexRegistry} associated to the specified table.
      *
      * @param table the table metadata

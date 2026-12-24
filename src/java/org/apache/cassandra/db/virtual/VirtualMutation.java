@@ -126,6 +126,12 @@ public final class VirtualMutation implements IMutation
         // no-op
     }
 
+    @Override
+    public void validateIndexedColumns(ClientState state, long deadlineNanos)
+    {
+        // no-op
+    }
+
     public void validateSize(int version, int overhead)
     {
         // no-op

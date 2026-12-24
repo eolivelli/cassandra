@@ -1676,6 +1676,13 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
             index.validate(update, state);
     }
 
+    @Override
+    public void validate(PartitionUpdate update, ClientState state, long deadlineNanos) throws InvalidRequestException
+    {
+        for (Index index : indexes.values())
+            index.validate(update, state, deadlineNanos);
+    }
+
     /*
      * IndexRegistry methods
      */

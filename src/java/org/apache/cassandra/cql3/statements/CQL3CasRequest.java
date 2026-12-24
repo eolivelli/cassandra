@@ -236,6 +236,24 @@ public class CQL3CasRequest implements CASRequest
     @Override
     public PartitionUpdate makeUpdates(FilteredPartition current, ClientState clientState, Ballot ballot) throws InvalidRequestException
     {
+        PartitionUpdate partitionUpdate = buildUpdates(current, clientState, ballot);
+        IndexRegistry.obtain(metadata).validate(partitionUpdate, clientState);
+        return partitionUpdate;
+    }
+
+    @Override
+    public PartitionUpdate makeUpdates(FilteredPartition current,
+                                       ClientState clientState,
+                                       Ballot ballot,
+                                       long deadlineNanos) throws InvalidRequestException
+    {
+        PartitionUpdate partitionUpdate = buildUpdates(current, clientState, ballot);
+        IndexRegistry.obtain(metadata).validate(partitionUpdate, clientState, deadlineNanos);
+        return partitionUpdate;
+    }
+
+    private PartitionUpdate buildUpdates(FilteredPartition current, ClientState clientState, Ballot ballot)
+    {
         PartitionUpdate.Builder updateBuilder = PartitionUpdate.builder(metadata, key, updatedColumns(), conditions.size());
         long timeUuidNanos = 0;
         for (RowUpdate upd : updates)
@@ -243,10 +261,7 @@ public class CQL3CasRequest implements CASRequest
         for (RangeDeletion upd : rangeDeletions)
             upd.applyUpdates(current, updateBuilder, clientState);
 
-        PartitionUpdate partitionUpdate = updateBuilder.build();
-        IndexRegistry.obtain(metadata).validate(partitionUpdate, clientState);
-
-        return partitionUpdate;
+        return updateBuilder.build();
     }
 
     private static class CASUpdateParameters extends UpdateParameters

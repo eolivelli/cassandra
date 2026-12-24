@@ -700,7 +700,8 @@ public class Paxos
                     current = FilteredPartition.create(iter);
                 }
 
-                CasProposalAttempt attempt = prepareCasProposal(request, current, begin, partitionKey, metadata, clientState, metrics);
+                CasProposalAttempt attempt = prepareCasProposal(request, current, begin, partitionKey, metadata,
+                                                                clientState, metrics, proposeDeadline);
                 if (attempt.earlyResult != null)
                     return attempt.earlyResult;
                 if (attempt.proposal == null)
@@ -831,7 +832,8 @@ public class Paxos
                                                          DecoratedKey partitionKey,
                                                          TableMetadata metadata,
                                                          ClientState clientState,
-                                                         ClientRequestsMetrics metrics)
+                                                         ClientRequestsMetrics metrics,
+                                                         long proposeDeadline)
     {
         boolean conditionMet = request.appliesTo(current);
         if (!conditionMet)
@@ -867,7 +869,7 @@ public class Paxos
         {
             // finish the paxos round w/ the desired updates
             // TODO "turn null updates into delete?" - what does this TODO even mean?
-            PartitionUpdate updates = request.makeUpdates(current, clientState, begin.ballot);
+            PartitionUpdate updates = request.makeUpdates(current, clientState, begin.ballot, proposeDeadline);
 
             // Update the metrics before triggers potentially add mutations.
             ClientRequestSizeMetrics.recordRowAndColumnCountMetrics(updates);

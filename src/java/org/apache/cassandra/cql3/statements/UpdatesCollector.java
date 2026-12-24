@@ -19,16 +19,32 @@
 package org.apache.cassandra.cql3.statements;
 
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.IMutation;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.utils.Clock;
 
 public interface UpdatesCollector
 {
     PartitionUpdate.Builder getPartitionUpdateBuilder(TableMetadata metadata, DecoratedKey dk, ConsistencyLevel consistency);
-    List<IMutation> toMutations(ClientState state);
+    /**
+     * @param deadlineNanos the deadline of the request, by which the indexes validate the updates
+     */
+    List<IMutation> toMutations(ClientState state, long deadlineNanos);
+
+    /**
+     * As {@link #toMutations(ClientState, long)}, for a caller without a request: the deadline is the write timeout
+     * from now.
+     */
+    default List<IMutation> toMutations(ClientState state)
+    {
+        long timeoutNanos = DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.NANOSECONDS);
+        return toMutations(state, Clock.Global.nanoTime() + timeoutNanos);
+    }
 }

@@ -190,6 +190,7 @@ endanger other workloads are in and measured.
 | 1.25 | **C50**: `MemtablePool.hasBlockedWrites()`, true while a thread waits for memtable space, on heap or off heap, from a counter, not from `getWaiting()`; the supplier "sstable writers finished" from `Flush.flushMemtable` to the flush task. Tests: a write parked on each side, and none after it goes on; a parked write released by the barrier of a flush: false once its thread goes on. The test of C50 with slow commits, a small memtable space and a second table without an index needs the index, and comes with the flush task (2.7) | F | 0.2 | S | 6.5, 13 |
 | 1.26 | **C51**, `CompositeLifecycleTransaction`: abort the main transaction when the checkpoint, prepare step or commit run by the last part fails. A test reproduces the leak first: the originals stay marked as compacting. Before 1.16a, valid without an index. When the log has already committed, the main transaction is left as it is; a failure of the abort is kept as suppressed | F | none | S | 13 |
 | 1.27 | **C52**, `Flush.flushMemtable`: a flush that fails from the commit of its first writer until its sstables reach the tracker releases the readers of its writers, through `finished()` for the committed ones, and aborts the writers that a throwing commit left `READY_TO_COMMIT`; a committed writer is never aborted. A test reproduces the leak first, on a table without an index. Right after 1.16b, valid without an index | F | 1.16b | S | 13 |
+| 1.28 | **C53**: the deadline of the request given to `Index.validate`, from statements, batches and both Paxos variants, through default methods that keep every other index unchanged. Tests: one deadline for every update of a statement, an internal statement, a single-table and a multi-table batch, a counter update, an LWT in both variants, and the old method for an internal LWT | F | 0.2 | S | 6.3, 13 |
 
 | Set | Tasks | Files | After |
 | :--- | :--- | :--- | :--- |
@@ -615,6 +616,7 @@ Gate: the CQL suites, and the filter tests of M4 written in both forms.
 | C13 | 1 | 3.10 | C28 | 1 | 3.11 | C50 | 1 | 1.25 |
 | C14 | 2 | 5.10 | C29 | 1 | 3.13 | C51 | 1 | 1.26 |
 | C15 | 2 | 5.11 | C30 | 1 | 3.14 | C52 | 1 | 1.27 |
+| | | | | | | C53 | 1 | 1.28 |
 
 Later phases: C37 → 8.1 and 8.8, C38 → 9.1, C39 → 9.2, C40 → 9.3, C41 → 12.1, C45 → 11.2, C46 → 11.11.
 

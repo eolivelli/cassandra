@@ -155,6 +155,15 @@ public interface PartitionUpdate extends Partition
     }
 
     /**
+     * @param deadlineNanos the deadline of the request, see
+     * {@link IndexRegistry#validate(PartitionUpdate, ClientState, long)}
+     */
+    default void validateIndexedColumns(ClientState state, long deadlineNanos)
+    {
+        IndexRegistry.obtain(metadata()).validate(this, state, deadlineNanos);
+    }
+
+    /**
      * Modify this update to set every timestamp for live data to {@code newTimestamp} and
      * every deletion timestamp to {@code newTimestamp - 1}.
      *

@@ -808,6 +808,20 @@ public interface Index
     public void validate(PartitionUpdate update, ClientState state) throws InvalidRequestException;
 
     /**
+     * Like {@link #validate(PartitionUpdate, ClientState)}, for an update of a request that must be answered by a
+     * deadline: an index that waits while it validates waits at most until then. Every update of one statement or
+     * batch gets the same deadline. The default ignores the deadline.
+     *
+     * @param deadlineNanos the time, as {@link org.apache.cassandra.utils.Clock.Global#nanoTime()} gives it, after
+     * which the client no longer waits for the request; for an LWT, the deadline of its Paxos round, which with Paxos
+     * v2 starts when the round starts, not when the request arrived
+     */
+    default void validate(PartitionUpdate update, ClientState state, long deadlineNanos) throws InvalidRequestException
+    {
+        validate(update, state);
+    }
+
+    /**
      * Called by {@code CREATE MATERIALIZED VIEW} for every index of the base table, before the columns and the
      * {@code WHERE} clause of the view are checked. The index throws if it does not admit a view. Not called when the
      * view exists already.

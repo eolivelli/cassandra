@@ -47,6 +47,16 @@ public interface IMutation
     }
 
     /**
+     * @param deadlineNanos the deadline of the request, see
+     * {@link PartitionUpdate#validateIndexedColumns(ClientState, long)}
+     */
+    default void validateIndexedColumns(ClientState state, long deadlineNanos)
+    {
+        for (PartitionUpdate pu : getPartitionUpdates())
+            pu.validateIndexedColumns(state, deadlineNanos);
+    }
+
+    /**
      * Validates size of mutation does not exceed {@link DatabaseDescriptor#getMaxMutationSize()}.
      *
      * @param version the MessagingService version the mutation is being serialized for.
