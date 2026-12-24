@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.db.memtable.Memtable;
@@ -81,7 +82,7 @@ public final class IndexLifecycle
     private static final Logger logger = LoggerFactory.getLogger(IndexLifecycle.class);
 
     /** The directory of the table that holds the files of its JSON indexes. */
-    public static final String DIRECTORY = "json_index";
+    public static final String DIRECTORY = Directories.JSON_INDEX_SUBDIR;
 
     @VisibleForTesting
     static final String LOST_DOCUMENT_ROLE = "The index stopped being the document index of the table while its " +
