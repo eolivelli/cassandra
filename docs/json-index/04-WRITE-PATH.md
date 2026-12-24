@@ -310,9 +310,13 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
 - **A stuck disk must not take every thread.** With several data directories, the shards of one directory never occupy
   the last indexer thread. A directory is **stalled** when a thread or a commit working in it has done nothing for 10
   seconds: no entry applied, no I/O call completed, measured by the detector below. No call is large: every big file is
-  synced in steps (section 6.5), so it is not taken for a stuck disk. The shards of a stalled
-  directory are given to no thread until that work moves again. With a single directory nothing can be spared: a stuck
-  disk stops the indexing of every table of the node, and gaps open.
+  synced in steps (section 6.5), so it is not taken for a stuck disk. A thread that took a shard of the directory
+  before the stall gives its batch back to the head of its lanes instead of applying it there. A stalled directory
+  takes **one thread at a time, a probe**, once no thread is left in it, and the stall ends only when that work moves
+  again: an entry applied or an I/O call completed there. A thread that leaves after a call that failed does not end
+  it, so a dead disk never holds more than one thread. A probe that does not move for 10 seconds gives its permit
+  back too. With a single directory nothing can be spared: a stuck disk stops the indexing of every table of the
+  node, and gaps open.
 - **A refresh entry may read another disk**: shards do not move when the disk boundaries change. A thread blocked in the
   base read counts for the directory of the sstable it reads, not for the one of the shard. While a directory is
   stalled, no refresh entry of a key with sstables there is started. It stays in its lane; when it carries an epoch, the
@@ -377,9 +381,12 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   space: 459 MB with sort paths, 572 MB with references of 8 bytes, on a heap of any size. `CREATE INDEX` warns when the
   bound of a document of `max_document_bytes` with 64 sort paths is above 256 MB.
 
-  The permit is taken before the shard's writer is touched and is held for one document only, so no thread that holds
-  one waits for another. Permits are granted in the order of the requests, so small texts do not overtake a large one
-  for ever. When a directory stalls, the permits held inside it are given back, so they cannot stop the other threads. A
+  An indexer thread takes **one permit per batch**, for the sum of the bounds of its documents, which are described
+  together and applied in one call to the engine; a batch takes documents as long as their bounds fit in the space
+  over the indexer threads, and at least one. The permit is taken before the shard's writer is touched and returned
+  once the batch is applied, so no thread that holds one waits for another. Permits are granted in the order of the
+  requests, and a thread waits once for its permit, keeping its place, so small texts do not overtake a large one for
+  ever. When a directory stalls, the permits held inside it are given back, so they cannot stop the other threads. A
   permit is returned once: a thread whose permit was given back returns nothing.
 - **Validation has a space of its own** on the coordinator, of the same size as `parse_space` and without a setting of
   its own. `Index.validate` parses client input on the thread of the request: before it parses a text it takes a permit
@@ -388,17 +395,24 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   then the write is refused with `OverloadedException`, before anything is sent. Indexer threads never hold these
   permits, so a stuck disk on their side cannot hold client writes. A text over `max_document_bytes` is rejected without
   a permit.
-- A queue has four lanes: entries of a memtable being flushed, live writes, refresh entries, then build, stream and
-  rescan entries. Two entries of one key can therefore be applied out of their arrival order. That is safe: write
-  entries are compared by version, refresh entries read the base row when they are applied, and a purge replacement
-  checks that the stored version is still the one it saw.
+- A queue has four lanes: entries of a memtable being flushed (its write entries, then the refresh entries that carry
+  its epoch, which the flush waits for too), live writes, refresh entries, then build, stream and rescan entries. Each
+  lane keeps the order of arrival, also of the entries a flush moves into it. Two entries of one key can therefore be
+  applied out of their arrival order only across lanes. That is safe: write
+  entries are compared by version; a write entry that reaches a placeholder without a version leaves it and asks for
+  a refresh entry (section 6.2, rule 6), also when the placeholder was queued after it; refresh entries read the base
+  row when they are applied; and a purge replacement checks that the stored version is still the one it saw. A batch
+  that ends at an entry that does not fit in its bound takes nothing more of that bucket from a later lane.
 - **Builds have a guaranteed share** of indexer time (`build_share`, default 20%), raised to 50% for a shard whose
   absence makes ranges not indexed, so a rebuild finishes under sustained live load. They wait when their space
   (`build_queue_space`) is full, and for the merge backlog of the shard as said under *Pressure*, so a build alone
   does not make client writes fail.
 - Range operations (cleanup, split, truncate, purge) put a **barrier** in the queues of the shards they touch. A
   barrier covers every lane and counts entries taken by a thread but not yet applied. The flush wait counts the same.
-  An entry enqueued behind the barrier is routed by token when it is dequeued. An alert is raised when a barrier waits
+  A batch taken and not applied (its directory stalled, the indexer stopped) goes back to the head of its lanes, so
+  the barriers behind it wait. Entries are routed by token **when they are queued**, to the queue of their shard: an
+  operation that changes the shards of a slice (a split, a merge, a truncate that replaces them) moves the entries
+  queued for the old shards to the queues of the new ones, by token, behind its barrier. An alert is raised when a barrier waits
   longer than `flush_wait_timeout`.
 - **Every replacement of a document goes through the shard's queue**: writes, refreshes, and the purge pass's
   replacement of expired documents (section 8.1).
