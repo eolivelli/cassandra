@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -31,6 +32,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import javax.annotation.Nullable;
 
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.utils.TimeUUID;
 
@@ -144,13 +147,14 @@ final class ModelLedger
     }
 
     private final long generation;
+    /** The generations beside the one that serves, which have no shard: targets of the entries for every target. */
+    final TreeMap<Long, Generation> otherGenerations = new TreeMap<>();
     final TreeMap<Long, Shard> shards = new TreeMap<>();
     long nextShardId;
     /** The marks by epoch and target. */
     final TreeMap<Long, Map<Target, BitSet>> marks = new TreeMap<>();
     /**
-     * By target, then by key: the entries of what the target lacks. The range entries of a key are merged into one,
-     * the entries of a source are not.
+     * By target, then by key: the entries of what the target lacks, those of a key merged into one.
      */
     final Map<Target, Map<Key, List<Lack>>> pending = new LinkedHashMap<>();
     private final Map<TimeUUID, JournalRecord.TransactionRecord> open = new LinkedHashMap<>();
@@ -178,6 +182,11 @@ final class ModelLedger
         ModelLedger ledger = new ModelLedger(generation);
         for (Shard shard : checkpoint.shards())
             ledger.shards.put(shard.id(), shard);
+        for (Generation other : checkpoint.generations())
+        {
+            if (other.id() != generation)
+                ledger.otherGenerations.put(other.id(), other);
+        }
         ledger.nextShardId = checkpoint.nextShardId();
         ledger.pending.putAll(normalize(checkpoint));
         for (OpenTransaction transaction : checkpoint.openTransactions())
@@ -195,6 +204,7 @@ final class ModelLedger
     ModelLedger copy()
     {
         ModelLedger copy = new ModelLedger(generation);
+        copy.otherGenerations.putAll(otherGenerations);
         copy.shards.putAll(shards);
         copy.nextShardId = nextShardId;
         for (Map.Entry<Long, Map<Target, BitSet>> epoch : marks.entrySet())
@@ -225,6 +235,14 @@ final class ModelLedger
         return copy;
     }
 
+    /**
+     * The newest wall clock of the records that hold: an undone switch does not count.
+     */
+    void setTime(long time)
+    {
+        this.time = time;
+    }
+
     @Nullable
     TruncateMarker truncate()
     {
@@ -234,6 +252,20 @@ final class ModelLedger
     Set<TimeUUID> openTransactions()
     {
         return open.keySet();
+    }
+
+    /**
+     * @return the open transactions whose {@code abort} was applied, in the order they opened
+     */
+    List<TimeUUID> abortedOpen()
+    {
+        List<TimeUUID> transactions = new ArrayList<>();
+        for (TimeUUID transaction : open.keySet())
+        {
+            if (aborted.contains(transaction))
+                transactions.add(transaction);
+        }
+        return transactions;
     }
 
     /**
@@ -275,7 +307,7 @@ final class ModelLedger
     boolean isTarget(Target target)
     {
         if (target.kind() == Target.Kind.GENERATION)
-            return target.id() == generation;
+            return target.id() == generation || otherGenerations.containsKey(target.id());
         Shard shard = shards.get(target.id());
         return shard != null && isBuilding(shard);
     }
@@ -299,6 +331,8 @@ final class ModelLedger
     {
         List<Target> targets = new ArrayList<>();
         targets.add(Target.generation(generation));
+        for (long other : otherGenerations.keySet())
+            targets.add(Target.generation(other));
         for (Shard shard : shards.values())
         {
             if (isBuilding(shard))
@@ -360,6 +394,27 @@ final class ModelLedger
                 applyBuilt((JournalRecord.Built) record);
                 break;
             case PENDING:
+                List<Range<Token>> kept = ((JournalRecord.Pending) record).kept();
+                if (kept != null)
+                {
+                    // a cleanup: what the node no longer owns is no longer pending
+                    BitSet owned = ModelTokens.points(kept);
+                    for (Target target : new ArrayList<>(pending.keySet()))
+                    {
+                        for (List<Lack> lacks : pending.get(target).values())
+                        {
+                            for (Lack lack : lacks)
+                            {
+                                for (int p = 0; p < POINTS; p++)
+                                {
+                                    if (!owned.get(p))
+                                        lack.sequences[p] = 0;
+                                }
+                            }
+                        }
+                        removeEmpty(target);
+                    }
+                }
                 for (ReplacingEntry replacing : ((JournalRecord.Pending) record).entries())
                 {
                     PendingEntry entry = replacing.entry();
@@ -383,8 +438,37 @@ final class ModelLedger
                         i.remove();
                 }
                 break;
+            case GENERATION:
+                JournalRecord.GenerationChange generationChange = (JournalRecord.GenerationChange) record;
+                if (generationChange.generation() != null)
+                {
+                    otherGenerations.put(generationChange.id(), generationChange.generation());
+                }
+                else if (otherGenerations.remove(generationChange.id()) != null)
+                {
+                    // the model gives the other generations no shard
+                    Target gone = Target.generation(generationChange.id());
+                    pending.remove(gone);
+                    for (Map<Target, BitSet> marked : marks.values())
+                        marked.remove(gone);
+                }
+                break;
+            case SETTINGS:
+                break;
+            case RETIRED:
+                JournalRecord.Retired retired = (JournalRecord.Retired) record;
+                if (retired.kind().known() != JournalRecord.RetiredKind.EPOCH)
+                    throw new IllegalStateException("The model retires no boots");
+                marks.remove(retired.value());
+                break;
             case SHARDS:
                 JournalRecord.Shards change = (JournalRecord.Shards) record;
+                Long switched = change.generationSwitched();
+                Generation serving = switched == null ? null : otherGenerations.get(switched);
+                if (serving != null)
+                    otherGenerations.put(switched, new Generation(switched, Generation.State.SERVING,
+                                                                  serving.documentIndex(), serving.pathIndexes(),
+                                                                  serving.analyzerVersions(), serving.format()));
                 changeShards(change.removed(), change.added(), change.entries(), sequence);
                 if (change.moved() != null)
                     move(change.moved(), sequence);
@@ -481,6 +565,13 @@ final class ModelLedger
             for (KnownSSTable sstable : replace.outputs())
                 known.put(sstable.id(), sstable);
             wereLive.addAll(replace.inputs());
+            // the tracker held the inputs: an add that named one has ended
+            for (Map.Entry<TimeUUID, JournalRecord.TransactionRecord> transaction : new ArrayList<>(open.entrySet()))
+            {
+                if (transaction.getValue() instanceof JournalRecord.Add
+                    && !Collections.disjoint(outputs(transaction.getValue()), replace.inputs()))
+                    ended(transaction.getKey(), true, Set.of());
+            }
         }
         else
         {
@@ -578,8 +669,8 @@ final class ModelLedger
     /**
      * A startup resolves the open transactions by the sstables that are live: committed when their outputs are or were
      * live, a replace without output when its inputs are gone, a flush without sstables always; a drop per id. The
-     * entries of an add dropped become checked range entries; the ids of a failed drop that are gone get a checked
-     * range entry from their first to their last token.
+     * sstables of an add dropped, and the ids of a failed drop that are gone, get a checked range entry from their
+     * first to their last token.
      *
      * @param sequence that of the last record read: the ranges that the startup adds take it
      */
@@ -588,8 +679,6 @@ final class ModelLedger
         for (JournalRecord.TransactionRecord record : new ArrayList<>(open.values()))
         {
             boolean isCommitted = isCommitted(record, live);
-            if (record instanceof JournalRecord.Add && !isCommitted)
-                sourcesToRanges(outputs(record));
             List<KnownSSTable> gone = new ArrayList<>();
             if (record instanceof JournalRecord.Drop && aborted.contains(record.transaction()))
             {
@@ -601,37 +690,22 @@ final class ModelLedger
             }
             ended(record.transaction(), isCommitted, live);
             for (KnownSSTable sstable : gone)
+                checkSpan(sstable, PendingEntry.Cause.RECONCILE, PendingEntry.Report.INCOMPLETE, sequence);
+            if (record instanceof JournalRecord.Add && !isCommitted)
             {
-                BitSet range = ModelTokens.slice(ModelTokens.point(sstable.first()), ModelTokens.point(sstable.last()));
-                for (Target target : targets())
-                    add(target, new Key(PendingEntry.Mode.CHECKED, PendingEntry.Cause.RECONCILE,
-                                        PendingEntry.Report.INCOMPLETE),
-                        ModelTokens.and(range, slice(target)), sequence, time);
+                JournalRecord.Add add = (JournalRecord.Add) record;
+                for (AddedSSTable added : add.sstables())
+                    checkSpan(added.sstable(), add.cause().known(), added.report().known(), sequence);
             }
         }
     }
 
-    /**
-     * The entries of these sources become checked range entries of their target, cause and report, with their
-     * sequences and times.
-     */
-    private void sourcesToRanges(Set<SSTableId> sources)
+    private void checkSpan(KnownSSTable sstable, PendingEntry.Cause cause, PendingEntry.Report report, long sequence)
     {
-        for (Map<Key, List<Lack>> keys : pending.values())
-        {
-            List<Map.Entry<Key, List<Lack>>> converted = new ArrayList<>();
-            for (Map.Entry<Key, List<Lack>> key : keys.entrySet())
-            {
-                if (key.getKey().source() != null && sources.contains(key.getKey().source()))
-                    converted.add(key);
-            }
-            for (Map.Entry<Key, List<Lack>> key : converted)
-            {
-                Key range = new Key(PendingEntry.Mode.CHECKED, key.getKey().cause, key.getKey().report);
-                for (Lack lack : key.getValue())
-                    add(keys, range, lack.copy());
-            }
-        }
+        BitSet range = ModelTokens.slice(ModelTokens.point(sstable.first()), ModelTokens.point(sstable.last()));
+        for (Target target : targets())
+            add(target, new Key(PendingEntry.Mode.CHECKED, cause, report), ModelTokens.and(range, slice(target)),
+                sequence, time);
     }
 
     private boolean isCommitted(JournalRecord.TransactionRecord record, Set<SSTableId> live)
@@ -780,12 +854,13 @@ final class ModelLedger
     }
 
     /**
-     * Adds an entry: a range entry joins the one of its key, with the oldest time.
+     * Adds an entry: it joins the one of its key, with the oldest time, also an entry of a source that another record
+     * named.
      */
     private static void add(Map<Key, List<Lack>> keys, Key key, Lack added)
     {
         List<Lack> lacks = keys.computeIfAbsent(key, k -> new ArrayList<>());
-        if (key.source() != null || lacks.isEmpty())
+        if (lacks.isEmpty())
         {
             lacks.add(added);
             return;

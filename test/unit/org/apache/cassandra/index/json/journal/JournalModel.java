@@ -21,6 +21,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -58,8 +59,8 @@ import static org.apache.cassandra.index.json.journal.ModelTokens.POINTS;
  * the truncate marker and the last sequence;</li>
  * <li>a replay of the records from an earlier checkpoint gives the state in memory;</li>
  * <li>every row of the base table is in the document of its shard, or under a pending entry or a gap of that target,
- * for the serving generation and for each shard being built, in both views while a {@code shards} record waits; a
- * document without a row only in the three cases that the design allows, and of an epoch that a startup leaves open
+ * for the serving generation and for each shard being built, in every view while a switch waits; a
+ * document without a row only in the two cases that the design allows, and of an epoch that a startup leaves open
  * (the placeholders that refresh them are left out);</li>
  * <li>the undo of a switch gives what a replay without it gives;</li>
  * </ul>
@@ -132,6 +133,16 @@ final class JournalModel
         NOT_INDEXED_IGNORED,
         /** A drop takes its sstables from the known ones only when none of them is live. */
         DROP_PER_TRANSACTION,
+        /** An undone {@code settings} switch keeps nothing of its record, not a disable, a pause or its resume. */
+        UNDO_SETTINGS_ALL,
+        /** An undone {@code settings} switch keeps its enable as well as its disable. */
+        UNDO_KEEPS_ENABLE,
+        /** A {@code generation} record that removes a generation keeps its entries. */
+        REMOVED_GENERATION_KEEPS_ENTRIES,
+        /** A cleanup keeps the entries outside the ranges it keeps. */
+        CLEANUP_KEEPS_ALL,
+        /** The open transactions that had an {@code abort} record are not given for the new file. */
+        ABORTED_NOT_LISTED,
         /** {@code shard-reopened} brings back a shard that a record removed. */
         REOPEN_REMOVED_SHARD,
         /** A {@code built} clears its ranges whatever their sequence. */
@@ -146,6 +157,11 @@ final class JournalModel
         ABORTED_DROP_LOSES_ENTRIES,
         /** Windows start while a {@code shards} record waits. */
         WINDOW_DURING_SWITCH,
+        /**
+         * The compactions run again when the task of a truncate returns to wait for its marker, and one has its output
+         * in the tracker and has not committed when the task empties the shards.
+         */
+        COMPACTION_ACROSS_TRUNCATE,
         /** The truncate task does not increase the truncate counter. */
         ONE_TRUNCATE_INCREASE,
         /** A shard replaced by an empty one does not take its place in the list of a shard being built. */
@@ -213,7 +229,8 @@ final class JournalModel
         REBUILD_START(2), REBUILD_SWITCH(3), REBUILD_ABANDON(1),
         SPLIT(1), MERGE(1), RELOCATE(1),
         TRUNCATE_START(1), TRUNCATE_BASE(2), TRUNCATE_TASK(2), TRUNCATE_TIMEOUT(1), TRUNCATE_CLEAR(2),
-        ROTATE(2), SYNC(5, 1), JOURNAL_FAIL(1, 2), JOURNAL_RECOVER(2), CRASH(1, 2), BURST(15);
+        ROTATE(2), SYNC(5, 1), JOURNAL_FAIL(1, 2), JOURNAL_RECOVER(2), CRASH(1, 2), BURST(15),
+        SETTINGS(1, 2), GENERATION(1), RETIRE(1), CLEANUP(1);
 
         final int weight;
         final int weightWhileSwitchWaits;
@@ -285,7 +302,9 @@ final class JournalModel
     /** The {@code shards} records that wait to be durable before what they change is used. */
     enum SwitchKind
     {
-        REPLACE, REBUILD_START, REBUILD_SWITCH
+        REPLACE, REBUILD_START, REBUILD_SWITCH,
+        /** A {@code generation} record, or a {@code shards} record that only makes a generation serve. */
+        GENERATION
     }
 
     final long seed;
@@ -337,6 +356,12 @@ final class JournalModel
     private final Map<TimeUUID, DropInProgress> drops = new LinkedHashMap<>();
     @Nullable
     private SwitchWait waiting;
+    /**
+     * The {@code settings} switches that wait, by sequence, with the view of the targets as they were at each: they
+     * change nothing that the node tracks, but the state keeps the marks of that view while they wait.
+     */
+    private final TreeMap<Long, ModelLedger> settingsWaiting = new TreeMap<>();
+    private long nextGeneration = GENERATION + 1;
     @Nullable
     private Truncation truncation;
 
@@ -437,9 +462,14 @@ final class JournalModel
         return op == Op.BURST && !areBurstsOn ? 0 : profile.weight(op, isSwitchWaiting);
     }
 
+    private boolean isSwitchWaiting()
+    {
+        return waiting != null || !settingsWaiting.isEmpty();
+    }
+
     private Op pick()
     {
-        boolean isSwitchWaiting = waiting != null;
+        boolean isSwitchWaiting = isSwitchWaiting();
         int total = 0;
         for (Op op : Op.values())
             total += weight(op, isSwitchWaiting);
@@ -467,7 +497,7 @@ final class JournalModel
             case COMPACTION_BEGIN: return compactionBegin(false);
             case COMPACTION_END: return compactionEnd(random.nextInt(10) < 8);
             case DROP_BEGIN: return dropBegin();
-            case DROP_END: return dropEnd(random.nextInt(10) < 7);
+            case DROP_END: return dropStep();
             case SOURCE_GONE: return sourceGone();
             case WINDOW_START: return windowStart(random.nextBoolean() || isRebuildProfileWaiting());
             case WINDOW_VIEW: return windowView(-1);
@@ -494,6 +524,10 @@ final class JournalModel
             case JOURNAL_RECOVER: return journalRecover();
             case CRASH: return crash(false, null);
             case BURST: return burst();
+            case SETTINGS: return settings();
+            case GENERATION: return generation();
+            case RETIRE: return retire();
+            case CLEANUP: return cleanup();
             default: throw new AssertionError(op);
         }
     }
@@ -544,11 +578,19 @@ final class JournalModel
     }
 
     /**
-     * @return the ledgers of the views that the node keeps: after the {@code shards} record that waits, and before it
+     * @return the ledgers of the views that the node keeps: after the switches that wait, before the {@code shards} or
+     * {@code generation} record that waits, and at each {@code settings} switch that waits
      */
     private List<ModelLedger> views()
     {
-        return waiting == null ? List.of(ledger) : List.of(ledger, waiting.before);
+        if (waiting == null && settingsWaiting.isEmpty())
+            return List.of(ledger);
+        List<ModelLedger> views = new ArrayList<>(2 + settingsWaiting.size());
+        views.add(ledger);
+        if (waiting != null)
+            views.add(waiting.before);
+        views.addAll(settingsWaiting.values());
+        return views;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -820,6 +862,8 @@ final class JournalModel
      */
     private boolean areCompactionsStopped()
     {
+        if (truncation != null && truncation.isBaseDone && has(Defect.COMPACTION_ACROSS_TRUNCATE))
+            return false;
         return truncation != null && (isMarkerStarted() || !truncation.isTaskDone);
     }
 
@@ -935,7 +979,8 @@ final class JournalModel
         if (areCompactionsStopped())
             return false;
         List<Table> idle = idle();
-        if (idle.size() < 2)
+        // the rewrite of a single sstable, as a cleanup does, makes the defect likely
+        if (idle.size() < (has(Defect.COMPACTION_ACROSS_TRUNCATE) ? 1 : 2))
             return false;
         int count = isOfAll ? idle.size() : Math.min(idle.size(), 2 + random.nextInt(2));
         List<Table> inputs = new ArrayList<>();
@@ -964,6 +1009,12 @@ final class JournalModel
     {
         if (compactions.isEmpty())
             return false;
+        if (has(Defect.COMPACTION_ACROSS_TRUNCATE) && truncation != null)
+        {
+            if (!truncation.isTaskDone)
+                return false;
+            isCommitted = false;
+        }
         TimeUUID transaction = compactions.keySet().iterator().next();
         Compaction compaction = compactions.remove(transaction);
         if (isCommitted)
@@ -1047,15 +1098,42 @@ final class JournalModel
         if (drops.isEmpty())
             return false;
         TimeUUID transaction = drops.keySet().iterator().next();
-        DropInProgress drop = drops.remove(transaction);
-        if (isCommitted)
+        DropInProgress drop = drops.get(transaction);
+        if (!isCommitted && !drop.isAborted)
+            dropAbort();
+        drops.remove(transaction);
+        if (drop.isAborted)
+        {
+            endTransaction(transaction, false);
+            log("drop of " + drop.tables + " ends");
+        }
+        else
         {
             for (Table table : drop.tables)
                 removeDropped(table, drop.sequence);
             endTransaction(transaction, true);
             log("drop of " + drop.tables + " commits");
-            return true;
         }
+        return true;
+    }
+
+    private boolean dropStep()
+    {
+        int next = random.nextInt(10);
+        return next == 9 ? dropAbort() : dropEnd(next < 7);
+    }
+
+    /**
+     * The oldest drop fails and its {@code abort} is written; {@link #dropEnd} ends it. A new file can start between.
+     */
+    boolean dropAbort()
+    {
+        if (drops.isEmpty())
+            return false;
+        Map.Entry<TimeUUID, DropInProgress> oldest = drops.entrySet().iterator().next();
+        DropInProgress drop = oldest.getValue();
+        if (drop.isAborted)
+            return false;
         // the drop fails part way: some of its sstables may have left, never all
         List<Table> gone = new ArrayList<>();
         for (int i = 0; i < drop.tables.size() - 1; i++)
@@ -1067,8 +1145,8 @@ final class JournalModel
             removeDropped(table, drop.sequence);
         if (!gone.isEmpty())
             count("drops failed part way");
-        write(new JournalRecord.Abort(transaction));
-        endTransaction(transaction, false);
+        write(new JournalRecord.Abort(oldest.getKey()));
+        drop.isAborted = true;
         log("drop of " + drop.tables + " fails, gone: " + gone);
         return true;
     }
@@ -1432,7 +1510,7 @@ final class JournalModel
                                new Wait(this::truncateBase), this::truncateTask, new Wait(this::sync),
                                this::truncateTask, this::truncateClear);
             case DROP:
-                return List.of(this::dropBegin, () -> dropEnd(random.nextInt(10) < 7));
+                return List.of(this::dropBegin, this::dropStep);
             case STREAM:
             {
                 int to = Math.min(POINTS - 1, point + random.nextInt(3));
@@ -1544,7 +1622,7 @@ final class JournalModel
     {
         if (isMarkerStarted() || (truncation != null && truncation.isBaseDone && !truncation.isTaskDone))
             return true;
-        return waiting != null && !has(Defect.WINDOW_DURING_SWITCH);
+        return isSwitchWaiting() && !has(Defect.WINDOW_DURING_SWITCH);
     }
 
     /**
@@ -1959,9 +2037,19 @@ final class JournalModel
         return true;
     }
 
+    /**
+     * The rule of the node, not of the state, for its own operations that change the shards or the generations: none
+     * starts while a switch waits, nor from the notification of a truncate to the end of its task or until its marker
+     * is cleared.
+     */
+    private boolean canChangeTargets()
+    {
+        return isAvailable && !isSwitchWaiting() && !isMarkerStarted();
+    }
+
     boolean replaceByEmpty(long id)
     {
-        if (waiting != null || !isAvailable)
+        if (!canChangeTargets())
             return false;
         List<PhysicalShard> candidates = new ArrayList<>();
         for (PhysicalShard shard : shards.values())
@@ -2019,7 +2107,7 @@ final class JournalModel
     /**
      * Writes a {@code shards} record that waits to be durable: the node keeps the view before it.
      */
-    private void beginSwitch(SwitchKind kind, JournalRecord.Shards change, long shard, @Nullable Shard added,
+    private void beginSwitch(SwitchKind kind, JournalRecord change, long shard, @Nullable Shard added,
                              Set<Long> replaced)
     {
         ModelLedger before = ledger.copy();
@@ -2105,7 +2193,7 @@ final class JournalModel
     boolean rebuildStart(long id)
     {
         // a new target waits for the open drops
-        if (waiting != null || !isAvailable || truncation != null || building() != null || !drops.isEmpty())
+        if (!canChangeTargets() || truncation != null || building() != null || !drops.isEmpty())
             return false;
         List<PhysicalShard> candidates = new ArrayList<>();
         for (PhysicalShard shard : shards.values())
@@ -2143,7 +2231,7 @@ final class JournalModel
      */
     boolean rebuildSwitch(boolean isForced)
     {
-        if (waiting != null || !isAvailable || truncation != null)
+        if (!canChangeTargets() || truncation != null)
             return false;
         PhysicalShard built = building();
         if (built == null || built.state != ShardState.OPEN || !built.isGapMarked)
@@ -2172,7 +2260,7 @@ final class JournalModel
      */
     boolean rebuildAbandon(boolean isForced)
     {
-        if (waiting != null || !isAvailable)
+        if (!canChangeTargets())
             return false;
         PhysicalShard built = building();
         if (built == null)
@@ -2194,8 +2282,10 @@ final class JournalModel
     {
         SwitchWait done = waiting;
         waiting = null;
-        switches++;
         count("switches durable: " + done.kind);
+        if (done.kind == SwitchKind.GENERATION)
+            return;
+        switches++;
         switch (done.kind)
         {
             case REPLACE:
@@ -2243,7 +2333,7 @@ final class JournalModel
      */
     boolean split(long id, int middle)
     {
-        if (waiting != null || !isAvailable)
+        if (!canChangeTargets())
             return false;
         List<PhysicalShard> candidates = new ArrayList<>();
         for (PhysicalShard shard : movable())
@@ -2265,7 +2355,7 @@ final class JournalModel
 
     private boolean merge()
     {
-        if (waiting != null || !isAvailable)
+        if (!canChangeTargets())
             return false;
         List<PhysicalShard> candidates = movable();
         for (PhysicalShard left : candidates)
@@ -2287,7 +2377,7 @@ final class JournalModel
 
     private boolean relocate()
     {
-        if (waiting != null || !isAvailable)
+        if (!canChangeTargets())
             return false;
         PhysicalShard shard = pick(movable(), -1);
         if (shard == null)
@@ -2354,9 +2444,12 @@ final class JournalModel
      */
     boolean truncateStart()
     {
-        if (truncation != null || ledger.truncate() != null || waiting != null)
+        // the notification of the base table cannot wait: a truncate starts whatever switch waits
+        if (truncation != null || ledger.truncate() != null)
             return false;
         count("truncates");
+        if (isSwitchWaiting())
+            count("truncates started while a switch waits");
         if (!flushes.isEmpty())
             count("truncates with a flush running");
         if (!streams.isEmpty())
@@ -2436,36 +2529,49 @@ final class JournalModel
     }
 
     /**
-     * The task of a truncate, which waits for the shards that are opening. It cancels the windows, writes the marker
-     * again when it was cleared, and empties the shards only once the marker is durable.
+     * The task of a truncate, which waits for the shards that are opening. It writes the marker again when it was
+     * cleared, and changes nothing until the marker is durable; then, in one step, it cancels the windows, marks the
+     * gaps and empties the shards.
      */
     boolean truncateTask()
     {
-        if (truncation == null || !truncation.isBaseDone || truncation.isTaskDone || waiting != null)
+        if (truncation == null || !truncation.isBaseDone || truncation.isTaskDone)
             return false;
         for (PhysicalShard shard : shards.values())
         {
             if (shard.state == ShardState.OPENING)
                 return false;
         }
-        if (!truncation.isTaskStarted)
+        if (ledger.truncate() == null)
         {
-            if (!has(Defect.ONE_TRUNCATE_INCREASE))
-                counter++;
-            if (ledger.truncate() == null)
-            {
-                truncation.startedSequence = write(truncateRecord(TruncateMarker.Step.STARTED,
-                                                                  truncation.truncatedAt, truncation.ids));
-                count("late truncate tasks");
-            }
-            truncation.isTaskStarted = true;
-            if (durable < truncation.startedSequence)
-                return true;
+            truncation.startedSequence = write(truncateRecord(TruncateMarker.Step.STARTED, truncation.truncatedAt,
+                                                              truncation.ids));
+            count("late truncate tasks");
+            return true;
         }
         if (durable < truncation.startedSequence)
+        {
+            if (has(Defect.COMPACTION_ACROSS_TRUNCATE) && compactions.isEmpty())
+            {
+                // the table goes on: a write, and its flush, whose sstable is rewritten
+                writeNow(0);
+                forceFlush();
+                flushEnd(flushes.size() - 1, 0);
+                compactionBegin(true);
+            }
             return false;
+        }
+        // the task replaces shards by id, which the undo of a switch would take from under it: one written before the
+        // marker is durable with it, and none starts after
+        if (waiting != null)
+            throw new IllegalStateException("The " + waiting.kind + " at " + waiting.sequence
+                                            + " waits while a truncate empties the shards");
+        if (!has(Defect.ONE_TRUNCATE_INCREASE))
+            counter++;
         for (PhysicalShard shard : new ArrayList<>(shards.values()))
             markEveryOpenEpoch(shard);
+        if (!settingsWaiting.isEmpty())
+            count("truncates applied while a settings switch waits");
         applyTruncate(truncation.truncatedAt);
         truncation.isTaskDone = true;
         return true;
@@ -2488,6 +2594,12 @@ final class JournalModel
         }
         for (List<Table> tables : streams.values())
             survivors.addAll(tables);
+        for (Compaction compaction : compactions.values())
+        {
+            // only a defect lets one run: the tracker holds its output
+            survivors.removeAll(compaction.inputs);
+            survivors.add(compaction.output);
+        }
         List<Long> removedIds = new ArrayList<>();
         List<Shard> replacementRecords = new ArrayList<>();
         Map<Long, Long> replacedBy = new HashMap<>();
@@ -2716,13 +2828,14 @@ final class JournalModel
         durable = sequence;
         state.durable(sequence);
         history.add(new Durable(sequence));
+        settingsWaiting.headMap(durable, true).clear();
         if (waiting != null && waiting.sequence <= durable)
             finishSwitch();
     }
 
-    private boolean rotate()
+    boolean rotate()
     {
-        if (!isAvailable || waiting != null)
+        if (!isAvailable || isSwitchWaiting())
             return false;
         newFile(false);
         log("new file with a checkpoint at " + fileSequence);
@@ -2737,7 +2850,7 @@ final class JournalModel
         if (!isAvailable)
             return false;
         fileEntries.removeIf(entry -> entry.sequence() > durable);
-        if (waiting != null && waiting.sequence > durable)
+        if (isSwitchWaiting())
             undo();
         if (isUnavailable)
         {
@@ -2762,22 +2875,51 @@ final class JournalModel
     }
 
     /**
-     * The {@code shards} record that waits cannot be made durable: the state undoes it, and must become what the
-     * other records alone give; the view before it is the one the node keeps.
+     * The switches that wait cannot be made durable: the state undoes them, in an order drawn at random, so that some
+     * are undone while older ones wait, and must become what the other records alone give, with what an undone
+     * {@code settings} switch keeps; the view before a {@code shards} or {@code generation} record is the one the node
+     * keeps.
      */
     private void undo()
     {
         Base base = bases.get(bases.size() - 1);
-        ModelState replayed = replay(base, waiting.sequence);
-        state.undo();
+        Set<Long> skipped = waiting == null ? Set.of() : Set.of(waiting.sequence);
+        Set<Long> kept = new HashSet<>(settingsWaiting.keySet());
+        ModelState replayed = replay(base, skipped, kept);
+        List<Long> undone = new ArrayList<>(settingsWaiting.keySet());
+        if (waiting != null)
+            undone.add(waiting.sequence);
+        Collections.shuffle(undone, random);
+        for (long sequence : undone)
+            state.undo(sequence);
+        if (!state.waitingSwitches().isEmpty())
+            throw new Violation("Switches wait after they are all undone: " + state.waitingSwitches());
         String difference = new ModelView(replayed.checkpoint()).difference(new ModelView(state.checkpoint()));
         if (!difference.isEmpty())
-            throw new Violation("The undo of the switch at " + waiting.sequence + " differs from a replay without it "
+            throw new Violation("The undo of the switches at " + undone + " differs from a replay without them "
                                 + "(replay / state):\n" + difference);
-        ledger = waiting.before;
-        count("switches undone: " + waiting.kind);
-        log("the " + waiting.kind + " at " + waiting.sequence + " is undone");
-        waiting = null;
+        if (undone.size() > 1)
+            count("switches undone together");
+        if (!settingsWaiting.isEmpty())
+            count("settings switches undone");
+        settingsWaiting.clear();
+        if (waiting != null)
+        {
+            ledger = waiting.before;
+            count("switches undone: " + waiting.kind);
+            log("the " + waiting.kind + " at " + waiting.sequence + " is undone");
+            waiting = null;
+        }
+        // the wall clocks of the records undone no longer count
+        long time = base.checkpoint.time();
+        for (int i = (int) (base.index - historyStart); i < history.size(); i++)
+        {
+            Object event = history.get(i);
+            if (event instanceof JournalEntry && !undone.contains(((JournalEntry) event).sequence()))
+                time = Math.max(time, ((JournalEntry) event).wallClock());
+        }
+        ledger.setTime(time);
+        log("the switches at " + undone + " are undone");
         needsOwnSequence = true;
         // no record describes the change: replays start from the state as it is now
         restartHistory();
@@ -2793,8 +2935,8 @@ final class JournalModel
 
     private void newFile(boolean ownSequence)
     {
-        if (waiting != null)
-            throw new IllegalStateException("A checkpoint while the switch at " + waiting.sequence + " waits");
+        if (isSwitchWaiting())
+            throw new IllegalStateException("A checkpoint while a switch waits");
         if (ownSequence)
         {
             state.checkpointSequence(++lastWritten);
@@ -2814,6 +2956,15 @@ final class JournalModel
         needsOwnSequence = false;
         bases.add(new Base(checkpoint, sequence, historyIndex()));
         markDurable(sequence);
+        // a checkpoint does not say that an open transaction had an abort: the records after it do
+        List<TimeUUID> aborted = state.abortedTransactions();
+        if (!aborted.equals(ledger.abortedOpen()))
+            throw new Violation("The open transactions that had an abort are " + aborted + ", the records say "
+                                + ledger.abortedOpen());
+        if (!aborted.isEmpty())
+            count("files started while an aborted transaction is open");
+        for (TimeUUID transaction : aborted)
+            write(new JournalRecord.Abort(transaction));
         if (bases.size() > BASES)
         {
             bases.remove(0);
@@ -2821,6 +2972,163 @@ final class JournalModel
             history.subList(0, (int) (oldest - historyStart)).clear();
             historyStart = oldest;
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // settings, generations, retired epochs, cleanups
+
+    /**
+     * A {@code settings} switch: a disable or an enable, a pause or a resume, an override. Several may wait; they
+     * change nothing that the node tracks.
+     */
+    boolean settings()
+    {
+        if (!isAvailable)
+            return false;
+        Map<String, String> overrides = random.nextBoolean() ? Map.of()
+                                                             : Map.of("refresh_period", 1 + random.nextInt(3) + "s");
+        return settings(new Settings(random.nextInt(3) == 0, random.nextInt(3) == 0, random.nextBoolean(), overrides,
+                                     FormatVersion.V1_0));
+    }
+
+    boolean settings(Settings settings)
+    {
+        if (!isAvailable)
+            return false;
+        ModelLedger before = ledger.copy();
+        long sequence = write(new JournalRecord.SettingsChange(settings));
+        settingsWaiting.put(sequence, before);
+        count("settings switches");
+        if (settingsWaiting.size() > 1)
+            count("settings switches beside another");
+        log("settings " + settings + " at " + sequence + ", which waits");
+        return true;
+    }
+
+    /**
+     * A generation beside the one that serves, without shards: its creation, its switch to serving by a {@code shards}
+     * record, its removal. Its entries are those that records give every target.
+     */
+    private boolean generation()
+    {
+        if (ledger.otherGenerations.isEmpty())
+            return generation(GenerationAction.CREATE);
+        return generation(random.nextBoolean() ? GenerationAction.SERVE : GenerationAction.REMOVE);
+    }
+
+    enum GenerationAction
+    {
+        CREATE, SERVE, REMOVE
+    }
+
+    boolean generation(GenerationAction action)
+    {
+        // the node starts no operation of its own that changes the targets while a switch waits: its rule, not the
+        // state's
+        if (isSwitchWaiting() || !isAvailable || truncation != null || ledger.truncate() != null)
+            return false;
+        Map.Entry<Long, Generation> other = ledger.otherGenerations.firstEntry();
+        JournalRecord record;
+        switch (action)
+        {
+            case CREATE:
+                // the design creates a target only when no drop is open
+                if (other != null || !drops.isEmpty())
+                    return false;
+                Generation created = new Generation(nextGeneration++, Generation.State.BUILDING,
+                                                    new IndexDefinition("doc_idx", JournalSamples.NONCE, Map.of()),
+                                                    List.of(), Map.of(), FormatVersion.V1_0);
+                record = new JournalRecord.GenerationChange(created.id(), created);
+                break;
+            case SERVE:
+                if (other == null || other.getValue().state() != Generation.State.BUILDING)
+                    return false;
+                record = new JournalRecord.Shards(List.of(), List.of(), other.getKey(), List.of(), null);
+                break;
+            default:
+                if (other == null)
+                    return false;
+                record = new JournalRecord.GenerationChange(other.getKey(), null);
+        }
+        beginSwitch(SwitchKind.GENERATION, record, -1, null, Set.of());
+        count("generations: " + action);
+        log(action + " of a generation beside the one that serves, which waits");
+        return true;
+    }
+
+    /**
+     * The epoch of a clean memtable is retired without a flush: no row, no write and no mark in it.
+     */
+    boolean retire()
+    {
+        if (!isEmpty(memtables.get(epoch)))
+            return false;
+        for (Write write : writes)
+        {
+            if (write.epoch == epoch)
+                return false;
+        }
+        for (ModelLedger view : views())
+        {
+            if (!view.gaps(epoch).isEmpty())
+                return false;
+        }
+        long retired = epoch;
+        epochs.get(retired).confirmedSequence = write(new JournalRecord.Retired(
+            CodedValue.of(JournalRecord.RetiredKind.EPOCH), retired));
+        memtables.remove(retired);
+        openEpochs.remove(retired);
+        epoch = ++lastEpoch;
+        memtables.put(epoch, new int[POINTS]);
+        openEpochs.add(epoch);
+        epochs.put(epoch, new EpochInfo());
+        count("epochs retired");
+        log("epoch " + retired + " retired");
+        return true;
+    }
+
+    /**
+     * A cleanup: the keys that hold no row, no write and no document anywhere are no longer owned, and their entries
+     * go.
+     */
+    boolean cleanup()
+    {
+        BitSet owned = ModelTokens.slice(0, POINTS - 1);
+        List<Table> tables = new ArrayList<>(live.values());
+        tables.addAll(diskOnly.values());
+        for (FlushInProgress flush : flushes)
+        {
+            if (flush.table != null)
+                tables.add(flush.table);
+        }
+        for (List<Table> streamed : streams.values())
+            tables.addAll(streamed);
+        for (Compaction compaction : compactions.values())
+            tables.add(compaction.output);
+        for (DropInProgress drop : drops.values())
+            tables.addAll(drop.tables);
+        for (Removed gone : removed)
+            tables.add(gone.table);
+        for (int p = 0; p < POINTS; p++)
+        {
+            boolean isUsed = false;
+            for (int[] rows : memtables.values())
+                isUsed |= rows[p] != 0;
+            for (Table table : tables)
+                isUsed |= table.rows[p] != 0;
+            for (Write write : writes)
+                isUsed |= write.point == p;
+            for (PhysicalShard shard : shards.values())
+                isUsed |= shard.docs[p] != 0 || shard.committed[p] != 0;
+            if (!isUsed)
+                owned.clear(p);
+        }
+        if (owned.cardinality() == POINTS)
+            return false;
+        write(new JournalRecord.Pending(List.of(), ModelTokens.ranges(owned)));
+        count("cleanups");
+        log("cleanup keeps " + owned);
+        return true;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -2883,16 +3191,13 @@ final class JournalModel
         {
             disk.remove(vanished.id);
             // its documents stay when its flush leaves its epoch open, whose documents a startup turns into
-            // placeholders (left out); and when a window of a target that had no entry for it read it, and no durable
-            // built names it: the startup drops its add, whose entries no longer cover what the window indexed
+            // placeholders (left out)
             boolean isOfOpenEpoch = false;
             for (EpochInfo info : epochs.values())
                 isOfOpenEpoch |= info.table == vanished && !isEndedAtRestart(info, lastRead, disk);
-            boolean isOfDroppedAdd = vanished.isAdded
-                                     && (vanished.builtSequence == 0 || vanished.builtSequence > lastRead);
-            if (isOfDroppedAdd)
+            if (vanished.isAdded && (vanished.builtSequence == 0 || vanished.builtSequence > lastRead))
                 count("sstables of an add removed offline, unread by a durable built");
-            if (isOfOpenEpoch || isOfDroppedAdd)
+            if (isOfOpenEpoch)
                 removed.add(new Removed(vanished, Long.MAX_VALUE));
             count("sstables removed offline");
             log("sstable " + vanished.id + " vanishes");
@@ -2923,7 +3228,7 @@ final class JournalModel
 
         // documents without a row: the records that name an sstable, or its drop or truncate, were not durable, as the
         // marker that the base drop writes again when its truncate was cleared at its timeout
-        boolean isTruncateLost = truncation != null && truncation.isBaseDone && !truncation.isTaskStarted
+        boolean isTruncateLost = truncation != null && truncation.isBaseDone && !truncation.isTaskDone
                                  && restarted.truncate() == null;
         if (isTruncateLost)
         {
@@ -2972,6 +3277,7 @@ final class JournalModel
         drops.clear();
         windows.clear();
         waiting = null;
+        settingsWaiting.clear();
         truncation = null;
         counter++;
         openEpochs.clear();
@@ -3222,6 +3528,13 @@ final class JournalModel
         if (!isAvailable)
             newFile(needsOwnSequence);
         forceSync();
+        Map.Entry<Long, Generation> other = ledger.otherGenerations.firstEntry();
+        if (other != null)
+        {
+            beginSwitch(SwitchKind.GENERATION, new JournalRecord.GenerationChange(other.getKey(), null), -1, null,
+                        Set.of());
+            forceSync();
+        }
         completeWrites();
         windows.clear();
         while (streamEnd(true))
@@ -3443,7 +3756,18 @@ final class JournalModel
      */
     private ModelState replay(Base base, long skipped)
     {
+        return replay(base, skipped < 0 ? Set.of() : Set.of(skipped), Set.of());
+    }
+
+    /**
+     * @param skipped the records left out
+     * @param kept the {@code settings} switches of which only what an undo keeps is applied: a disable, a {@code pause}
+     * and its {@code resume}, over the settings before them
+     */
+    private ModelState replay(Base base, Set<Long> skipped, Set<Long> kept)
+    {
         ModelState replay = factory.create(base.checkpoint, base.sequence);
+        Settings settings = base.checkpoint.settings();
         for (int i = (int) (base.index - historyStart); i < history.size(); i++)
         {
             Object event = history.get(i);
@@ -3451,15 +3775,34 @@ final class JournalModel
             {
                 Ended ended = (Ended) event;
                 replay.endTransaction(ended.transaction, ended.isCommitted, ended.live);
+                continue;
             }
-            else if (event instanceof Durable)
+            if (event instanceof Durable)
             {
                 replay.durable(((Durable) event).sequence);
+                continue;
             }
-            else if (((JournalEntry) event).sequence() != skipped)
+            JournalEntry entry = (JournalEntry) event;
+            if (skipped.contains(entry.sequence()))
+                continue;
+            if (entry.record() instanceof JournalRecord.SettingsChange)
             {
-                replay.apply((JournalEntry) event);
+                Settings written = ((JournalRecord.SettingsChange) entry.record()).settings();
+                if (kept.contains(entry.sequence()))
+                {
+                    // what the undo keeps, at the time of the record before it
+                    settings = new Settings(written.isDisabled() || settings.isDisabled(),
+                                            written.areReadsDisabled() || settings.areReadsDisabled(),
+                                            written.areBuildsPaused(), settings.overrides(), settings.formatWritten());
+                    entry = new JournalEntry(entry.sequence(), entry.durableSequence(), 0,
+                                             new JournalRecord.SettingsChange(settings));
+                }
+                else
+                {
+                    settings = written;
+                }
             }
+            replay.apply(entry);
         }
         return replay;
     }
@@ -3777,6 +4120,8 @@ final class JournalModel
         final List<Table> tables;
         final long sequence;
         final List<PendingEntry> entries;
+        /** Its {@code abort} is written, and it has not ended yet. */
+        boolean isAborted;
 
         DropInProgress(List<Table> tables, long sequence, List<PendingEntry> entries)
         {
@@ -3860,7 +4205,6 @@ final class JournalModel
         final List<SSTableId> ids;
         long startedSequence;
         boolean isBaseDone;
-        boolean isTaskStarted;
         boolean isTaskDone;
 
         Truncation(long truncatedAt, List<SSTableId> ids)
@@ -3988,9 +4332,21 @@ final class JournalModel
         }
 
         @Override
-        public void undo()
+        public List<Long> waitingSwitches()
         {
-            run("undo", state::undo);
+            return call("waitingSwitches", state::waitingSwitches);
+        }
+
+        @Override
+        public List<TimeUUID> abortedTransactions()
+        {
+            return call("abortedTransactions", state::abortedTransactions);
+        }
+
+        @Override
+        public void undo(long switchSequence)
+        {
+            run("undo", () -> state.undo(switchSequence));
         }
 
         @Override

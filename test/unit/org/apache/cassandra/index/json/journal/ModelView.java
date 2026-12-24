@@ -43,6 +43,7 @@ final class ModelView
         for (KnownSSTable sstable : checkpoint.known())
             fields.put("known " + sstable.id(), sstable.toString());
         fields.put("truncate", String.valueOf(checkpoint.truncate()));
+        fields.put("settings", checkpoint.settings().toString());
         for (OpenTransaction transaction : checkpoint.openTransactions())
         {
             JournalRecord.TransactionRecord record = (JournalRecord.TransactionRecord) transaction.record();

@@ -36,15 +36,27 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * Runs {@link JournalModel} against {@link ReferenceState}: the default runs, every defect found by them and by a
- * fixed case. A failure gives the seed; {@link #main} replays it. The long runs are in {@code JournalModelLongTest},
- * the share of the default seeds that each defect fails in {@code JournalModelDefectsLongTest}.
+ * Runs {@link JournalModel} against {@link ReferenceState}: the first default runs, the defects found by them and
+ * every one by a fixed case. A failure gives the seed; {@link #main} replays it. The long runs, with all the default
+ * seeds, are in {@code JournalModelLongTest}, the share of the default seeds that each defect fails in
+ * {@code JournalModelDefectsLongTest}.
  */
 public class JournalModelTest
 {
     static final long FIRST_SEED = 1;
+    /** The default seeds, all of them in the long tests. */
     static final int RUNS = 100;
     static final int STEPS = 1_000;
+    /** The default seeds that this test runs, and those that it runs with each defect. */
+    private static final int UNIT_RUNS = 30;
+    private static final int UNIT_RUNS_WITH_DEFECT = 20;
+
+    /**
+     * The defects that fail too few of the default seeds for the runs of this test: their fixed cases find them here,
+     * and {@code JournalModelDefectsLongTest} asserts that the default seeds do.
+     */
+    private static final Set<Defect> RARE_DEFECTS = EnumSet.of(Defect.BUILT_UNKNOWN_TO_GENERATION,
+                                                               Defect.WINDOW_DURING_SWITCH);
 
     /** A fixed case: it passes without the defect and breaks a rule with it. */
     private interface Scenario
@@ -53,6 +65,27 @@ public class JournalModelTest
     }
 
     private static final Map<Defect, Scenario> SCENARIOS = new EnumMap<>(Defect.class);
+
+    /**
+     * @return the state under test, with the defects of the state that it can take
+     */
+    protected ModelState.Factory factory(Set<Defect> defects)
+    {
+        return (checkpoint, sequence) -> new ReferenceState(checkpoint, sequence, defects);
+    }
+
+    /**
+     * @return the defects that the runs of this state must find
+     */
+    protected Set<Defect> controls()
+    {
+        return EnumSet.allOf(Defect.class);
+    }
+
+    private JournalModel model(long seed, Set<Defect> defects)
+    {
+        return new JournalModel(seed, defects, factory(defects));
+    }
 
     static
     {
@@ -209,6 +242,46 @@ public class JournalModelTest
                 assertTrue(model.dropEnd(false));
             }
         });
+        SCENARIOS.put(Defect.UNDO_SETTINGS_ALL, model -> {
+            // a disable and a pause that cannot be made durable stay
+            assertTrue(model.settings(new Settings(true, false, true, Map.of(), FormatVersion.V1_0)));
+            assertTrue(model.journalFail(false));
+        });
+        SCENARIOS.put(Defect.UNDO_KEEPS_ENABLE, model -> {
+            // an enable that cannot be made durable is undone
+            assertTrue(model.settings(new Settings(true, false, false, Map.of(), FormatVersion.V1_0)));
+            assertTrue(model.sync());
+            assertTrue(model.settings(new Settings(false, false, false, Map.of(), FormatVersion.V1_0)));
+            assertTrue(model.journalFail(false));
+        });
+        SCENARIOS.put(Defect.REMOVED_GENERATION_KEEPS_ENTRIES, model -> {
+            // a stream gives the generation beside the serving one its entries, which go with it
+            assertTrue(model.generation(JournalModel.GenerationAction.CREATE));
+            assertTrue(model.sync());
+            assertTrue(model.streamBegin(0, 2, 1));
+            assertTrue(model.streamEnd(true));
+            assertTrue(model.generation(JournalModel.GenerationAction.REMOVE));
+            assertTrue(model.sync());
+        });
+        SCENARIOS.put(Defect.ABORTED_NOT_LISTED, model -> {
+            // a new file starts between the abort of a drop and its end
+            model.writeNow(2);
+            flush(model);
+            assertTrue(model.dropIdle());
+            assertTrue(model.dropAbort());
+            assertTrue(model.sync());
+            assertTrue(model.rotate());
+            assertTrue(model.dropEnd(false));
+        });
+        SCENARIOS.put(Defect.CLEANUP_KEEPS_ALL, model -> {
+            // a corrupt shard replaced by an empty one leaves a range entry of its slice, where only one key has a
+            // row: a cleanup takes the rest of the entry
+            model.writeNow(2);
+            assertTrue(model.shardFail(1, true));
+            assertTrue(model.replaceByEmpty(1));
+            assertTrue(model.sync());
+            assertTrue(model.cleanup());
+        });
         SCENARIOS.put(Defect.REOPEN_REMOVED_SHARD, model -> {
             // the shard that a waiting switch removes fails and reopens
             rebuild(model);
@@ -264,6 +337,22 @@ public class JournalModelTest
             }
             assertTrue(model.sync());
         });
+        SCENARIOS.put(Defect.COMPACTION_ACROSS_TRUNCATE, model -> {
+            // two sstables flushed after the notification are compacted while the task waits for its marker, and the
+            // log of the compaction fails to commit once the shards are emptied
+            assertTrue(model.truncateStart());
+            assertTrue(model.truncateBase());
+            for (int p = 0; p < 2; p++)
+            {
+                model.writeNow(p);
+                flush(model);
+            }
+            assertFalse(model.truncateTask());
+            assertFalse(model.compactionBegin(true));
+            assertTrue(model.sync());
+            assertTrue(model.truncateTask());
+            model.compactionEnd(false);
+        });
         SCENARIOS.put(Defect.ONE_TRUNCATE_INCREASE, model -> {
             // a window started after the marker timed out, and still running at the late task
             assertTrue(model.shardFail(1, false));
@@ -308,18 +397,22 @@ public class JournalModelTest
     @Test
     public void testRandomRuns()
     {
-        for (long seed = FIRST_SEED; seed < FIRST_SEED + RUNS; seed++)
-            new JournalModel(seed, EnumSet.noneOf(Defect.class)).run(STEPS);
+        for (long seed = FIRST_SEED; seed < FIRST_SEED + UNIT_RUNS; seed++)
+            model(seed, EnumSet.noneOf(Defect.class)).run(STEPS);
     }
 
     /**
-     * The default runs find each defect: a seeded bug of the reference state or a rule of the design taken out.
+     * The first default runs find each defect but the rare ones: a seeded bug of the reference state or a rule of the
+     * design taken out.
      */
     @Test
     public void testDefectsAreFound()
     {
-        for (Defect defect : Defect.values())
-            assertTrue(defect + " is not found", firstFailure(EnumSet.of(defect), FIRST_SEED, RUNS, STEPS) >= 0);
+        for (Defect defect : controls())
+        {
+            if (!RARE_DEFECTS.contains(defect))
+                assertTrue(defect + " is not found", firstFailure(EnumSet.of(defect)) >= 0);
+        }
     }
 
     /**
@@ -331,14 +424,16 @@ public class JournalModelTest
         assertEquals(EnumSet.allOf(Defect.class), SCENARIOS.keySet());
         for (Map.Entry<Defect, Scenario> scenario : SCENARIOS.entrySet())
         {
-            JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+            JournalModel model = model(0, EnumSet.noneOf(Defect.class));
             scenario.getValue().run(model);
             model.checkRules();
             assertEquals(scenario.getKey().toString(), Map.of(), model.exemptions());
             model.quiesce();
+            if (!controls().contains(scenario.getKey()))
+                continue;
             try
             {
-                JournalModel broken = new JournalModel(0, EnumSet.of(scenario.getKey()));
+                JournalModel broken = model(0, EnumSet.of(scenario.getKey()));
                 scenario.getValue().run(broken);
                 broken.checkRules();
                 broken.quiesce();
@@ -358,7 +453,7 @@ public class JournalModelTest
     @Test
     public void testShardReopenedDuringAWindowThenSplit()
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         shardReopenedDuringAWindowThenSplit(model);
         model.checkRules();
         assertEquals(1, sourceEntries(model));
@@ -376,7 +471,9 @@ public class JournalModelTest
     {
         for (Set<Defect> defects : List.of(EnumSet.noneOf(Defect.class), EnumSet.of(Defect.MOVE_KEEPS_SEQUENCE)))
         {
-            JournalModel model = new JournalModel(0, defects);
+            if (!controls().containsAll(defects))
+                continue;
+            JournalModel model = model(0, defects);
             model.setPartChance(0);
             for (int p = 0; p < 4; p++)
                 model.writeNow(p);
@@ -413,7 +510,7 @@ public class JournalModelTest
     @Test
     public void testReplaceOfABuildingShardWaitsForTheDrops()
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
         for (int p = 0; p < 8; p++)
             model.writeNow(p);
@@ -444,7 +541,7 @@ public class JournalModelTest
     @Test
     public void testTruncateEmptiesOnlyOnceItsMarkerIsDurable() throws IOException
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
         for (int p = 0; p < 16; p++)
             model.writeNow(p);
@@ -453,7 +550,6 @@ public class JournalModelTest
         assertTrue(model.journalFail(true));
         assertTrue(model.truncateStart());
         assertTrue(model.truncateBase());
-        assertTrue(model.truncateTask());
         assertFalse(model.truncateTask());
         model.checkRules();
         assertTrue(model.flushEnd(0, 0));
@@ -472,7 +568,7 @@ public class JournalModelTest
     @Test
     public void testTruncateDroppedAfterItsTimeoutEndsAtTheStartup() throws IOException
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
         for (int p = 0; p < 4; p++)
             model.writeNow(p);
@@ -496,7 +592,7 @@ public class JournalModelTest
     @Test
     public void testTruncateMarkerLostAtACrashBeforeItsLateTask() throws IOException
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
         for (int p = 0; p < 4; p++)
             model.writeNow(p);
@@ -520,7 +616,7 @@ public class JournalModelTest
     @Test
     public void testSSTableRemovedOfflineAfterAFailedDropGetsACheckedEntry() throws IOException
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
         for (int p = 0; p < 4; p++)
             model.writeNow(p);
@@ -549,7 +645,7 @@ public class JournalModelTest
     @Test
     public void testDroppedAddLeavesCheckedEntries() throws IOException
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
         assertTrue(model.streamBegin(0, 2, 1));
         assertTrue(model.streamEnd(true));
@@ -579,17 +675,20 @@ public class JournalModelTest
 
     /**
      * A stream, then a shard built beside another, whose window reads the streamed sstable under no entry for it,
-     * and switches; the sstable is removed offline: the startup drops the add, whose entries no longer cover that
-     * slice, and the shard keeps the documents of its rows.
+     * and switches; the sstable is removed offline: the startup drops the add, and checked entries from the first to
+     * the last token of the sstable cover the slice of the new shard, which a build corrects.
      */
     @Test
-    public void testAddReadUnderNoEntryThenRemovedOffline() throws IOException
+    public void testAddReadUnderNoEntryThenRemovedOfflineIsChecked() throws IOException
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
         assertTrue(model.streamBegin(0, 2, 1));
         assertTrue(model.streamEnd(true));
         SSTableId streamed = model.lastTable();
+        BitSet span = new BitSet();
+        for (CheckpointEntry entry : model.pending())
+            span.or(ModelTokens.points(entry.entry().ranges()));
         long built = rebuild(model);
         build(model, Target.shard(built), null, 0, 7);
         assertTrue(model.rebuildSwitch(true));
@@ -598,8 +697,17 @@ public class JournalModelTest
         model.checkRules();
         assertEquals(Integer.valueOf(1),
                      model.counts().get("sstables of an add removed offline, unread by a durable built"));
-        assertEquals(Map.of(built, Map.of(0, 1, 1, 2)), model.exemptions());
+        assertEquals(Map.of(), model.exemptions());
+        BitSet checked = new BitSet();
+        for (CheckpointEntry entry : model.pending())
+        {
+            if (entry.entry().source() == null && entry.entry().mode().is(PendingEntry.Mode.CHECKED))
+                checked.or(ModelTokens.points(entry.entry().ranges()));
+        }
+        assertFalse(span.isEmpty());
+        assertEquals(span, ModelTokens.and(checked, span));
         model.quiesce();
+        assertEquals(List.of(), model.pending());
     }
 
     /**
@@ -609,7 +717,7 @@ public class JournalModelTest
     @Test
     public void testSSTableUnknownToTheJournalLeavesItsDocument() throws IOException
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
         assertTrue(model.journalFail(true));
         model.writeNow(1);
@@ -629,7 +737,7 @@ public class JournalModelTest
     @Test
     public void testWindowFailsOnAShardSwitchedInAfterItsView()
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
         for (int p = 0; p < 4; p++)
             model.writeNow(p);
@@ -657,7 +765,7 @@ public class JournalModelTest
     @Test
     public void testTruncateRemovesAClosedShardBeingBuiltDuringADrop()
     {
-        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        JournalModel model = model(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
         for (int p = 0; p < 8; p++)
             model.writeNow(p);
@@ -768,7 +876,7 @@ public class JournalModelTest
      */
     private static void finishTruncateTask(JournalModel model)
     {
-        assertTrue(model.truncateTask());
+        assertFalse(model.truncateTask());
         assertTrue(model.sync());
         assertTrue(model.truncateTask());
     }
@@ -805,15 +913,15 @@ public class JournalModelTest
     }
 
     /**
-     * @return the first seed whose run breaks a rule, or -1; a failure of the model itself is thrown
+     * @return the first of the seeds whose run breaks a rule, or -1; a failure of the model itself is thrown
      */
-    static long firstFailure(Set<Defect> defects, long firstSeed, int runs, int steps)
+    private long firstFailure(Set<Defect> defects)
     {
-        for (long seed = firstSeed; seed < firstSeed + runs; seed++)
+        for (long seed = FIRST_SEED; seed < FIRST_SEED + UNIT_RUNS_WITH_DEFECT; seed++)
         {
             try
             {
-                new JournalModel(seed, defects).run(steps);
+                model(seed, defects).run(STEPS);
             }
             catch (JournalModel.Failure e)
             {
@@ -827,14 +935,14 @@ public class JournalModelTest
      * @param areBurstsOn whether the runs draw bursts of operations on one shard, as by default
      * @return how many of the runs break a rule; a failure of the model itself is thrown
      */
-    static int failures(Set<Defect> defects, long firstSeed, int runs, int steps, boolean areBurstsOn)
+    int failures(Set<Defect> defects, long firstSeed, int runs, int steps, boolean areBurstsOn)
     {
         int failures = 0;
         for (long seed = firstSeed; seed < firstSeed + runs; seed++)
         {
             try
             {
-                JournalModel model = new JournalModel(seed, defects);
+                JournalModel model = model(seed, defects);
                 model.setBursts(areBurstsOn);
                 model.run(steps);
             }

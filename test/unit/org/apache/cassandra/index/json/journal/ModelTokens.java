@@ -44,11 +44,16 @@ final class ModelTokens
     }
 
     /**
-     * @return the range of the points from {@code from} to {@code to}, both included
+     * @return the range of the points from {@code from} to {@code to}, both included, from the token of the point
+     * before, from the start of the ring for the first point and to its end for the last one: the ranges of the points
+     * tile the ring, so that what a range leaves of another holds a point or is empty
      */
     static Range<Token> range(int from, int to)
     {
-        return new Range<>(new Murmur3Partitioner.LongToken(FIRST + from * STEP - 1), token(to));
+        Token left = from == 0 ? Murmur3Partitioner.MINIMUM
+                               : new Murmur3Partitioner.LongToken(FIRST + (from - 1) * STEP);
+        Token right = to == POINTS - 1 ? Murmur3Partitioner.MINIMUM : token(to);
+        return new Range<>(left, right);
     }
 
     static int point(Token token)

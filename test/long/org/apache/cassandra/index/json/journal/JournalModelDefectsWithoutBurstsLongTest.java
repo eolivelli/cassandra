@@ -27,6 +27,6 @@ public class JournalModelDefectsWithoutBurstsLongTest
     @Test
     public void testShareOfFailingSeeds() throws Exception
     {
-        JournalModelDefectsLongTest.printShares(false);
+        JournalModelDefectsLongTest.printShares(new JournalModelTest(), false);
     }
 }

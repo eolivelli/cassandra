@@ -1148,9 +1148,9 @@ What happens in the base table without telling the index:
   reasons to use the switch) the index is disabled in memory, and the command says that the state will not survive a
   restart and points to `disabled_on_startup`. With `disabled_on_startup` the journal is opened, if it can be, and keeps
   recording. `enable` logs a warning when `disabled_on_startup` is still true: the next restart would disable the node
-  again, so set it back to false. **A disable, a pause and its `resume` change the memory in any case**, with the same
-  message when they cannot be recorded; they are not undone, and are in the next checkpoint of the journal. A pause is
-  the first step on a full disk.
+  again, so set it back to false. **A disable, of the index or of its reads, a pause and its `resume` change the memory
+  in any case**, with the same message when they cannot be recorded; they are not undone, and are in the next checkpoint
+  of the journal. A pause is the first step on a full disk.
 - **`enable`**: (1) opens the shards and runs startup steps 3 to 5 (section 6.5) when the node was started disabled; (2)
   opens every shard as section 6.5 says for a closed one: the gap covers every open epoch before the first entry is
   taken, because writes made while disabled may still be in a memtable; (3) records the state and flushes the table; (4)

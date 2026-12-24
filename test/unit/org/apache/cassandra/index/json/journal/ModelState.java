@@ -67,15 +67,26 @@ interface ModelState
     void markGap(long epoch, long shard, List<Range<Token>> ranges);
 
     /**
-     * Every record up to the sequence is durable: a {@code shards} record that waited is no longer undone.
+     * Every record up to the sequence is durable: the switches up to it no longer wait.
      */
     void durable(long sequence);
 
     /**
-     * The {@code shards} record that waits cannot be made durable: the state becomes what the other records alone
-     * give, the later ones applied again without it, and the marks are those of the view before it.
+     * @return the sequences of the switches that wait, oldest first
      */
-    void undo();
+    List<Long> waitingSwitches();
+
+    /**
+     * @return the open transactions that had an {@code abort} record, oldest first
+     */
+    List<TimeUUID> abortedTransactions();
+
+    /**
+     * The switch at this sequence cannot be made durable: the state becomes what the other records alone give, the
+     * later ones applied again without it, the later switches waiting again, and the marks are those of the view
+     * before it. Of a {@code settings} switch a disable, a {@code pause} and its {@code resume} stay.
+     */
+    void undo(long switchSequence);
 
     /**
      * The checkpoint of a new file takes a sequence of its own, above that of the last record: at a startup, and after

@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.journal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -67,9 +68,13 @@ final class ReferenceState implements ModelState
     private TreeMap<Long, List<Mark>> marks = new TreeMap<>();
     /** The {@code shards} record that waits to be durable, with the shards and the marks as they were before it. */
     @Nullable
-    private Waiting waiting;
+    /** The switches that wait to be durable, oldest first. */
+    private final List<Waiting> waiting = new ArrayList<>();
+    private Settings settings;
     /** The shards removed by a record, for a defect. */
     private final Map<Long, Shard> removedShards = new HashMap<>();
+    /** The adds that a replace ended: the node still ends their transactions. */
+    private final Set<TimeUUID> endedByReplace = new HashSet<>();
     /** Whether a startup resolves the open transactions, for a defect. */
     private boolean isResolving;
 
@@ -98,6 +103,7 @@ final class ReferenceState implements ModelState
             addEntry(new Entry(entry.entry(), sequences));
         }
         truncate = checkpoint.truncate();
+        settings = checkpoint.settings();
         for (OpenTransaction transaction : checkpoint.openTransactions())
             open.add(new Open(transaction.sequence(), (JournalRecord.TransactionRecord) transaction.record()));
     }
@@ -143,7 +149,9 @@ final class ReferenceState implements ModelState
         marks = copy(from.marks);
         removedShards.clear();
         removedShards.putAll(from.removedShards);
-        waiting = null;
+        endedByReplace.clear();
+        endedByReplace.addAll(from.endedByReplace);
+        settings = from.settings;
     }
 
     private boolean has(JournalModel.Defect defect)
@@ -157,13 +165,22 @@ final class ReferenceState implements ModelState
         if (entry.sequence() <= sequence)
             throw new IllegalStateException("Sequence " + entry.sequence() + " after " + sequence);
         long timeBefore = time;
+        long sequenceBefore = sequence;
         sequence = entry.sequence();
         time = Math.max(time, entry.wallClock());
         // the frame says which records were durable when it was written
         durable(entry.durableSequence());
         JournalRecord record = entry.record();
-        if (waiting != null)
-            waiting.since.add(entry);
+        for (Waiting w : waiting)
+            w.since.add(entry);
+        if (record.type() == JournalRecord.Type.SHARDS || record.type() == JournalRecord.Type.GENERATION
+            || record.type() == JournalRecord.Type.SETTINGS)
+        {
+            ReferenceState before = new ReferenceState(this);
+            before.time = timeBefore;
+            before.sequence = sequenceBefore;
+            waiting.add(new Waiting(sequence, record, new TreeMap<>(shards), copy(marks), before));
+        }
         if (record instanceof JournalRecord.TransactionRecord)
         {
             applyTransaction((JournalRecord.TransactionRecord) record);
@@ -194,15 +211,21 @@ final class ReferenceState implements ModelState
                 }
                 break;
             case SHARDS:
-                if (waiting != null)
-                    throw new IllegalStateException("A shards record while the one at " + waiting.sequence + " waits");
-                ReferenceState before = new ReferenceState(this);
-                before.time = timeBefore;
-                waiting = new Waiting(sequence, new TreeMap<>(shards), copy(marks), before);
                 JournalRecord.Shards change = (JournalRecord.Shards) record;
                 changeShards(change.removed(), change.added(), change.entries());
+                if (change.generationSwitched() != null)
+                    serves(change.generationSwitched());
                 if (change.moved() != null)
                     move(change.moved());
+                break;
+            case GENERATION:
+                applyGeneration((JournalRecord.GenerationChange) record);
+                break;
+            case SETTINGS:
+                settings = ((JournalRecord.SettingsChange) record).settings();
+                break;
+            case RETIRED:
+                applyRetired((JournalRecord.Retired) record);
                 break;
             case SHARD_FAILED:
                 // a shard that is not in the state is ignored, as an unknown target is
@@ -277,6 +300,16 @@ final class ReferenceState implements ModelState
             JournalRecord.Replace replace = (JournalRecord.Replace) record;
             known.addAll(replace.outputs());
             wereLive.addAll(replace.inputs());
+            // the tracker held the inputs: an add that named one has ended
+            for (Open transaction : new ArrayList<>(open))
+            {
+                if (transaction.record instanceof JournalRecord.Add
+                    && !Collections.disjoint(outputs(transaction.record), replace.inputs()))
+                {
+                    endedByReplace.add(transaction.record.transaction());
+                    finish(transaction, true, Set.of());
+                }
+            }
         }
         else
         {
@@ -349,8 +382,6 @@ final class ReferenceState implements ModelState
 
     private void applyPending(JournalRecord.Pending record)
     {
-        if (record.kept() != null)
-            throw new IllegalStateException("The model does not run cleanups");
         for (ReplacingEntry replacing : record.entries())
         {
             PendingEntry entry = replacing.entry();
@@ -360,6 +391,110 @@ final class ReferenceState implements ModelState
                 pending.removeIf(e -> e.target.equals(entry.target()) && e.source != null
                                       && replacing.replaces().contains(e.source));
             addEntry(new Entry(entry, sequences(ModelTokens.points(entry.ranges()))));
+        }
+        if (record.kept() != null && !has(JournalModel.Defect.CLEANUP_KEEPS_ALL))
+        {
+            // a cleanup: what the node no longer owns is no longer pending
+            BitSet owned = ModelTokens.points(record.kept());
+            for (Entry entry : pending)
+            {
+                for (int p = 0; p < POINTS; p++)
+                {
+                    if (!owned.get(p))
+                        entry.sequences[p] = 0;
+                }
+            }
+            pending.removeIf(Entry::isEmpty);
+        }
+    }
+
+    private void applyGeneration(JournalRecord.GenerationChange change)
+    {
+        nextGenerationId = Math.max(nextGenerationId, change.id() + 1);
+        int index = -1;
+        for (int i = 0; i < generations.size(); i++)
+        {
+            if (generations.get(i).id() == change.id())
+                index = i;
+        }
+        if (change.generation() != null)
+        {
+            if (index < 0)
+                generations.add(change.generation());
+            else
+                generations.set(index, change.generation());
+            return;
+        }
+        if (index < 0)
+            return;
+        // its shards go with it, and the entries and marks of all of them
+        generations.remove(index);
+        Set<Target> gone = new HashSet<>();
+        gone.add(Target.generation(change.id()));
+        for (Iterator<Shard> i = shards.values().iterator(); i.hasNext(); )
+        {
+            Shard shard = i.next();
+            if (shard.generation() == change.id())
+            {
+                gone.add(Target.shard(shard.id()));
+                removedShards.put(shard.id(), shard);
+                i.remove();
+            }
+        }
+        if (!has(JournalModel.Defect.REMOVED_GENERATION_KEEPS_ENTRIES))
+            pending.removeIf(entry -> gone.contains(entry.target));
+        removeMarks(gone);
+    }
+
+    /**
+     * No view has these targets any more, but the one that the switch being applied keeps of what was before it.
+     */
+    private void removeMarks(Set<Target> gone)
+    {
+        List<TreeMap<Long, List<Mark>>> views = new ArrayList<>();
+        views.add(marks);
+        for (Waiting w : waiting)
+        {
+            if (w.sequence < sequence)
+                views.add(w.marks);
+        }
+        for (TreeMap<Long, List<Mark>> view : views)
+        {
+            for (List<Mark> epoch : view.values())
+                epoch.removeIf(mark -> gone.contains(mark.target));
+        }
+    }
+
+    private void serves(long id)
+    {
+        for (int i = 0; i < generations.size(); i++)
+        {
+            Generation generation = generations.get(i);
+            if (generation.id() == id && generation.state() != Generation.State.SERVING)
+                generations.set(i, new Generation(id, Generation.State.SERVING, generation.documentIndex(),
+                                                  generation.pathIndexes(), generation.analyzerVersions(),
+                                                  generation.format()));
+        }
+    }
+
+    private void applyRetired(JournalRecord.Retired record)
+    {
+        if (record.kind().known() == JournalRecord.RetiredKind.EPOCH)
+        {
+            epochEnded(record.value());
+            return;
+        }
+        // every boot up to the value: an epoch has its boot counter in its high 32 bits
+        long last = record.value() >= 1L << 31 ? Long.MAX_VALUE : record.value() << 32 | 0xFFFF_FFFFL;
+        marks.headMap(last, true).clear();
+        for (Waiting w : waiting)
+            w.marks.headMap(last, true).clear();
+        if (last > lowWaterMark)
+        {
+            lowWaterMark = last;
+            endedEpochs.headSet(last, true).clear();
+            while (endedEpochs.contains(lowWaterMark + 1))
+                endedEpochs.remove(++lowWaterMark);
         }
     }
 
@@ -405,8 +540,7 @@ final class ReferenceState implements ModelState
             {
                 Target target = Target.shard(id);
                 pending.removeIf(entry -> entry.target.equals(target));
-                for (List<Mark> epoch : marks.values())
-                    epoch.removeIf(mark -> mark.target.equals(target));
+                removeMarks(Set.of(target));
             }
         }
         int count = added.size();
@@ -492,9 +626,13 @@ final class ReferenceState implements ModelState
     {
         Open ended = find(transaction);
         if (ended == null)
-            throw new IllegalStateException("No open transaction " + transaction);
-        if (waiting != null)
-            waiting.since.add(new Ended(transaction, isCommitted, live));
+        {
+            if (endedByReplace.remove(transaction))
+                return;
+            throw new IllegalStateException("The transaction " + transaction + " is not open");
+        }
+        for (Waiting w : waiting)
+            w.since.add(new Ended(transaction, isCommitted, live));
         finish(ended, isCommitted, live);
     }
 
@@ -509,9 +647,6 @@ final class ReferenceState implements ModelState
                 isCommitted = false;
             if (transaction.record instanceof JournalRecord.Flush && has(JournalModel.Defect.RESOLVE_FLUSH_ALWAYS))
                 isCommitted = true;
-            // a window may have read the sstables of an add dropped, or the startup imported them
-            if (transaction.record instanceof JournalRecord.Add && !isCommitted)
-                sourcesToRanges(new HashSet<>(outputs(transaction.record)));
             // a failed drop may have removed an id, or an offline tool after it: the startup cannot tell
             List<KnownSSTable> gone = new ArrayList<>();
             if (transaction.record instanceof JournalRecord.Drop && transaction.isAborted)
@@ -525,30 +660,29 @@ final class ReferenceState implements ModelState
             }
             finish(transaction, isCommitted, live);
             for (KnownSSTable sstable : gone)
+                checkSpan(sstable, PendingEntry.Cause.RECONCILE, PendingEntry.Report.INCOMPLETE);
+            // a window of a target without an entry for them, or the startup, may have read the sstables of an add
+            if (transaction.record instanceof JournalRecord.Add && !isCommitted)
             {
-                BitSet range = ModelTokens.slice(ModelTokens.point(sstable.first()), ModelTokens.point(sstable.last()));
-                for (Target target : targets())
-                {
-                    BitSet met = ModelTokens.and(range, slice(target));
-                    if (!met.isEmpty())
-                        add(target, met, null, PendingEntry.Mode.CHECKED, PendingEntry.Cause.RECONCILE,
-                            PendingEntry.Report.INCOMPLETE);
-                }
+                JournalRecord.Add add = (JournalRecord.Add) transaction.record;
+                for (AddedSSTable added : add.sstables())
+                    checkSpan(added.sstable(), add.cause().known(), added.report().known());
             }
         }
         isResolving = false;
     }
 
     /**
-     * The entries of these sources become checked range entries of their target, cause and report.
+     * A checked range entry from the first to the last token of the sstable, for every target.
      */
-    private void sourcesToRanges(Set<SSTableId> sources)
+    private void checkSpan(KnownSSTable sstable, PendingEntry.Cause cause, PendingEntry.Report report)
     {
-        for (Entry entry : new ArrayList<>(pending))
+        BitSet range = ModelTokens.slice(ModelTokens.point(sstable.first()), ModelTokens.point(sstable.last()));
+        for (Target target : targets())
         {
-            if (entry.source != null && sources.contains(entry.source))
-                addEntry(new Entry(entry.target, entry.sequences.clone(), null,
-                                   CodedValue.of(PendingEntry.Mode.CHECKED), entry.cause, entry.report, entry.since));
+            BitSet met = ModelTokens.and(range, slice(target));
+            if (!met.isEmpty())
+                add(target, met, null, PendingEntry.Mode.CHECKED, cause, report);
         }
     }
 
@@ -659,14 +793,16 @@ final class ReferenceState implements ModelState
         Target after = targetOf(shards, shard);
         if (after != null)
             marks.computeIfAbsent(epoch, e -> new ArrayList<>()).add(new Mark(after, points));
-        if (waiting != null && !has(JournalModel.Defect.ONE_VIEW_OF_MARKS))
+        for (Waiting w : waiting)
         {
-            Target before = targetOf(waiting.shards, shard);
-            if (before != null)
-                waiting.marks.computeIfAbsent(epoch, e -> new ArrayList<>()).add(new Mark(before, points));
+            if (!has(JournalModel.Defect.ONE_VIEW_OF_MARKS))
+            {
+                Target before = targetOf(w.shards, shard);
+                if (before != null)
+                    w.marks.computeIfAbsent(epoch, e -> new ArrayList<>()).add(new Mark(before, points));
+            }
+            w.since.add(new Marked(epoch, shard, ranges));
         }
-        if (waiting != null)
-            waiting.since.add(new Marked(epoch, shard, ranges));
     }
 
     @Nullable
@@ -681,22 +817,68 @@ final class ReferenceState implements ModelState
     @Override
     public void durable(long durableSequence)
     {
-        if (waiting != null && waiting.sequence <= durableSequence)
-            waiting = null;
+        waiting.removeIf(w -> w.sequence <= durableSequence);
+    }
+
+    @Override
+    public List<TimeUUID> abortedTransactions()
+    {
+        List<TimeUUID> aborted = new ArrayList<>();
+        for (Open transaction : open)
+        {
+            if (transaction.isAborted && !has(JournalModel.Defect.ABORTED_NOT_LISTED))
+                aborted.add(transaction.record.transaction());
+        }
+        return aborted;
+    }
+
+    @Override
+    public List<Long> waitingSwitches()
+    {
+        List<Long> sequences = new ArrayList<>();
+        for (Waiting w : waiting)
+            sequences.add(w.sequence);
+        return sequences;
     }
 
     /**
-     * Takes back the state before the {@code shards} record that waits, and gives it again what came after it: the
-     * records, the ends of transactions and the marks, which now take the targets as they were before it.
+     * Takes back the state before the switch, and gives it again what came after it: the records, the later switches
+     * included, which wait again, the ends of transactions and the marks, which now take the targets as they were
+     * before it. Of a {@code settings} switch a disable, a {@code pause} and its {@code resume} stay; what an undone
+     * switch keeps counts as an event for the older switches that still wait.
      */
     @Override
-    public void undo()
+    public void undo(long switchSequence)
     {
-        if (waiting == null)
-            throw new IllegalStateException("No shards record waits");
-        Waiting undone = waiting;
+        int index = -1;
+        for (int i = 0; i < waiting.size(); i++)
+        {
+            if (waiting.get(i).sequence == switchSequence)
+                index = i;
+        }
+        if (index < 0)
+            throw new IllegalStateException("No switch waits at " + switchSequence);
+        Waiting undone = waiting.get(index);
         long last = sequence;
+        List<Waiting> older = new ArrayList<>(waiting.subList(0, index));
+        for (Waiting w : older)
+        {
+            // what they saw from the undone record on comes again below
+            for (int i = 0; i < w.since.size(); i++)
+            {
+                Object event = w.since.get(i);
+                if (event instanceof JournalEntry && ((JournalEntry) event).sequence() == switchSequence)
+                {
+                    w.since.subList(i, w.since.size()).clear();
+                    break;
+                }
+            }
+        }
         copyFrom(undone.before);
+        waiting.clear();
+        waiting.addAll(older);
+        if (undone.record instanceof JournalRecord.SettingsChange && !has(JournalModel.Defect.UNDO_SETTINGS_ALL))
+            keepSettings(((JournalRecord.SettingsChange) undone.record).settings());
         for (Object event : undone.since)
         {
             if (event instanceof JournalEntry)
@@ -708,6 +890,10 @@ final class ReferenceState implements ModelState
                 Ended ended = (Ended) event;
                 endTransaction(ended.transaction, ended.isCommitted, ended.live);
             }
+            else if (event instanceof Kept)
+            {
+                keepSettings(((Kept) event).settings);
+            }
             else
             {
                 Marked marked = (Marked) event;
@@ -718,13 +904,26 @@ final class ReferenceState implements ModelState
         sequence = last;
     }
 
+    /**
+     * What an undo keeps of a {@code settings} switch: a disable, a {@code pause} and its {@code resume}.
+     */
+    private void keepSettings(Settings undone)
+    {
+        boolean isDisabled = has(JournalModel.Defect.UNDO_KEEPS_ENABLE) ? undone.isDisabled()
+                                                                        : undone.isDisabled() || settings.isDisabled();
+        settings = new Settings(isDisabled, undone.areReadsDisabled() || settings.areReadsDisabled(),
+                                undone.areBuildsPaused(), settings.overrides(), settings.formatWritten());
+        for (Waiting w : waiting)
+            w.since.add(new Kept(undone));
+    }
+
     @Override
     public void checkpointSequence(long checkpointSequence)
     {
         if (checkpointSequence <= sequence)
             throw new IllegalStateException("Sequence " + checkpointSequence + " of a checkpoint after " + sequence);
-        if (waiting != null)
-            throw new IllegalStateException("A checkpoint while the shards record at " + waiting.sequence + " waits");
+        if (!waiting.isEmpty())
+            throw new IllegalStateException("A checkpoint while the switch at " + waiting.get(0).sequence + " waits");
         sequence = checkpointSequence;
     }
 
@@ -732,8 +931,8 @@ final class ReferenceState implements ModelState
     public List<Gap> gaps(long epoch)
     {
         List<Mark> all = new ArrayList<>(marks.getOrDefault(epoch, List.of()));
-        if (waiting != null)
-            all.addAll(waiting.marks.getOrDefault(epoch, List.of()));
+        for (Waiting w : waiting)
+            all.addAll(w.marks.getOrDefault(epoch, List.of()));
         Map<Target, BitSet> union = new LinkedHashMap<>();
         for (Mark mark : all)
         {
@@ -765,7 +964,7 @@ final class ReferenceState implements ModelState
         transactions.sort(Comparator.comparingLong(OpenTransaction::sequence));
         return new Checkpoint(time, nextGenerationId, nextShardId, generations, new ArrayList<>(shards.values()),
                               lowWaterMark, new ArrayList<>(endedEpochs), sortedKnown, entries,
-                              has(JournalModel.Defect.CHECKPOINT_WITHOUT_TRUNCATE) ? null : truncate, SETTINGS,
+                              has(JournalModel.Defect.CHECKPOINT_WITHOUT_TRUNCATE) ? null : truncate, settings,
                               transactions, List.of(), false);
     }
 
@@ -783,8 +982,8 @@ final class ReferenceState implements ModelState
         if (!has(JournalModel.Defect.MARKS_LEAK))
         {
             marks.remove(epoch);
-            if (waiting != null)
-                waiting.marks.remove(epoch);
+            for (Waiting w : waiting)
+                w.marks.remove(epoch);
         }
         if (epoch <= lowWaterMark)
             return;
@@ -809,24 +1008,23 @@ final class ReferenceState implements ModelState
     }
 
     /**
-     * Adds an entry; a range entry joins one of the same target, mode, cause and report.
+     * Adds an entry; it joins one of the same target, source or mode, cause and report.
      */
     private void addEntry(Entry added)
     {
-        if (added.source == null)
+        for (Entry entry : pending)
         {
-            for (Entry entry : pending)
+            boolean isSameSourceOrMode = added.source == null
+                                         ? entry.source == null && entry.mode.code() == added.mode.code()
+                                         : added.source.equals(entry.source);
+            if (isSameSourceOrMode && entry.target.equals(added.target) && entry.cause.code() == added.cause.code()
+                && entry.report.code() == added.report.code())
             {
-                if (entry.source == null && entry.target.equals(added.target)
-                    && entry.mode.code() == added.mode.code() && entry.cause.code() == added.cause.code()
-                    && entry.report.code() == added.report.code())
-                {
-                    for (int p = 0; p < POINTS; p++)
-                        entry.sequences[p] = Math.max(entry.sequences[p], added.sequences[p]);
-                    entry.since = has(JournalModel.Defect.SINCE_NEWEST) ? Math.max(entry.since, added.since)
-                                                                         : Math.min(entry.since, added.since);
-                    return;
-                }
+                for (int p = 0; p < POINTS; p++)
+                    entry.sequences[p] = Math.max(entry.sequences[p], added.sequences[p]);
+                entry.since = has(JournalModel.Defect.SINCE_NEWEST) ? Math.max(entry.since, added.since)
+                                                                     : Math.min(entry.since, added.since);
+                return;
             }
         }
         pending.add(added);
@@ -941,18 +1139,35 @@ final class ReferenceState implements ModelState
     private static final class Waiting
     {
         final long sequence;
+        final JournalRecord record;
         final TreeMap<Long, Shard> shards;
         final TreeMap<Long, List<Mark>> marks;
         final ReferenceState before;
-        /** The records ({@link JournalEntry}), the ends of transactions and the marks since the record. */
+        /**
+         * The records ({@link JournalEntry}), the ends of transactions, the marks and what undone switches kept, since
+         * the record.
+         */
         final List<Object> since = new ArrayList<>();
 
-        Waiting(long sequence, TreeMap<Long, Shard> shards, TreeMap<Long, List<Mark>> marks, ReferenceState before)
+        Waiting(long sequence, JournalRecord record, TreeMap<Long, Shard> shards, TreeMap<Long, List<Mark>> marks,
+                ReferenceState before)
         {
             this.sequence = sequence;
+            this.record = record;
             this.shards = shards;
             this.marks = marks;
             this.before = before;
+        }
+    }
+
+    /** What the undo of a {@code settings} switch kept. */
+    private static final class Kept
+    {
+        final Settings settings;
+
+        Kept(Settings settings)
+        {
+            this.settings = settings;
         }
     }
 
