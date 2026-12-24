@@ -270,15 +270,52 @@ no result, and the coordinator does not hand the plan the result of an answer th
   segment for the set of ranges the node replicates, until the ring changes; a request that covers all of them uses
   the kept ones, and skips the check for a segment whose documents all lie inside.
 - Token order holds inside a segment only. The searcher advances through **token windows**: for each window it
-  collects the matches of every segment and merges them by token, then key bytes. The window grows geometrically
-  while it yields too few rows and is bounded in hits, so the memory of a request is bounded by its page.
+  searches the segments one after the other up to the window's last token, and merges their matches by token, then
+  key bytes. The last token is chosen before the window is searched. Its documents, over all segments, are at most
+  what is left of `max_docs_visited` for the request, plus one per segment and those of its first token: each segment
+  takes a share by its documents, found with one binary search on its tokens; the limit is checked between windows.
+  Within that, a
+  window is as wide in tokens as the last one, scaled by the matches it found to half the bound in hits, or twice as
+  wide when it found none; the first window ends where the largest segment, searched first, finds its share of that
+  half. A window also ends at the end of the token where its matches reach the bound in hits; the segments searched
+  before drop their matches after that token, which the next window finds again.
+- A segment's plan and its iterators are kept from one window to the next, so a set of terms is built once per segment
+  and request. A request holds at most `filter_read_space` of heap (by default 64 MiB, at most 1/256 of the heap),
+  counted in bytes: 2 KiB per segment, the plans and iterators of its segments, the sets of documents they build, and
+  the matches it holds. A set of terms verified from doc values keeps the ordinals of its terms, not a bit per distinct
+  value of the field. After each segment that a window searches, while the request holds more than half of it beside the
+  matches of the window, the segment searched least recently reads its matches ahead, as many bytes as it gave to the
+  windows so far, at least one match and at most its share of a quarter of the space (at least 64 KiB), within what
+  `max_docs_visited` allows; then it releases its plan and iterators. The next windows take its matches from there, and
+  it is planned again only when they are used up. When the space is full while a segment is searched, the other segments
+  release their plans and iterators first, those searched least recently first, the matches of the window counted.
+  Inside a segment a conjunction costs its members in order until one costs at most 16 or 1/1,024 of the segment's
+  documents (at most 64 of them), the members that verify are planned and opened at their first candidate, and a
+  disjunction opens all its members; the sets of terms of one field in a disjunction are one set. While what the members
+  open along one path of the query does not fit beside what the request holds once no other segment keeps a plan, a
+  member keeps only its cost once costed, the members of conjunctions, disjunctions and exclusions are closed after each
+  use and opened again at the next, and a window ends at the end of a token. So a request never holds more than
+  `filter_read_space`, provided that it holds the 2 KiB per segment and what one path of the query opens, with two
+  exceptions: the matches of one token, which are one or two rows since a table of a JSON index has no clustering
+  columns and only rows whose partition keys collide on the token share one; and `deleteMatching`, which only the index
+  runs, for purges and cleanups, one segment at a time, with no budget. A query whose iterators do not fit is slower,
+  never refused: it may open the members of the query again for each candidate. So the read asks its stop signal, which
+  answers true once the read is aborted or its timeout has passed, before each window, each segment and each query on a
+  field that it plans, costs or opens (so each member opened again), and every 64 candidates, besides the enumerations
+  of the bounds below: once it answers true the read stops before the next of these, releases its plans, iterators and
+  matches, and ends with a timeout, never a failure of the shard. Such a request, also one that stops after closing
+  members, is a **read in reduced mode**: the replica counts it in the metrics of the table and logs, at most once a
+  minute, a warning that names the table and the directory of the shard, says that the filter does not fit
+  `filter_read_space`, and gives the queries on fields of the filter, the documents of the largest segment, the most
+  bytes the request held and how many times it closed members.
 - The lead clause is chosen by cost (for ranges and sets of terms, the cost of [section 5.3](03-CQL.md)); the other
   clauses verify candidates from doc values where they have them.
 - For each hit the replica reads the row with the JSON column, applies the matcher and returns the row as stored.
   A rejected candidate does not count against the tombstone thresholds of the read.
 - One searcher per request, released when the iterator closes; never kept across pages. A query takes its reader
   first and reads the shard's set of dedicated paths afterwards, so the set covers every document it sees
-  ([section 4.5](02-DOCUMENT-MODEL.md)). The searcher skips Lucene's count of clauses ([section 5.3](03-CQL.md)).
+  ([section 4.5](02-DOCUMENT-MODEL.md)). The whole query is one query class of the index, which Lucene's count of
+  clauses does not look into ([section 5.3](03-CQL.md)).
 - **Threads.** Range reads run on the read stage. At most `filter_max_concurrent` (default half of
   `concurrent_reads`) with a JSON plan run at once on a node; the next ones are parked without a thread, as
   `"refresh": "wait_for"` requests are ([section 6.4](04-WRITE-PATH.md)), so point reads always find a free thread.
@@ -287,15 +324,20 @@ no result, and the coordinator does not hand the plan the result of an answer th
   (candidates read and rejected by the matcher; accepted rows are not counted). When one is reached at the end of a
   token the replica answers with the rows it has and its stop position, and the coordinator continues it from there
   until the page is full or the statement's deadline passes; then the query times out. Work that a clause does for a
-  whole segment, such as building a set, is not counted: a continuation would repeat it. Returning a short page to
-  the client instead is a later change: the pager takes a page below its size as the end.
+  whole segment, such as building a set, is not counted: a continuation repeats it once per segment. Returning a short
+  page to the client instead is a later change: the pager takes a page below its size as the end.
 - **Placeholders** ([section 6.5](04-WRITE-PATH.md)) are candidates of every filter and are not counted as rejected.
   They have their own bound, `max_recheck_rows` (default 1,000) per request: when the ranges of a request hold more,
   the slices with the most are reported not indexed until the rest fits.
 
 **Cost of a page** on a replica: per shard it opens, the matches of the lead clause inside the token windows,
-plus a fixed cost per segment, clause **and window** (up to about 75 segments per shard; a selective filter needs a few
-windows per page). It does not depend on the page number when the clauses that verify have doc values. Shapes
+plus a fixed cost per segment and clause for each request, and per window the matches merged and one binary search
+per segment (up to about 75 segments per shard). When the iterators of the segments do not fit in `filter_read_space`,
+the cost per segment and clause is paid again once per buffer of matches a segment reads ahead, not per window: at
+most log2 of the largest buffer over the bytes of one match, plus the bytes of its matches over the largest buffer,
+times per segment. When those of one segment do not fit, each candidate opens again the members it verifies, and
+builds again the sets that they read. It does not depend on the page number when the clauses that verify have doc
+values. Shapes
 that degrade toward building a set over the segment, or a scan of the window: ranges and large `$in` on
 **catch-all** paths; filters made only of negations when few rows qualify (`$exists: false`, `$ne`); `$nin` with many
 values; paths with many `_trunc` documents. A warning is returned for a negation-only filter.
@@ -765,7 +807,7 @@ round trip, not included below.
 | Selective filter on dedicated paths | one or two seeks per segment, clause and window, on one thread | about 0.1 to 0.4 s with a cold cache, milliseconds with a warm one |
 | Broad clauses with few common rows | the matches of the lead clause, in steps of `max_docs_visited` | a lead clause of 5%, 50 million documents, with 16 tokens per node: 4 steps, 0.5 s, at `ONE`; 6 steps, 0.8 s, at `QUORUM`; one thread per replica. With 4 tokens 0.8 and 1.2 s |
 | Negations only, few rows qualify | the documents of the ranges | 14 s of one thread for a full pass; with 16 tokens per node 10 s at `ONE` and 17 s at `QUORUM`, in 70 and 120 steps, where the default range timeout is 10 s. Add a positive clause or raise the timeout |
-| Ranges and large `$in` on catch-all paths | the matches of the clause in whole segments, repeated by each request | hundreds of milliseconds per 10 million matches: declare the path |
+| Ranges and large `$in` on catch-all paths | the matches of the clause in whole segments, repeated by each request, and by each buffer of matches read ahead when the sets do not fit in `filter_read_space` | hundreds of milliseconds per 10 million matches: declare the path |
 | Sort, filter absent or dense | the term walk: a seek per segment, then about entries wanted / filter density | as a selective filter, on several threads; the same for few distinct values |
 | Sort, selective filter | the matches of the filter | 1 million matches: tens of milliseconds |
 | Sort with `LIMIT` up to 10,000 | entries: 1.5 × K in all; then K point reads in windows of 128 | the fetch dominates: 80 windows, a few hundred milliseconds |

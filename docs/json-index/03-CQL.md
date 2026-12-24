@@ -379,16 +379,24 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 - **Ranges and sets of points** (`d:p`, `l:p`, `t:p`) are the `newRangeQuery` and `newSetQuery` of the field classes,
   which build an `IndexOrDocValuesQuery`.
 - **Ranges and sets of terms** (`s:p`, `b:p`, `c:p`, `h:p`, `_any`, `_trunc`) are a **query class of the index**
-  around `TermRangeQuery` or `TermInSetQuery`. It changes one thing: the cost its scorer supplier reports. Lucene's is
-  about the size of the field, also for a range or a set with 10 matches, which makes the choice of the lead clause
-  ([section 10.3](06-READ-PATH.md)) wrong. The class adds up the document frequencies of the terms it matches in the
-  segment; after 256 terms it stops and reports the number of documents that have the field. The result is computed
-  once per segment and request (under 0.1 ms, measured). On 400,000 documents a string range and a set with 20 and 10
-  matches reported 20 and 10 instead of 400,000 (measured).
+  around a range of terms of its own, which reads the terms from the lower bound to the upper one (Lucene's
+  `TermRangeQuery` refuses bounds of about 1,000 bytes or more), or `TermInSetQuery`. It changes one thing: the cost
+  its scorer supplier reports. Lucene's is about the size of the field, also for a range or a set with 10 matches,
+  which makes the choice of the lead clause ([section 10.3](06-READ-PATH.md)) wrong. The class adds up the document
+  frequencies of the terms it matches in the segment; after 256 terms it extrapolates from the terms counted: a set by
+  its size (256 of its values, spread over the set, are counted), a range on a field with doc values (`s:p`, `c:p`) by
+  the number of terms between its bounds, which the doc values give in two lookups; on the other fields a range
+  reports the documents that have the field. The result is computed once per segment and request while the request
+  keeps the segment's plan ([section 10.3](06-READ-PATH.md)): a string range and a set with 20 and 10 matches report
+  about 20 and 10, not the documents of the field. A set of keys on `_pk` is not this class: each key is a term query
+  of its own, looked up with the exact seek that the bloom filter of `_pk` answers
+  ([section 4.6](02-DOCUMENT-MODEL.md)).
 - On `s:p` and `c:p` that class is the index side of an `IndexOrDocValuesQuery`, whose other side is
-  `SortedSetDocValuesField.newSlowRangeQuery`, or `TermInSetQuery` with `DOC_VALUES_REWRITE`. `KeywordField` has no
-  range builder. A range or a set on `b:p` is the set of the at most two terms inside it; its other side is
-  `NumericDocValuesField.newSlowRangeQuery`. The other fields have no doc values and use the class alone.
+  `SortedSetDocValuesField.newSlowRangeQuery` for a range, and for a set a query of the index that reads the values of
+  each candidate in the doc values and keeps the ordinals of the terms of the set, not Lucene's `DOC_VALUES_REWRITE`,
+  which takes a bit per distinct value of the field. `KeywordField` has no range builder. A range or a set on `b:p` is
+  the set of the at most two terms inside it; its other side is `NumericDocValuesField.newSlowRangeQuery`. The other
+  fields have no doc values and use the class alone.
 
 **Operators.** `∨`, `∧`, `−` are OR, AND, AND NOT. `n` below stands for the size.
 
@@ -445,18 +453,12 @@ Examples:
 | `{"$not": {"a": {"$size": 1}}}` | `{}`, `{"a": 3}`, `{"a": [1, 2]}` | `{"a": [3]}` |
 
 **Clause limits.** Lucene has two, both 1,024 and set by one process-wide value that is shared with SAI, so it is not
-changed:
-
-- *Leaf queries in a whole query*: `$all` with 100 values in a few properties is enough to pass it. The index's own
-  `IndexSearcher` overrides `rewrite` to skip that count (verified on Lucene 9.8 with 19,200 leaves).
-- *Clauses of one `BooleanQuery`*: it cannot be skipped. What the builder writes stays below it: after the
-  simplification of section 5.2 every member of an `$and` or `$or` has an operator, so a level has at most
-  `max_filter_properties` members (at most 100); an `$all` has at most `max_in_values` values (at most 1,000); a
-  `$match` or BM25 text at most 512 tokens; the values of `$in` are one set query per field. But Lucene's rewrite
-  moves the clauses of a disjunction inside a disjunction into the outer one: an `$or` of 94 `$in` on "both" paths, or
-  of two `$match` of 512 tokens, then throws. Every disjunction that is part of another query is therefore wrapped in
-  a second query class of the index, which rewrites and runs its content and which Lucene does not look into (both
-  cases, and 100 `$all` of 1,000 values, run on 9.8).
+changed: the leaf queries of a whole query, and the clauses of one `BooleanQuery`. A whole query is one query class of
+the index, which Lucene does not look into: Lucene runs only the queries on fields, and the index runs the
+conjunctions, disjunctions and exclusions per segment, led by the clause of lowest cost; the other clauses verify its
+candidates. Neither Lucene limit applies, to searches or to `deleteMatching`, whose rewrite by the writer counts one
+leaf; a conjunction or disjunction has at most 1,024 members (the largest filters, 100 `$all` of 1,000 values and an
+`$or` of 100 `$in` of 1,000 values on "both" paths, fit within these bounds).
 
 **The rules above were checked with an executable model** of the walk, the fields, the queries and the matcher:
 180 million (document, filter) pairs over 450,000 random documents, a quarter of them over a limit, in shards that merge
