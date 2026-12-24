@@ -409,6 +409,17 @@ final class QueueFixture implements AutoCloseable
             {
                 return 64L << 20;
             }
+
+            @Override
+            public long maxReadBytes()
+            {
+                return 64L << 20;
+            }
+
+            @Override
+            public void readInReducedMode()
+            {
+            }
         };
     }
 }
