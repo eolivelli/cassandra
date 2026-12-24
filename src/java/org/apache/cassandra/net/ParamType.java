@@ -22,6 +22,8 @@ import java.util.Map;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.index.IndexReadRequest;
+import org.apache.cassandra.index.IndexReadResult;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.Int32Serializer;
@@ -81,7 +83,15 @@ public enum ParamType
     /**
      * Failure response messages contain verb name of the incoming message.
      */
-    REQUEST_VERB_NAME                (19, StringSerializer.serializer);
+    REQUEST_VERB_NAME                (19, StringSerializer.serializer),
+
+    // The ids from 100 belong to the params of this fork; the ids below are taken as they come from upstream. An id
+    // below 128 is written in one byte.
+
+    /** What the coordinator of an index read asks of a replica: its limits. */
+    INDEX_READ_REQUEST               (100, IndexReadRequest.serializer),
+    /** What a replica reports about its answer to an index read: where it stopped, the ranges it could not read. */
+    INDEX_READ_RESULT                (101, IndexReadResult.serializer);
 
     final int id;
     /** The pre-4.0 name of the param, or null when the param does not exist in that dialect. */

@@ -37,6 +37,7 @@ import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
@@ -297,13 +298,15 @@ public class IndexDefaultMethodsTest
     @Test
     public void readResultCopiesItsLists()
     {
-        List<Range<Token>> notIndexed = new ArrayList<>(Collections.singletonList(ReplicaUtils.FULL_RANGE));
-        List<Range<Token>> incomplete = new ArrayList<>(Collections.singletonList(ReplicaUtils.FULL_RANGE));
+        Range<Token> notIndexedRange = new Range<>(new LongToken(0), new LongToken(10));
+        Range<Token> incompleteRange = new Range<>(new LongToken(20), new LongToken(30));
+        List<Range<Token>> notIndexed = new ArrayList<>(Collections.singletonList(notIndexedRange));
+        List<Range<Token>> incomplete = new ArrayList<>(Collections.singletonList(incompleteRange));
         IndexReadResult result = new IndexReadResult(null, notIndexed, incomplete, 7);
         notIndexed.clear();
         incomplete.clear();
-        assertThat(result.notIndexed).containsExactly(ReplicaUtils.FULL_RANGE);
-        assertThat(result.incomplete).containsExactly(ReplicaUtils.FULL_RANGE);
+        assertThat(result.notIndexed).containsExactly(notIndexedRange);
+        assertThat(result.incomplete).containsExactly(incompleteRange);
         assertThat(result.queuedMillis).isEqualTo(7);
     }
 

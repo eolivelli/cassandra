@@ -958,7 +958,7 @@ public class OutboundConnection
      */
     class LargeMessageDelivery extends Delivery
     {
-        static final int DEFAULT_BUFFER_SIZE = 32 * 1024;
+        static final int DEFAULT_BUFFER_SIZE = OutboundConnections.LARGE_MESSAGE_FIRST_FRAME;
 
         LargeMessageDelivery(ExecutorService executor)
         {

@@ -24,8 +24,11 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import com.google.common.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.db.MultiRangeReadCommand;
 import org.apache.cassandra.db.MultiRangeReadResponse;
@@ -40,6 +43,8 @@ import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexReadResult;
 import org.apache.cassandra.locator.Endpoints;
 import org.apache.cassandra.locator.EndpointsForRange;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -47,6 +52,7 @@ import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.locator.ReplicaPlan;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.ParamType;
 import org.apache.cassandra.net.ReadRequestCallback;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.sensors.Context;
@@ -60,7 +66,10 @@ import org.apache.cassandra.service.reads.ShortReadPartitionsProtection;
 import org.apache.cassandra.service.reads.ShortReadProtection;
 import org.apache.cassandra.service.reads.repair.NoopReadRepair;
 import org.apache.cassandra.service.reads.repair.ReadRepair;
+import org.apache.cassandra.service.reads.thresholds.WarningContext;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.NoSpamLogger;
 
 import javax.annotation.Nullable;
 
@@ -84,6 +93,8 @@ import javax.annotation.Nullable;
  */
 public class EndpointGroupingCoordinator
 {
+    private static final Logger logger = LoggerFactory.getLogger(EndpointGroupingCoordinator.class);
+
     private final PartitionRangeReadCommand command;
     private final DataLimits.Counter counter;
     private final Map<InetAddressAndPort, EndpointQueryContext> endpointContexts;
@@ -348,6 +359,19 @@ public class EndpointGroupingCoordinator
             @Override
             public void onResponse(Message<ReadResponse> response)
             {
+                Index.QueryPlan plan = multiRangeCommand.indexQueryPlan();
+                // an answer that a read warning fails has no rows for its result to describe: the plan does not see it
+                if (plan != null && plan.usesStopPositions()
+                    && !WarningContext.hasFailure(response.header.params().keySet()))
+                {
+                    RequestFailureReason reason = readResultFailure(plan, response);
+                    if (reason != null)
+                    {
+                        onFailure(response.from(), reason);
+                        return;
+                    }
+                }
+
                 // Count this endpoint's response in the shared accumulator. Once all distinct endpoints
                 // have responded, the accumulated max is flushed to the coordinator sensors exactly once.
                 execTimeAccumulator.onResponse(getRequestSensors());
@@ -361,6 +385,35 @@ public class EndpointGroupingCoordinator
                     // extract subrange response in token order
                     ReadResponse subrangeResponse = multiRangeResponse.subrangeResponse(multiRangeCommand, range);
                     handler.onResponse(Message.remoteResponse(response.header.from, Verb.RANGE_RSP, response.header.params(), subrangeResponse));
+                }
+            }
+
+            /**
+             * @return the reason for which the answer fails: its index read result is malformed, the plan refuses it or
+             * fails to take it; {@code null} if the plan accepts it
+             */
+            @Nullable
+            private RequestFailureReason readResultFailure(Index.QueryPlan plan, Message<ReadResponse> response)
+            {
+                IndexReadResult result = (IndexReadResult) response.header.params().get(ParamType.INDEX_READ_RESULT);
+                if (result != null && result.isMalformed())
+                {
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.SECONDS,
+                                     "Failing the answer of {} with a malformed index read result: {}",
+                                     response.from(), result.malformedReason());
+                    return RequestFailureReason.UNKNOWN;
+                }
+                try
+                {
+                    return plan.onReadResult(response.from(), result);
+                }
+                catch (Throwable t)
+                {
+                    JVMStabilityInspector.inspectThrowable(t);
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.SECONDS,
+                                     "Failing the answer of {}: the index query plan failed to take its result",
+                                     response.from(), t);
+                    return RequestFailureReason.UNKNOWN;
                 }
             }
 

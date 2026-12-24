@@ -38,9 +38,22 @@ public class WarningContext
     final WarnAbortCounter rowIndexReadSize = new WarnAbortCounter();
     final WarnAbortCounter indexReadSSTablesCount = new WarnAbortCounter();
 
+    private static final EnumSet<ParamType> FAILURES = EnumSet.of(ParamType.TOMBSTONE_FAIL,
+                                                                  ParamType.LOCAL_READ_SIZE_FAIL,
+                                                                  ParamType.ROW_INDEX_READ_SIZE_FAIL,
+                                                                  ParamType.TOO_MANY_REFERENCED_INDEXES_FAIL);
+
     public static boolean isSupported(Set<ParamType> keys)
     {
         return !Collections.disjoint(keys, SUPPORTED);
+    }
+
+    /**
+     * @return true if the parameters of an answer have a read warning that fails it
+     */
+    public static boolean hasFailure(Set<ParamType> keys)
+    {
+        return !Collections.disjoint(keys, FAILURES);
     }
 
     public RequestFailureReason updateCounters(Map<ParamType, Object> params, InetAddressAndPort from)

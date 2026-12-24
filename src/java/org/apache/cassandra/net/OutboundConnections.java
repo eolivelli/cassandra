@@ -63,6 +63,13 @@ public class OutboundConnections
     public static final int LARGE_MESSAGE_THRESHOLD = OTCP_LARGE_MESSAGE_THRESHOLD.getInt()
     - max(max(LegacyLZ4Constants.HEADER_LENGTH, HEADER_AND_TRAILER_LENGTH), FrameEncoderLZ4.HEADER_AND_TRAILER_LENGTH);
 
+    /**
+     * The bytes of payload that the first frame of a large message has at least: it is written from a buffer of this
+     * size, or larger when the buffer pool rounds up, and the header of the message and the size of its payload must
+     * be whole in it.
+     */
+    public static final int LARGE_MESSAGE_FIRST_FRAME = 32 * 1024;
+
     private final Condition metricsReady = newOneTimeCondition();
     private volatile InternodeOutboundMetrics metrics;
     private final Limit reserveCapacity;

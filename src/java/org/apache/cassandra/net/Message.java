@@ -1030,6 +1030,17 @@ public class Message<T>
             skipParams(in); // params
         }
 
+        /**
+         * @return the bytes of the header of a message, which the receiver must find whole in the first frame of the
+         * message, followed by the size of the payload: at most {@link OutboundConnections#LARGE_MESSAGE_FIRST_FRAME}
+         * bytes together for a large message
+         */
+        public int serializedHeaderSize(Header header, int version)
+        {
+            return version >= VERSION_40 ? serializedHeader(header, version)
+                                         : serializedHeaderSizePre40(header, version);
+        }
+
         private int serializedHeader(Header header, int version)
         {
             long size = 0;

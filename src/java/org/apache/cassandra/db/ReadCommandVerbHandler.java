@@ -19,6 +19,9 @@ package org.apache.cassandra.db;
 
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,11 +32,16 @@ import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.QueryCancelledException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.index.IndexReadRequest;
+import org.apache.cassandra.index.IndexReadResult;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.IVerbHandler;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.OutboundConnections;
+import org.apache.cassandra.net.ParamType;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.sensors.RequestTracker;
 import org.apache.cassandra.service.StorageService;
@@ -57,6 +65,19 @@ public class ReadCommandVerbHandler implements IVerbHandler<ReadCommand>
     private static final String exceptionMessageTemplate = "Exception thrown checking if token {} outside valid range for keyspace {} - permitting";
 
     public void doVerb(Message<ReadCommand> message)
+    {
+        try
+        {
+            read(message);
+        }
+        finally
+        {
+            // the parameters of the answer are not kept until the next read on this thread
+            MessageParams.reset();
+        }
+    }
+
+    private void read(Message<ReadCommand> message)
     {
         TableMetadata metadata = message.payload.metadata();
         if (metadata.isVirtual())
@@ -103,6 +124,17 @@ public class ReadCommandVerbHandler implements IVerbHandler<ReadCommand>
         validateTransientStatus(message);
         MessageParams.reset();
 
+        IndexReadRequest indexReadRequest =
+            (IndexReadRequest) message.header.params().get(ParamType.INDEX_READ_REQUEST);
+        if (indexReadRequest != null && indexReadRequest.isMalformed())
+        {
+            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.SECONDS,
+                             "Failing a read from {} with a malformed index read request: {}",
+                             message.from(), indexReadRequest.malformedReason());
+            MessagingService.instance().send(message.failureResponse(RequestFailureReason.UNKNOWN), message.from());
+            return;
+        }
+
         // Initialize the sensor and set ExecutorLocals
         RequestSensors requestSensors = SensorsFactory.instance.createRequestSensors(Set.of(command.metadata().keyspace));
         Context context = Context.from(command);
@@ -115,6 +147,8 @@ public class ReadCommandVerbHandler implements IVerbHandler<ReadCommand>
 
         long timeout = message.expiresAtNanos() - message.createdAtNanos();
         command.setMonitoringTime(message.createdAtNanos(), message.isCrossNode(), timeout, DatabaseDescriptor.getSlowQueryTimeout(NANOSECONDS));
+        if (indexReadRequest != null)
+            command.setIndexReadRequest(indexReadRequest);
 
         if (message.trackWarnings())
             command.trackWarnings();
@@ -145,6 +179,8 @@ public class ReadCommandVerbHandler implements IVerbHandler<ReadCommand>
 
             response = command.createEmptyResponse();
             Message<ReadResponse> reply = message.responseWith(response);
+            // the empty answer does not have the rows that an index read result would describe
+            MessageParams.remove(ParamType.INDEX_READ_RESULT);
             reply = MessageParams.addToMessage(reply);
 
             MessagingService.instance().send(reply, message.from());
@@ -175,7 +211,17 @@ public class ReadCommandVerbHandler implements IVerbHandler<ReadCommand>
 
             Tracing.trace("Enqueuing response to {}", message.from());
             Message<ReadResponse> reply = replyBuilder.build();
-            reply = MessageParams.addToMessage(reply);
+            reply = withIndexReadResultThatFits(MessageParams.addToMessage(reply),
+                                                MessagingService.instance().versions.get(message.from()));
+            if (reply == null)
+            {
+                NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.SECONDS,
+                                 "Failing a read from {}: its answer has a header larger than {} bytes even with " +
+                                 "the smallest index read result", message.from(),
+                                 OutboundConnections.LARGE_MESSAGE_FIRST_FRAME);
+                MessagingService.instance().send(message.failureResponse(RequestFailureReason.UNKNOWN), message.from());
+                return;
+            }
             MessagingService.instance().send(reply, message.from());
         }
         else
@@ -183,6 +229,47 @@ public class ReadCommandVerbHandler implements IVerbHandler<ReadCommand>
             Tracing.trace("Discarding partial response to {} (timed out)", message.from());
             MessagingService.instance().metrics.recordDroppedMessage(message, message.elapsedSinceCreated(NANOSECONDS), NANOSECONDS);
         }
+    }
+
+    /**
+     * The header of a message and the size of its payload must be whole in the first frame of the message, at most
+     * {@link OutboundConnections#LARGE_MESSAGE_FIRST_FRAME} bytes. When an index read result makes them larger, its
+     * nearest sub-ranges are joined until they fit, and if that is not enough, it is replaced by the result with the
+     * whole ring not indexed.
+     *
+     * @param version the messaging version the answer is written at
+     * @return the answer with a header that fits, or {@code null} if it does not fit even with the smallest result
+     */
+    @Nullable
+    @VisibleForTesting
+    static <T> Message<T> withIndexReadResultThatFits(Message<T> reply, int version)
+    {
+        IndexReadResult result = (IndexReadResult) reply.header.params().get(ParamType.INDEX_READ_RESULT);
+        if (result == null)
+            return reply;
+        int excess = headerExcess(reply, version);
+        if (excess <= 0)
+            return reply;
+
+        int ranges = result.notIndexed.size() + result.incomplete.size();
+        int lists = (result.notIndexed.isEmpty() ? 0 : 1) + (result.incomplete.isEmpty() ? 0 : 1);
+        int maxRanges = ranges - (excess + IndexReadResult.RANGE_SIZE - 1) / IndexReadResult.RANGE_SIZE;
+        if (maxRanges >= lists)
+        {
+            Message<T> joined = reply.withParam(ParamType.INDEX_READ_RESULT, result.boundedTo(maxRanges));
+            if (headerExcess(joined, version) <= 0)
+                return joined;
+        }
+        Message<T> smallest = reply.withParam(ParamType.INDEX_READ_RESULT, result.everythingNotIndexed());
+        return headerExcess(smallest, version) <= 0 ? smallest : null;
+    }
+
+    private static int headerExcess(Message<?> message, int version)
+    {
+        // the first frame holds the size of the payload too, an unsigned vint of at most 5 bytes
+        return Message.serializer.serializedHeaderSize(message.header, version)
+               + TypeSizes.sizeofUnsignedVInt(Integer.MAX_VALUE)
+               - OutboundConnections.LARGE_MESSAGE_FIRST_FRAME;
     }
 
     private void validateTransientStatus(Message<ReadCommand> message)

@@ -1763,15 +1763,18 @@ public interface Index
         }
 
         /**
-         * Called on the coordinator, on a messaging thread, when the answer of a replica arrives and before its rows
-         * are used. The plan can remember what the replica reported until {@link #postProcessor} runs. Can be called
-         * concurrently for different replicas, so the state must be thread safe; it must not block. The same plan can
-         * serve several pages of one statement.
+         * Called on the coordinator of a range read grouped by replica, for a plan that
+         * {@linkplain #usesStopPositions() uses stop positions}, on a messaging thread, when the answer of a replica
+         * arrives and before its rows are used. Not called for an answer that a read warning fails, nor for one whose
+         * result is malformed, which fails. The plan can remember what the replica reported until
+         * {@link #postProcessor} runs. Can be called concurrently for different replicas, so the state must be thread
+         * safe; it must not block. The same plan can serve several pages of one statement. An exception fails the
+         * answer as a reason does.
          *
          * @param endpoint the replica that answered; an answer can cover many ranges
          * @param result what the replica reported about its answer, or {@code null} if it reported nothing
-         * @return {@code null} to accept the answer, or a reason for which it fails for the ranges reported incomplete:
-         * they are asked of other replicas, and the statement fails with this reason when there is none left
+         * @return {@code null} to accept the answer, or a reason for which every range of the answer fails, as when
+         * the replica answers with a failure
          */
         @Nullable
         default RequestFailureReason onReadResult(InetAddressAndPort endpoint, @Nullable IndexReadResult result)

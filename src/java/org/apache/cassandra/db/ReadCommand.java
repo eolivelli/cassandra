@@ -577,7 +577,7 @@ public abstract class ReadCommand extends AbstractReadQuery
             {
                 cfs.indexManager.checkQueryability(indexQueryPlan);
 
-                searcher = indexQueryPlan.searcherFor(this);
+                searcher = indexQueryPlan.searcherFor(this, indexReadRequest);
                 Tracing.trace("Executing read on {}.{} using index{} {}",
                               cfs.metadata.keyspace,
                               cfs.metadata.name,
