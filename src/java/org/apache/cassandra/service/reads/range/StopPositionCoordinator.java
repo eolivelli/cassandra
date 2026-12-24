@@ -60,6 +60,8 @@ import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
+import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
@@ -257,21 +259,32 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     }
 
     /**
-     * Reserves the first bytes of the read and sends the first requests. If it throws, the coordinator is closed.
+     * Reserves the first bytes of the read and sends the first requests. If sending throws, the coordinator is closed.
+     * When the floor of the reservation does not become free in time, nothing is sent and it fails: with
+     * {@link OverloadedException} in the first round of a page, since then no request of the statement has been sent and
+     * another coordinator may be tried, and with a read failure of reason {@link RequestFailureReason#INDEX_OVERLOADED}
+     * in a later round.
      *
-     * @throws ReadFailureException with {@link RequestFailureReason#INDEX_OVERLOADED} when the floor of the reservation
-     * did not become free in time; then nothing is sent
+     * @param firstRound whether this is the first round of the page
      */
-    void start()
+    void start(boolean firstRound)
     {
         Index.QueryPlan plan = command.indexQueryPlan();
-        RowReservation started = RowReservation.start(plan == null ? null : plan.rowSpace(), expectedBytes, clock,
-                                                      deadlineNanos());
+        Index.RowSpace space = plan == null ? null : plan.rowSpace();
+        RowReservation started = RowReservation.start(space, expectedBytes, clock, deadlineNanos());
         if (started == null)
         {
-            throw new ReadFailureException(consistencyLevel(), 0, blockFor(), false,
-                                           Collections.singletonMap(FBUtilities.getBroadcastAddressAndPort(),
-                                                                    RequestFailureReason.INDEX_OVERLOADED));
+            if (!firstRound)
+            {
+                throw new ReadFailureException(consistencyLevel(), 0, blockFor(), false,
+                                               Collections.singletonMap(FBUtilities.getBroadcastAddressAndPort(),
+                                                                        RequestFailureReason.INDEX_OVERLOADED));
+            }
+            OverloadedException overloaded = new OverloadedException(
+                String.format("The coordinator could not reserve %s in %s for the rows of an index read",
+                              FBUtilities.prettyPrintMemory(RowReservation.FLOOR), space.name()));
+            ExpectedReadFailure.logAtLimitedRate(overloaded);
+            throw overloaded;
         }
         List<Request> toSend;
         synchronized (this)

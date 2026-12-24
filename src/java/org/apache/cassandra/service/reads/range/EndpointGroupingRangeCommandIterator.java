@@ -25,6 +25,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.locator.ReplicaPlan;
 import org.apache.cassandra.service.QueryInfoTracker;
@@ -109,7 +110,17 @@ public class EndpointGroupingRangeCommandIterator extends RangeCommandIterator
                                                                                     requestTime,
                                                                                     readTracker,
                                                                                     ranges -> rangesQueried += ranges);
-        coordinator.start();
+        try
+        {
+            coordinator.start(batchesRequested == 0);
+        }
+        catch (OverloadedException e)
+        {
+            // as the other refusals of a coordinator that is overloaded
+            rangeMetrics.unavailables.mark();
+            Tracing.trace("Overloaded");
+            throw e;
+        }
         // one round trip for the metric; the continuations are requests within the round, traced one by one
         batchesRequested++;
         Tracing.trace("Submitted range read requests with stop positions to {} endpoints", coordinator.endpoints());

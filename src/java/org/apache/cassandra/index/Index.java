@@ -1663,6 +1663,12 @@ public interface Index
          * so it is read for each statement.
          */
         long maxWaitNanos();
+
+        /**
+         * The name of the space for operators, such as the setting that sizes it, named in the error of a statement
+         * whose first reservation fails.
+         */
+        String name();
     }
 
     /**

@@ -47,6 +47,7 @@ import javax.annotation.Nullable;
 
 import org.junit.AfterClass;
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.Util;
@@ -99,6 +100,8 @@ import org.apache.cassandra.locator.EndpointsForRange;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.locator.ReplicaPlan;
+import org.apache.cassandra.metrics.ClientRangeRequestMetrics;
+import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.ParamType;
@@ -112,6 +115,7 @@ import org.apache.cassandra.service.reads.thresholds.CoordinatorWarnings;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_RANDOM_SEED;
@@ -134,6 +138,12 @@ public class StopPositionMergeTest extends CQLTester
 
     private ColumnFamilyStore cfs;
     private ColumnMetadata column;
+
+    @BeforeClass
+    public static void startNativeTransport()
+    {
+        requireNetwork();
+    }
 
     @AfterClass
     public static void stopNetwork()
@@ -232,6 +242,49 @@ public class StopPositionMergeTest extends CQLTester
         sim.put(1, other, match);
         assertEquals(Collections.singletonList(other),
                      sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "stale match next to a match"));
+    }
+
+    /**
+     * A client whose index read finds the row space of its coordinator full in the first round gets an overloaded error,
+     * which a driver retries on another coordinator when the statement is marked idempotent, naming the space, and not a
+     * read failure. It counts as unavailable.
+     */
+    @Test
+    public void fullRowSpaceOfTheCoordinatorIsAnOverloadedError() throws Throwable
+    {
+        execute("INSERT INTO %s (k, v) VALUES (1, 1)");
+        MergeIndex.space = new Space(FLOOR - 1);
+        ClientRangeRequestMetrics metrics = ClientRequestsMetricsProvider.instance.metrics(KEYSPACE).rangeMetrics;
+        long failures = metrics.failures.getCount();
+        long unavailables = metrics.unavailables.getCount();
+        assertThatThrownBy(() -> executeNet("SELECT k FROM %s WHERE v = 1"))
+        .isInstanceOf(com.datastax.driver.core.exceptions.OverloadedException.class)
+        .hasMessageContaining("test_row_space");
+        assertEquals(failures, metrics.failures.getCount());
+        assertEquals(unavailables + 1, metrics.unavailables.getCount());
+        assertEquals(0, ((Space) MergeIndex.space).total);
+    }
+
+    /**
+     * A round after the first whose floor is not free fails the read as overloaded, since requests of the statement were
+     * already sent; nothing stays reserved.
+     */
+    @Test
+    public void laterRoundWithoutRowSpaceIsAReadFailure()
+    {
+        Sim sim = new Sim(new Random(9), 2, 2, 1, ConsistencyLevel.ONE);
+        sim.fill(50, 1, false, 0, 0);
+        Space space = new Space(1 << 30);
+        ClientRangeRequestMetrics metrics = ClientRequestsMetricsProvider.instance.metrics(KEYSPACE).rangeMetrics;
+        long failures = metrics.failures.getCount();
+        long unavailables = metrics.unavailables.getCount();
+        assertThatThrownBy(() -> sim.readByRounds(space, () -> space.full = true))
+        .isInstanceOfSatisfying(ReadFailureException.class,
+                                e -> assertEquals(Collections.singleton(RequestFailureReason.INDEX_OVERLOADED),
+                                                  new HashSet<>(e.failureReasonByEndpoint.values())));
+        assertEquals(failures + 1, metrics.failures.getCount());
+        assertEquals(unavailables, metrics.unavailables.getCount());
+        assertEquals(0, space.total);
     }
 
     /**
@@ -801,18 +854,7 @@ public class StopPositionMergeTest extends CQLTester
                                         String context) throws Throwable
         {
             MergeIndex.space = space;
-            Set<InetAddressAndPort> simulated = new HashSet<>(nodes);
-            BiPredicate<Message<?>, InetAddressAndPort> sink = (message, to) -> {
-                if (!simulated.contains(to))
-                    return true;
-                if (message.verb() == Verb.MULTI_RANGE_REQ)
-                    onRangeRequest(message, to);
-                else if (message.verb() == Verb.READ_REQ)
-                    onPointRead(message, to);
-                else
-                    throw new AssertionError("Unexpected message " + message.verb());
-                return false;
-            };
+            BiPredicate<Message<?>, InetAddressAndPort> sink = answering();
             PartitionRangeReadCommand command = command(limit);
             List<DecoratedKey> expected = oracle(readPlans, command.nowInSec(), limit);
             MessagingService.instance().outboundSink.add(sink);
@@ -825,7 +867,7 @@ public class StopPositionMergeTest extends CQLTester
                                             QueryInfoTracker.ReadTracker.NOOP, ranges -> {}, Clock.Global::nanoTime);
             try
             {
-                coordinator.start();
+                coordinator.start(true);
                 while (returned.size() < limit && coordinator.hasNext())
                 {
                     try (RowIterator partition = coordinator.next())
@@ -857,6 +899,58 @@ public class StopPositionMergeTest extends CQLTester
             // a stop at the greatest token completes the ranges that end the ring
             assertEquals(context, 0, requestsFromTheGreatestToken.get());
             return returned;
+        }
+
+        /**
+         * Reads through the range-read iterator with one replica plan in its first round, and runs {@code afterFirstRow}
+         * when the first row is returned.
+         *
+         * @return the keys returned
+         */
+        List<DecoratedKey> readByRounds(Space space, Runnable afterFirstRow)
+        {
+            MergeIndex.space = space;
+            BiPredicate<Message<?>, InetAddressAndPort> sink = answering();
+            MessagingService.instance().outboundSink.add(sink);
+            List<DecoratedKey> returned = new ArrayList<>();
+            try (RangeCommandIterator iterator =
+                 new EndpointGroupingRangeCommandIterator(CloseableIterator.wrap(plans.iterator()),
+                                                          command(Integer.MAX_VALUE), 1, 1, plans.size(),
+                                                          Dispatcher.RequestTime.forImmediateExecution(),
+                                                          QueryInfoTracker.ReadTracker.NOOP))
+            {
+                while (iterator.hasNext())
+                {
+                    try (RowIterator partition = iterator.next())
+                    {
+                        if (returned.isEmpty())
+                            afterFirstRow.run();
+                        returned.add(partition.partitionKey());
+                    }
+                }
+            }
+            finally
+            {
+                MessagingService.instance().outboundSink.remove(sink);
+            }
+            return returned;
+        }
+
+        // answers the requests sent to the simulated nodes
+        private BiPredicate<Message<?>, InetAddressAndPort> answering()
+        {
+            Set<InetAddressAndPort> simulated = new HashSet<>(nodes);
+            return (message, to) -> {
+                if (!simulated.contains(to))
+                    return true;
+                if (message.verb() == Verb.MULTI_RANGE_REQ)
+                    onRangeRequest(message, to);
+                else if (message.verb() == Verb.READ_REQ)
+                    onPointRead(message, to);
+                else
+                    throw new AssertionError("Unexpected message " + message.verb());
+                return false;
+            };
         }
 
         private PartitionRangeReadCommand command(int limit)
@@ -904,6 +998,8 @@ public class StopPositionMergeTest extends CQLTester
         final long size;
         long total;
         long max;
+        // nothing more can be reserved, as when other statements hold the rest of the space
+        volatile boolean full;
 
         Space(long size)
         {
@@ -913,7 +1009,7 @@ public class StopPositionMergeTest extends CQLTester
         @Override
         public synchronized long reserveUpTo(long min, long wanted)
         {
-            long free = size - total;
+            long free = full ? 0 : size - total;
             if (free < min)
                 return 0;
             long got = Math.min(wanted, free);
@@ -946,6 +1042,12 @@ public class StopPositionMergeTest extends CQLTester
         public long maxWaitNanos()
         {
             return 0;
+        }
+
+        @Override
+        public String name()
+        {
+            return "test_row_space";
         }
     }
 

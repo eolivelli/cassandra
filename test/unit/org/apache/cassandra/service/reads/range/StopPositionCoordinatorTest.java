@@ -64,6 +64,7 @@ import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
@@ -244,7 +245,7 @@ public class StopPositionCoordinatorTest extends CQLTester
         CoordinatorWarnings.init();
         try
         {
-            coordinator.start();
+            coordinator.start(true);
             assertEquals(2, sim.pendingCount());
             assertEquals(0, coordinator.discardedTokens());
 
@@ -294,7 +295,7 @@ public class StopPositionCoordinatorTest extends CQLTester
         int returned = 0;
         try
         {
-            coordinator.start();
+            coordinator.start(true);
             while (returned < 5 && coordinator.hasNext())
             {
                 try (RowIterator partition = coordinator.next())
@@ -368,7 +369,7 @@ public class StopPositionCoordinatorTest extends CQLTester
         List<DecoratedKey> keys = new ArrayList<>();
         try
         {
-            coordinator.start();
+            coordinator.start(true);
             while (coordinator.hasNext())
             {
                 try (RowIterator partition = coordinator.next())
@@ -523,7 +524,7 @@ public class StopPositionCoordinatorTest extends CQLTester
         sim = new Sim(config, new Random(6));
         sim.hold = true;
         StopPositionCoordinator coordinator = sim.coordinator(command(), Integer.MAX_VALUE);
-        coordinator.start();
+        coordinator.start(true);
         assertTrue(sim.pendingCount() > 0);
         assertTrue(space.total > 0);
         coordinator.close();
@@ -534,7 +535,9 @@ public class StopPositionCoordinatorTest extends CQLTester
     }
 
     /**
-     * Less than the floor free on the node: the read fails as overloaded and sends nothing.
+     * Less than the floor free on the node: nothing is sent. In the first round of a page the coordinator is
+     * overloaded, so the client may try another one; in a later round, after requests of the statement were sent, the
+     * read fails as overloaded.
      */
     @Test
     public void overloadedWhenTheFloorIsNotFree()
@@ -544,12 +547,18 @@ public class StopPositionCoordinatorTest extends CQLTester
         space.waitNanos = 1_000_000;
         StopIndex.space = space;
         sim = new Sim(config, new Random(7));
-        StopPositionCoordinator coordinator = sim.coordinator(command(), Integer.MAX_VALUE);
-        assertThatThrownBy(coordinator::start)
+        StopPositionCoordinator first = sim.coordinator(command(), Integer.MAX_VALUE);
+        assertThatThrownBy(() -> first.start(true))
+        .isInstanceOf(OverloadedException.class)
+        .hasMessageContaining("test_row_space");
+        first.close();
+
+        StopPositionCoordinator later = sim.coordinator(command(), Integer.MAX_VALUE);
+        assertThatThrownBy(() -> later.start(false))
         .isInstanceOfSatisfying(ReadFailureException.class,
                                 e -> assertEquals(Collections.singleton(RequestFailureReason.INDEX_OVERLOADED),
                                                   new HashSet<>(e.failureReasonByEndpoint.values())));
-        coordinator.close();
+        later.close();
         assertEquals(0, sim.requests);
         assertEquals(0, space.total);
     }
@@ -569,7 +578,7 @@ public class StopPositionCoordinatorTest extends CQLTester
         sim = new Sim(config, new Random(8));
         sim.failAfter = 2;
         StopPositionCoordinator coordinator = sim.coordinator(command(), Integer.MAX_VALUE);
-        coordinator.start();
+        coordinator.start(true);
         assertThatThrownBy(() -> {
             while (coordinator.hasNext())
                 coordinator.next().close();
@@ -606,7 +615,7 @@ public class StopPositionCoordinatorTest extends CQLTester
             StopPositionCoordinator coordinator = sim.coordinator(command(), pageSize, sim.plansAfter(last));
             try
             {
-                coordinator.start();
+                coordinator.start(true);
                 while (read < pageSize && coordinator.hasNext())
                 {
                     try (RowIterator partition = coordinator.next())
@@ -651,7 +660,7 @@ public class StopPositionCoordinatorTest extends CQLTester
                                                                           ranges -> {}, Clock.Global::nanoTime);
         try
         {
-            coordinator.start();
+            coordinator.start(true);
             assertThatThrownBy(coordinator::hasNext).isInstanceOf(ReadTimeoutException.class);
         }
         finally
@@ -680,7 +689,7 @@ public class StopPositionCoordinatorTest extends CQLTester
         sim.failAfter = 4;
         sim.failure = RequestFailureReason.TIMEOUT;
         StopPositionCoordinator coordinator = sim.coordinator(command(), Integer.MAX_VALUE);
-        coordinator.start();
+        coordinator.start(true);
         assertThatThrownBy(() -> {
             while (coordinator.hasNext())
                 coordinator.next().close();
@@ -704,7 +713,7 @@ public class StopPositionCoordinatorTest extends CQLTester
         sim = new Sim(config, new Random(14));
         sim.throwOnSend = true;
         StopPositionCoordinator coordinator = sim.coordinator(command(), Integer.MAX_VALUE);
-        assertThatThrownBy(coordinator::start).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> coordinator.start(true)).isInstanceOf(IllegalStateException.class);
         assertEquals(0, space.total);
     }
 
@@ -779,7 +788,7 @@ public class StopPositionCoordinatorTest extends CQLTester
         List<DecoratedKey> keys = new ArrayList<>();
         try
         {
-            coordinator.start();
+            coordinator.start(true);
             while (keys.size() < limit && coordinator.hasNext())
             {
                 try (RowIterator partition = coordinator.next())
@@ -1425,6 +1434,12 @@ public class StopPositionCoordinatorTest extends CQLTester
         public long maxWaitNanos()
         {
             return waitNanos;
+        }
+
+        @Override
+        public String name()
+        {
+            return "test_row_space";
         }
     }
 

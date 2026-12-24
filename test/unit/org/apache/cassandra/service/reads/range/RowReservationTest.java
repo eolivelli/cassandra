@@ -237,5 +237,11 @@ public class RowReservationTest
         {
             return waitNanos;
         }
+
+        @Override
+        public String name()
+        {
+            return "test_row_space";
+        }
     }
 }

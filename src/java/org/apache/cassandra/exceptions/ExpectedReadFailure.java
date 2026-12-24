@@ -31,10 +31,10 @@ import org.apache.cassandra.utils.NoSpamLogger;
 public interface ExpectedReadFailure extends InternalRequestExecutionException
 {
     /**
-     * Logs a marked exception at WARN, with its message and without its stack trace, at most once per second per
+     * Logs an expected refusal at WARN, with its message and without its stack trace, at most once per second per
      * exception class.
      *
-     * @param failure the marked exception
+     * @param failure the exception of the refusal
      */
     static void logAtLimitedRate(Throwable failure)
     {
