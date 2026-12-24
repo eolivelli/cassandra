@@ -48,6 +48,8 @@ import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.filter.IndexHints;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.BootStrapper;
 import org.apache.cassandra.exceptions.InvalidRequestException;
@@ -71,6 +73,7 @@ import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -542,8 +545,118 @@ public class JsonQueryTest extends CQLTester
         // the expression of the statement as a literal
         assertRows(execute("SELECT k FROM %s WHERE k = 1 AND expr(" + indexName + ", '{\"filter\": {\"_id\": 1}}')"),
                    row(1));
-        // none of these reads used the index, which no refresh has shown the row yet
+        // none of these reads used the index, which no refresh has shown the row yet, nor does an _id-only filter
+        assertThat(query("{\"filter\": {\"_id\": 1}}")).containsExactly(1);
         assertThat(query("{\"filter\": {\"a\": 1}}")).isEmpty();
+    }
+
+    @Test
+    public void testReadsOfTheKeysOfIds() throws Throwable
+    {
+        createTableAndIndex();
+        writeRows();
+        // no refresh: the keys are read without the index
+        assertThat(query("{}")).isEmpty();
+        String[] filters = { "{\"filter\": {\"_id\": 7}}",
+                             "{\"filter\": {\"_id\": {\"$in\": [30, 3, 5000, 3.0, 17]}}}",
+                             "{\"filter\": {\"_id\": {\"$in\": [3, 4, 6, 8, 10]}, \"name\": \"n3\"}}",
+                             "{\"filter\": {\"$and\": [{\"_id\": {\"$in\": [1, 2, 3]}}, " +
+                             "{\"_id\": {\"$in\": [3, 2]}}]}}" };
+        for (String filter : filters)
+        {
+            List<Integer> expected = expected(filter);
+            assertThat(expected).as(filter).isNotEmpty();
+            assertThat(query(filter)).as(filter).isEqualTo(expected);
+            assertThat(keys(executeNet(select("k"), filter))).as(filter).isEqualTo(expected);
+        }
+
+        // no key, also when the rest of the filter matches nothing: nothing is read
+        for (String filter : new String[]{ "{\"filter\": {\"_id\": {\"$in\": []}}}",
+                                           "{\"filter\": {\"$and\": [{\"_id\": 1}, {\"_id\": 2}]}}",
+                                           "{\"filter\": {\"name\": {\"$in\": []}}}" })
+        {
+            long reads = localReads();
+            assertThat(query(filter)).as(filter).isEmpty();
+            assertThat(keys(executeNet(select("k"), filter))).as(filter).isEmpty();
+            assertThat(keys(executeNet(serial(select("k"), filter)))).as(filter).isEmpty();
+            assertThat(localReads()).as(filter).isEqualTo(reads);
+        }
+
+        // the keys of the statement: _id beside another key reads nothing
+        String in = "{\"filter\": {\"_id\": {\"$in\": [2, 3, 4]}}}";
+        long reads = localReads();
+        assertThat(keys(execute("SELECT k FROM %s WHERE k = 1 AND expr(" + indexName + ", ?)", in))).isEmpty();
+        assertThat(localReads()).isEqualTo(reads);
+        assertThat(keys(execute("SELECT k FROM %s WHERE k IN (1, 3, 4) AND expr(" + indexName + ", ?)", in)))
+        .isEqualTo(expected(in, row -> row.getInt("k") != 2));
+        String afterTwo = "SELECT k FROM %s WHERE token(k) > token(2) AND expr(" + indexName + ", ?)";
+        long two = tokenOf(2);
+        assertThat(keys(execute(afterTwo, in))).isEqualTo(expected(in, row -> tokenOf(row.getInt("k")) > two));
+
+        // the keys are read without the index, which a hint cannot force
+        assertThatThrownBy(() -> execute(select("k") + " WITH included_indexes = {" + indexName + '}',
+                                         "{\"filter\": {\"_id\": 7}}"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining(IndexHints.NON_INCLUDABLE_INDEXES_ERROR);
+
+        // at SERIAL one key only
+        assertThat(keys(executeNet(serial(select("k"), "{\"filter\": {\"_id\": 7}}")))).containsExactly(7);
+        assertThatThrownBy(() -> executeNet(serial(select("k"), in)))
+        .isInstanceOf(com.datastax.driver.core.exceptions.InvalidQueryException.class)
+        .hasMessageContaining("may only be requested for one partition at a time");
+
+        // the guardrail on the keys of a select counts the keys
+        int warn = Guardrails.instance.getPartitionKeysInSelectWarnThreshold();
+        int fail = Guardrails.instance.getPartitionKeysInSelectFailThreshold();
+        try
+        {
+            Guardrails.instance.setPartitionKeysInSelectThreshold(-1, 2);
+            assertThatThrownBy(() -> executeNet(select("k"), in))
+            .hasMessageContaining("number of partition keys 3 exceeds fail threshold of 2");
+            assertThat(keys(executeNet(select("k"), "{\"filter\": {\"_id\": {\"$in\": [2, 3]}}}"))).hasSize(2);
+        }
+        finally
+        {
+            Guardrails.instance.setPartitionKeysInSelectThreshold(warn, fail);
+        }
+
+        // paged, in windows of fetch_window keys
+        StringBuilder many = new StringBuilder("{\"filter\": {\"_id\": {\"$in\": [");
+        for (int k = 0; k < 60; k++)
+            many.append(k * 3).append(k < 59 ? ", " : "]}, \"name\": {\"$ne\": \"n2\"}}}");
+        String paged = many.toString();
+        List<Integer> expected = expected(paged);
+        int window = settings().fetch_window;
+        try
+        {
+            for (int fetchWindow : new int[]{ 1, 7, 128 })
+            {
+                settings().fetch_window = fetchWindow;
+                assertThat(index.partitionKeysReadWindow()).isEqualTo(fetchWindow);
+                for (int pageSize : new int[]{ 1, 5, 100 })
+                {
+                    assertThat(keys(executeNetWithPaging(select("k"), pageSize, paged)))
+                    .as("window " + fetchWindow + ", page " + pageSize).isEqualTo(expected);
+                }
+                assertThat(keys(execute(select("k") + " LIMIT 4", paged))).isEqualTo(expected.subList(0, 4));
+            }
+        }
+        finally
+        {
+            settings().fetch_window = window;
+        }
+    }
+
+    private long localReads()
+    {
+        TableMetrics metrics = getCurrentColumnFamilyStore().metric;
+        return metrics.readLatency.tableOrKeyspaceMetric().latency.getCount()
+               + metrics.rangeLatency.tableOrKeyspaceMetric().latency.getCount();
+    }
+
+    private long tokenOf(int k)
+    {
+        return (Long) currentTableMetadata().partitioner.getToken(Int32Type.instance.decompose(k)).getTokenValue();
     }
 
     private Statement serial(String query, Object... values)

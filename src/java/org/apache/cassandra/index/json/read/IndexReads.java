@@ -328,6 +328,15 @@ public final class IndexReads
         return keys;
     }
 
+    /**
+     * @return {@code fetch_window}, read when the statement is executed
+     * @see Index#partitionKeysReadWindow()
+     */
+    public int partitionKeysReadWindow()
+    {
+        return DatabaseDescriptor.getRawConfig().json_index.fetch_window;
+    }
+
     /** @see Index#expressionUsesPartitionKey(RowFilter.CustomExpression) */
     public boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
     {

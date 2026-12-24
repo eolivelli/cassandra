@@ -521,6 +521,12 @@ public class JsonIndex implements Index
     }
 
     @Override
+    public int partitionKeysReadWindow()
+    {
+        return reads.partitionKeysReadWindow();
+    }
+
+    @Override
     public boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
     {
         return reads.expressionUsesPartitionKey(expression);
