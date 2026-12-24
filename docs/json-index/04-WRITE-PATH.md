@@ -270,11 +270,13 @@ never creates a hint.
 - Metrics: `WritesRefusedByCoordinator`, `EntriesDropped`, `Gaps`.
 
 **Completion.** `prepareWrite` returns a handle with the entry and its reservation, or with no reservation when the
-queue is full. `indexerFor` takes the handle and notes the epoch of the memtable it receives. A new method,
-`UpdateTransaction.completed(boolean success)`, runs in a `finally` that encloses both `newUpdateTransaction` and the
-memtable put in `ColumnFamilyStore.apply`, inside the write order group:
+queue is full. `indexerFor` takes the handle and notes the epoch of the memtable it receives.
+`UpdateTransaction.completed(boolean success)` runs in a `finally` around the memtable put in
+`ColumnFamilyStore.apply`, inside the write order group; when `newUpdateTransaction` throws, it completes with failure
+the indexers it had already created:
 
-- success: the entry is enqueued, once per write whatever callbacks the memtable made;
+- success: the put returned, even if `apply` fails after it (cache invalidation, metrics, write hooks). The entry is
+  enqueued, once per write whatever callbacks the memtable made;
 - failure, after the put started: a **refresh entry** is enqueued instead. An exception can follow a memtable update
   that did succeed (memory accounting, flush signalling), so forgetting the write could lose what the memtable holds;
 - failure before the put (another index threw in `indexerFor`): the reservation is released. `newUpdateTransaction`
@@ -288,9 +290,11 @@ completed.
 
 - **No entry of a memtable is enqueued after the flush of that memtable has passed its write barrier**, because
   completion runs inside the write order group. The same holds for its gap marks.
-- **Invariant: an indexer thread never waits** for a flush, a write barrier, the completion of a write, or a vector
-  insert queue. Without it, a commit log replay that waits for queue space inside the write order group could deadlock
-  with a flush that waits for that group.
+- **Invariant: an indexer thread never waits**, directly or through a task it waits for, for a flush of any table, the
+  end of an epoch, memtable space (so it never writes through the write path of Cassandra), a write barrier, the
+  completion of a write, or a vector insert queue. Without it, a commit log replay that waits for queue space inside
+  the write order group could deadlock with a flush that waits for that group: the barrier of the write order is
+  shared by every table, so such a wait holds back the flush of every table of the node.
 - **No write waits on a mutation-stage thread**: hints, read repair, Paxos commits and client writes share that stage.
 - The write thread parses nothing and never calls Lucene.
 
@@ -567,10 +571,10 @@ written) this section relies on:
 
 Gaps are recorded as token ranges, not as shard numbers, so a split or a merge changes nothing.
 
-**Flush.** `getBlockingFlushTask(Memtable)` runs after the write barrier of the memtable, on a flush thread the whole
-node shares, while the sstable writers of the flush work on others, so the index does as little as possible there; it
-can ask whether these writers have finished ([section 13](10-PROJECT.md), C50). When the memtable is switched out, the
-shards start writing their indexing buffers on the indexer threads. Then, for epoch E:
+**Flush.** `getBlockingFlushTask(Memtable, BooleanSupplier)` runs after the write barrier of the memtable, on a flush
+thread the whole node shares, while the sstable writers of the flush work on others, so the index does as little as
+possible there; it can ask whether these writers have finished ([section 13](10-PROJECT.md), C50). When the memtable is
+switched out, the shards start writing their indexing buffers on the indexer threads. Then, for epoch E:
 
 1. wait until no queue holds an entry of an epoch up to E, refresh entries that belong to a write included;
 2. ask the index's **commit executor** (`commit_threads`) to commit every shard that applied entries since its last
