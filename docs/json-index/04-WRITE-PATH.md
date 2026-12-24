@@ -456,7 +456,8 @@ refreshed by memory only: when a quarter of its share of `indexing_buffer_space`
 used, which also refreshes a serving shard early. It is a quarter because the engine writes a segment itself, without a
 refresh, before the whole share of the buffer is used, and may do so from half of it on. A search never refreshes. A write becomes visible to index queries after its time in
 the queue, plus the refresh (one to five seconds with the defaults), on each replica independently. Metrics expose the
-queue delay and the refresh lag.
+queue delay and the refresh lag. Until the scheduler applies `refresh_min_bytes`, `refresh_max_interval_ms` and the
+trigger by memory, it refreshes every open shard every `refresh_interval_ms`.
 
 - A delete or update not visible yet: the stale hit is rejected by the matcher on the base row.
 - A new row, or a row that starts matching: missed until visible, even at `QUORUM` after a `QUORUM` write.

@@ -824,6 +824,11 @@ If no shard can be read, the index is discarded and built.
 record explains: the ranges are not indexed until a build of about the whole node ends. The online
 `nodetool upgradesstables` and `scrub` are recorded as any rewrite.
 
+**Before the journal exists.** Until this startup is built, no journal names the shards and they hold nothing but their
+empty first commit, with generation 0 and boot counter 1: opening the index deletes the `json_index/<nonce>/` left by
+an earlier start and creates empty shards. The startup removes that deletion: a shard directory that no journal record
+names is deleted, never adopted.
+
 ### 9.4 Path indexes and generations
 
 A Lucene document cannot gain an indexed field in place, so **adding** a path index with an analyzer or `sortable`
@@ -915,7 +920,7 @@ fixed codes:
 
 | Event | Behaviour |
 | :--- | :--- |
-| Drop table, drop the document index | status `DROPPED`; cancel builds; close the shards and stores; delete `json_index/<nonce>/`, and `json_index/` itself only when it is empty, since an index created meanwhile has its files there. An error from a writer or a merge of a dropped generation is ignored. If the node dies first, the next opening of the table deletes the directory (section 9.3) |
+| Drop table, drop the document index | status `DROPPED`; cancel builds; close the shards and stores; delete `json_index/<nonce>/`, and `json_index/` itself only when it is empty, since an index created meanwhile has its files there. An error from a writer or a merge of a dropped generation is ignored. If the node dies first, the next opening of the table deletes the directory (section 9.3). Until a closer task takes the close off the schema thread, the invalidate task waits there, up to `flush_wait_timeout`, for the refreshes and batches in flight, fails the queues whose batch still runs, and closes the shards anyway |
 | Add or drop a path index | section 9.4 |
 | Truncate | see below |
 | Restart | [section 6.5](04-WRITE-PATH.md), then section 9.3 |
