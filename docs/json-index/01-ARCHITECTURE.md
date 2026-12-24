@@ -175,10 +175,14 @@ data directory, not cut by size ([section 14.2](07-SEARCH.md)).
   directories. The boundaries are used **to place new shards only**. They change on every ring change and when a
   directory is marked unwritable; existing shards do not move for that. A failed disk fails only the shards it
   holds. A node that owns no range yet has no boundaries: the ring is then cut evenly over the directories and their
-  shards.
+  shards. The ranges the node owns are all those it replicates, as `DiskBoundaries` counts them, which is where its
+  sstables are. The sizes of the shards of different directories follow the imbalance of these boundaries: with few
+  vnodes and many directories one part of the ring can hold several times more than another.
 - **Creation.** An empty table starts with `max(1, min(8, indexer_threads) / data directories)` shards per directory: up
   to 8 per table, at least one per directory, so that indexing is parallel from the first write. This **initial count**
-  is also a floor: merges of shards never go below it. A generation built for an existing table starts with
+  is also a floor: merges of shards never go below it. A directory whose part of the ring holds fewer owned
+  tokens than its count gets fewer shards; the floor of merges in a directory is the count it was given, not the count
+  it got. A generation built for an existing table starts with
   `size estimate / target` shards, or the initial count when that is higher. `max_shards_per_node` is checked by splits
   and by the start of a generation, and counts the shards above an eighth of `shard_target_size`; it never prevents the
   initial shards or the opening of a shard. The limit on mapped files has its own rule for the initial shards
