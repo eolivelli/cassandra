@@ -330,8 +330,8 @@ public final class ShardQueue
     }
 
     /**
-     * @return a barrier that passes once every entry queued before it, in any lane, has been applied or dropped,
-     * including those taken by a thread and not yet applied
+     * @return a barrier that passes once every entry queued before it, in any lane, has been applied or dropped and
+     * given back to its space, including those taken by a thread and not yet applied
      */
     public synchronized Barrier barrier()
     {
@@ -488,7 +488,6 @@ public final class ShardQueue
             inFlight -= batch.size();
             leave(batch);
         }
-        uncharge(batch);
     }
 
     /**
@@ -530,14 +529,15 @@ public final class ShardQueue
             }
             leave(batch);
         }
-        uncharge(batch);
     }
 
     /**
-     * The entries have left the queue. Guarded by this.
+     * The entries have left the queue: their charges are given back before a barrier that waits for them passes, so
+     * that a caller of {@link #barrier} finds them given back. Guarded by this.
      */
     private void leave(List<QueueEntry> entries)
     {
+        uncharge(entries);
         if (barriers.isEmpty())
             return;
         Iterator<Barrier> waiting = barriers.iterator();
@@ -886,7 +886,6 @@ public final class ShardQueue
             failed = true;
             dropped = dropQueued();
         }
-        uncharge(dropped);
         logger.error("The shard {} takes no entry any more; {} queued entries are dropped", shard, dropped.size(),
                      cause);
     }
@@ -907,7 +906,6 @@ public final class ShardQueue
             closed = true;
             dropped = dropQueued();
         }
-        uncharge(dropped);
         return dropped.size();
     }
 
@@ -940,7 +938,7 @@ public final class ShardQueue
     }
 
     /**
-     * Passes when the entries queued before it have left the queue.
+     * Passes when the entries queued before it have left the queue and been given back to their spaces.
      */
     public static final class Barrier
     {

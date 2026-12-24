@@ -95,13 +95,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetMethod = "apply",
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
-                                    LiveShardsFailureTest.APPLY + "\")") })
+                                    LiveShardsFailureTest.APPLY + "\")"),
+                   @BMRule(name = "charges of entries given back",
+                           targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
+                           targetMethod = "uncharge",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "!$1.isEmpty()",
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.UNCHARGE + "\")") })
 public class LiveShardsFailureTest extends CQLTester
 {
     static final String SECOND_SHARD = "creation of the second shard";
     static final String PUT = "put of a row";
     static final String WRITE_BARRIER = "wait for the writes without an indexer";
     static final String APPLY = "apply of a batch";
+    static final String UNCHARGE = "charges given back";
 
     @Rule
     public FaultRule faults = new FaultRule();
@@ -344,5 +352,57 @@ public class LiveShardsFailureTest extends CQLTester
         for (IndexShard shard : shards.shards())
             assertThatThrownBy(() -> shard.engine().acquireReader()).isInstanceOf(IllegalStateException.class);
         assertNoFiles(index);
+    }
+
+    /**
+     * The barrier of a queue passes only once the entries applied before it are given back to their space: an unload
+     * that starts while a thread gives back the charges of its batch returns with nothing held.
+     */
+    @Test
+    public void testBarrierPassesOnceTheChargesAreGivenBack() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        LiveShards shards = index.lifecycle().shards();
+        assertThat(QueueSpace.writes().used()).isZero();
+        AtomicReference<Throwable> unloadFailure = new AtomicReference<>();
+        Thread unload = new Thread(() -> {
+            try
+            {
+                index.getUnloadTask().call();
+            }
+            catch (Throwable t)
+            {
+                unloadFailure.set(t);
+            }
+        });
+        ShardQueue.Barrier barrier = null;
+        try (Fault uncharge = FaultPoints.stop(UNCHARGE))
+        {
+            try (Fault apply = FaultPoints.stop(APPLY))
+            {
+                execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+                apply.awaitHit();
+                for (ShardQueue queue : shards.queues().queues())
+                {
+                    ShardQueue.Barrier waiting = queue.barrier();
+                    if (!waiting.await(0, TimeUnit.NANOSECONDS))
+                        barrier = waiting;
+                }
+                assertThat(barrier).isNotNull();
+            }
+            // the batch is applied, and its thread gives back the charge of its entry
+            uncharge.awaitHit();
+            assertThat(QueueSpace.writes().used()).isPositive();
+            assertThat(barrier.await(0, TimeUnit.NANOSECONDS)).isFalse();
+            unload.start();
+        }
+        unload.join();
+        assertThat(unloadFailure.get()).isNull();
+        assertThat(barrier.await(0, TimeUnit.NANOSECONDS)).isTrue();
+        assertThat(QueueSpace.writes().used()).isZero();
+        assertThat(index.lifecycle().shards()).isNull();
     }
 }
