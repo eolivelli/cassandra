@@ -35,6 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -150,6 +151,7 @@ import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 import static org.apache.cassandra.config.CassandraRelevantProperties.FORCE_DEFAULT_INDEXING_PAGE_SIZE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.apache.cassandra.utils.ExecutorUtils.awaitTermination;
 import static org.apache.cassandra.utils.ExecutorUtils.shutdown;
 
@@ -274,6 +276,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
 
     // executes all blocking tasks produced by Indexers e.g. getFlushTask, getMetadataReloadTask etc
     private static final ExecutorPlus blockingExecutor = ImmediateExecutor.INSTANCE;
+
+    // the tasks registered by indexes, run first by shutdownAndWait; one entry per registration
+    private static final Set<Runnable> shutdownTasks = ConcurrentHashMap.newKeySet();
 
     /**
      * The underlying column family containing the source data for these indexes
@@ -2671,21 +2676,76 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     }
 
     /**
-     * Registers a task to run first when the index managers of the process are shut down. Called by an index that has
-     * threads or files of its own. Does nothing yet: the task is not kept.
+     * Registers a task to run when the index managers of the process are shut down, before their executors stop.
+     * Called by an index that has threads or files of its own. The task is kept until it runs or its handle is run, so
+     * an index removes it when it is dropped or closed. A task runs once, on the calling thread, and must bound its own
+     * waits; after it ran, the index must still accept calls, dropping writes and refusing reads.
+     * <p>
+     * Only the shutdown of an in-JVM test node runs these tasks, through {@link #runShutdownTasks(long, TimeUnit)} and
+     * {@link #shutdownAndWait}: the drain and the shutdown of a node run the hooks of
+     * {@link org.apache.cassandra.service.StorageService} instead.
      *
      * @return a handle that removes the task when it is run, for an index that is dropped or closed
      */
     public static Runnable registerShutdownTask(Runnable task)
     {
-        return () -> {};
+        Runnable registered = task::run;
+        shutdownTasks.add(registered);
+        return () -> shutdownTasks.remove(registered);
     }
 
     @VisibleForTesting
+    static int shutdownTaskCount()
+    {
+        return shutdownTasks.size();
+    }
+
+    /**
+     * Runs and removes the registered shutdown tasks. A task that fails is logged and does not keep the others from
+     * running.
+     *
+     * @throws TimeoutException if the tasks took longer than the timeout; all of them have run
+     */
+    public static void runShutdownTasks(long timeout, TimeUnit units) throws TimeoutException
+    {
+        long deadline = nanoTime() + units.toNanos(timeout);
+        runShutdownTasks();
+        if (nanoTime() - deadline >= 0)
+            throw new TimeoutException("The shutdown tasks of the indexes took longer than " + timeout + ' ' + units);
+    }
+
+    private static void runShutdownTasks()
+    {
+        for (Runnable task : shutdownTasks)
+        {
+            if (!shutdownTasks.remove(task))
+                continue;
+            try
+            {
+                task.run();
+            }
+            catch (Throwable t)
+            {
+                JVMStabilityInspector.inspectThrowable(t);
+                logger.error("A shutdown task of an index failed", t);
+            }
+        }
+    }
+
+    /**
+     * Runs the shutdown tasks still registered, then shuts the executors of the index managers down. The time of the
+     * tasks counts against the timeout.
+     */
+    @VisibleForTesting
     public static void shutdownAndWait(long timeout, TimeUnit units) throws InterruptedException, TimeoutException
     {
+        long deadline = nanoTime() + units.toNanos(timeout);
+        runShutdownTasks();
         shutdown(asyncExecutor, blockingExecutor);
-        awaitTermination(timeout, units, asyncExecutor, blockingExecutor);
+        long remaining = deadline - nanoTime();
+        if (remaining <= 0)
+            throw new TimeoutException("The shutdown tasks of the indexes took longer than " + timeout + ' ' + units);
+        awaitTermination(remaining, TimeUnit.NANOSECONDS, asyncExecutor, blockingExecutor);
     }
 
     public void makeIndexNonQueryable(Index index, Index.Status status)

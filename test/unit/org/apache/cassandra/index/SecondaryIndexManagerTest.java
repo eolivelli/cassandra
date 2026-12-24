@@ -1408,11 +1408,53 @@ public class SecondaryIndexManagerTest extends CQLTester
     @Test
     public void shutdownTaskHandleCanRunTwice()
     {
+        int tasks = SecondaryIndexManager.shutdownTaskCount();
         AtomicBoolean ran = new AtomicBoolean();
         Runnable handle = SecondaryIndexManager.registerShutdownTask(() -> ran.set(true));
+        assertEquals(tasks + 1, SecondaryIndexManager.shutdownTaskCount());
         handle.run();
         handle.run();
         assertFalse(ran.get());
+        assertEquals(tasks, SecondaryIndexManager.shutdownTaskCount());
+    }
+
+    @Test
+    public void noShutdownTaskLeftAfterACreateAndADrop() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int PRIMARY KEY, b int)");
+        int tasks = SecondaryIndexManager.shutdownTaskCount();
+        String index = createIndex(String.format("CREATE CUSTOM INDEX ON %%s(b) USING '%s'",
+                                                 ShutdownTaskIndex.class.getName()));
+        assertEquals(tasks + 1, SecondaryIndexManager.shutdownTaskCount());
+        dropIndex(String.format("DROP INDEX %s.%s", KEYSPACE, index));
+        assertEquals(tasks, SecondaryIndexManager.shutdownTaskCount());
+    }
+
+    /** An index that has a shutdown task while it is registered. */
+    public static class ShutdownTaskIndex extends StubIndex
+    {
+        private volatile Runnable shutdownTask;
+
+        public ShutdownTaskIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public void register(IndexRegistry registry)
+        {
+            super.register(registry);
+            shutdownTask = SecondaryIndexManager.registerShutdownTask(() -> {});
+        }
+
+        @Override
+        public Callable<?> getInvalidateTask()
+        {
+            return () -> {
+                shutdownTask.run();
+                return null;
+            };
+        }
     }
 
     private StubIndex stubIndex(String name)

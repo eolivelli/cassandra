@@ -900,6 +900,8 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
             }
 
             error = parallelRun(error, executor, StorageService.instance::disableAutoCompaction);
+            // the indexes stop their own operations, which the wait for the compactions below would wait for
+            error = parallelRun(error, executor, () -> SecondaryIndexManager.runShutdownTasks(1L, MINUTES));
             while (CompactionManager.instance.hasOngoingOrPendingTasks() && !Thread.currentThread().isInterrupted())
             {
                 inInstancelogger.info("Waiting for compactions to finish");
