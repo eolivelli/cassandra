@@ -193,6 +193,48 @@ public class ReadRangesTest
         assertThat(ReadRanges.intersection(tokens, intervals(10, 10))).isEqualTo(intervals(10, 10));
     }
 
+    @Test
+    public void testDifference()
+    {
+        TokenIntervals tokens = intervals(-10, 10, 50, 60, 100, 200);
+        assertThat(ReadRanges.difference(tokens, TokenIntervals.NONE)).isEqualTo(tokens);
+        assertThat(ReadRanges.difference(tokens, TokenIntervals.ALL)).isEqualTo(TokenIntervals.NONE);
+        assertThat(ReadRanges.difference(tokens, tokens)).isEqualTo(TokenIntervals.NONE);
+        assertThat(ReadRanges.difference(tokens, intervals(0, 55))).isEqualTo(intervals(-10, -1, 56, 60, 100, 200));
+        // one removed interval inside another, at its ends, and across two
+        assertThat(ReadRanges.difference(tokens, intervals(-5, 5, 100, 100, 150, 200)))
+        .isEqualTo(intervals(-10, -6, 6, 10, 50, 60, 101, 149));
+        assertThat(ReadRanges.difference(tokens, intervals(5, 120))).isEqualTo(intervals(-10, 4, 121, 200));
+        assertThat(ReadRanges.difference(tokens, intervals(11, 49, 201, 300))).isEqualTo(tokens);
+        assertThat(ReadRanges.difference(TokenIntervals.ALL, intervals(Long.MIN_VALUE, 0)))
+        .isEqualTo(intervals(1, Long.MAX_VALUE));
+        assertThat(ReadRanges.difference(TokenIntervals.ALL, intervals(0, Long.MAX_VALUE)))
+        .isEqualTo(intervals(Long.MIN_VALUE, -1));
+        // against a walk over every token of a small universe
+        Random random = new Random(1);
+        for (int i = 0; i < 2_000; i++)
+        {
+            TokenIntervals a = randomIntervals(random);
+            TokenIntervals b = randomIntervals(random);
+            TokenIntervals difference = ReadRanges.difference(a, b);
+            for (long t = -1; t <= 41; t++)
+                assertThat(difference.contains(t)).as("%s - %s at %d", a, b, t)
+                                                  .isEqualTo(a.contains(t) && !b.contains(t));
+        }
+    }
+
+    private static TokenIntervals randomIntervals(Random random)
+    {
+        List<TokenIntervals.Interval> intervals = new ArrayList<>();
+        int count = random.nextInt(4);
+        for (int i = 0; i < count; i++)
+        {
+            long first = random.nextInt(40);
+            intervals.add(new TokenIntervals.Interval(first, first + random.nextInt(10)));
+        }
+        return intervals.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(intervals);
+    }
+
     // random ranges against the containment of Cassandra's own bounds
 
     private static final long[] PROPERTY_TOKENS = { Long.MIN_VALUE, Long.MIN_VALUE + 1, -3, -2, -1, 0, 1, 2, 3,

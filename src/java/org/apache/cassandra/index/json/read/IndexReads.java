@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.read;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -45,9 +46,12 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexExpressionUnavailableException;
+import org.apache.cassandra.index.IndexReadRequest;
 import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
+import org.apache.cassandra.index.json.lifecycle.TableIndexes;
 import org.apache.cassandra.index.json.query.FilterLimits;
 import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.IdType;
@@ -101,6 +105,7 @@ public final class IndexReads
     private final Supplier<IndexView> view;
     private final Supplier<ReadShards> shards;
     private volatile LongSupplier clock;
+    private final RunningQueries queries;
     /** By the text of the filter. */
     private final Cache<ByteBuffer, Long> estimates;
 
@@ -110,15 +115,21 @@ public final class IndexReads
      */
     public IndexReads(Index index, Supplier<IndexView> view, Supplier<ReadShards> shards)
     {
-        this(index, view, shards, approxTime::now);
+        this(index, view, shards, approxTime::now, RunningQueries.node());
     }
 
     /**
      * @param clock the approximate clock in nanoseconds against which the reads measure their timeout
+     * @param queries where the reads register while they run
      */
     @VisibleForTesting
-    IndexReads(Index index, Supplier<IndexView> view, Supplier<ReadShards> shards, LongSupplier clock)
+    IndexReads(Index index,
+               Supplier<IndexView> view,
+               Supplier<ReadShards> shards,
+               LongSupplier clock,
+               RunningQueries queries)
     {
+        this.queries = queries;
         this.index = index;
         this.view = view;
         this.shards = shards;
@@ -187,7 +198,8 @@ public final class IndexReads
             ByteBuffer encoded = ReplicaExpression.encode(current.nonce(), List.of(), value);
             ByteBuffer text = encoded.duplicate();
             text.position(text.limit() - value.remaining());
-            return new JsonExpression(table, current.metadata(), encoded, text.slice(), ids, current.column());
+            return new JsonExpression(table, current.metadata(), encoded, text.slice(), current.nonce(), List.of(), ids,
+                                      current.column());
         }
         catch (InvalidExpressionException e)
         {
@@ -233,14 +245,16 @@ public final class IndexReads
         ReplicaExpression received = value == null ? null : ReplicaExpression.decode(value);
         if (received == null)
             throw unavailable(table, "the expression of the index " + name + " does not start with a known layout");
-        // the nonces stand for definitions: this release has no path index
-        if (!received.documentIndexNonce().equals(current.nonce()) || !received.pathIndexNonces().isEmpty())
+        // the nonces stand for definitions; a range read checks them again against the shards it reads
+        if (!received.documentIndexNonce().equals(current.nonce())
+            || !pathIndexNonces(table).containsAll(received.pathIndexNonces()))
             throw unavailable(table, "the expression uses another definition of the index " + name);
         try
         {
             QueryExpression expression = QueryExpressionParser.parseReplica(received, current.limits().maxNumberLength);
             IdConditions ids = new IdConditions(expression, idType(table, current));
-            return new JsonExpression(table, current.metadata(), value, received.text(), ids, current.column());
+            return new JsonExpression(table, current.metadata(), value, received.text(), received.documentIndexNonce(),
+                                      received.pathIndexNonces(), ids, current.column());
         }
         catch (InvalidExpressionException e)
         {
@@ -249,7 +263,18 @@ public final class IndexReads
         }
     }
 
-    private static IndexExpressionUnavailableException unavailable(TableMetadata table, String reason)
+    /**
+     * @return the nonces of the path indexes of the table in the schema
+     */
+    private static Set<String> pathIndexNonces(TableMetadata table)
+    {
+        Set<String> nonces = new HashSet<>();
+        for (IndexMetadata path : TableIndexes.of(table).pathIndexes())
+            nonces.add(path.options.get(IndexOptions.NONCE));
+        return nonces;
+    }
+
+    static IndexExpressionUnavailableException unavailable(TableMetadata table, String reason)
     {
         return new IndexExpressionUnavailableException("A read of " + table + " cannot be served: " + reason);
     }
@@ -368,9 +393,12 @@ public final class IndexReads
 
     /**
      * @param expression of the filter of the command, the one of the plan
+     * @param request what the coordinator asked of this replica, or {@code null}
      * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression, or has no shard open
      */
-    Index.Searcher searcherFor(ReadCommand command, RowFilter.CustomExpression expression)
+    Index.Searcher searcherFor(ReadCommand command,
+                               RowFilter.CustomExpression expression,
+                               @Nullable IndexReadRequest request)
     {
         // the expression of a statement on its coordinator, else the value of a message
         TableMetadata table = command.metadata();
@@ -380,7 +408,7 @@ public final class IndexReads
         ReadShards open = shards.get();
         if (open == null)
             throw unavailable(table, "the index " + index.getIndexMetadata().name + " has no shard open");
-        return new JsonSearcher(command, parsed, open, clock);
+        return new JsonSearcher(command, parsed, open, request, queries, clock);
     }
 
     /**

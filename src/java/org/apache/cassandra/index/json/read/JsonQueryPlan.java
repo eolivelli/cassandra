@@ -18,15 +18,18 @@ package org.apache.cassandra.index.json.read;
 
 import java.util.Collections;
 import java.util.Set;
+import javax.annotation.Nullable;
 
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexReadRequest;
 
 /**
  * The plan of a range read with the custom expression of a JSON index: the searcher of the shards of this node, which
  * evaluates every row it returns with the matcher, so that the filter applied after it leaves the expression out. It
- * parses nothing, since a replica makes it while it reads the message.
+ * parses nothing, since a replica makes it while it reads the message. It accepts every index read result: their
+ * tokens are Murmur3 by construction, and the index exists only on tables with that partitioner.
  */
 final class JsonQueryPlan implements Index.QueryPlan
 {
@@ -74,7 +77,13 @@ final class JsonQueryPlan implements Index.QueryPlan
     @Override
     public Index.Searcher searcherFor(ReadCommand command)
     {
-        return reads.searcherFor(command, expression);
+        return reads.searcherFor(command, expression, null);
+    }
+
+    @Override
+    public Index.Searcher searcherFor(ReadCommand command, @Nullable IndexReadRequest request)
+    {
+        return reads.searcherFor(command, expression, request);
     }
 
     @Override

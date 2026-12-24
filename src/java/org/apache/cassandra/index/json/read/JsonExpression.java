@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.read;
 
 import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
@@ -40,6 +41,8 @@ final class JsonExpression extends RowFilter.CustomExpression
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
 
     private final ByteBuffer text;
+    private final String documentIndexNonce;
+    private final List<String> pathIndexNonces;
     private final IdConditions ids;
     private final JsonMatcher matcher;
     private final ColumnMetadata column;
@@ -47,17 +50,23 @@ final class JsonExpression extends RowFilter.CustomExpression
     /**
      * @param value as sent to the replicas
      * @param text the text of the client, in {@code value}
+     * @param documentIndexNonce of the fingerprint
+     * @param pathIndexNonces of the fingerprint
      * @param column of the documents
      */
     JsonExpression(TableMetadata table,
                    IndexMetadata index,
                    ByteBuffer value,
                    ByteBuffer text,
+                   String documentIndexNonce,
+                   List<String> pathIndexNonces,
                    IdConditions ids,
                    ColumnMetadata column)
     {
         super(table, index, value);
         this.text = text;
+        this.documentIndexNonce = documentIndexNonce;
+        this.pathIndexNonces = pathIndexNonces;
         this.ids = ids;
         this.matcher = new JsonMatcher(ids);
         this.column = column;
@@ -69,6 +78,22 @@ final class JsonExpression extends RowFilter.CustomExpression
     ByteBuffer text()
     {
         return text;
+    }
+
+    /**
+     * @return the nonce of the document index in the fingerprint
+     */
+    String documentIndexNonce()
+    {
+        return documentIndexNonce;
+    }
+
+    /**
+     * @return the nonces of the path indexes in the fingerprint
+     */
+    List<String> pathIndexNonces()
+    {
+        return pathIndexNonces;
     }
 
     /**

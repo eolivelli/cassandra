@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.read;
 
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.BeforeClass;
@@ -97,6 +98,22 @@ public class ReadStopTest
         assertThat(stop.getAsBoolean()).isFalse();
         command.abort();
         assertThat(stop.getAsBoolean()).isTrue();
+    }
+
+    @Test
+    public void testEndedQuery()
+    {
+        // a command without a deadline
+        Command command = new Command();
+        AtomicBoolean ended = new AtomicBoolean();
+        ReadStop stop = new ReadStop(command, () -> Long.MAX_VALUE - 1, ended::get);
+        assertThat(stop.getAsBoolean()).isFalse();
+        ended.set(true);
+        assertThat(stop.getAsBoolean()).isTrue();
+        // once stopped, it stays stopped
+        ended.set(false);
+        assertThat(stop.getAsBoolean()).isTrue();
+        assertThat(command.isAborted()).isFalse();
     }
 
     @Test

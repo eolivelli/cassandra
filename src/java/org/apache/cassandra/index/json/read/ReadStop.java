@@ -24,15 +24,16 @@ import com.google.common.math.LongMath;
 import org.apache.cassandra.db.monitoring.Monitorable;
 
 /**
- * The stop signal of the searches of one read: true once the read command is aborted or its timeout has passed, and
- * from then on. The engine asks it at every window, segment and query on a field, and every 64 candidates, so it
- * reads only the state of the command and an approximate clock. A command without a time of creation is not monitored
- * and has no timeout. Used by the thread of the read only.
+ * The stop signal of the searches of one read: true once the read command is aborted, its timeout has passed or the
+ * query was ended, and from then on. The engine asks it at every window, segment and query on a field, and every 64
+ * candidates, so it reads only volatile state and an approximate clock. A command without a time of creation is not
+ * monitored and has no timeout. Used by the thread of the read only.
  */
 final class ReadStop implements BooleanSupplier
 {
     private final Monitorable command;
     private final LongSupplier clock;
+    private final BooleanSupplier ended;
     private final long deadline;
     private boolean stopped;
 
@@ -41,8 +42,18 @@ final class ReadStop implements BooleanSupplier
      */
     ReadStop(Monitorable command, LongSupplier clock)
     {
+        this(command, clock, () -> false);
+    }
+
+    /**
+     * @param clock in nanoseconds, the approximate clock against which the command measures its timeout
+     * @param ended whether the query was ended, from volatile state
+     */
+    ReadStop(Monitorable command, LongSupplier clock, BooleanSupplier ended)
+    {
         this.command = command;
         this.clock = clock;
+        this.ended = ended;
         long created = command.creationTimeNanos();
         this.deadline = created < 0 ? Long.MAX_VALUE : LongMath.saturatedAdd(created, command.timeoutNanos());
     }
@@ -50,7 +61,7 @@ final class ReadStop implements BooleanSupplier
     @Override
     public boolean getAsBoolean()
     {
-        if (!stopped && (clock.getAsLong() >= deadline || command.isAborted()))
+        if (!stopped && (clock.getAsLong() >= deadline || command.isAborted() || ended.getAsBoolean()))
             stopped = true;
         return stopped;
     }

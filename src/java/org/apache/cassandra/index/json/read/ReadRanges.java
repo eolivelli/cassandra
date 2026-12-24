@@ -142,4 +142,37 @@ final class ReadRanges
         }
         return result.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(result);
     }
+
+    /**
+     * @return the tokens of {@code a} that are not in {@code b}
+     */
+    static TokenIntervals difference(TokenIntervals a, TokenIntervals b)
+    {
+        List<TokenIntervals.Interval> result = new ArrayList<>();
+        List<TokenIntervals.Interval> removed = b.intervals();
+        int j = 0;
+        for (TokenIntervals.Interval x : a.intervals())
+        {
+            long first = x.first();
+            boolean left = true;
+            // the intervals of b are sorted and disjoint: skip those before x
+            while (j < removed.size() && removed.get(j).last() < first)
+                j++;
+            int k = j;
+            while (left && k < removed.size() && removed.get(k).first() <= x.last())
+            {
+                TokenIntervals.Interval y = removed.get(k);
+                if (y.first() > first)
+                    result.add(new TokenIntervals.Interval(first, y.first() - 1));
+                if (y.last() >= x.last())
+                    left = false;
+                else
+                    first = y.last() + 1;
+                k++;
+            }
+            if (left)
+                result.add(new TokenIntervals.Interval(first, x.last()));
+        }
+        return result.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(result);
+    }
 }

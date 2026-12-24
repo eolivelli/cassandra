@@ -410,6 +410,47 @@ public class JsonQueryTest extends CQLTester
         assertThat(keys(UntypedResultSet.create(later.result))).containsExactlyInAnyOrder(3, 4, 5, 6);
     }
 
+    /**
+     * The shards follow the version rules of the table; whatever a shard holds for a key, its row decides.
+     */
+    @Test
+    public void testVersionsOfTheRows() throws Throwable
+    {
+        createTableAndIndex();
+        // a tie: two values of one timestamp, of which the table keeps the greater, and the shard a placeholder
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}') USING TIMESTAMP 10");
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 2}') USING TIMESTAMP 10");
+        // a tombstone document: a deletion newer than the write that follows it
+        execute("DELETE FROM %s USING TIMESTAMP 20 WHERE k = 2");
+        execute("INSERT INTO %s (k, doc) VALUES (2, '{\"a\": 1}') USING TIMESTAMP 15");
+        // a write older than the document stored
+        execute("INSERT INTO %s (k, doc) VALUES (3, '{\"a\": 1}') USING TIMESTAMP 30");
+        execute("INSERT INTO %s (k, doc) VALUES (3, '{\"a\": 2}') USING TIMESTAMP 25");
+        // a rejected document, written while validation was off
+        boolean skipValidation = settings().skip_validation;
+        settings().skip_validation = true;
+        try
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (4, 'not json')");
+        }
+        finally
+        {
+            settings().skip_validation = skipValidation;
+        }
+        execute("INSERT INTO %s (k, doc) VALUES (5, '{\"a\": 1}')");
+        refresh();
+
+        assertThat(query("{\"filter\": {\"a\": 1}}")).containsExactlyInAnyOrder(3, 5);
+        assertThat(query("{\"filter\": {\"a\": 2}}")).containsExactly(1);
+        assertThat(query("{}")).containsExactlyInAnyOrder(1, 3, 5);
+        for (String filter : new String[]{ "{}", "{\"filter\": {\"a\": 1}}", "{\"filter\": {\"a\": 2}}",
+                                           "{\"filter\": {\"a\": {\"$exists\": false}}}" })
+        {
+            assertThat(query(filter)).as(filter).isEqualTo(expected(filter));
+            assertThat(keys(executeNet(select("k"), filter))).as(filter).isEqualTo(expected(filter));
+        }
+    }
+
     @Test
     public void testPointRead() throws Throwable
     {

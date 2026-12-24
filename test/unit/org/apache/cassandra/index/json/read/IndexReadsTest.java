@@ -26,8 +26,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import javax.annotation.Nullable;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import org.junit.After;
@@ -49,6 +53,7 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.MessageParams;
 import org.apache.cassandra.db.MultiRangeReadCommand;
 import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
@@ -75,6 +80,8 @@ import org.apache.cassandra.exceptions.QueryCancelledException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexExpressionUnavailableException;
+import org.apache.cassandra.index.IndexReadRequest;
+import org.apache.cassandra.index.IndexReadResult;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.document.DocumentSettings;
@@ -94,7 +101,9 @@ import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.index.json.journal.FormatVersion;
+import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
+import org.apache.cassandra.index.json.lifecycle.TableIndexes;
 import org.apache.cassandra.index.json.matcher.JsonMatcher;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.query.ReplicaExpression;
@@ -104,6 +113,12 @@ import org.apache.cassandra.index.json.shard.ShardPaths;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.ParamType;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -143,11 +158,15 @@ public class IndexReadsTest extends CQLTester
     private volatile LongSupplier clock = approxTime::now;
     /** The name of the method of the engine that fails with an I/O error. */
     private volatile String failing;
+    /** How many calls of the failing method succeed first. */
+    private volatile int failingAfter;
+    private final AtomicInteger failingCalls = new AtomicInteger();
     private final AtomicInteger readsInReducedMode = new AtomicInteger();
     private final AtomicInteger openReaders = new AtomicInteger();
     private final AtomicInteger estimates = new AtomicInteger();
     private final List<Integer> windows = new CopyOnWriteArrayList<>();
     private IndexReads reads;
+    private final RunningQueries queries = new RunningQueries(approxTime::now, () -> 1024);
     private ShardEngine.Factory factory;
 
     @Before
@@ -180,7 +199,7 @@ public class IndexReadsTest extends CQLTester
                                                         ShardRole.SERVING, slices.get(id), 200, List.of(), 1, 0);
             shards.add(IndexShard.create(factory, directory, first, PARTITIONER, 100));
         }
-        reads = new IndexReads(index, index.lifecycle()::view, this::openShards, () -> clock.getAsLong());
+        reads = new IndexReads(index, index.lifecycle()::view, this::openShards, () -> clock.getAsLong(), queries);
     }
 
     @After
@@ -188,6 +207,8 @@ public class IndexReadsTest extends CQLTester
     {
         try
         {
+            // every search left the registry, on every path
+            assertThat(queries.running()).isEmpty();
             for (IndexShard shard : shards)
             {
                 if (!closed.contains(shard))
@@ -333,7 +354,7 @@ public class IndexReadsTest extends CQLTester
     private <T> T proxy(Class<T> type, T target, AfterCall after)
     {
         InvocationHandler handler = (proxy, method, args) -> {
-            if (method.getName().equals(failing))
+            if (method.getName().equals(failing) && failingCalls.incrementAndGet() > failingAfter)
                 throw new IOException("Cannot read " + method.getName());
             if (method.getName().equals("search"))
                 windows.add(((SearchRequest) args[0]).maxWindowMatches());
@@ -477,11 +498,19 @@ public class IndexReadsTest extends CQLTester
 
     private static List<Integer> search(IndexReads reads, ReadCommand command, int limit)
     {
+        return search(reads, command, null, limit);
+    }
+
+    private static List<Integer> search(IndexReads reads,
+                                        ReadCommand command,
+                                        @Nullable IndexReadRequest request,
+                                        int limit)
+    {
         Index.QueryPlan plan = reads.queryPlanFor(command.rowFilter(), false);
         assertThat(plan).isNotNull();
         List<Integer> keys = new ArrayList<>();
         try (ReadExecutionController controller = command.executionController();
-             UnfilteredPartitionIterator partitions = plan.searcherFor(command).search(controller))
+             UnfilteredPartitionIterator partitions = plan.searcherFor(command, request).search(controller))
         {
             while (keys.size() < limit && partitions.hasNext())
             {
@@ -681,25 +710,316 @@ public class IndexReadsTest extends CQLTester
         assertThat(openReaders).hasValue(0);
     }
 
+    private IndexShard openShard(long generation, long id, Range<Token> slice, String nonce,
+                                 Map<String, String> pathIndexes) throws IOException
+    {
+        Path directory = ShardPaths.shardDirectory(folder.getRoot().toPath(), nonce, generation, id);
+        ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, generation, pathIndexes, id, List.of(),
+                                                    ShardRole.SERVING, slice, 200, List.of(), 1, 0);
+        IndexShard shard = IndexShard.create(factory, directory, first, PARTITIONER, 100);
+        shards.add(shard);
+        return shard;
+    }
+
     /**
-     * Shards whose slices overlap would give keys out of order: the read fails rather than return them.
+     * @return reads of these shards only
+     */
+    private IndexReads readsOf(List<IndexShard> only)
+    {
+        ReadShards open = new ReadShards()
+        {
+            @Override
+            public List<IndexShard> shards()
+            {
+                return only;
+            }
+
+            @Override
+            public DocumentSettings documentSettings()
+            {
+                return documents;
+            }
+        };
+        return new IndexReads(index, index.lifecycle()::view, () -> open, approxTime::now, queries);
+    }
+
+    /**
+     * Shards whose slices overlap, as those of two generations, give their keys merged in ascending order, each once.
      */
     @Test
-    public void testShardsWhoseSlicesOverlap() throws Exception
+    public void testShardsOfTwoGenerations() throws Exception
     {
-        IndexView view = index.lifecycle().view();
-        Path directory = ShardPaths.shardDirectory(folder.getRoot().toPath(), view.nonce(), 0, 2);
-        ShardCommitData first = new ShardCommitData(view.nonce(), FormatVersion.V1_0, 0, Map.of(), 2, List.of(),
-                                                    ShardRole.SERVING, new Range<>(MIN, MIN), 200, List.of(), 1, 0);
-        IndexShard whole = IndexShard.create(factory, directory, first, PARTITIONER, 100);
-        shards.add(whole);
-        writeRows();
+        assertMergedWith(openShard(1, 0, new Range<>(MIN, MIN), index.lifecycle().view().nonce(), Map.of()));
+    }
+
+    /**
+     * A shard and its halves, during a split in one generation, are merged in the same way.
+     */
+    @Test
+    public void testShardAndItsHalves() throws Exception
+    {
+        assertMergedWith(openShard(0, 2, new Range<>(MIN, MIN), index.lifecycle().view().nonce(), Map.of()));
+    }
+
+    /**
+     * Writes rows that the two shards of the test and the shard that overlaps them hold in part, and reads them.
+     */
+    private void assertMergedWith(IndexShard overlapping) throws Exception
+    {
+        Set<Integer> indexed = new HashSet<>();
         for (int k = 0; k < ROWS; k++)
-            indexDocument(whole, k, document(k));
-        whole.engine().refresh();
-        assertThatThrownBy(() -> search(received(command("{}")))).isInstanceOf(IllegalStateException.class)
-                                                                 .hasMessageContaining("their slices overlap");
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k, document(k));
+            // the two shards have some keys, the overlapping one others, and both have the rest
+            if (k % 3 != 0)
+            {
+                indexDocument(k, document(k));
+                indexed.add(k);
+            }
+            if (k % 2 == 0)
+            {
+                indexDocument(overlapping, k, document(k));
+                indexed.add(k);
+            }
+        }
+        refresh();
+        for (String filter : new String[]{ "{}", "{\"filter\": {\"tags\": \"t1\"}}" })
+        {
+            PartitionRangeReadCommand command = command(filter);
+            Predicate<DecoratedKey> isIndexed = key -> indexed.contains(Int32Type.instance.compose(key.getKey()));
+            List<Integer> expected = expected(command, isIndexed);
+            assertThat(expected).as(filter).isNotEmpty();
+            assertThat(search(command)).as(filter).isEqualTo(expected);
+            assertThat(search(received(command))).as(filter).isEqualTo(expected);
+            // a page that starts after a key of both
+            DecoratedKey last = decorated(expected.get(expected.size() / 2));
+            PartitionRangeReadCommand page = command.forSubRange(new Range<PartitionPosition>(last, MIN.minKeyBound()),
+                                                                 true);
+            assertThat(search(received(page))).as(filter)
+                                              .isEqualTo(expected.subList(expected.size() / 2 + 1, expected.size()));
+        }
         assertThat(openReaders).hasValue(0);
+
+        // a cursor that fails while the sources of both are open
+        failing = "next";
+        failingAfter = 5;
+        failingCalls.set(0);
+        assertUnavailable(() -> search(received(command("{}"))), "Cannot read next");
+        failing = null;
+        assertThat(openReaders).hasValue(0);
+        assertThat(queries.running()).isEmpty();
+    }
+
+    /**
+     * A key lower than one that the merge returned fails the read: here a shard holds a key under a token in its
+     * slice that is not the token of the key.
+     */
+    @Test
+    public void testKeyOutOfOrderAcrossTheShards() throws Exception
+    {
+        writeRows();
+        DecoratedKey lowest = decorated(0);
+        for (int k = 1; k < ROWS; k++)
+        {
+            if (decorated(k).compareTo(lowest) < 0)
+                lowest = decorated(k);
+        }
+        int k = Int32Type.instance.compose(lowest.getKey());
+        String json = document(k);
+        DocumentStamp stamp = new DocumentStamp(DocumentVersion.of(1, Long.MAX_VALUE, 0, Long.MAX_VALUE,
+                                                                   UTF8Type.instance.decompose(json)), 0, false);
+        IndexShard right = shards.get(1);
+        DocumentUpdate update = DocumentUpdate.replace(new DocumentBuilder(documents, right.dedicatedPaths())
+                                                       .document(DocumentBuilder.key(lowest.getKey(), 1), stamp,
+                                                                 UTF8Type.instance.decompose(json), false,
+                                                                 PathIndexer.NONE));
+        assertThat(right.engine().apply(List.of(update)).rejections()).isEmpty();
+        refresh();
+        assertThatThrownBy(() -> search(received(command("{}")))).isInstanceOf(IllegalStateException.class)
+                                                                .hasMessageContaining("gave the key " + lowest);
+        assertThat(openReaders).hasValue(0);
+    }
+
+    @Test
+    public void testFingerprintAgainstTheShards() throws Throwable
+    {
+        writeRows();
+        String nonce = index.lifecycle().view().nonce();
+        PartitionRangeReadCommand all = received(command("{}"));
+
+        // shards of another definition of the index
+        IndexShard other = openShard(0, 7, new Range<>(MIN, MIN), OTHER_NONCE, Map.of());
+        assertUnavailable(() -> search(readsOf(List.of(other)), all, Integer.MAX_VALUE),
+                          "the expression uses another definition of the index " + indexName + " than the shard");
+        assertThat(queries.running()).isEmpty();
+
+        // a path index of the schema that the serving generation does not have
+        String path = injectPathIndex("p", "a");
+        ByteBuffer value = ReplicaExpression.encode(nonce, List.of(path), text("{}"));
+        RowFilter.CustomExpression expression = index.customExpressionForReplica(currentTableMetadata(), value);
+        assertUnavailable(() -> searchWith(reads, all, expression), "than the shard");
+        IndexShard withPath = openShard(0, 8, new Range<>(MIN, MIN), nonce, Map.of("p", path));
+        for (int k = 0; k < ROWS; k++)
+            indexDocument(withPath, k, document(k));
+        withPath.engine().refresh();
+        assertThat(searchWith(readsOf(List.of(withPath)), all, expression)).hasSize(ROWS);
+        assertThat(openReaders).hasValue(0);
+    }
+
+    /**
+     * @return the keys that a search with this expression in place of that of the command gives
+     */
+    private static List<Integer> searchWith(IndexReads reads,
+                                            ReadCommand command,
+                                            RowFilter.CustomExpression expression)
+    {
+        List<Integer> keys = new ArrayList<>();
+        try (ReadExecutionController controller = command.executionController();
+             UnfilteredPartitionIterator partitions = reads.searcherFor(command, expression, null).search(controller))
+        {
+            while (partitions.hasNext())
+            {
+                try (UnfilteredRowIterator partition = partitions.next())
+                {
+                    keys.add(Int32Type.instance.compose(partition.partitionKey().getKey()));
+                }
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * Adds a path index to the schema, as a schema that comes from another node, without its validation.
+     *
+     * @return its nonce
+     */
+    private String injectPathIndex(String name, String path)
+    {
+        Map<String, String> options = new HashMap<>();
+        options.put("class_name", "JsonIndex");
+        options.put("path", path);
+        options.put("sortable", "true");
+        TableMetadata table = currentTableMetadata();
+        Map<String, String> completed = IndexOptions.complete(options, TableIndexes.of(table).documentLimits(),
+                                                              Integer.MAX_VALUE);
+        completed.put("target", "doc");
+        IndexMetadata added = IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM, completed);
+        TableMetadata withIndex = table.unbuild().indexes(table.indexes.with(added)).build();
+        Schema.instance.transform(schema -> {
+            KeyspaceMetadata keyspace = schema.getNullable(withIndex.keyspace);
+            return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(withIndex)));
+        }, false);
+        return completed.get(IndexOptions.NONCE);
+    }
+
+    @Test
+    public void testRunningQueries() throws Exception
+    {
+        writeRows();
+        PartitionRangeReadCommand command = received(command("{}"));
+        Index.QueryPlan plan = reads.queryPlanFor(command.rowFilter(), false);
+        try (ReadExecutionController controller = command.executionController();
+             UnfilteredPartitionIterator partitions = plan.searcherFor(command).search(controller))
+        {
+            assertThat(partitions.hasNext()).isTrue();
+            partitions.next().close();
+            List<RunningQueries.Query> running = queries.running();
+            assertThat(running).hasSize(1);
+            RunningQueries.Query query = running.get(0);
+            assertThat(query.table().id).isEqualTo(currentTableMetadata().id);
+            assertThat(query.kind()).isEqualTo("filter");
+            assertThat(query.expression()).isEqualTo("{}");
+            assertThat(query.documentsVisited()).isPositive();
+            assertThat(query.phase()).isEqualTo(RunningQueries.Phase.READING);
+
+            // the queries of another table go on
+            assertThat(queries.end(TableId.generate(), "another table")).isZero();
+            assertThat(queries.end(currentTableMetadata().id, "the reads of the table are disabled")).isEqualTo(1);
+            assertUnavailable(() -> {
+                while (partitions.hasNext())
+                    partitions.next().close();
+            }, "the queries of its JSON index were ended on this node: the reads of the table are disabled");
+            assertThat(command.isAborted()).isFalse();
+            assertThat(openReaders).hasValue(0);
+            assertThat(queries.running()).isEmpty();
+        }
+        // a query that starts afterwards is not ended
+        assertThat(search(received(command("{}")))).hasSize(ROWS);
+        assertThat(queries.running()).isEmpty();
+    }
+
+    @Test
+    public void testIndexReadResult() throws Exception
+    {
+        writeRows();
+        IndexReadRequest request = new IndexReadRequest(1000, 1 << 20, 0);
+
+        // no request, no result
+        MessageParams.reset();
+        assertThat(search(reads, received(command("{}")), null, Integer.MAX_VALUE)).hasSize(ROWS);
+        assertThat((Object) MessageParams.get(ParamType.INDEX_READ_RESULT)).isNull();
+
+        // a search that reaches its end: complete, with the time since the creation of the command
+        MessageParams.reset();
+        PartitionRangeReadCommand command = received(command("{}"));
+        command.setMonitoringTime(approxTime.now() - TimeUnit.SECONDS.toNanos(2), false, HOUR, HOUR);
+        assertThat(search(reads, command, request, Integer.MAX_VALUE)).hasSize(ROWS);
+        IndexReadResult result = MessageParams.get(ParamType.INDEX_READ_RESULT);
+        assertThat(result.stopPosition).isNull();
+        assertThat(result.notIndexed).isEmpty();
+        assertThat(result.incomplete).isEmpty();
+        assertThat(result.queuedMillis).isBetween(2000L, HOUR / 1_000_000);
+
+        // a search closed before its end lacks rows
+        MessageParams.reset();
+        assertThat(search(reads, received(command("{}")), request, 1)).hasSize(1);
+        assertThat((Object) MessageParams.get(ParamType.INDEX_READ_RESULT)).isNull();
+
+        // shards that do not cover the ranges asked
+        IndexReads half = readsOf(List.of(shards.get(0)));
+        MessageParams.reset();
+        search(half, received(command("{}")), request, Integer.MAX_VALUE);
+        result = MessageParams.get(ParamType.INDEX_READ_RESULT);
+        assertThat(result.notIndexed).containsExactly(new Range<>(new LongToken(0), new LongToken(Long.MAX_VALUE)));
+        MessageParams.reset();
+        AbstractBounds<PartitionPosition> tokens = new Range<>(new LongToken(-(1L << 62)).maxKeyBound(),
+                                                                new LongToken(1L << 61).maxKeyBound());
+        search(half, received(command("{}").forSubRange(tokens, false)), request, Integer.MAX_VALUE);
+        result = MessageParams.get(ParamType.INDEX_READ_RESULT);
+        assertThat(result.notIndexed).containsExactly(new Range<>(new LongToken(0), new LongToken(1L << 61)));
+        // a part not covered from the minimum token, and an asked range that wraps
+        IndexReads otherHalf = readsOf(List.of(shards.get(1)));
+        MessageParams.reset();
+        search(otherHalf, received(command("{}")), request, Integer.MAX_VALUE);
+        result = MessageParams.get(ParamType.INDEX_READ_RESULT);
+        assertThat(result.notIndexed).containsExactly(new Range<>(MIN, new LongToken(0)));
+        AbstractBounds<PartitionPosition> wrapping = new Range<>(new LongToken(1L << 61).maxKeyBound(),
+                                                                  new LongToken(-(1L << 62)).maxKeyBound());
+        MessageParams.reset();
+        search(otherHalf, received(command("{}").forSubRange(wrapping, false)), request, Integer.MAX_VALUE);
+        result = MessageParams.get(ParamType.INDEX_READ_RESULT);
+        assertThat(result.notIndexed).containsExactly(new Range<>(MIN, new LongToken(-(1L << 62))));
+        MessageParams.reset();
+        search(half, received(command("{}").forSubRange(wrapping, false)), request, Integer.MAX_VALUE);
+        result = MessageParams.get(ParamType.INDEX_READ_RESULT);
+        // the token of a bound that excludes its keys is reported too: more than necessary, never less
+        assertThat(result.notIndexed).containsExactly(new Range<>(new LongToken((1L << 61) - 1),
+                                                                  new LongToken(Long.MAX_VALUE)));
+        MessageParams.reset();
+        assertThat(openReaders).hasValue(0);
+    }
+
+    @Test
+    public void testReadResultOfAReplica() throws Exception
+    {
+        Index.QueryPlan plan = reads.queryPlanFor(command("{}").rowFilter(), false);
+        IndexReadResult result = new IndexReadResult(new LongToken(5),
+                                                     List.of(new Range<>(new LongToken(1), new LongToken(2))),
+                                                     List.of(new Range<>(new LongToken(3), new LongToken(4))), 0);
+        assertThat(plan.onReadResult(FBUtilities.getBroadcastAddressAndPort(), result)).isNull();
+        // the searcher does not stop at the row and byte limits of a request, nor report a stop position: the
+        // coordinator must not send one
+        assertThat(plan.usesStopPositions()).isFalse();
     }
 
     @Test
@@ -719,7 +1039,8 @@ public class IndexReadsTest extends CQLTester
         .isLessThanOrEqualTo(IndexReads.ESTIMATES_MAX_BYTES);
 
         // a longer text is not kept; the key is a copy, so the text of the caller does not move
-        IndexReads empty = new IndexReads(index, index.lifecycle()::view, this::openShards, approxTime::now);
+        IndexReads empty = new IndexReads(index, index.lifecycle()::view, this::openShards, approxTime::now,
+                                          queries);
         ByteBuffer atLimit = text("y".repeat(longest));
         ByteBuffer above = text("y".repeat(longest + 1));
         empty.keep(atLimit, 7);
