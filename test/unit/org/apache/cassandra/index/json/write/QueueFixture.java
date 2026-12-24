@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -156,6 +157,11 @@ final class QueueFixture implements AutoCloseable
     TableQueues table;
     /** The heap of the version maps of the shards of the pool. */
     final AtomicLong versionMapSpace = new AtomicLong(Long.MAX_VALUE);
+    /** The shares of the refresh and the build lanes, in percent. */
+    final AtomicInteger refreshShare = new AtomicInteger(10);
+    final AtomicInteger buildShare = new AtomicInteger(20);
+    /** The base table that refresh entries read. */
+    final TestRows rows = new TestRows();
     /** The nonces of the vector indexes of the shards that {@link #addShard} adds. */
     List<String> vectorIndexes = List.of();
     /** Of the last write of {@link #write}. */
@@ -182,10 +188,40 @@ final class QueueFixture implements AutoCloseable
         this.root = root;
         this.shardCount = shardCount;
         this.parseSpace = new ParseSpace(parseSpaceBytes);
-        this.pool = new IndexerPool(threads, parseSpace, () -> targetShardBytes, versionMapSpace::get);
+        this.pool = new IndexerPool(threads, parseSpace, settings(targetShardBytes));
         this.writes = new QueueSpace(64L << 20);
         this.refreshes = new QueueSpace(1L << 20);
         this.factory = engines.apply(pool);
+    }
+
+    private IndexerPool.Settings settings(long targetShardBytes)
+    {
+        return new IndexerPool.Settings()
+        {
+            @Override
+            public long targetShardBytes()
+            {
+                return targetShardBytes;
+            }
+
+            @Override
+            public long versionMapSpace()
+            {
+                return versionMapSpace.get();
+            }
+
+            @Override
+            public int refreshShare()
+            {
+                return refreshShare.get();
+            }
+
+            @Override
+            public int buildShare()
+            {
+                return buildShare.get();
+            }
+        };
     }
 
     /** @return a factory of in-memory shards, whose merges run at once */
@@ -360,7 +396,7 @@ final class QueueFixture implements AutoCloseable
     TableQueues open()
     {
         table = new TableQueues(TABLE.toString(), pool, writes.register("docs", 1L << 20),
-                                refreshes.register("docs", 0), new MemtableEpochs(0, List::of), COLUMN);
+                                refreshes.register("docs", 0), new MemtableEpochs(0, List::of), COLUMN, rows);
         List<ShardQueue> queues = new ArrayList<>();
         for (Shard shard : shards)
             queues.add(shard.queue);

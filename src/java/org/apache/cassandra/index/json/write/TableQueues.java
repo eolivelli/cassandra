@@ -54,6 +54,7 @@ public final class TableQueues implements AutoCloseable
     private final QueueSpace.Share refreshes;
     private final MemtableEpochs epochs;
     private final ColumnMetadata column;
+    private final BaseRows rows;
     private final LongAdder dropped = new LongAdder();
     /** Set once, by {@link #open}. */
     private volatile ShardRing<ShardQueue> ring;
@@ -66,13 +67,15 @@ public final class TableQueues implements AutoCloseable
      * @param writes the share of the table in the space of the write entries
      * @param refreshes the share of the table in the space of the refresh entries
      * @param column the column of the documents
+     * @param rows the rows of the table, which refresh entries read
      */
-    public TableQueues(String table,
-                       IndexerPool pool,
-                       QueueSpace.Share writes,
-                       QueueSpace.Share refreshes,
-                       MemtableEpochs epochs,
-                       ColumnMetadata column)
+    TableQueues(String table,
+                IndexerPool pool,
+                QueueSpace.Share writes,
+                QueueSpace.Share refreshes,
+                MemtableEpochs epochs,
+                ColumnMetadata column,
+                BaseRows rows)
     {
         this.table = table;
         this.pool = pool;
@@ -80,6 +83,7 @@ public final class TableQueues implements AutoCloseable
         this.refreshes = refreshes;
         this.epochs = epochs;
         this.column = column;
+        this.rows = rows;
     }
 
     /**
@@ -90,10 +94,10 @@ public final class TableQueues implements AutoCloseable
     {
         String name = table.metadata().toString();
         long minimum = view.limits().maxDocumentBytes + StatementRules.QUEUE_SHARE_MARGIN;
+        MemtableEpochs epochs = new MemtableEpochs(bootCounter, () -> table.getTracker().getView().getAllMemtables());
         return new TableQueues(name, pool, QueueSpace.writes().register(name, minimum),
-                               QueueSpace.refreshes().register(name, 0),
-                               new MemtableEpochs(bootCounter, () -> table.getTracker().getView().getAllMemtables()),
-                               view.column());
+                               QueueSpace.refreshes().register(name, 0), epochs, view.column(),
+                               new TableRows(table, view.column(), epochs));
     }
 
     /**
@@ -182,13 +186,21 @@ public final class TableQueues implements AutoCloseable
             drop(entry);
     }
 
+    BaseRows rows()
+    {
+        return rows;
+    }
+
     /**
-     * Queues a refresh entry of the key, or drops it when there is no room.
+     * Queues a refresh entry of the key, or drops it when there is no room. A key whose refresh entry has not started
+     * its read has no other: that one stands for this request too, without room.
      *
      * @param epoch of the write that it stands for, 0 when none
      */
     void enqueueRefresh(DecoratedKey key, long epoch)
     {
+        if (queueOf(key).coalesce(key, epoch))
+            return;
         QueueEntry entry = QueueEntry.refresh(key, epoch);
         if (!refreshes.tryReserve(entry.bytes()))
         {

@@ -16,11 +16,14 @@
 
 package org.apache.cassandra.index.json.write;
 
+import java.nio.ByteBuffer;
 import java.util.function.LongPredicate;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 
+import org.apache.cassandra.db.DeletionTime;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 
@@ -75,17 +78,48 @@ final class VersionRules
      */
     static DocumentVersion versionOf(QueueEntry entry)
     {
-        long seconds = Math.floorDiv(entry.timestamp(), 1_000_000L);
-        if (hasInvalidDeletionTime(entry))
-            return DocumentVersion.of(entry.timestamp(), Long.MAX_VALUE, entry.isDeletion() ? 0 : entry.ttl(),
-                                      Long.MAX_VALUE, entry.isDeletion() ? null : entry.value());
-        if (entry.isDeletion())
-            return DocumentVersion.of(entry.timestamp(), entry.localDeletionTime(), 0,
-                                      Math.max(entry.localDeletionTime(), seconds), null);
-        if (entry.ttl() > 0)
-            return DocumentVersion.of(entry.timestamp(), entry.localDeletionTime(), entry.ttl(),
-                                      Math.max(entry.localDeletionTime() - entry.ttl(), seconds), entry.value());
-        return DocumentVersion.of(entry.timestamp(), Long.MAX_VALUE, 0, Long.MAX_VALUE, entry.value());
+        return versionOf(entry.isDeletion(), entry.timestamp(), entry.localDeletionTime(), entry.ttl(),
+                         entry.value());
+    }
+
+    /**
+     * @return the version of a cell of the column, as {@link #versionOf(QueueEntry)} gives it for the entry of the
+     * cell; the value is hashed where it is, without a copy
+     */
+    static DocumentVersion versionOf(Cell<?> cell)
+    {
+        if (cell.isTombstone())
+            return versionOf(true, cell.timestamp(), cell.localDeletionTime(), 0, null);
+        boolean expiring = cell.isExpiring();
+        return versionOf(false, cell.timestamp(), expiring ? cell.localDeletionTime() : Cell.NO_DELETION_TIME,
+                         expiring ? cell.ttl() : 0, cell.buffer());
+    }
+
+    /**
+     * @return the version of a deletion of the partition or of a row, as {@link #versionOf(QueueEntry)} gives it for
+     * the entry of the deletion
+     */
+    static DocumentVersion versionOf(DeletionTime deletion)
+    {
+        return versionOf(true, deletion.markedForDeleteAt(), deletion.localDeletionTime(), 0, null);
+    }
+
+    private static DocumentVersion versionOf(boolean deletion,
+                                             long timestamp,
+                                             long localDeletionTime,
+                                             int ttl,
+                                             @Nullable ByteBuffer value)
+    {
+        long seconds = Math.floorDiv(timestamp, 1_000_000L);
+        if (localDeletionTime == CellData.INVALID_DELETION_TIME)
+            return DocumentVersion.of(timestamp, Long.MAX_VALUE, deletion ? 0 : ttl, Long.MAX_VALUE,
+                                      deletion ? null : value);
+        if (deletion)
+            return DocumentVersion.of(timestamp, localDeletionTime, 0, Math.max(localDeletionTime, seconds), null);
+        if (ttl > 0)
+            return DocumentVersion.of(timestamp, localDeletionTime, ttl, Math.max(localDeletionTime - ttl, seconds),
+                                      value);
+        return DocumentVersion.of(timestamp, Long.MAX_VALUE, 0, Long.MAX_VALUE, value);
     }
 
     /**

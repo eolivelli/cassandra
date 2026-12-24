@@ -181,6 +181,27 @@ public class VersionMapTest
         assertThat(versions.bytes()).as(context).isLessThanOrEqualTo(measured + measured / 10);
     }
 
+    /**
+     * The same for keys that the base table no longer has, whose entries share one object.
+     */
+    @Test
+    public void testCountedHeapOfRemovedKeysIsTheMeasuredOne()
+    {
+        VersionMap versions = new VersionMap();
+        Random random = new Random(0);
+        int entries = 2000;
+        for (int i = 0; i < entries; i++)
+        {
+            byte[] array = new byte[16];
+            random.nextBytes(array);
+            versions.put(DocumentBuilder.key(ByteBuffer.wrap(array), i * 7919L), VersionMap.Entry.REMOVED);
+        }
+        long measured = ObjectSizes.measureDeep(versions) - ObjectSizes.measureDeep(new VersionMap());
+        String context = "counted " + versions.bytes() + ", measured " + measured;
+        assertThat(versions.bytes()).as(context).isGreaterThanOrEqualTo(measured);
+        assertThat(versions.bytes()).as(context).isLessThanOrEqualTo(measured + measured / 10);
+    }
+
     private static PathIndexValues ownVector(int id)
     {
         return PathIndexValues.builder().vector(QueueFixture.NONCE, id + 1, id).build();

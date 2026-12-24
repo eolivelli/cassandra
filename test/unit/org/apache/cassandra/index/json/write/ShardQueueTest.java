@@ -71,9 +71,17 @@ public class ShardQueueTest
     private ShardQueue queue(ShardRole role, int threads) throws Exception
     {
         fixture = new QueueFixture(folder.getRoot().toPath(), threads, 1L << 30, NO_TARGET, 1);
+        strictLaneOrder();
         fixture.addShard("data", role, 10);
         fixture.open();
         return fixture.shards.get(0).queue;
+    }
+
+    /** The refresh and the build lanes are served after the live one, whatever they took; the shares have own tests. */
+    private void strictLaneOrder()
+    {
+        fixture.refreshShare.set(0);
+        fixture.buildShare.set(0);
     }
 
     private static QueueEntry entry(int key, long epoch)
@@ -276,10 +284,13 @@ public class ShardQueueTest
     private void testRefreshAfterWrite(Function<IoListener, ShardEngine.Factory> engines) throws Exception
     {
         fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, NO_TARGET, 1, engines);
+        strictLaneOrder();
         QueueFixture.Shard shard = fixture.addShard("data", ShardRole.SERVING, 10);
         fixture.open();
         ShardQueue queue = shard.queue;
         int key = shard.key(0);
+        // the reads fail, so each refresh entry leaves a placeholder
+        fixture.rows.fail(decorated(key), new RuntimeException("unreadable"));
         fixture.write(key, "{\"a\":1}");
         fixture.table.enqueueRefresh(decorated(key), 0);
         int part = queue.claim(1, NO_TARGET);
@@ -522,6 +533,7 @@ public class ShardQueueTest
         ShardQueue queue = queue(ShardRole.SERVING, 1);
         QueueFixture.Shard shard = fixture.shards.get(0);
         shard.reject = update -> has(update, Fields.REINDEX);
+        fixture.rows.fail(decorated(1), new RuntimeException("unreadable"));
         fixture.table.enqueueRefresh(decorated(1), 0);
         int part = queue.claim(1, NO_TARGET);
         List<QueueEntry> refresh = queue.take(part, 100, Long.MAX_VALUE);

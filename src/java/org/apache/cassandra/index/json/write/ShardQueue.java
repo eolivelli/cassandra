@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -38,6 +39,7 @@ import com.google.common.base.Preconditions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
@@ -56,6 +58,8 @@ import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.space.ParseBounds;
+import org.apache.cassandra.io.FSReadError;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.CountDownLatch;
 
@@ -92,6 +96,17 @@ public final class ShardQueue
      */
     private static final LongPredicate NO_EPOCH_ENDED = epoch -> false;
 
+    /** The indexer time over which the shares of the lanes are counted, about: the times are halved beyond it. */
+    @VisibleForTesting
+    static final long SHARE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(1);
+
+    /** The kinds of entries that share the indexer time of the shard. */
+    @VisibleForTesting
+    enum Served
+    {
+        LIVE, REFRESH, BUILD
+    }
+
     private final IndexerPool pool;
     private final IndexShard shard;
     private final DocumentBuilder builder;
@@ -107,6 +122,17 @@ public final class ShardQueue
     private final Set<Long> flushingEpochs = new HashSet<>();
     /** Guarded by this. */
     private final List<Barrier> barriers = new ArrayList<>();
+    /** The refresh entry of each key whose read has not started, queued or taken. Guarded by this. */
+    private final Map<DecoratedKey, QueueEntry> pendingRefreshes = new HashMap<>();
+    /**
+     * The refresh entries whose read was not started for a stalled data directory: queued, out of their lanes until a
+     * directory of the pool ends a stall after {@link #waitingSince}. Guarded by this.
+     */
+    private final List<QueueEntry> waitingReads = new ArrayList<>();
+    /** {@link IndexerPool#readResumes} when the first of {@link #waitingReads} was not started. Guarded by this. */
+    private long waitingSince;
+    /** The indexer time served, by {@link Served}, decayed. Guarded by this. */
+    private final long[] servedNanos = new long[Served.values().length];
     /** By part, the bucket that the next batch starts with. Guarded by this. */
     private final int[] nextBucket;
     /** By part. Guarded by this. */
@@ -131,6 +157,7 @@ public final class ShardQueue
     private volatile long diskBytes;
     private final LongAdder rejectedDocuments = new LongAdder();
     private final LongAdder failedMeasures = new LongAdder();
+    private final LongAdder failedReads = new LongAdder();
     private final VersionMap versions = new VersionMap();
     private final Object refreshLock = new Object();
     /** The queues of the table, which take the refresh entries; set once they open, before the first entry. */
@@ -208,6 +235,17 @@ public final class ShardQueue
         {
             if (failed || closed)
                 return false;
+            if (entry.kind() == QueueEntry.Kind.REFRESH)
+            {
+                if (coalesce(entry.key(), entry.epoch()))
+                {
+                    if (entry.charge != null)
+                        entry.charge.release(entry.bytes());
+                    entry.charge = null;
+                    return true;
+                }
+                pendingRefreshes.put(entry.key(), entry);
+            }
             entry.sequence = nextSequence++;
             entry.enqueuedNanos = now;
             entry.lane = laneOf(entry, lane);
@@ -219,6 +257,47 @@ public final class ShardQueue
         if (signal)
             pool.signal();
         return true;
+    }
+
+    /**
+     * Makes the refresh entry of the key whose read has not started stand for one more request too: it keeps its
+     * enqueue time, and the lowest and the highest epoch of the writes among the requests. A request without a write
+     * changes neither. An entry whose lowest epoch becomes that of a memtable being flushed moves to its lane.
+     *
+     * @param epoch of the write of the request, 0 when none
+     * @return false when the key has no such entry, or the queue takes no entry any more
+     */
+    synchronized boolean coalesce(DecoratedKey key, long epoch)
+    {
+        QueueEntry pending = pendingRefreshes.get(key);
+        if (pending == null || failed || closed)
+            return false;
+        if (epoch == 0)
+            return true;
+        pending.highestEpoch = Math.max(pending.highestEpoch, epoch);
+        if (pending.epoch() != 0 && pending.epoch() <= epoch)
+            return true;
+        pending.setEpoch(epoch);
+        Lane lane = laneOf(pending, Lane.REFRESH);
+        if (pending.lane != null && pending.lane != lane && !waitingReads.contains(pending))
+        {
+            int bucket = bucketOf(pending);
+            // queued, not taken: its read would have started
+            if (lane(bucket, pending.lane).removeFirstOccurrence(pending))
+            {
+                pending.lane = lane;
+                insert(bucket, lane, List.of(pending));
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The read of a refresh entry starts: a later request for its key makes another entry.
+     */
+    private synchronized void startRead(QueueEntry entry)
+    {
+        pendingRefreshes.remove(entry.key(), entry);
     }
 
     /**
@@ -367,6 +446,13 @@ public final class ShardQueue
         return entries;
     }
 
+    /** @return the refresh entries whose read was not started for a stall, which wait for its end */
+    @VisibleForTesting
+    synchronized int waitingReads()
+    {
+        return waitingReads.size();
+    }
+
     public synchronized boolean hasFailed()
     {
         return failed;
@@ -391,6 +477,12 @@ public final class ShardQueue
         signalled = false;
         if (failed || closed)
             return -1;
+        if (!waitingReads.isEmpty() && pool.readResumes() != waitingSince)
+        {
+            List<QueueEntry> resumed = new ArrayList<>(waitingReads);
+            waitingReads.clear();
+            reinsert(resumed);
+        }
         if (takenParts == 0)
         {
             int wanted = shard.engine().role() == ShardRole.BUILDING ? Math.max(1, idleThreads)
@@ -428,40 +520,147 @@ public final class ShardQueue
     /**
      * Takes entries of a part, in the order of the lanes, at least one, as long as the bounds of their heap fit in
      * the given bytes. Once an entry of a bucket does not fit, no entry of a later lane of the bucket is taken: it
-     * could be of the same key.
+     * could be of the same key. A refresh or a build lane that goes before the live one gives at most its share of
+     * the entries of a batch before the live lane, and the rest after it.
      */
     synchronized List<QueueEntry> take(int part, int maxEntries, long maxBound)
     {
         Preconditions.checkState(taken[part], "Part %s is not taken", part);
         List<QueueEntry> batch = new ArrayList<>();
-        long bound = 0;
+        long[] bound = { 0 };
         int partBuckets = (buckets - part + parts - 1) / parts;
         boolean[] blocked = new boolean[partBuckets];
-        for (Lane lane : LANES)
+        Lane[] order = laneOrder();
+        boolean live = false;
+        for (Lane lane : order)
         {
-            for (int i = 0; i < partBuckets && batch.size() < maxEntries; i++)
+            int limit = maxEntries;
+            if (lane == Lane.LIVE)
             {
-                if (blocked[i])
-                    continue;
-                int bucket = part + ((nextBucket[part] + i) % partBuckets) * parts;
-                ArrayDeque<QueueEntry> entries = queued[bucket] == null ? null : queued[bucket][lane.ordinal()];
-                while (entries != null && !entries.isEmpty() && batch.size() < maxEntries)
-                {
-                    long next = parseBound(entries.peekFirst());
-                    if (!batch.isEmpty() && bound + next > maxBound)
-                    {
-                        blocked[i] = true;
-                        break;
-                    }
-                    batch.add(entries.pollFirst());
-                    bound += next;
-                }
+                live = true;
             }
+            else if (!live && (lane == Lane.REFRESH || lane == Lane.BUILD))
+            {
+                int share = lane == Lane.REFRESH ? pool.refreshShare() : pool.buildShare();
+                limit = Math.min(maxEntries, batch.size() + Math.max(1, maxEntries * share / 100));
+            }
+            take(part, partBuckets, lane, limit, maxBound, blocked, batch, bound);
+        }
+        // the rest of the lanes taken before the live one
+        for (Lane lane : order)
+        {
+            if (lane == Lane.LIVE)
+                break;
+            if (lane == Lane.REFRESH || lane == Lane.BUILD)
+                take(part, partBuckets, lane, maxEntries, maxBound, blocked, batch, bound);
         }
         nextBucket[part] = (nextBucket[part] + 1) % Math.max(1, partBuckets);
         queuedCount -= batch.size();
         inFlight += batch.size();
         return batch;
+    }
+
+    /**
+     * Takes entries of one lane of a part into the batch, up to the given number. Guarded by this.
+     *
+     * @param bound the sum of the bounds of the batch, updated
+     */
+    private void take(int part,
+                      int partBuckets,
+                      Lane lane,
+                      int maxEntries,
+                      long maxBound,
+                      boolean[] blocked,
+                      List<QueueEntry> batch,
+                      long[] bound)
+    {
+        for (int i = 0; i < partBuckets && batch.size() < maxEntries; i++)
+        {
+            if (blocked[i])
+                continue;
+            int bucket = part + ((nextBucket[part] + i) % partBuckets) * parts;
+            ArrayDeque<QueueEntry> entries = queued[bucket] == null ? null : queued[bucket][lane.ordinal()];
+            while (entries != null && !entries.isEmpty() && batch.size() < maxEntries)
+            {
+                long next = parseBound(entries.peekFirst());
+                if (!batch.isEmpty() && bound[0] + next > maxBound)
+                {
+                    blocked[i] = true;
+                    break;
+                }
+                batch.add(entries.pollFirst());
+                bound[0] += next;
+            }
+        }
+    }
+
+    /**
+     * The lanes in the order in which they are served: those of the memtables being flushed first; then the refresh
+     * and the build lane that have taken less than their share of the indexer time served lately, the live lane, and
+     * the lanes over their share, which therefore take more only when no live write waits. Guarded by this.
+     */
+    @VisibleForTesting
+    Lane[] laneOrder()
+    {
+        boolean refreshFirst = isUnderShare(Served.REFRESH, pool.refreshShare());
+        boolean buildFirst = isUnderShare(Served.BUILD, pool.buildShare());
+        Lane[] order = new Lane[LANES.length];
+        int next = 0;
+        order[next++] = Lane.FLUSHING;
+        order[next++] = Lane.FLUSHING_REFRESH;
+        if (refreshFirst)
+            order[next++] = Lane.REFRESH;
+        if (buildFirst)
+            order[next++] = Lane.BUILD;
+        order[next++] = Lane.LIVE;
+        if (!refreshFirst)
+            order[next++] = Lane.REFRESH;
+        if (!buildFirst)
+            order[next] = Lane.BUILD;
+        return order;
+    }
+
+    /** Guarded by this. */
+    private boolean isUnderShare(Served served, int share)
+    {
+        long total = 0;
+        for (long nanos : servedNanos)
+            total += nanos;
+        return share > 0 && servedNanos[served.ordinal()] * 100 <= share * total;
+    }
+
+    /**
+     * Records the indexer time that a batch took, split among the kinds of its entries by their number, the time of
+     * each base read going to the kind of its entry alone. The times are halved once they add up to more than
+     * {@link #SHARE_WINDOW_NANOS}, so the shares follow the recent load.
+     *
+     * @param entries the entries of the batch by {@link Served} kind
+     * @param nanos the time of the batch, its base reads included
+     * @param readNanos the time of the base reads by kind, part of {@code nanos}
+     */
+    @VisibleForTesting
+    synchronized void served(long[] entries, long nanos, long[] readNanos)
+    {
+        long count = 0;
+        long reads = 0;
+        for (int i = 0; i < entries.length; i++)
+        {
+            count += entries[i];
+            reads += readNanos[i];
+        }
+        if (count == 0)
+            return;
+        long rest = Math.max(0, nanos - reads);
+        for (int i = 0; i < servedNanos.length; i++)
+            servedNanos[i] += readNanos[i] + rest * entries[i] / count;
+        long total = 0;
+        for (long served : servedNanos)
+            total += served;
+        if (total > SHARE_WINDOW_NANOS)
+        {
+            for (int i = 0; i < servedNanos.length; i++)
+                servedNanos[i] /= 2;
+        }
     }
 
     /**
@@ -480,13 +679,65 @@ public final class ShardQueue
      */
     void release(int part, List<QueueEntry> batch)
     {
+        release(part, batch, List.of());
+    }
+
+    /**
+     * As {@link #release(int, List)}, but for the refresh entries that {@link #apply} did not start, which stay queued,
+     * out of their lanes until a stall ends, or are dropped when the shard has failed or the queue is closed.
+     *
+     * @param notStarted what {@link #apply} returned for the batch
+     */
+    void release(int part, List<QueueEntry> batch, List<QueueEntry> notStarted)
+    {
+        release(part, batch, notStarted, List.of());
+    }
+
+    /**
+     * As {@link #release(int, List, List)}, but also for the refresh entries that {@link #readBase} left out of the
+     * batch for its bound, which go back to their lanes at the place of their sequence, or are dropped when the shard
+     * has failed or the queue is closed.
+     *
+     * @param unread {@link BaseReads#unread} of the batch
+     */
+    void release(int part, List<QueueEntry> batch, List<QueueEntry> notStarted, List<QueueEntry> unread)
+    {
+        List<QueueEntry> left = batch;
         synchronized (this)
         {
             Preconditions.checkState(taken[part], "Part %s is not taken", part);
             taken[part] = false;
             takenParts--;
             inFlight -= batch.size();
-            leave(batch);
+            if ((!notStarted.isEmpty() || !unread.isEmpty()) && !failed && !closed)
+            {
+                Set<QueueEntry> kept = Collections.newSetFromMap(new IdentityHashMap<>());
+                kept.addAll(notStarted);
+                kept.addAll(unread);
+                left = new ArrayList<>(batch.size() - kept.size());
+                for (QueueEntry entry : batch)
+                {
+                    if (!kept.contains(entry))
+                        left.add(entry);
+                }
+                if (!notStarted.isEmpty())
+                {
+                    long since = notStarted.get(0).notStartedAt;
+                    waitingSince = waitingReads.isEmpty() ? since : Math.min(waitingSince, since);
+                    waitingReads.addAll(notStarted);
+                }
+                // the row read for one of them was dropped: requests coalesce into it again
+                for (QueueEntry entry : unread)
+                    pendingRefreshes.putIfAbsent(entry.key(), entry);
+                reinsert(unread);
+                queuedCount += kept.size();
+            }
+            for (QueueEntry entry : left)
+            {
+                if (entry.kind() == QueueEntry.Kind.REFRESH)
+                    pendingRefreshes.remove(entry.key(), entry);
+            }
+            leave(left);
         }
     }
 
@@ -505,29 +756,36 @@ public final class ShardQueue
             inFlight -= batch.size();
             if (!failed && !closed)
             {
-                // by bucket then lane; taken lane by lane and bucket by bucket, they are in the order of their
-                // sequence within each group, but for those that a flush moves to another lane
-                List<List<QueueEntry>> groups = new ArrayList<>(Collections.nCopies(buckets * LANES.length, null));
-                for (QueueEntry entry : batch)
-                {
-                    entry.lane = laneOf(entry, entry.lane);
-                    int group = bucketOf(entry) * LANES.length + entry.lane.ordinal();
-                    if (groups.get(group) == null)
-                        groups.set(group, new ArrayList<>());
-                    groups.get(group).add(entry);
-                }
-                for (int group = 0; group < groups.size(); group++)
-                {
-                    List<QueueEntry> entries = groups.get(group);
-                    if (entries == null)
-                        continue;
-                    entries.sort((x, y) -> Long.compare(x.sequence, y.sequence));
-                    insert(group / LANES.length, LANES[group % LANES.length], entries);
-                }
+                reinsert(batch);
                 queuedCount += batch.size();
                 return;
             }
             leave(batch);
+        }
+    }
+
+    /**
+     * Puts entries back in their lanes, at the place of their sequence. Guarded by this.
+     */
+    private void reinsert(List<QueueEntry> batch)
+    {
+        // by bucket then lane; each group sorted by sequence, as a flush can move some entries to another lane
+        List<List<QueueEntry>> groups = new ArrayList<>(Collections.nCopies(buckets * LANES.length, null));
+        for (QueueEntry entry : batch)
+        {
+            entry.lane = laneOf(entry, entry.lane);
+            int group = bucketOf(entry) * LANES.length + entry.lane.ordinal();
+            if (groups.get(group) == null)
+                groups.set(group, new ArrayList<>());
+            groups.get(group).add(entry);
+        }
+        for (int group = 0; group < groups.size(); group++)
+        {
+            List<QueueEntry> entries = groups.get(group);
+            if (entries == null)
+                continue;
+            entries.sort((x, y) -> Long.compare(x.sequence, y.sequence));
+            insert(group / LANES.length, LANES[group % LANES.length], entries);
         }
     }
 
@@ -583,7 +841,8 @@ public final class ShardQueue
      * Applies the entries taken in one batch to the shard. A write entry is compared with the stored document of its
      * key under the rules of the base table ({@link VersionRules}): its document takes the place of the stored one,
      * or nothing changes, or a placeholder takes its place and the row is read again. A refresh entry replaces the
-     * document with a placeholder without a version. A placeholder keeps the vector fields of the document it replaces.
+     * document with the row of its key that {@link #readBase} read (see {@link #refresh}); one whose read was not
+     * started is left out. A placeholder keeps the vector fields of the document it replaces.
      * <p>
      * The key is looked up first in the entries of the batch, then in the version map, then in the reader. Only the
      * last change of a key in the batch reaches the engine, as an addition when the lookup found no document.
@@ -595,23 +854,37 @@ public final class ShardQueue
      * <p>
      * When the version map of the shard takes more than its share of the heap, the shard is refreshed.
      *
+     * @param reads the base reads of the refresh entries of the batch, done by {@link #readBase} before the permit of
+     * the batch was taken
+     * @return the refresh entries that were not started, for {@link #release(int, List, List)}
      * @throws IllegalStateException when a placeholder or a rejected document is rejected
      */
-    void apply(List<QueueEntry> batch) throws IOException
+    List<QueueEntry> apply(List<QueueEntry> batch, BaseReads reads) throws IOException
     {
+        long start = nanoTime();
+        long[] entries = new long[Served.values().length];
         Map<DocumentKey, Change> changes = new LinkedHashMap<>();
         List<QueueEntry> refreshes = new ArrayList<>();
         try (Lookup lookup = new Lookup())
         {
             for (QueueEntry entry : batch)
             {
+                Read read = reads.reads.get(entry);
+                if (entry.kind() == QueueEntry.Kind.REFRESH && read == null)
+                    continue;
+                entries[servedOf(entry).ordinal()]++;
                 DocumentKey key = keyOf(entry);
                 Change previous = changes.get(key);
-                VersionMap.Entry stored = previous == null ? lookup.find(key) : previous.entry;
+                VersionMap.Entry stored = previous == null ? lookup.find(key) : previous.stored();
                 boolean isStored = previous == null ? stored != null : previous.isStored;
-                if (entry.kind() == QueueEntry.Kind.REFRESH)
+                if (read != null)
                 {
-                    changes.put(key, placeholder(entry, key, stored, isStored));
+                    Change change = refresh(entry, read, key, stored, isStored);
+                    // a key without a document before the batch needs no removal
+                    if (change.entry.isRemoved() && !isStored)
+                        changes.remove(key);
+                    else
+                        changes.put(key, change);
                     continue;
                 }
                 DocumentVersion version = VersionRules.versionOf(entry);
@@ -632,6 +905,210 @@ public final class ShardQueue
         for (QueueEntry entry : refreshes)
             table.enqueueRefresh(entry.key(), 0);
         refreshIfOver(pool.versionMapShare());
+        served(entries, nanoTime() - start + reads.totalNanos(), reads.nanos);
+        return reads.notStarted;
+    }
+
+    /**
+     * As {@link #apply(List, BaseReads)}, with the base reads done first.
+     */
+    @VisibleForTesting
+    List<QueueEntry> apply(List<QueueEntry> batch) throws IOException
+    {
+        return apply(batch, readBase(batch, Long.MAX_VALUE));
+    }
+
+    /**
+     * Reads the base rows of the refresh entries of a batch, which the caller then applies. Done before the permit of
+     * the batch is taken, so that the bound of each document read counts in it; nothing taken after the batch can be
+     * missing from a read, as every entry of the key applied before it was queued after its put. A read that would
+     * open an sstable of a stalled data directory, or of a directory that holds all the indexer threads but one, is
+     * not started: its entry is in {@link BaseReads#notStarted}.
+     * <p>
+     * The batch is cut to the bound that {@link #take} kept, now with the rows read: once the bounds of the entries
+     * counted so far and of a row read would pass it, that row is dropped and no other is read, unless nothing is
+     * counted yet. The refresh entries left out are in {@link BaseReads#unread}, for {@link #release} to queue them
+     * again; {@link BaseReads#bound} is that of what is applied.
+     *
+     * @param maxBound the bound of the heap of the parse of the batch
+     * @throws VirtualMachineError other than an {@link InternalError}, that a read throws
+     */
+    BaseReads readBase(List<QueueEntry> batch, long maxBound)
+    {
+        BaseReads reads = new BaseReads();
+        int counted = 0;
+        for (QueueEntry entry : batch)
+        {
+            if (entry.kind() != QueueEntry.Kind.REFRESH)
+            {
+                reads.bound += parseBound(entry);
+                counted++;
+            }
+        }
+        for (QueueEntry entry : batch)
+        {
+            if (entry.kind() != QueueEntry.Kind.REFRESH)
+                continue;
+            if (!reads.unread.isEmpty())
+            {
+                reads.unread.add(entry);
+                continue;
+            }
+            long start = nanoTime();
+            Read read = read(entry);
+            if (read == null)
+            {
+                reads.notStarted.add(entry);
+                continue;
+            }
+            reads.nanos[servedOf(entry).ordinal()] += nanoTime() - start;
+            long bound = parseBound(read.row == null ? entry : read.row);
+            if (counted > 0 && reads.bound + bound > maxBound)
+            {
+                reads.unread.add(entry);
+                continue;
+            }
+            reads.reads.put(entry, read);
+            reads.bound += bound;
+            counted++;
+        }
+        return reads;
+    }
+
+    /**
+     * @return the read of the row of the key of a refresh entry, null when it is not started
+     */
+    @Nullable
+    private Read read(QueueEntry entry)
+    {
+        BaseRows rows = table.rows();
+        long since = pool.readResumes();
+        Set<Path> directories;
+        try
+        {
+            directories = rows.directoriesOf(entry.key());
+        }
+        catch (Throwable t)
+        {
+            return failedRead(entry, t, null);
+        }
+        if (!pool.startRead(directories, dataDirectory))
+        {
+            entry.notStartedAt = since;
+            return null;
+        }
+        startRead(entry);
+        boolean succeeded = false;
+        try
+        {
+            QueueEntry row = rows.read(entry.key());
+            succeeded = true;
+            return new Read(row, null);
+        }
+        catch (Throwable t)
+        {
+            return failedRead(entry, t, directories);
+        }
+        finally
+        {
+            pool.endRead(directories, dataDirectory, succeeded);
+        }
+    }
+
+    /**
+     * A read that failed: counted, logged and handed to the {@link JVMStabilityInspector}, as an error of the disk of
+     * the sstables read when the JVM reports one in a mapped file as an {@link InternalError} and the read opened
+     * sstables of one directory only. Any other {@link VirtualMachineError} is thrown.
+     */
+    private Read failedRead(QueueEntry entry, Throwable error, @Nullable Set<Path> directories)
+    {
+        if (error instanceof VirtualMachineError && !(error instanceof InternalError))
+            throw (VirtualMachineError) error;
+        startRead(entry);
+        failedReads.increment();
+        noSpamLogger.warn("The base row of a key of the shard {} could not be read; its document is a placeholder " +
+                          "without a version until it is read again: {}", shard, error);
+        JVMStabilityInspector.inspectThrowable(inspected(error, directories));
+        return new Read(null, error);
+    }
+
+    /**
+     * @param directories the data directories of the sstables that the read opened, null when they are not known
+     * @return what the {@link JVMStabilityInspector} gets of an error of a read: an {@link InternalError} as an error
+     * of the disk when the read opened sstables of one directory only, as the disk is not known otherwise
+     */
+    @VisibleForTesting
+    static Throwable inspected(Throwable error, @Nullable Set<Path> directories)
+    {
+        if (error instanceof InternalError && directories != null && directories.size() == 1)
+            return new FSReadError(error, directories.iterator().next());
+        return error;
+    }
+
+    /**
+     * The change of a refresh entry: the document of the version that the base table keeps, stamped with the epoch of
+     * its source, which replaces the stored one whatever its version; nothing for a key the table has nothing of; a
+     * placeholder without a version when the read failed.
+     */
+    private Change refresh(QueueEntry entry,
+                           Read read,
+                           DocumentKey key,
+                           @Nullable VersionMap.Entry stored,
+                           boolean isStored)
+    {
+        if (read.failure != null)
+            return placeholder(entry, key, stored, isStored);
+        if (read.row != null)
+            return document(read.row, key, VersionRules.versionOf(read.row), false, isStored);
+        return new Change(key, null, isStored, VersionMap.Entry.REMOVED, DocumentUpdate.remove(key));
+    }
+
+    /** @return the kind of indexer time that an entry takes: by its lane in the build lane, else by its kind */
+    private static Served servedOf(QueueEntry entry)
+    {
+        if (entry.lane == Lane.BUILD)
+            return Served.BUILD;
+        return entry.kind() == QueueEntry.Kind.REFRESH ? Served.REFRESH : Served.LIVE;
+    }
+
+    /**
+     * The base reads of the refresh entries of a batch.
+     */
+    static final class BaseReads
+    {
+        /** By refresh entry, the read of each one applied. */
+        private final Map<QueueEntry, Read> reads = new IdentityHashMap<>();
+        /** The refresh entries whose read was not started. */
+        final List<QueueEntry> notStarted = new ArrayList<>();
+        /** The refresh entries left out of the batch for its bound, queued again in their lanes. */
+        final List<QueueEntry> unread = new ArrayList<>();
+        /** The bound of the heap of the parse of what is applied: the entries of the batch, and the rows read. */
+        long bound;
+        /** The time of the reads, by {@link Served} kind. */
+        private final long[] nanos = new long[Served.values().length];
+
+        private long totalNanos()
+        {
+            long total = 0;
+            for (long read : nanos)
+                total += read;
+            return total;
+        }
+    }
+
+    /** A base read: the row, null when the table has nothing of the key or the read failed. */
+    private static final class Read
+    {
+        @Nullable
+        final QueueEntry row;
+        @Nullable
+        final Throwable failure;
+
+        Read(@Nullable QueueEntry row, @Nullable Throwable failure)
+        {
+            this.row = row;
+            this.failure = failure;
+        }
     }
 
     private void applyChanges(Map<DocumentKey, Change> changes) throws IOException
@@ -789,6 +1266,13 @@ public final class ShardQueue
             this(key, stamp, isStored, entryOf(stamp, document), update);
         }
 
+        /** @return the entry that a later entry of the key in the batch finds, null when the key has no document */
+        @Nullable
+        VersionMap.Entry stored()
+        {
+            return entry.isRemoved() ? null : entry;
+        }
+
         private static VersionMap.Entry entryOf(@Nullable DocumentStamp stamp, DocumentDescription document)
         {
             PathIndexValues vectors = PathIndexValues.vectorsOf(document);
@@ -820,7 +1304,7 @@ public final class ShardQueue
         {
             VersionMap.Entry entry = versions.get(key);
             if (entry != null)
-                return entry;
+                return entry.isRemoved() ? null : entry;
             long current = versions.refreshes();
             if (reader == null || current != refreshes)
             {
@@ -864,6 +1348,12 @@ public final class ShardQueue
     public long rejectedDocuments()
     {
         return rejectedDocuments.sum();
+    }
+
+    /** @return the base reads of refresh entries that failed, each leaving a placeholder without a version */
+    public long failedReads()
+    {
+        return failedReads.sum();
     }
 
     /** @return the measures of the size of the shard that failed */
@@ -926,6 +1416,9 @@ public final class ShardQueue
                 }
             }
         }
+        dropped.addAll(waitingReads);
+        waitingReads.clear();
+        pendingRefreshes.clear();
         queuedCount = 0;
         leave(dropped);
         return dropped;

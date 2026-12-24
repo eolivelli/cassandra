@@ -47,9 +47,11 @@ import org.apache.cassandra.utils.ObjectSizes;
  */
 final class VersionMap
 {
+    /** The heap of the node of an entry and of its slot in the map. */
+    private static final long NODE_BYTES = mapNodeBytes();
     /** The heap of an entry without its key, version and vector fields: the object, its node and slot in the map. */
     @VisibleForTesting
-    static final long ENTRY_BYTES = ObjectSizes.measure(new Entry(null, 0, true, false, null)) + mapNodeBytes();
+    static final long ENTRY_BYTES = ObjectSizes.measure(new Entry(null, 0, true, false, null)) + NODE_BYTES;
     /** The heap of a key beside its arrays: the object and the wrappers of its key and its term. */
     private static final long KEY_BYTES = ObjectSizes.measure(DocumentKey.of(Bytes.wrap(), Bytes.wrap(), 0)) +
                                           2 * ObjectSizes.measure(Bytes.wrap());
@@ -104,6 +106,9 @@ final class VersionMap
      */
     static final class Entry
     {
+        /** The key has no document: a refresh entry found nothing in the base table. */
+        static final Entry REMOVED = new Entry(null, 0, true, false, PathIndexValues.NONE);
+
         @Nullable
         private final DocumentVersion version;
         private final long epoch;
@@ -177,14 +182,24 @@ final class VersionMap
             return vectors;
         }
 
+        /** @return whether it records that the key has no document */
+        boolean isRemoved()
+        {
+            return this == REMOVED;
+        }
+
         /**
          * @return the heap that the entry and its key take in the map, the arrays of the key and of its term counted
-         * apart, as they are when the key is made by {@link org.apache.cassandra.index.json.document.DocumentBuilder}
+         * apart, as they are when the key is made by {@link org.apache.cassandra.index.json.document.DocumentBuilder};
+         * {@link #REMOVED} is shared, so only its node counts
          */
         long bytes(DocumentKey key)
         {
-            long bytes = ENTRY_BYTES + KEY_BYTES + ObjectSizes.sizeOfArray(key.key().array()) +
-                         ObjectSizes.sizeOfArray(key.term().array());
+            long keyBytes = KEY_BYTES + ObjectSizes.sizeOfArray(key.key().array()) +
+                            ObjectSizes.sizeOfArray(key.term().array());
+            if (isRemoved())
+                return NODE_BYTES + keyBytes;
+            long bytes = ENTRY_BYTES + keyBytes;
             if (version != null)
                 bytes += VERSION_BYTES;
             if (vectors == null)
@@ -197,6 +212,8 @@ final class VersionMap
         @Override
         public String toString()
         {
+            if (isRemoved())
+                return "removed";
             return (isPlaceholder ? "placeholder " : "") + version + " epoch " + epoch + (isLate ? " late" : "");
         }
     }

@@ -65,12 +65,29 @@ public final class MemtableEpochs
         Numbered numbered = last;
         if (numbered != null && numbered.memtable.get() == memtable)
             return numbered.epoch;
-        long epoch = number(memtable);
+        long epoch = number(memtable, true);
         last = new Numbered(memtable, epoch);
         return epoch;
     }
 
-    private synchronized long number(Memtable memtable)
+    /**
+     * As {@link #epochOf}, for the memtable that a read found a version in: 0 when the memtable has no epoch and the
+     * table no longer lists it, as its flush has ended or a truncate or a drop discarded it. Such a memtable gets no
+     * new epoch, which would never end.
+     */
+    public long epochOfSource(Memtable memtable)
+    {
+        Preconditions.checkNotNull(memtable, "No memtable");
+        Numbered numbered = last;
+        if (numbered != null && numbered.memtable.get() == memtable)
+            return numbered.epoch;
+        return number(memtable, false);
+    }
+
+    /**
+     * @param unlisted whether a memtable that the table does not list gets an epoch
+     */
+    private synchronized long number(Memtable memtable, boolean unlisted)
     {
         Long epoch = epochs.get(memtable);
         if (epoch != null)
@@ -83,13 +100,14 @@ public final class MemtableEpochs
             Long known = epochs.get(listedMemtable);
             listed.put(listedMemtable, known == null ? next() : known);
         }
-        // a memtable that the table no longer lists, as one being discarded, still gets an epoch
-        if (!listed.containsKey(memtable))
+        // a memtable that the table no longer lists, as one being discarded, still gets an epoch for a write
+        if (!listed.containsKey(memtable) && unlisted)
             listed.put(memtable, next());
         Map<Memtable, Long> replaced = new MapMaker().weakKeys().makeMap();
         replaced.putAll(listed);
         epochs = replaced;
-        return listed.get(memtable);
+        Long numbered = listed.get(memtable);
+        return numbered == null ? 0 : numbered;
     }
 
     private long next()

@@ -177,8 +177,8 @@ public class ShardQueueVersionsTest
 
     /**
      * The entries of one key, applied in every order, one batch each, all in one batch, or with a refresh after each,
-     * end with the document of what the base table keeps when it merges the same updates; when two of them tie, or a
-     * refresh entry is among them, with that one or with a placeholder without a version.
+     * end with the document of what the base table keeps when it merges the same updates: when two of them tie,
+     * the refresh entry that the placeholder asks for reads it, as does a refresh entry among them.
      */
     @Test
     public void testOrderOfArrivalDoesNotChangeTheDocument() throws Exception
@@ -200,35 +200,35 @@ public class ShardQueueVersionsTest
     private void checkAllPermutations() throws IOException
     {
         // later timestamps, a deletion over a value, expiring over live, the higher deletion time, the lower TTL
-        checkPermutations(false, cell(value(10, "{\"a\":1}")), cell(value(20, "{\"a\":2}")), cell(deletion(15, NOW)),
+        checkPermutations(cell(value(10, "{\"a\":1}")), cell(value(20, "{\"a\":2}")), cell(deletion(15, NOW)),
                           cell(expiring(20, 100, "{\"a\":3}")));
-        checkPermutations(false, cell(deletion(10, NOW)), cell(deletion(10, NOW + 1)),
+        checkPermutations(cell(deletion(10, NOW)), cell(deletion(10, NOW + 1)),
                           cell(expiring(10, 100, "{\"a\":1}")), cell(value(9, "{}")));
-        checkPermutations(false, cell(expiring(10, 100, "{\"a\":1}")), cell(expiring(10, 50, "{\"a\":2}")),
+        checkPermutations(cell(expiring(10, 100, "{\"a\":1}")), cell(expiring(10, 50, "{\"a\":2}")),
                           cell(expiring(10, 50, "{\"a\":2}")), cell(value(10, "{\"a\":1}")));
-        checkPermutations(false, cell(expiringAt(10, 100, NOW + 100, "{\"a\":1}")),
+        checkPermutations(cell(expiringAt(10, 100, NOW + 100, "{\"a\":1}")),
                           cell(expiringAt(10, 50, NOW + 100, "{\"a\":2}")), cell(value(10, "{}")));
         // the same write again
-        checkPermutations(false, cell(value(10, "{\"a\":1}")), cell(value(10, "{\"a\":1}")),
+        checkPermutations(cell(value(10, "{\"a\":1}")), cell(value(10, "{\"a\":1}")),
                           cell(value(5, "{\"a\":0}")));
         // partition and row deletions, also with a cell in the same update, at the timestamps of the values
-        checkPermutations(false, partitionDeletion(10, NOW), cell(value(10, "{\"a\":1}")),
+        checkPermutations(partitionDeletion(10, NOW), cell(value(10, "{\"a\":1}")),
                           cell(expiring(10, 100, "{\"a\":2}")), rowDeletion(5, NOW));
-        checkPermutations(false, rowDeletion(10, NOW), cell(value(10, "{\"a\":1}")), cell(value(11, "{\"a\":2}")),
+        checkPermutations(rowDeletion(10, NOW), cell(value(10, "{\"a\":1}")), cell(value(11, "{\"a\":2}")),
                           partitionDeletion(11, NOW + 1));
-        checkPermutations(false, deletionWithCell(10, value(10, "{\"a\":1}")),
+        checkPermutations(deletionWithCell(10, value(10, "{\"a\":1}")),
                           deletionWithCell(10, value(11, "{\"a\":2}")), cell(deletion(11, NOW)),
                           partitionDeletion(9, NOW));
         // two values that only the base table can compare
-        checkPermutations(true, cell(value(10, "{\"a\":1}")), cell(value(10, "{\"a\":2}")), cell(value(5, "{}")));
-        checkPermutations(true, cell(value(10, "{\"a\":1}")), cell(value(10, "{\"a\":2}")),
+        checkPermutations(cell(value(10, "{\"a\":1}")), cell(value(10, "{\"a\":2}")), cell(value(5, "{}")));
+        checkPermutations(cell(value(10, "{\"a\":1}")), cell(value(10, "{\"a\":2}")),
                           cell(value(20, "{\"a\":3}")));
         // a legacy expiring cell against an expiring one of the same timestamp, which the base table keeps
-        checkPermutations(true, cell(legacy(10, 50, "{\"a\":1}")), cell(expiringAt(10, 50, NOW + 50, "{\"a\":2}")));
-        checkPermutations(false, cell(legacy(10, 50, "{\"a\":1}")), cell(value(10, "{\"a\":2}")),
+        checkPermutations(cell(legacy(10, 50, "{\"a\":1}")), cell(expiringAt(10, 50, NOW + 50, "{\"a\":2}")));
+        checkPermutations(cell(legacy(10, 50, "{\"a\":1}")), cell(value(10, "{\"a\":2}")),
                           cell(deletion(9, NOW)));
         // a refresh entry, in its own lane
-        checkPermutations(true, cell(value(10, "{\"a\":1}")), null, cell(value(20, "{\"a\":2}")));
+        checkPermutations(cell(value(10, "{\"a\":1}")), null, cell(value(20, "{\"a\":2}")));
     }
 
     /** An update of a key. */
@@ -269,7 +269,7 @@ public class ShardQueueVersionsTest
     /**
      * @param writes null for a refresh entry
      */
-    private void checkPermutations(boolean mayEndAsPlaceholder, Write... writes) throws IOException
+    private void checkPermutations(Write... writes) throws IOException
     {
         List<int[]> orders = new ArrayList<>();
         permutations(new int[writes.length], new boolean[writes.length], 0, orders);
@@ -288,8 +288,10 @@ public class ShardQueueVersionsTest
                     }
                     else
                     {
+                        // the base table has the update before its entry is queued
                         PartitionUpdate update = writes[i].of(key);
                         updates.add(update);
+                        fixture.rows.put(QueueEntry.of(PartitionUpdate.merge(updates), COLUMN), 0);
                         entry = QueueEntry.of(update, COLUMN);
                     }
                     offer(entry, writes[i] == null ? Lane.REFRESH : Lane.LIVE);
@@ -301,10 +303,8 @@ public class ShardQueueVersionsTest
                 drain(100);
                 DocumentVersion version = storedVersion(key);
                 String context = "order " + Arrays.toString(order) + ", mode " + mode;
-                if (version == null)
-                    assertThat(mayEndAsPlaceholder).as(context).isTrue();
-                else
-                    assertKept(version, PartitionUpdate.merge(updates), context);
+                assertThat(version).as(context).isNotNull();
+                assertKept(version, PartitionUpdate.merge(updates), context);
             }
         }
     }
@@ -504,8 +504,12 @@ public class ShardQueueVersionsTest
         assertThat(queue.refresh()).isTrue();
         shard.applied.clear();
 
+        // the reads fail, so each refresh entry leaves a placeholder
+        for (int key = 1; key <= 3; key++)
+            fixture.rows.fail(decorated(key), new RuntimeException("unreadable"));
         // unchanged since the refresh, then changed only by placeholders: the vectors of the view
         offer(QueueEntry.refresh(decorated(1), 0), Lane.REFRESH);
+        drain(1);
         offer(QueueEntry.refresh(decorated(1), 0), Lane.REFRESH);
         drain(1);
         assertThat(shard.applied).extracting(DocumentUpdate::kind)
@@ -553,13 +557,16 @@ public class ShardQueueVersionsTest
                                                                                           PathIndexValues.NONE))));
         queue.refresh();
         shard.applied.clear();
+        fixture.rows.put(entry(3, cell), 0);
         offer(entry(1, cell), Lane.LIVE);
         offer(entry(2, value(11, "{}")), Lane.LIVE);
         offer(entry(3, value(9, "{}")), Lane.LIVE);
         drain(1);
         assertThat(storedVersion(1)).isEqualTo(version);
         assertThat(storedVersion(2).timestamp()).isEqualTo(11);
-        assertThat(storedVersion(3)).isNull();
+        // the placeholder stayed, and the read of the row gave its document
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+        assertThat(storedVersion(3)).isEqualTo(version);
         assertThat(shard.appliedKeys()).containsExactly(1, 2, 3);
 
         // a placeholder that keeps the version of a late document: the same version is written late again

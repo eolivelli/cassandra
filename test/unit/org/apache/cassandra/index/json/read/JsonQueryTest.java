@@ -55,12 +55,18 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexBuildInProgressException;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.document.DocumentBuilder;
+import org.apache.cassandra.index.json.document.Fields;
+import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.EngineProbe;
 import org.apache.cassandra.index.json.engine.ShardEngine;
+import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.engine.StoredDocument;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.LiveShards;
 import org.apache.cassandra.index.json.lifecycle.TableIndexes;
 import org.apache.cassandra.index.json.matcher.JsonMatcher;
+import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
@@ -73,6 +79,7 @@ import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.messages.ResultMessage;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -420,7 +427,8 @@ public class JsonQueryTest extends CQLTester
     public void testVersionsOfTheRows() throws Throwable
     {
         createTableAndIndex();
-        // a tie: two values of one timestamp, of which the table keeps the greater, and the shard a placeholder
+        // a tie: two values of one timestamp, of which the table keeps the greater; the shard holds a placeholder
+        // until the refresh entry of the tie is applied
         execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}') USING TIMESTAMP 10");
         execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 2}') USING TIMESTAMP 10");
         // a tombstone document: a deletion newer than the write that follows it
@@ -452,6 +460,50 @@ public class JsonQueryTest extends CQLTester
             assertThat(query(filter)).as(filter).isEqualTo(expected(filter));
             assertThat(keys(executeNet(select("k"), filter))).as(filter).isEqualTo(expected(filter));
         }
+    }
+
+    /**
+     * Two writes of a row at the same timestamp, which only the base table can order: once the refresh entry of the
+     * tie is applied, the shard stores the document that the table keeps, with its version, and the query returns the
+     * row as the table returns it.
+     */
+    @Test
+    public void testTiedWritesAreIndexedAsTheTableKeepsThem() throws Throwable
+    {
+        createTableAndIndex();
+        String first = "{\"a\": 1}";
+        String second = "{\"a\": 2}";
+        execute("INSERT INTO %s (k, doc) VALUES (1, ?) USING TIMESTAMP 10", first);
+        execute("INSERT INTO %s (k, doc) VALUES (1, ?) USING TIMESTAMP 10", second);
+        // the table keeps the greater value
+        assertRows(execute("SELECT doc FROM %s WHERE k = 1"), row(second));
+        // the first barrier passes once the tie has queued its refresh entry, the second once that is applied
+        refresh();
+        refresh();
+
+        DecoratedKey key = currentTableMetadata().partitioner.decorateKey(Int32Type.instance.decompose(1));
+        DocumentKey documentKey = DocumentBuilder.key(key.getKey(), key.getToken().getLongValue());
+        int stored = 0;
+        for (IndexShard shard : live().shards())
+        {
+            if (!shard.lastCommit().slice().contains(key.getToken()))
+                continue;
+            try (ShardReader reader = shard.engine().acquireReader())
+            {
+                StoredDocument document = reader.lookup(documentKey);
+                assertThat(document).isNotNull();
+                assertThat(document.hasValue(Fields.VERSION)).isTrue();
+                DocumentVersion version = DocumentVersion.decode(document.bytesValue(Fields.VERSION).array());
+                assertThat(version.timestamp()).isEqualTo(10);
+                DocumentVersion kept = DocumentVersion.of(10, Long.MAX_VALUE, 0, Long.MAX_VALUE,
+                                                          ByteBufferUtil.bytes(second));
+                assertThat(version.hasSameValue(kept)).isTrue();
+                stored++;
+            }
+        }
+        assertThat(stored).isEqualTo(1);
+        assertThat(query("{\"filter\": {\"a\": 2}}")).containsExactly(1);
+        assertThat(query("{\"filter\": {\"a\": 1}}")).isEmpty();
     }
 
     @Test

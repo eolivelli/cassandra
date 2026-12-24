@@ -1,0 +1,828 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.write;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import javax.annotation.Nullable;
+
+import org.junit.After;
+import org.junit.BeforeClass;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.partitions.BTreePartitionUpdate;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.index.json.document.DocumentBuilder;
+import org.apache.cassandra.index.json.engine.DocumentKey;
+import org.apache.cassandra.index.json.engine.DocumentUpdate;
+import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.engine.StoredDocument;
+import org.apache.cassandra.io.FSReadError;
+import org.apache.cassandra.utils.concurrent.CountDownLatch;
+
+import static org.apache.cassandra.index.json.write.IndexerPool.STALL_NANOS;
+import static org.apache.cassandra.index.json.write.IndexerPool.TICK_NANOS;
+import static org.apache.cassandra.index.json.write.QueueFixture.COLUMN;
+import static org.apache.cassandra.index.json.write.QueueFixture.decorated;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+
+/**
+ * Refresh entries: the read of the base row, which gives the document and its epoch, its failure, the coalescing of
+ * the requests of a key, the stalls of the directories that it reads, and the shares of the lanes.
+ */
+public class RefreshEntryTest
+{
+    private static final long NO_TARGET = Long.MAX_VALUE;
+
+    @Rule
+    public final TemporaryFolder folder = new TemporaryFolder();
+
+    private QueueFixture fixture;
+    private final AtomicLong now = new AtomicLong(1);
+    private QueueFixture.Shard shard;
+    private ShardQueue queue;
+    /** The disks that a test blocks, released before the fixture closes when the test fails. */
+    private final List<CountDownLatch> gates = new ArrayList<>();
+
+    @BeforeClass
+    public static void setUp()
+    {
+        DatabaseDescriptor.daemonInitialization();
+    }
+
+    @After
+    public void close() throws Exception
+    {
+        for (CountDownLatch gate : gates)
+            gate.decrement();
+        if (fixture != null)
+            fixture.close();
+    }
+
+    private void open() throws IOException
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, NO_TARGET, 1);
+        shard = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        queue = shard.queue;
+    }
+
+    /**
+     * A write through its handle, as the write path makes it: the row is in the base table, with the epoch of its
+     * source, before its entry is queued; a put that fails leaves the row as it was and asks for a refresh entry.
+     */
+    private void put(int key, long timestamp, boolean succeeds)
+    {
+        PartitionUpdate update = QueueFixture.update(key, "{\"t\":" + timestamp + "}", timestamp);
+        PreparedEntry prepared = fixture.table.prepare(update);
+        prepared.begin();
+        if (succeeds)
+            fixture.rows.put(QueueEntry.of(update, COLUMN), 0);
+        prepared.completed(succeeds);
+    }
+
+    /** Applies what is queued, refresh entries that the batches ask for included. */
+    private void drain() throws IOException
+    {
+        for (int part = queue.claim(1, NO_TARGET); part >= 0; part = queue.claim(1, NO_TARGET))
+        {
+            List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+            queue.release(part, batch, queue.apply(batch));
+        }
+    }
+
+    private static DocumentKey key(int key)
+    {
+        return DocumentBuilder.key(decorated(key).getKey(), QueueFixture.token(key).getLongValue());
+    }
+
+    /** @return what the shard stores for the key, after a refresh; null when nothing */
+    @Nullable
+    private VersionMap.Entry stored(int key) throws IOException
+    {
+        queue.refresh();
+        try (ShardReader reader = shard.shard.engine().acquireReader())
+        {
+            StoredDocument document = reader.lookup(key(key));
+            return document == null ? null : VersionMap.Entry.of(document);
+        }
+    }
+
+    /**
+     * The read replaces the stored document with the version that the base table keeps, an older one too, stamped
+     * with the epoch of its source; a tombstone gives a tombstone document; a key the table has nothing of loses its
+     * document, and a later write adds one.
+     */
+    @Test
+    public void testReadReplacesTheDocumentWithTheRow() throws Exception
+    {
+        open();
+        int key = shard.key(0);
+        put(key, 50, true);
+        drain();
+        assertThat(stored(key).version().timestamp()).isEqualTo(50);
+
+        QueueEntry older = QueueEntry.of(QueueFixture.update(key, "{\"t\":30}", 30), COLUMN);
+        fixture.rows.put(older, 7);
+        fixture.table.enqueueRefresh(decorated(key), 0);
+        drain();
+        VersionMap.Entry read = stored(key);
+        assertThat(read.isPlaceholder()).isFalse();
+        assertThat(read.version()).isEqualTo(VersionRules.versionOf(older));
+        assertThat(read.epoch()).isEqualTo(7);
+
+        PartitionUpdate deletion = BTreePartitionUpdate.fullPartitionDelete(QueueFixture.TABLE, decorated(key), 40,
+                                                                            1000);
+        fixture.rows.put(QueueEntry.of(deletion, COLUMN), 0);
+        fixture.table.enqueueRefresh(decorated(key), 0);
+        drain();
+        read = stored(key);
+        assertThat(read.version().isDeletion()).isTrue();
+        assertThat(read.version().timestamp()).isEqualTo(40);
+        assertThat(read.epoch()).isZero();
+
+        fixture.rows.remove(decorated(key));
+        fixture.table.enqueueRefresh(decorated(key), 0);
+        drain();
+        assertThat(shard.applied.get(shard.applied.size() - 1).kind()).isEqualTo(DocumentUpdate.Kind.REMOVE);
+        // forgotten before the refresh too
+        assertThat(queue.versions().get(key(key)).isRemoved()).isTrue();
+        assertThat(stored(key)).isNull();
+        put(key, 60, true);
+        drain();
+        assertThat(shard.applied.get(shard.applied.size() - 1).kind()).isEqualTo(DocumentUpdate.Kind.ADD);
+        assertThat(stored(key).version().timestamp()).isEqualTo(60);
+        assertThat(fixture.rows.reads()).isEqualTo(3);
+    }
+
+    /**
+     * A read removes the document of its key in the version map at once: a later write of the batch adds it.
+     */
+    @Test
+    public void testWriteAfterARemovalInTheBatchIsAdded() throws Exception
+    {
+        open();
+        int key = shard.key(0);
+        put(key, 50, true);
+        drain();
+        fixture.rows.remove(decorated(key));
+        fixture.table.enqueueRefresh(decorated(key), 0);
+        // the bookkeeping of the batch, not a state of the write path: the removal, then a write of the same key
+        assertThat(queue.offer(QueueEntry.of(QueueFixture.update(key, "{}", 60), COLUMN), Lane.LIVE)).isTrue();
+        drain();
+        assertThat(shard.applied).extracting(DocumentUpdate::kind)
+                                 .containsExactly(DocumentUpdate.Kind.ADD, DocumentUpdate.Kind.REPLACE);
+        assertThat(stored(key).version().timestamp()).isEqualTo(60);
+    }
+
+    /**
+     * A read that throws an error that is not a failure of the JVM, as an {@link InternalError} of a mapped sstable
+     * on a failing disk or an {@link AssertionError} of a damaged one, or a failure to find the sstables of the key,
+     * leaves a placeholder without a version, counted, and does not fail the shard. Any other
+     * {@link VirtualMachineError} is thrown, and its batch is given back.
+     */
+    @Test
+    public void testErrorsOfTheReadLeaveAPlaceholder() throws Exception
+    {
+        open();
+        int first = shard.key(0);
+        int second = shard.key(first + 1);
+        int third = shard.key(second + 1);
+        fixture.rows.fail(decorated(first), new InternalError("a fault in a mapped sstable"));
+        fixture.rows.fail(decorated(second), new AssertionError("damaged sstable"));
+        fixture.rows.failDirectories(decorated(third), new RuntimeException("no view"));
+        for (int key : new int[]{ first, second, third })
+            fixture.table.enqueueRefresh(decorated(key), 0);
+        drain();
+        assertThat(queue.failedReads()).isEqualTo(3);
+        assertThat(queue.hasFailed()).isFalse();
+        for (int key : new int[]{ first, second, third })
+        {
+            assertThat(stored(key).isPlaceholder()).isTrue();
+            assertThat(stored(key).version()).isNull();
+        }
+
+        int fourth = shard.key(third + 1);
+        fixture.rows.fail(decorated(fourth), new StackOverflowError());
+        fixture.table.enqueueRefresh(decorated(fourth), 0);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThatThrownBy(() -> queue.readBase(batch, Long.MAX_VALUE)).isInstanceOf(StackOverflowError.class);
+        queue.giveBack(part, batch);
+        assertThat(queue.failedReads()).isEqualTo(3);
+        assertThat(queue.pending()).isEqualTo(1);
+    }
+
+    /**
+     * An {@link InternalError} is an error of the disk only when the read opened sstables of one directory: with
+     * several, or none known, the disk is not known and the error goes as it is.
+     */
+    @Test
+    public void testInternalErrorBlamesOnlyTheDirectoryRead()
+    {
+        Path one = folder.getRoot().toPath().resolve("one");
+        Path two = folder.getRoot().toPath().resolve("two");
+        InternalError error = new InternalError("a fault in a mapped sstable");
+        Throwable inspected = ShardQueue.inspected(error, Set.of(one));
+        assertThat(inspected).isInstanceOf(FSReadError.class).hasCause(error);
+        assertThat(((FSReadError) inspected).file.toPath()).isEqualTo(one);
+        assertThat(ShardQueue.inspected(error, Set.of(one, two))).isSameAs(error);
+        assertThat(ShardQueue.inspected(error, null)).isSameAs(error);
+        AssertionError other = new AssertionError("damaged sstable");
+        assertThat(ShardQueue.inspected(other, Set.of(one))).isSameAs(other);
+    }
+
+    /**
+     * A batch of refresh entries is cut to the bound that its take kept, with the rows read: the entries left out go
+     * back to their lanes, still queued for the barriers, and are applied by the next batches.
+     */
+    @Test
+    public void testBatchIsCutToItsBoundAfterTheReads() throws Exception
+    {
+        open();
+        long bound = queue.parseBound(QueueEntry.of(QueueFixture.update(0, largeDocument(), 10), COLUMN));
+        fixture.close();
+        // one thread, whose share of the space of parsing takes two of the rows
+        long maxBound = bound * 5 / 2;
+        fixture = new QueueFixture(folder.getRoot().toPath().resolve("small"), 1, maxBound, NO_TARGET, 1);
+        shard = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        queue = shard.queue;
+        for (int i = 0, key = 0; i < 8; i++)
+        {
+            key = shard.key(key + 1);
+            QueueEntry row = QueueEntry.of(QueueFixture.update(key, largeDocument(), 10), COLUMN);
+            assertThat(queue.parseBound(row)).isEqualTo(bound);
+            fixture.rows.put(row, 0);
+            fixture.table.enqueueRefresh(decorated(key), 0);
+        }
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, IndexerPool.MAX_BATCH, maxBound);
+        assertThat(batch).hasSize(8);
+        ShardQueue.BaseReads reads = queue.readBase(batch, maxBound);
+        assertThat(reads.bound).isLessThanOrEqualTo(maxBound);
+        assertThat(reads.unread).hasSize(6);
+        // the third row was read, then left out; no other is read
+        assertThat(fixture.rows.reads()).isEqualTo(3);
+        ShardQueue.Barrier barrier = queue.barrier();
+        queue.release(part, batch, queue.apply(batch, reads), reads.unread);
+        assertThat(shard.applied).hasSize(2);
+        assertThat(barrier.isPassed()).isFalse();
+        assertThat(queue.queuedEntries()).containsExactlyInAnyOrderElementsOf(reads.unread)
+                                         .allMatch(entry -> entry.lane == Lane.REFRESH);
+        // a request for a key left out stands for it, also for the one whose row was dropped
+        for (QueueEntry entry : reads.unread)
+            fixture.table.enqueueRefresh(entry.key(), 0);
+        assertThat(queue.queuedEntries()).hasSize(6);
+
+        // the pool applies as many at a time, under a permit of at most the share of its thread
+        List<Integer> sizes = new CopyOnWriteArrayList<>();
+        AtomicLong held = new AtomicLong();
+        shard.hook = updates -> {
+            sizes.add(updates.size());
+            held.accumulateAndGet(fixture.parseSpace.capacity() - fixture.parseSpace.available(), Math::max);
+        };
+        fixture.pool.start();
+        assertThat(barrier.await(1, TimeUnit.MINUTES)).isTrue();
+        assertThat(shard.applied).hasSize(8);
+        assertThat(sizes).allMatch(size -> size <= 2);
+        assertThat(held.get()).isLessThanOrEqualTo(maxBound);
+    }
+
+    private static String largeDocument()
+    {
+        StringBuilder json = new StringBuilder("{\"a\": [");
+        for (int i = 0; i < 20_000; i++)
+            json.append(i == 0 ? "" : ",").append(i);
+        return json.append("]}").toString();
+    }
+
+    /**
+     * An error of the JVM in a read of the pool ends its thread, which another one replaces, and the batch is given
+     * back: its entries are applied once the read succeeds.
+     */
+    @Test
+    public void testErrorOfTheJvmGivesTheBatchBack() throws Exception
+    {
+        open();
+        int key = shard.key(0);
+        put(key, 10, true);
+        AtomicBoolean thrown = new AtomicBoolean();
+        fixture.rows.onRead = read -> {
+            if (thrown.compareAndSet(false, true))
+                throw new StackOverflowError();
+        };
+        fixture.table.enqueueRefresh(decorated(key), 0);
+        fixture.pool.start();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.rows.reads() == 2 && queue.pending() == 0);
+        assertThat(fixture.pool.replacedThreads()).isEqualTo(1);
+        assertThat(stored(key).version().timestamp()).isEqualTo(10);
+        assertThat(fixture.refreshes.used()).isZero();
+    }
+
+    /**
+     * The read of a refresh entry is done before the permit of its batch is taken, which counts the bound of the
+     * document read: a row far larger than the empty description of the entry.
+     */
+    @Test
+    public void testPermitCountsTheDocumentRead() throws Exception
+    {
+        open();
+        int key = shard.key(0);
+        PartitionUpdate update = QueueFixture.update(key, largeDocument(), 10);
+        QueueEntry row = QueueEntry.of(update, COLUMN);
+        fixture.rows.put(row, 0);
+        long bound = queue.parseBound(row);
+        assertThat(bound).isGreaterThan(100 * queue.parseBound(QueueEntry.refresh(decorated(key), 0)));
+        AtomicLong held = new AtomicLong();
+        shard.hook = updates -> held.set(fixture.parseSpace.capacity() - fixture.parseSpace.available());
+        fixture.table.enqueueRefresh(decorated(key), 0);
+        fixture.pool.start();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> shard.applied.size() == 1);
+        assertThat(held.get()).isGreaterThanOrEqualTo(bound);
+    }
+
+    /**
+     * A read that fails leaves a placeholder without a version, counted, and does not fail the shard. A write entry
+     * that was queued before the placeholder and that reaches it afterwards leaves it and asks for the row again: the
+     * base table has V at 50, the put of W at 100 fails, the read of its refresh entry fails, then a hint of X at 60
+     * arrives. X is indexed, as the base table keeps it.
+     */
+    @Test
+    public void testWriteAfterAFailedReadIsIndexedFromTheRow() throws Exception
+    {
+        open();
+        int key = shard.key(0);
+        put(key, 50, true);
+        drain();
+
+        put(key, 100, false);
+        fixture.rows.fail(decorated(key), new RuntimeException("unreadable sstable"));
+        drain();
+        VersionMap.Entry placeholder = stored(key);
+        assertThat(placeholder.isPlaceholder()).isTrue();
+        assertThat(placeholder.version()).isNull();
+        assertThat(queue.failedReads()).isEqualTo(1);
+        assertThat(queue.hasFailed()).isFalse();
+
+        fixture.rows.heal(decorated(key));
+        put(key, 60, true);
+        drain();
+        VersionMap.Entry indexed = stored(key);
+        assertThat(indexed.isPlaceholder()).isFalse();
+        assertThat(indexed.version().timestamp()).isEqualTo(60);
+        assertThat(fixture.rows.reads()).isEqualTo(2);
+    }
+
+    /**
+     * A key has one refresh entry until its read starts: it stands for the later requests, with the lowest and the
+     * highest epoch of their writes, a request without a write changing neither, and goes to the lane of a flushing
+     * memtable whose epoch becomes its lowest. The requests it stands for take no room.
+     */
+    @Test
+    public void testRequestsOfAKeyAreCoalesced() throws Exception
+    {
+        open();
+        fixture.refreshShare.set(0);
+        DecoratedKey key = decorated(shard.key(0));
+        fixture.table.enqueueRefresh(key, 0);
+        long used = fixture.refreshes.used();
+        fixture.table.enqueueRefresh(key, 5);
+        fixture.table.enqueueRefresh(key, 9);
+        fixture.table.enqueueRefresh(key, 0);
+        List<QueueEntry> queued = queue.queuedEntries();
+        assertThat(queued).hasSize(1);
+        assertThat(queued.get(0).epoch()).isEqualTo(5);
+        assertThat(queued.get(0).highestEpoch()).isEqualTo(9);
+        assertThat(queued.get(0).lane).isEqualTo(Lane.REFRESH);
+        assertThat(fixture.refreshes.used()).isEqualTo(used);
+
+        queue.flushing(3);
+        fixture.table.enqueueRefresh(key, 3);
+        queued = queue.queuedEntries();
+        assertThat(queued).hasSize(1);
+        assertThat(queued.get(0).epoch()).isEqualTo(3);
+        assertThat(queued.get(0).highestEpoch()).isEqualTo(9);
+        assertThat(queued.get(0).lane).isEqualTo(Lane.FLUSHING_REFRESH);
+        queue.flushed(3);
+
+        drain();
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+        // the table has nothing of a key that the shard has no document of
+        assertThat(shard.applied).isEmpty();
+        assertThat(fixture.refreshes.used()).isZero();
+        assertThat(queue.pending()).isZero();
+    }
+
+    /**
+     * A request that arrives once the read of the entry of its key has started makes another entry, which reads the
+     * row again: the read may not see its write.
+     */
+    @Test
+    public void testRequestDuringTheReadMakesAnotherEntry() throws Exception
+    {
+        open();
+        DecoratedKey key = decorated(shard.key(0));
+        AtomicBoolean asked = new AtomicBoolean();
+        fixture.rows.onRead = read -> {
+            if (asked.compareAndSet(false, true))
+                fixture.table.enqueueRefresh(key, 0);
+        };
+        fixture.table.enqueueRefresh(key, 0);
+        drain();
+        assertThat(fixture.rows.reads()).isEqualTo(2);
+        assertThat(queue.pending()).isZero();
+        assertThat(fixture.refreshes.used()).isZero();
+    }
+
+    /**
+     * A read blocked on a stuck disk counts for the data directory of the sstables it reads, not for the one of the
+     * shard: that one stalls, and gets the permit back, while the shards of the healthy directory go on. No read of
+     * a key with sstables there starts while it is stalled: its entry stays queued, out of its lane, and the barriers
+     * wait for it, without holding the other entries. It starts once the stall ends.
+     */
+    @Test
+    public void testReadOfAStalledDirectoryIsNotStarted() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 2, 1L << 30, NO_TARGET, 2);
+        QueueFixture.Shard first = fixture.addShard("data", ShardRole.SERVING, 10);
+        QueueFixture.Shard second = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        Path stuck = folder.getRoot().toPath().resolve("stuck");
+        DecoratedKey blocked = decorated(first.key(0));
+        DecoratedKey waiting = decorated(second.key(0));
+        int live = second.key(second.key(0) + 1);
+        fixture.rows.directories(blocked, Set.of(stuck));
+        fixture.rows.directories(waiting, Set.of(stuck));
+        CountDownLatch disk = CountDownLatch.newCountDownLatch(1);
+        gates.add(disk);
+        fixture.rows.onRead = key -> {
+            if (key.equals(blocked))
+                disk.awaitUninterruptibly();
+        };
+        fixture.pool.start();
+
+        fixture.table.enqueueRefresh(blocked, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.rows.reads() == 1);
+        stall();
+        assertThat(fixture.pool.isStalled(stuck)).isTrue();
+        assertThat(fixture.pool.isStalled(first.dataDirectory)).isFalse();
+        assertThat(fixture.parseSpace.available()).isEqualTo(fixture.parseSpace.capacity());
+
+        fixture.table.enqueueRefresh(waiting, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.waitingReads() == 1);
+        ShardQueue.Barrier barrier = second.queue.barrier();
+        fixture.write(live, "{}");
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.appliedKeys().contains(live));
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+        assertThat(barrier.isPassed()).isFalse();
+        assertThat(second.queue.pending()).isEqualTo(1);
+
+        disk.decrement();
+        assertThat(barrier.await(1, TimeUnit.MINUTES)).isTrue();
+        assertThat(fixture.rows.reads()).isEqualTo(2);
+        assertThat(fixture.pool.isStalled(stuck)).isFalse();
+        assertThat(second.queue.waitingReads()).isZero();
+        // the read that ended the stall is applied on its own
+        await().atMost(1, TimeUnit.MINUTES).until(() -> first.queue.pending() == 0);
+        assertThat(fixture.refreshes.used()).isZero();
+    }
+
+    /**
+     * A read in the data directory of its own shard holds no permit: the space is whole while it waits, also once the
+     * directory is stalled, and the read that succeeds ends the stall.
+     */
+    @Test
+    public void testReadInTheDirectoryOfTheShardHoldsNoPermit() throws Exception
+    {
+        open();
+        DecoratedKey key = decorated(shard.key(0));
+        fixture.rows.directories(key, Set.of(shard.dataDirectory));
+        CountDownLatch disk = CountDownLatch.newCountDownLatch(1);
+        gates.add(disk);
+        fixture.rows.onRead = read -> disk.awaitUninterruptibly();
+        fixture.pool.start();
+        fixture.table.enqueueRefresh(key, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.rows.reads() == 1);
+        assertThat(fixture.parseSpace.available()).isEqualTo(fixture.parseSpace.capacity());
+        stall();
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isTrue();
+        assertThat(fixture.parseSpace.available()).isEqualTo(fixture.parseSpace.capacity());
+
+        disk.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> queue.pending() == 0);
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isFalse();
+    }
+
+    /**
+     * With several data directories, the reads of one never take the last indexer thread: a read stuck in a third
+     * directory leaves the other thread to the live writes, and a second read there waits until the first one ends.
+     */
+    @Test
+    public void testReadsOfADirectoryLeaveTheLastThread() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 2, 1L << 30, NO_TARGET, 2);
+        QueueFixture.Shard first = fixture.addShard("data1", ShardRole.SERVING, 10);
+        QueueFixture.Shard second = fixture.addShard("data2", ShardRole.SERVING, 10);
+        fixture.open();
+        Path stuck = folder.getRoot().toPath().resolve("stuck");
+        DecoratedKey blocked = decorated(first.key(0));
+        DecoratedKey waiting = decorated(second.key(0));
+        fixture.rows.directories(blocked, Set.of(stuck));
+        fixture.rows.directories(waiting, Set.of(stuck));
+        CountDownLatch disk = CountDownLatch.newCountDownLatch(1);
+        gates.add(disk);
+        fixture.rows.onRead = key -> disk.awaitUninterruptibly();
+        fixture.pool.start();
+
+        fixture.table.enqueueRefresh(blocked, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.rows.reads() == 1);
+        fixture.table.enqueueRefresh(waiting, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.waitingReads() == 1);
+        int live = second.key(second.key(0) + 1);
+        fixture.write(live, "{}");
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.appliedKeys().contains(live));
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+
+        disk.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.pending() == 0 && first.queue.pending() == 0);
+        assertThat(fixture.rows.reads()).isEqualTo(2);
+    }
+
+    /**
+     * A stalled directory takes one read at a time, a probe; a read that fails there does not end the stall, and the
+     * directory is not forgotten for it, although it has no shard: the next read is the next probe, and only a read
+     * that succeeds ends the stall.
+     */
+    @Test
+    public void testOnlyAReadThatSucceedsEndsAStall() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 2, 1L << 30, NO_TARGET, 2);
+        QueueFixture.Shard first = fixture.addShard("data1", ShardRole.SERVING, 10);
+        QueueFixture.Shard second = fixture.addShard("data2", ShardRole.SERVING, 10);
+        fixture.open();
+        Path dead = folder.getRoot().toPath().resolve("dead");
+        DecoratedKey failing = decorated(first.key(0));
+        DecoratedKey probe = decorated(second.key(0));
+        DecoratedKey last = decorated(first.key(first.key(0) + 1));
+        for (DecoratedKey key : List.of(failing, probe, last))
+            fixture.rows.directories(key, Set.of(dead));
+        CountDownLatch failingDisk = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch probeDisk = CountDownLatch.newCountDownLatch(1);
+        gates.add(failingDisk);
+        gates.add(probeDisk);
+        fixture.rows.onRead = key -> {
+            if (key.equals(failing))
+            {
+                failingDisk.awaitUninterruptibly();
+                throw new RuntimeException("an I/O error after a long hang");
+            }
+            if (key.equals(probe))
+                probeDisk.awaitUninterruptibly();
+        };
+        fixture.pool.start();
+
+        fixture.table.enqueueRefresh(failing, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.rows.reads() == 1);
+        stall();
+        assertThat(fixture.pool.isStalled(dead)).isTrue();
+        fixture.table.enqueueRefresh(probe, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.waitingReads() == 1);
+
+        failingDisk.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> first.queue.failedReads() == 1 && fixture.rows.reads() == 2);
+        assertThat(fixture.pool.isStalled(dead)).isTrue();
+        fixture.table.enqueueRefresh(last, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> first.queue.waitingReads() == 1);
+        assertThat(fixture.rows.reads()).isEqualTo(2);
+        assertThat(fixture.pool.isStalled(dead)).isTrue();
+
+        probeDisk.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> first.queue.pending() == 0 && second.queue.pending() == 0);
+        assertThat(fixture.rows.reads()).isEqualTo(3);
+        assertThat(fixture.pool.isStalled(dead)).isFalse();
+        assertThat(fixture.refreshes.used()).isZero();
+    }
+
+    /**
+     * An entry not started, out of its lane, is dropped and uncharged when the queue closes; a request coalesced into
+     * it, or into an entry taken and then given back, moves it to the lane of a flushing memtable when it goes back.
+     */
+    @Test
+    public void testEntriesThatWaitForTheirRead() throws Exception
+    {
+        open();
+        Path stuck = folder.getRoot().toPath().resolve("stuck");
+        Path other = folder.getRoot().toPath().resolve("other");
+        DecoratedKey parked = decorated(shard.key(0));
+        DecoratedKey taken = decorated(shard.key(shard.key(0) + 1));
+        fixture.rows.directories(parked, Set.of(stuck));
+        // this thread reads in the stuck directory until it stalls
+        assertThat(fixture.pool.startRead(Set.of(stuck), other)).isTrue();
+        stall();
+        assertThat(fixture.pool.isStalled(stuck)).isTrue();
+        fixture.table.enqueueRefresh(parked, 0);
+        drain();
+        assertThat(queue.waitingReads()).isEqualTo(1);
+        queue.flushing(3);
+        fixture.table.enqueueRefresh(parked, 3);
+        assertThat(queue.waitingReads()).isEqualTo(1);
+        fixture.pool.endRead(Set.of(stuck), other, true);
+        assertThat(fixture.pool.isStalled(stuck)).isFalse();
+        assertThat(queue.claim(1, NO_TARGET)).isZero();
+        assertThat(queue.queuedEntries()).extracting(entry -> entry.lane).containsExactly(Lane.FLUSHING_REFRESH);
+        queue.release(0, List.of());
+
+        fixture.table.enqueueRefresh(taken, 0);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).extracting(entry -> entry.lane).containsOnly(Lane.FLUSHING_REFRESH, Lane.REFRESH);
+        fixture.table.enqueueRefresh(taken, 3);
+        queue.giveBack(part, batch);
+        assertThat(queue.queuedEntries()).extracting(entry -> entry.lane)
+                                         .containsExactly(Lane.FLUSHING_REFRESH, Lane.FLUSHING_REFRESH);
+
+        // parked again, then the queue closes
+        assertThat(fixture.pool.startRead(Set.of(stuck), other)).isTrue();
+        stall();
+        drain();
+        assertThat(queue.waitingReads()).isEqualTo(1);
+        assertThat(fixture.refreshes.used()).isPositive();
+        fixture.table.close();
+        assertThat(queue.waitingReads()).isZero();
+        assertThat(fixture.refreshes.used()).isZero();
+        fixture.pool.endRead(Set.of(stuck), other, false);
+    }
+
+    /** Ticks the detector of stalls until a directory where a thread works without progress is stalled. */
+    private void stall()
+    {
+        for (long ticks = 0; ticks <= STALL_NANOS / TICK_NANOS + 1; ticks++)
+            fixture.pool.tick(now.addAndGet(TICK_NANOS));
+    }
+
+    /**
+     * Below the lanes of a flushing memtable, the refresh and the build lanes go before the live one while they have
+     * taken at most their share of the indexer time served lately, and after it beyond.
+     */
+    @Test
+    public void testSharesOrderTheLanesBelowThoseOfAFlush() throws Exception
+    {
+        open();
+        assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.REFRESH, Lane.BUILD,
+                                                      Lane.LIVE);
+        queue.served(entries(9, 0, 0), 90_000, reads(0));
+        queue.served(entries(0, 1, 0), 20_000, reads(20_000));
+        // refresh 20 of 110: over 10%
+        assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.BUILD, Lane.LIVE,
+                                                      Lane.REFRESH);
+        queue.served(entries(0, 0, 1), 30_000, reads(0));
+        // build 30 of 140: over 20%, refresh 20 of 140 still over 10%
+        assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.LIVE, Lane.REFRESH,
+                                                      Lane.BUILD);
+        queue.served(entries(1, 0, 0), 200_000, reads(0));
+        assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.REFRESH, Lane.BUILD,
+                                                      Lane.LIVE);
+        fixture.refreshShare.set(0);
+        fixture.buildShare.set(0);
+        assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.LIVE, Lane.REFRESH,
+                                                      Lane.BUILD);
+    }
+
+    /**
+     * A batch takes the lanes in that order: a refresh entry over its share after the live writes, under it before;
+     * those of a flushing memtable always first.
+     */
+    @Test
+    public void testBatchFollowsTheShares() throws Exception
+    {
+        open();
+        queue.served(entries(1, 0, 0), 1000, reads(0));
+        queue.offer(QueueEntry.refresh(decorated(1), 0), Lane.REFRESH);
+        queue.offer(entry(2, 0), Lane.LIVE);
+        queue.offer(entry(3, 4), Lane.LIVE);
+        queue.flushing(4);
+        assertThat(keys(take())).containsExactly(3, 1, 2);
+
+        queue.served(entries(0, 1, 0), 1000, reads(1000));
+        queue.offer(QueueEntry.refresh(decorated(1), 0), Lane.REFRESH);
+        queue.offer(entry(2, 0), Lane.LIVE);
+        queue.offer(entry(3, 4), Lane.LIVE);
+        assertThat(keys(take())).containsExactly(3, 2, 1);
+    }
+
+    /**
+     * A refresh entry of the build lane counts once, in the time of the build lane, its read included.
+     */
+    @Test
+    public void testRefreshEntryOfTheBuildLaneCountsOnce() throws Exception
+    {
+        open();
+        int key = shard.key(0);
+        fixture.rows.put(QueueEntry.of(QueueFixture.update(key, "{}", 10), COLUMN), 0);
+        assertThat(queue.offer(QueueEntry.refresh(decorated(key), 0), Lane.BUILD)).isTrue();
+        drain();
+        assertThat(shard.applied).hasSize(1);
+        assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.REFRESH, Lane.LIVE,
+                                                      Lane.BUILD);
+    }
+
+    /**
+     * A lane that goes before the live one gives at most its share of the entries of a batch before the live writes,
+     * and the rest after them.
+     */
+    @Test
+    public void testLaneAheadOfTheLiveOneGivesItsShareFirst() throws Exception
+    {
+        open();
+        for (int key = 100; key < 105; key++)
+            queue.offer(QueueEntry.refresh(decorated(key), 0), Lane.REFRESH);
+        for (int key = 200; key < 205; key++)
+            queue.offer(entry(key, 0), Lane.LIVE);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 20, Long.MAX_VALUE);
+        queue.release(part, batch);
+        QueueEntry.Kind refresh = QueueEntry.Kind.REFRESH;
+        QueueEntry.Kind write = QueueEntry.Kind.WRITE;
+        assertThat(batch).extracting(QueueEntry::kind)
+                         .containsExactly(refresh, refresh, write, write, write, write, write, refresh, refresh,
+                                          refresh);
+    }
+
+    /**
+     * The shares count the recent indexer time: after a long time of live writes alone, a short burst of refresh
+     * entries is over its share.
+     */
+    @Test
+    public void testSharesFollowTheRecentLoad() throws Exception
+    {
+        open();
+        for (int i = 0; i < 100; i++)
+            queue.served(entries(1, 0, 0), ShardQueue.SHARE_WINDOW_NANOS, reads(0));
+        queue.served(entries(0, 1, 0), ShardQueue.SHARE_WINDOW_NANOS / 2, reads(ShardQueue.SHARE_WINDOW_NANOS / 2));
+        assertThat(queue.laneOrder()).containsSubsequence(Lane.LIVE, Lane.REFRESH);
+    }
+
+    /** @return entries by {@link ShardQueue.Served} kind */
+    private static long[] entries(long live, long refresh, long build)
+    {
+        return new long[]{ live, refresh, build };
+    }
+
+    /** @return the time of the base reads, all of refresh entries */
+    private static long[] reads(long refreshNanos)
+    {
+        return new long[]{ 0, refreshNanos, 0 };
+    }
+
+    private List<QueueEntry> take()
+    {
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        queue.release(part, batch);
+        return batch;
+    }
+
+    private static QueueEntry entry(int key, long epoch)
+    {
+        QueueEntry entry = QueueEntry.of(QueueFixture.update(key, "{}", 1), COLUMN);
+        entry.setEpoch(epoch);
+        return entry;
+    }
+
+    private static List<Integer> keys(List<QueueEntry> entries)
+    {
+        List<Integer> keys = new ArrayList<>();
+        for (QueueEntry entry : entries)
+            keys.add(entry.key().getKey().getInt(0));
+        return keys;
+    }
+}

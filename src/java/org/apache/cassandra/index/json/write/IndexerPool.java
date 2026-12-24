@@ -70,6 +70,11 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * it any more; the stall ends only when something moves there, so a thread that leaves after a call that failed does
  * not end it. With several data directories, the shards of one never occupy the last thread.
  * <p>
+ * The base reads of refresh entries follow the same rules in the directories of the sstables they read: a thread reads
+ * before it takes its permit, and counts as a thread of each directory it reads; a stalled directory takes one read at
+ * a time, and only a read that succeeds ends its stall. A read that is not started waits out of its lane until a
+ * stall ends or a read leaves such a directory.
+ * <p>
  * <b>An indexer thread never waits</b>, directly or through a task it waits for, for a flush of any table, the end of
  * an epoch, memtable space, a write barrier or the completion of a write. It waits only for work, for a permit, which
  * the threads that hold one give back after one batch, and for the disk of its shard. It never writes through the write
@@ -92,13 +97,16 @@ public final class IndexerPool implements IoListener
 
     /** The entries of a batch, at most. */
     static final int MAX_BATCH = 64;
+    /** The defaults of {@code refresh_share} and {@code build_share}. */
+    private static final int DEFAULT_REFRESH_SHARE = new JsonIndexOptions().refresh_share;
+    private static final int DEFAULT_BUILD_SHARE = new JsonIndexOptions().build_share;
 
     private static volatile IndexerPool node;
 
     private final int threads;
     private final ParseSpace space;
-    private final LongSupplier targetShardBytes;
-    private final LongSupplier versionMapSpace;
+    private final Settings settings;
+    /** The claim of the thread that applies a batch, for the base reads of its refresh entries. */
 
     /** Guarded by this. */
     private final List<TableQueues> tables = new ArrayList<>();
@@ -122,30 +130,111 @@ public final class IndexerPool implements IoListener
     /** Guarded by this. */
     private int nextThread;
     private final LongAdder replacedThreads = new LongAdder();
+    /** Counts the stalls that ended. */
+    private final AtomicLong readResumes = new AtomicLong();
+
+    /**
+     * What the pool reads of the settings of the node, each time it needs it.
+     */
+    public interface Settings
+    {
+        /** @return the target size of a shard, which decides the division of a serving shard */
+        long targetShardBytes();
+
+        /** @return the heap of the version maps of all the shards, which the shards share evenly */
+        long versionMapSpace();
+
+        /**
+         * @return the percentage of the indexer time of a shard that its refresh entries take before the live writes;
+         * beyond it, they are served only when no live write waits
+         */
+        int refreshShare();
+
+        /**
+         * @return the percentage of the indexer time of a shard that its build entries take before the live writes;
+         * beyond it, they are served only when no live write waits
+         */
+        int buildShare();
+
+        static Settings of(JsonIndexOptions options)
+        {
+            return new Settings()
+            {
+                @Override
+                public long targetShardBytes()
+                {
+                    return options.shard_target_size.toBytes();
+                }
+
+                @Override
+                public long versionMapSpace()
+                {
+                    return options.version_map_space.toBytes();
+                }
+
+                @Override
+                public int refreshShare()
+                {
+                    return options.refresh_share;
+                }
+
+                @Override
+                public int buildShare()
+                {
+                    return options.build_share;
+                }
+            };
+        }
+    }
 
     /**
      * @param threads the indexer threads
      * @param space where the threads take their permits
-     * @param targetShardBytes the target size of a shard, which decides the division of a serving shard
-     * @param versionMapSpace the heap of the version maps of all the shards, which the shards share evenly
      */
     @VisibleForTesting
-    public IndexerPool(int threads, ParseSpace space, LongSupplier targetShardBytes, LongSupplier versionMapSpace)
+    public IndexerPool(int threads, ParseSpace space, Settings settings)
     {
         Preconditions.checkArgument(threads > 0, "%s threads", threads);
         this.threads = threads;
         this.space = space;
-        this.targetShardBytes = targetShardBytes;
-        this.versionMapSpace = versionMapSpace;
+        this.settings = settings;
     }
 
     /**
-     * A pool whose version maps have no bound: a shard is never refreshed for the heap of its map.
+     * A pool with the default shares, whose version maps have no bound: a shard is never refreshed for the heap of its
+     * map.
+     *
+     * @param targetShardBytes the target size of a shard, which decides the division of a serving shard
      */
     @VisibleForTesting
     public IndexerPool(int threads, ParseSpace space, LongSupplier targetShardBytes)
     {
-        this(threads, space, targetShardBytes, () -> Long.MAX_VALUE);
+        this(threads, space, new Settings()
+        {
+            @Override
+            public long targetShardBytes()
+            {
+                return targetShardBytes.getAsLong();
+            }
+
+            @Override
+            public long versionMapSpace()
+            {
+                return Long.MAX_VALUE;
+            }
+
+            @Override
+            public int refreshShare()
+            {
+                return DEFAULT_REFRESH_SHARE;
+            }
+
+            @Override
+            public int buildShare()
+            {
+                return DEFAULT_BUILD_SHARE;
+            }
+        });
     }
 
     /**
@@ -164,9 +253,7 @@ public final class IndexerPool implements IoListener
         if (node != null)
             return;
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
-        IndexerPool pool = new IndexerPool(settings.indexer_threads, ParseSpace.indexing(),
-                                           () -> settings.shard_target_size.toBytes(),
-                                           () -> settings.version_map_space.toBytes());
+        IndexerPool pool = new IndexerPool(settings.indexer_threads, ParseSpace.indexing(), Settings.of(settings));
         pool.start();
         ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(() -> pool.tick(nanoTime()), TICK_NANOS, TICK_NANOS,
                                                                  TimeUnit.NANOSECONDS);
@@ -253,9 +340,127 @@ public final class IndexerPool implements IoListener
         {
             byShardDirectory.remove(queue.shardDirectory());
             Directory directory = directories.get(queue.dataDirectory());
-            if (--directory.shards == 0 && directory.threads == 0)
-                directories.remove(queue.dataDirectory());
+            directory.shards--;
+            removeIfUnused(directory);
         }
+    }
+
+    /**
+     * Before a base read, which a thread does before it takes the permit of its batch: from now on it counts in the
+     * data directories that it reads, as a thread of each one besides that of its shard, and as active there. A read
+     * is not started in a stalled directory where a thread is, as one thread probes it, nor in a directory that holds
+     * all the indexer threads but one when the node has more than one directory.
+     *
+     * @param ownDirectory the data directory of the shard of the thread, where it counts already
+     * @return false, and nothing changes, when the read is not started
+     */
+    synchronized boolean startRead(Set<Path> dataDirectories, Path ownDirectory)
+    {
+        int known = directories.size();
+        for (Path path : dataDirectories)
+        {
+            if (!directories.containsKey(path))
+                known++;
+        }
+        for (Path path : dataDirectories)
+        {
+            Directory directory = directories.get(path);
+            if (directory == null)
+                continue;
+            int others = directory.threads - (path.equals(ownDirectory) ? 1 : 0);
+            if (directory.stalled ? others > 0
+                                  : !path.equals(ownDirectory) && known > 1 && threads > 1
+                                    && directory.threads >= threads - 1)
+                return false;
+        }
+        for (Path path : dataDirectories)
+        {
+            Directory directory = directories.computeIfAbsent(path, Directory::new);
+            if (directory.active == 0)
+                directory.idleNanos = 0;
+            directory.active++;
+            if (!path.equals(ownDirectory))
+                directory.threads++;
+        }
+        return true;
+    }
+
+    /**
+     * After a base read that {@link #startRead} started. Only a read that succeeded ends the stall of its directories:
+     * a thread that leaves after a read that failed does not, so a dead disk never holds more than one thread.
+     *
+     * @param succeeded whether the read completed, which is progress in its directories; a failure is not
+     */
+    synchronized void endRead(Set<Path> dataDirectories, Path ownDirectory, boolean succeeded)
+    {
+        boolean resumed = false;
+        for (Path path : dataDirectories)
+        {
+            Directory directory = directories.get(path);
+            directory.active--;
+            boolean own = path.equals(ownDirectory);
+            // a read refused here may start now: a probe of a stalled directory, or a thread under the limit
+            if (!own)
+                resumed |= directory.stalled || directory.threads >= threads - 1;
+            if (!own)
+                directory.threads--;
+            if (succeeded)
+            {
+                directory.progress.incrementAndGet();
+                resumed |= unstalled(directory);
+            }
+            removeIfUnused(directory);
+        }
+        if (resumed)
+        {
+            readResumes.incrementAndGet();
+            notifyAll();
+        }
+    }
+
+    /**
+     * Forgets a directory without shards once no thread works in it, unless it is stalled: only a read that
+     * succeeds there ends its stall. Guarded by this.
+     */
+    private void removeIfUnused(Directory directory)
+    {
+        if (directory.shards > 0 || !directory.isUnused() || directory.stalled)
+            return;
+        directories.remove(directory.path);
+    }
+
+    /**
+     * Ends the stall of a directory, if any. Guarded by this.
+     *
+     * @return whether it was stalled
+     */
+    private boolean unstalled(Directory directory)
+    {
+        if (!directory.unstall())
+            return false;
+        readResumes.incrementAndGet();
+        return true;
+    }
+
+    /**
+     * @return a counter that changes when a base read refused before may start: a stall has ended, or a read has
+     * left a stalled directory or one at the limit of its threads
+     */
+    long readResumes()
+    {
+        return readResumes.get();
+    }
+
+    /** @see Settings#refreshShare */
+    int refreshShare()
+    {
+        return settings.refreshShare();
+    }
+
+    /** @see Settings#buildShare */
+    int buildShare()
+    {
+        return settings.buildShare();
     }
 
     /**
@@ -263,7 +468,7 @@ public final class IndexerPool implements IoListener
      */
     long versionMapShare()
     {
-        return versionMapSpace.getAsLong() / Math.max(1, registeredShards);
+        return settings.versionMapSpace() / Math.max(1, registeredShards);
     }
 
     /**
@@ -303,7 +508,7 @@ public final class IndexerPool implements IoListener
         {
             if (directory.sawProgress())
             {
-                moved |= directory.unstall();
+                moved |= unstalled(directory);
             }
             else if (directory.active > 0)
             {
@@ -390,17 +595,31 @@ public final class IndexerPool implements IoListener
     {
         ShardQueue queue = claim.queue;
         List<QueueEntry> batch = List.of();
+        List<QueueEntry> notStarted = List.of();
+        List<QueueEntry> unread = List.of();
         boolean applied = false;
         Throwable failure = null;
         try
         {
-            batch = queue.take(claim.part, MAX_BATCH, Math.max(1, space.capacity() / threads));
+            long maxBound = Math.max(1, space.capacity() / threads);
+            batch = queue.take(claim.part, MAX_BATCH, maxBound);
             if (!batch.isEmpty())
             {
-                long bound = 0;
-                for (QueueEntry entry : batch)
-                    bound += queue.parseBound(entry);
-                ParseSpace.Permit permit = acquire(bound);
+                ShardQueue.BaseReads reads;
+                try
+                {
+                    reads = queue.readBase(batch, maxBound);
+                }
+                catch (Throwable t)
+                {
+                    List<QueueEntry> back = batch;
+                    batch = null;
+                    queue.giveBack(claim.part, back);
+                    throw t;
+                }
+                notStarted = reads.notStarted;
+                unread = reads.unread;
+                ParseSpace.Permit permit = acquire(reads.bound);
                 if (permit == null || !enter(claim, permit))
                 {
                     if (permit != null)
@@ -412,7 +631,7 @@ public final class IndexerPool implements IoListener
                 }
                 try
                 {
-                    queue.apply(batch);
+                    queue.apply(batch, reads);
                     claim.directory.progress.incrementAndGet();
                     applied = true;
                 }
@@ -433,7 +652,7 @@ public final class IndexerPool implements IoListener
             try
             {
                 if (batch != null)
-                    queue.release(claim.part, batch);
+                    queue.release(claim.part, batch, notStarted, unread);
             }
             finally
             {
@@ -534,6 +753,7 @@ public final class IndexerPool implements IoListener
         Directory directory = claim.directory;
         if (directory.stalled && !claim.probe)
             return false;
+        claim.permit = permit;
         directory.active++;
         directory.permits.add(permit);
         // a stall measured before this thread came in does not count against it
@@ -596,8 +816,15 @@ public final class IndexerPool implements IoListener
     private Claim find()
     {
         int idle = threads - busy;
-        boolean spare = directories.size() > 1 && threads > 1;
-        long target = targetShardBytes.getAsLong();
+        int withShards = 0;
+        for (Directory directory : directories.values())
+        {
+            if (directory.shards > 0)
+                withShards++;
+        }
+        // a directory that only base reads use takes no thread of its own
+        boolean spare = withShards > 1 && threads > 1;
+        long target = settings.targetShardBytes();
         for (int i = 0; i < tables.size(); i++)
         {
             int t = (nextTable + i) % tables.size();
@@ -629,10 +856,9 @@ public final class IndexerPool implements IoListener
         Directory directory = claim.directory;
         directory.threads--;
         // a batch applied there ends the stall at once; a call that failed does not
-        if (directory.sawProgress() && directory.unstall())
+        if (directory.sawProgress() && unstalled(directory))
             notifyAll();
-        if (directory.shards == 0 && directory.threads == 0)
-            directories.remove(directory.path);
+        removeIfUnused(directory);
         // a part, or a place in a directory, is free again: one thread may take it, this one looks again too
         notify();
     }
@@ -650,6 +876,9 @@ public final class IndexerPool implements IoListener
         final Directory directory;
         /** Whether the directory was stalled when the part was taken. */
         final boolean probe;
+        /** The permit of the batch that the thread applies. Guarded by the pool. */
+        @Nullable
+        ParseSpace.Permit permit;
 
         Claim(ShardQueue queue, int part, Directory directory, boolean probe)
         {
@@ -683,6 +912,12 @@ public final class IndexerPool implements IoListener
         Directory(Path path)
         {
             this.path = path;
+        }
+
+        /** @return whether no thread works in it */
+        boolean isUnused()
+        {
+            return threads == 0 && active == 0;
         }
 
         /**

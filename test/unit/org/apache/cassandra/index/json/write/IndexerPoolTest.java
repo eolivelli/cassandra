@@ -45,6 +45,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.json.document.DedicatedPath;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.engine.DocumentDescription;
@@ -63,6 +64,7 @@ import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.concurrent.CountDownLatch;
 
 import static org.apache.cassandra.index.json.write.IndexerPool.STALL_NANOS;
+import static org.apache.cassandra.index.json.write.QueueFixture.COLUMN;
 import static org.apache.cassandra.index.json.write.IndexerPool.TICK_NANOS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -608,8 +610,8 @@ public class IndexerPoolTest
 
     /**
      * Writers, indexer threads and barriers together, on a shard that serves and one being built whose division
-     * follows the idle threads: no write replaces a newer one or a placeholder without a version, every barrier passes
-     * after what was queued before it, refresh entries included, and every space is given back.
+     * follows the idle threads: no document replaces a newer one, every barrier passes after what was queued before
+     * it, refresh entries included, every key ends with the document of its row, and every space is given back.
      */
     @Test
     public void testOrderAndBarriersUnderLoad() throws Exception
@@ -634,12 +636,15 @@ public class IndexerPoolTest
         QueueFixture.Shard serving = fixture.addShard("data", ShardRole.SERVING, 10);
         QueueFixture.Shard building = fixture.addShard("data", ShardRole.BUILDING, 10);
         fixture.open();
-        // by key, the last version applied and whether a placeholder without a version was applied
+        // by key, the last version applied and whether the last document is a placeholder without a version
         Map<Integer, long[]> applied = new ConcurrentHashMap<>();
         AtomicLong violations = new AtomicLong();
         QueueFixture.Hook record = updates -> {
             for (DocumentUpdate update : updates)
             {
+                // the removal of a key whose puts all failed
+                if (update.document() == null)
+                    continue;
                 int key = ByteBuffer.wrap(update.key().key().array()).getInt(0);
                 long version = versionOf(update);
                 long[] state = applied.computeIfAbsent(key, k -> new long[2]);
@@ -650,10 +655,11 @@ public class IndexerPoolTest
                         state[1] = 1;
                         continue;
                     }
-                    // a write never replaces an older one, nor a placeholder without a version
-                    if (state[1] == 1 || version <= state[0])
+                    // a document never replaces a newer one; the read of a row can give the version applied
+                    if (version < state[0])
                         violations.incrementAndGet();
                     state[0] = version;
+                    state[1] = 0;
                 }
             }
         };
@@ -665,6 +671,7 @@ public class IndexerPoolTest
         for (int i = 0; i < keys; i++)
             keyOf[i] = (i % 2 == 0 ? serving : building).key(i * 1000);
         Map<Integer, Long> lastQueued = new ConcurrentHashMap<>();
+        Map<Integer, Long> lastWritten = new ConcurrentHashMap<>();
         AtomicBoolean done = new AtomicBoolean();
         CompletableFuture<Void> writer = CompletableFuture.runAsync(() -> {
             ThreadLocalRandom random = ThreadLocalRandom.current();
@@ -673,13 +680,17 @@ public class IndexerPoolTest
             {
                 int k = random.nextInt(keys);
                 long timestamp = ++timestamps[k];
-                PreparedEntry prepared = fixture.table.prepare(QueueFixture.update(keyOf[k],
-                                                                                   "{\"n\":" + timestamp + "}",
-                                                                                   timestamp));
+                PartitionUpdate update = QueueFixture.update(keyOf[k], "{\"n\":" + timestamp + "}", timestamp);
+                PreparedEntry prepared = fixture.table.prepare(update);
                 prepared.begin();
-                // on four keys, one put in fifty fails after it started: a refresh entry is queued in its place, and
-                // the key keeps a placeholder
+                // on four keys, one put in fifty fails after it started: a refresh entry is queued in its place,
+                // which reads the row
                 boolean success = k >= 4 || random.nextInt(50) != 0;
+                if (success)
+                {
+                    fixture.rows.put(QueueEntry.of(update, COLUMN), 0);
+                    lastWritten.put(keyOf[k], timestamp);
+                }
                 prepared.completed(success);
                 if (success && prepared.isReserved())
                     lastQueued.put(keyOf[k], timestamp);
@@ -721,6 +732,9 @@ public class IndexerPoolTest
         assertThat(early).isEmpty();
         assertThat(fixture.table.droppedEntries()).isZero();
         assertThat(violations.get()).isZero();
+        for (Map.Entry<Integer, Long> written : lastWritten.entrySet())
+            assertThat(applied.get(written.getKey())).as("key %s", written.getKey())
+                                                     .containsExactly(written.getValue(), 0);
         assertThat(serving.queue.hasFailed()).isFalse();
         assertThat(building.queue.hasFailed()).isFalse();
         assertThat(fixture.writes.used()).isZero();

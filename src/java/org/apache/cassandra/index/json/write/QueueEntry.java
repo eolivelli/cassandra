@@ -58,8 +58,18 @@ public final class QueueEntry
     private final ByteBuffer value;
     private final long bytes;
 
-    /** Of the memtable of the write, 0 when none. Set once, before the entry is queued. */
+    /**
+     * Of the memtable of the write, 0 when none. Set once, before the entry is queued; of a refresh entry that stands
+     * for several requests, the lowest epoch of their writes.
+     */
     private long epoch;
+    /** Of a refresh entry, the highest epoch of the writes that it stands for, 0 when none. Guarded by the queue. */
+    long highestEpoch;
+    /**
+     * Of a refresh entry whose read was not started, {@link IndexerPool#readResumes} before it was tried.
+     * Guarded by the queue.
+     */
+    long notStartedAt;
     /** Set by the queue. */
     long sequence;
     /** When it was queued, in nanoseconds. Set by the queue. */
@@ -111,24 +121,39 @@ public final class QueueEntry
 
         DecoratedKey key = owned(update.partitionKey());
         if (cell != null && (deletion.isLive() || cell.timestamp() > deletion.markedForDeleteAt()))
-        {
-            if (cell.isTombstone())
-                return new QueueEntry(Kind.WRITE, key, true, cell.timestamp(), cell.localDeletionTime(), 0, null, 0);
-            ByteBuffer value = own(cell.buffer());
-            return new QueueEntry(Kind.WRITE, key, false, cell.timestamp(),
-                                  cell.isExpiring() ? cell.localDeletionTime() : Cell.NO_DELETION_TIME,
-                                  cell.isExpiring() ? cell.ttl() : 0, value, heapBytes(value));
-        }
+            return of(key, cell);
         if (deletion.isLive())
             return null;
-        return new QueueEntry(Kind.WRITE, key, true, deletion.markedForDeleteAt(), deletion.localDeletionTime(), 0,
-                              null, 0);
+        return of(key, deletion);
+    }
+
+    /**
+     * @return the write entry of a cell of the column
+     */
+    static QueueEntry of(DecoratedKey key, Cell<?> cell)
+    {
+        if (cell.isTombstone())
+            return new QueueEntry(Kind.WRITE, owned(key), true, cell.timestamp(), cell.localDeletionTime(), 0, null, 0);
+        ByteBuffer value = own(cell.buffer());
+        return new QueueEntry(Kind.WRITE, owned(key), false, cell.timestamp(),
+                              cell.isExpiring() ? cell.localDeletionTime() : Cell.NO_DELETION_TIME,
+                              cell.isExpiring() ? cell.ttl() : 0, value, heapBytes(value));
+    }
+
+    /**
+     * @return the write entry of a deletion of the partition or of its row
+     */
+    static QueueEntry of(DecoratedKey key, DeletionTime deletion)
+    {
+        return new QueueEntry(Kind.WRITE, owned(key), true, deletion.markedForDeleteAt(), deletion.localDeletionTime(),
+                              0, null, 0);
     }
 
     public static QueueEntry refresh(DecoratedKey key, long epoch)
     {
         QueueEntry entry = new QueueEntry(Kind.REFRESH, owned(key), false, 0, 0, 0, null, 0);
         entry.setEpoch(epoch);
+        entry.highestEpoch = epoch;
         return entry;
     }
 
@@ -177,6 +202,12 @@ public final class QueueEntry
     public long epoch()
     {
         return epoch;
+    }
+
+    /** @return of a refresh entry, the highest epoch of the writes that it stands for, 0 when none */
+    public long highestEpoch()
+    {
+        return highestEpoch;
     }
 
     /** Of a write entry: whether it deletes the document. */
