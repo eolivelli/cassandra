@@ -530,14 +530,14 @@ public abstract class ReadCommand extends AbstractReadQuery
              : null;
     }
 
-    static Index.QueryPlan findIndexQueryPlan(TableMetadata table, RowFilter rowFilter)
+    static Index.QueryPlan findIndexQueryPlan(TableMetadata table, RowFilter rowFilter, boolean singlePartition)
     {
         if (table.indexes.isEmpty() || rowFilter.isEmpty())
             return null;
 
         ColumnFamilyStore cfs = Keyspace.openAndGetStore(table);
 
-        return cfs.indexManager.getBestIndexQueryPlanFor(rowFilter);
+        return cfs.indexManager.getBestIndexQueryPlanFor(rowFilter, singlePartition);
     }
 
     @Override
@@ -1449,7 +1449,7 @@ public abstract class ReadCommand extends AbstractReadQuery
                 {
                     Index.Group indexGroup = Keyspace.openAndGetStore(metadata).indexManager.getIndexGroup(index);
                     if (indexGroup != null)
-                        indexQueryPlan = indexGroup.queryPlanFor(rowFilter);
+                        indexQueryPlan = indexGroup.queryPlanFor(rowFilter, kind == Kind.SINGLE_PARTITION);
                 }
             }
 

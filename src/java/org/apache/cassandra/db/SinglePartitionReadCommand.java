@@ -246,7 +246,7 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
             && !rowFilter.hasOrdering())
             return null;
 
-        return findIndexQueryPlan(table, rowFilter);
+        return findIndexQueryPlan(table, rowFilter, true);
     }
 
     /**

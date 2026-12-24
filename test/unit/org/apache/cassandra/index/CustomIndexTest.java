@@ -66,6 +66,7 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.lifecycle.LifecycleNewTracker;
 import org.apache.cassandra.db.memtable.Memtable;
@@ -96,6 +97,7 @@ import org.apache.cassandra.db.RangeTombstone;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
 import org.apache.cassandra.db.RegularAndStaticColumns;
+import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -105,6 +107,7 @@ import org.apache.cassandra.db.partitions.FilteredPartition;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.InvalidRequestException;
@@ -134,6 +137,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.SKIP_INDEXES_ON_FULL_PRIMARY_KEYS;
 import static org.apache.cassandra.cql3.statements.schema.IndexTarget.CUSTOM_INDEX_OPTION_NAME;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -1048,6 +1052,113 @@ public class CustomIndexTest extends CQLTester
                   .hasMessageContaining("is not in the schema of this node");
     }
 
+    /**
+     * A group can refuse to plan single-partition reads, whether reads of full primary keys skip the indexes or not;
+     * such a read filters the rows of its partition, and index hints that include the index are refused. Range reads
+     * keep their plan, with or without hints.
+     */
+    @Test
+    public void testGroupWithoutPlanForSinglePartitionReads() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_ranges_only";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  indexName, RangesOnlyIndex.class.getName()));
+        for (int i = 0; i < 3; i++)
+            execute("INSERT INTO %s (a, b, c) VALUES (0, ?, ?)", i, i);
+
+        String hints = " WITH included_indexes = {" + indexName + '}';
+        for (boolean skip : new boolean[]{ false, true })
+        {
+            try (WithProperties properties = new WithProperties().set(SKIP_INDEXES_ON_FULL_PRIMARY_KEYS, skip))
+            {
+                for (String query : Arrays.asList("SELECT * FROM %s WHERE a = 0 AND c = 1",
+                                                  "SELECT * FROM %s WHERE a = 0 AND b = 1 AND c = 1",
+                                                  String.format("SELECT * FROM %%s WHERE a = 0 AND expr(%s, '1')",
+                                                                indexName)))
+                {
+                    assertNull(query, parseReadCommand(query).indexQueryPlan());
+                }
+                // hints cannot force a plan: a hint that includes the index is refused, as for any unusable index
+                for (String query : Arrays.asList("SELECT * FROM %s WHERE a = 0 AND c = 1" + hints,
+                                                  "SELECT * FROM %s WHERE a = 0 AND b = 1 AND c = 1" + hints))
+                {
+                    assertInvalidThrowMessage(IndexHints.NON_INCLUDABLE_INDEXES_ERROR,
+                                              InvalidRequestException.class,
+                                              query);
+                }
+                assertRows(execute(String.format("SELECT b FROM %%s WHERE a = 0 AND expr(%s, '1')", indexName)),
+                           row(1));
+
+                assertNotNull(parseReadCommand("SELECT * FROM %s WHERE c = 1").indexQueryPlan());
+                assertNotNull(parseReadCommand("SELECT * FROM %s WHERE c = 1" + hints).indexQueryPlan());
+            }
+        }
+    }
+
+    /**
+     * A replica asks the group again when it deserializes a command: a single-partition read planned by a coordinator
+     * that plans it runs without a plan, and a range or multi-range read keeps its plan.
+     */
+    @Test
+    public void testGroupWithoutPlanForSinglePartitionReadsOnTheReplica() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_ranges_only";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  indexName, RangesOnlyIndex.class.getName()));
+        execute("INSERT INTO %s (a, b, c) VALUES (0, 1, 1)");
+
+        PartitionRangeReadCommand range = (PartitionRangeReadCommand) parseReadCommand("SELECT * FROM %s WHERE c = 1");
+        Index.QueryPlan plan = range.indexQueryPlan();
+        assertNotNull(plan);
+        assertNotNull(roundTrip(serialize(range)).indexQueryPlan());
+        MultiRangeReadCommand multiRange = MultiRangeReadCommand.create(range,
+                                                                        Collections.singletonList(range.dataRange()
+                                                                                                       .keyRange()),
+                                                                        false);
+        assertNotNull(multiRange.indexQueryPlan());
+        assertNotNull(roundTrip(serialize(multiRange)).indexQueryPlan());
+
+        String pointQuery = "SELECT * FROM %s WHERE a = 0 AND c = 1";
+        SinglePartitionReadCommand point = (SinglePartitionReadCommand) parseReadCommand(pointQuery);
+        SinglePartitionReadCommand planned = SinglePartitionReadCommand.create(point.metadata(),
+                                                                               point.nowInSec(),
+                                                                               point.columnFilter(),
+                                                                               point.rowFilter(),
+                                                                               point.limits(),
+                                                                               point.partitionKey(),
+                                                                               point.clusteringIndexFilter(),
+                                                                               plan);
+        ReadCommand received = roundTrip(serialize(planned));
+        assertNull(received.indexQueryPlan());
+        assertEquals(1, rowCount(Util.getAll(received)));
+    }
+
+    /**
+     * A single-partition read without a plan builds its expression from the message after the index was dropped, and
+     * filters the rows with it.
+     */
+    @Test
+    public void testExpressionOfAPointReadBuiltAfterTheDropOfItsIndex() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_ranges_only";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  indexName, RangesOnlyIndex.class.getName()));
+        for (int i = 0; i < 3; i++)
+            execute("INSERT INTO %s (a, b, c) VALUES (0, ?, ?)", i, i);
+        String query = String.format("SELECT * FROM %%s WHERE a = 0 AND expr(%s, '1')", indexName);
+        ReadCommand received = roundTrip(serialize(parseReadCommand(query)));
+        assertNull(received.indexQueryPlan());
+        int builds = EvaluatingIndex.replicaBuilds.get();
+        dropIndex(String.format("DROP INDEX %s.%s", KEYSPACE, indexName));
+        assertNull(getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName));
+
+        assertEquals(1, rowCount(Util.getAll(received)));
+        assertEquals(builds + 1, EvaluatingIndex.replicaBuilds.get());
+    }
+
     private static byte[] serialize(ReadCommand command) throws IOException
     {
         try (DataOutputBuffer out = new DataOutputBuffer())
@@ -1148,6 +1259,44 @@ public class CustomIndexTest extends CQLTester
         public boolean supportsExpression(ColumnMetadata column, Operator operator)
         {
             return false;
+        }
+    }
+
+    /**
+     * An {@link EvaluatingIndex} whose group plans range reads and no single-partition read.
+     */
+    public static final class RangesOnlyIndex extends EvaluatingIndex
+    {
+        public RangesOnlyIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public void register(IndexRegistry registry)
+        {
+            registry.registerIndex(this, new Index.Group.Key(this), RangesOnlyGroup::new);
+        }
+    }
+
+    private static final class RangesOnlyGroup extends StubIndexGroup
+    {
+        @Override
+        public Index.QueryPlan queryPlanFor(RowFilter rowFilter)
+        {
+            Index index = getIndexes().iterator().next();
+            for (RowFilter.Expression expression : rowFilter.expressions())
+            {
+                if (expression.isCustom() || index.supportsExpression(expression))
+                    return new StubQueryPlan(index, index.getPostIndexQueryFilter(rowFilter));
+            }
+            return null;
+        }
+
+        @Override
+        public Index.QueryPlan queryPlanFor(RowFilter filter, boolean singlePartition)
+        {
+            return singlePartition ? null : queryPlanFor(filter);
         }
     }
 

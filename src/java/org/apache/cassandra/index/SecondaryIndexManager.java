@@ -1520,10 +1520,12 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      * ReadOrderGroup, or an estimate of the result size from an average index query.
      *
      * @param rowFilter RowFilter of the command to be executed
+     * @param singlePartition whether the plan is for a single-partition read, passed on to the groups
      * @return the best available index query plan for the row filter, or {@code null} if none of the registered indexes
      * can support the command.
      */
-    public Index.QueryPlan getBestIndexQueryPlanFor(RowFilter rowFilter)
+    @Nullable
+    public Index.QueryPlan getBestIndexQueryPlanFor(RowFilter rowFilter, boolean singlePartition)
     {
         if (indexes.isEmpty() || rowFilter.isEmpty())
             return null;
@@ -1541,14 +1543,14 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                 logger.trace("Command contains a custom index expression, using target index {}", customExpression.getTargetIndex().name);
                 Tracing.trace("Command contains a custom index expression, using target index {}", customExpression.getTargetIndex().name);
                 Index.Group group = getIndexGroup(customExpression.getTargetIndex());
-                return group == null ? null : group.queryPlanFor(rowFilter);
+                return group == null ? null : group.queryPlanFor(rowFilter, singlePartition);
             }
         }
 
         Set<Index.QueryPlan> queryPlans = new HashSet<>(indexGroups.size());
         for (Index.Group g : indexGroups.values())
         {
-            Index.QueryPlan queryPlan = g.queryPlanFor(rowFilter);
+            Index.QueryPlan queryPlan = g.queryPlanFor(rowFilter, singlePartition);
 
             if (queryPlan != null)
                 queryPlans.add(queryPlan);
@@ -1598,18 +1600,16 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     }
 
     /**
-     * Same as {@link #getBestIndexQueryPlanFor(RowFilter)}, for a caller that knows whether the query reads a single
-     * partition. The flag is not passed on to the groups yet.
+     * Same as {@link #getBestIndexQueryPlanFor(RowFilter, boolean)} for a read of several partitions.
      *
      * @param rowFilter RowFilter of the command to be executed
-     * @param singlePartition whether the plan is for a single-partition read
      * @return the best available index query plan for the row filter, or {@code null} if none of the registered indexes
      * can support the command.
      */
     @Nullable
-    public Index.QueryPlan getBestIndexQueryPlanFor(RowFilter rowFilter, boolean singlePartition)
+    public Index.QueryPlan getBestIndexQueryPlanFor(RowFilter rowFilter)
     {
-        return getBestIndexQueryPlanFor(rowFilter);
+        return getBestIndexQueryPlanFor(rowFilter, false);
     }
 
     private static boolean hasAnalyzerOnContains(Index.QueryPlan plan, RowFilter rowFilter)

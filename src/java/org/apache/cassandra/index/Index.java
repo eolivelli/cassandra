@@ -1355,6 +1355,10 @@ public interface Index
         /**
          * Same as {@link #queryPlanFor(RowFilter)}, for a group whose answer depends on whether the query reads a
          * single partition. Called when a read command is created and when it is deserialized.
+         * <p>
+         * A group that returns null for a single-partition read lets the replicas filter the rows with the row filter:
+         * its indexes must evaluate their custom expressions (see {@link Index#evaluatesCustomExpressions()}), and a
+         * query whose hints include one of them is refused.
          *
          * @param filter a row filter
          * @param singlePartition whether the plan is for a single-partition read
@@ -1692,8 +1696,9 @@ public interface Index
 
         /**
          * Return an estimate of the number of results this plan is expected to return for any given {@link ReadCommand}
-         * that it can be used to answer. Used by  {@link SecondaryIndexManager#getBestIndexQueryPlanFor(RowFilter)}
-         * to determine the {@link Group} with the most selective plan for a given {@link RowFilter}.
+         * that it can be used to answer. Used by
+         * {@link SecondaryIndexManager#getBestIndexQueryPlanFor(RowFilter, boolean)} to determine the {@link Group}
+         * with the most selective plan for a given {@link RowFilter}.
          * Additionally, this is also used by StorageProxy.estimateResultsPerRange to calculate the initial concurrency
          * factor for range requests.
          * </p>

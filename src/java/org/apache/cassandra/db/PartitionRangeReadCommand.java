@@ -162,7 +162,7 @@ public class PartitionRangeReadCommand extends ReadCommand implements PartitionR
                       rowFilter,
                       limits,
                       dataRange,
-                      findIndexQueryPlan(metadata, rowFilter),
+                      findIndexQueryPlan(metadata, rowFilter, false),
                       false);
     }
 
