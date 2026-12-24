@@ -1535,6 +1535,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                 // Only a single custom expression is allowed per query and, if present,
                 // we want to always favour the index specified in such an expression
                 RowFilter.CustomExpression customExpression = (RowFilter.CustomExpression) expression;
+                // the index of an expression read from a message may be unknown here: its read fails without a plan
+                if (customExpression.getTargetIndex() == null)
+                    return null;
                 logger.trace("Command contains a custom index expression, using target index {}", customExpression.getTargetIndex().name);
                 Tracing.trace("Command contains a custom index expression, using target index {}", customExpression.getTargetIndex().name);
                 Index.Group group = getIndexGroup(customExpression.getTargetIndex());

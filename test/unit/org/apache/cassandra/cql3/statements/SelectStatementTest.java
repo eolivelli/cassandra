@@ -18,6 +18,8 @@
 
 package org.apache.cassandra.cql3.statements;
 
+import java.util.List;
+
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -25,10 +27,16 @@ import org.junit.Test;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLStatement;
+import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.ColumnSpecification;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.Slices;
+import org.apache.cassandra.index.CustomIndexTest;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 
 public class SelectStatementTest
@@ -59,5 +67,33 @@ public class SelectStatementTest
         Assert.assertEquals(Slices.NONE, parseSelect("SELECT * FROM ks.tbl WHERE k=100 AND c > 10 AND c <= 10").makeSlices(QueryOptions.DEFAULT));
         Assert.assertEquals(Slices.NONE, parseSelect("SELECT * FROM ks.tbl WHERE k=100 AND c < 10 AND c >= 10").makeSlices(QueryOptions.DEFAULT));
         Assert.assertEquals(Slices.NONE, parseSelect("SELECT * FROM ks.tbl WHERE k=100 AND c < 10 AND c > 10").makeSlices(QueryOptions.DEFAULT));
+    }
+
+    /**
+     * The columns that the index of a custom expression reads are queried whatever the statement selects, and are
+     * not in the result.
+     */
+    @Test
+    public void testColumnsReadByACustomExpressionAreQueried()
+    {
+        QueryProcessor.executeOnceInternal("CREATE TABLE ks.reading (k int, c int, v int, d int, primary key (k, c))");
+        String index = CustomIndexTest.ColumnsReadingIndex.class.getName();
+        QueryProcessor.executeOnceInternal("CREATE CUSTOM INDEX reading_index ON ks.reading(v) USING '" + index + '\'');
+        TableMetadata table = Schema.instance.getTableMetadata(KEYSPACE, "reading");
+        ColumnMetadata d = table.getColumn(ColumnIdentifier.getInterned("d", false));
+
+        String[] queries = { "SELECT c FROM ks.reading WHERE expr(reading_index, 'x')",
+                             "SELECT c FROM ks.reading WHERE k = 0 AND expr(reading_index, 'x')",
+                             "SELECT DISTINCT k FROM ks.reading WHERE expr(reading_index, 'x')",
+                             "SELECT count(*) FROM ks.reading WHERE expr(reading_index, 'x')" };
+        String[] results = { "c", "c", "k", "count" };
+        for (int i = 0; i < queries.length; i++)
+        {
+            SelectStatement select = parseSelect(queries[i]);
+            Assert.assertTrue(queries[i], select.queriedColumns().queriedColumns().contains(d));
+            List<ColumnSpecification> names = select.getResultMetadata().names;
+            Assert.assertEquals(queries[i], 1, names.size());
+            Assert.assertEquals(queries[i], results[i], names.get(0).name.toString());
+        }
     }
 }

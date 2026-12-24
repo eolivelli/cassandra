@@ -20,6 +20,8 @@
  */
 package org.apache.cassandra.index;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -31,6 +33,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -59,6 +62,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.QueryValidationException;
 import org.apache.cassandra.Util;
+import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.QueryProcessor;
@@ -86,6 +90,8 @@ import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.MultiRangeReadCommand;
+import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.RangeTombstone;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
@@ -93,8 +99,11 @@ import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.partitions.FilteredPartition;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.ExpectedReadFailure;
@@ -104,6 +113,9 @@ import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.internal.CassandraIndex;
 import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.io.sstable.SSTableFlushObserver;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Indexes;
@@ -113,6 +125,7 @@ import org.apache.cassandra.schema.Keyspaces;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.Tables;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.messages.ErrorMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -122,6 +135,7 @@ import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 
 import static org.apache.cassandra.cql3.statements.schema.IndexTarget.CUSTOM_INDEX_OPTION_NAME;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -728,6 +742,446 @@ public class CustomIndexTest extends CQLTester
             }
         }
         return count;
+    }
+
+    /**
+     * A SERIAL read whose read on the coordinator's own replica is refused, with Paxos v2: the reason of the refusal
+     * reaches the client, and it is logged at WARN without a stack trace.
+     */
+    @Test
+    public void testSerialReadRefusedOnTheCoordinatorReplica() throws Throwable
+    {
+        requireNetwork();
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_read_refusing";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  indexName, ReadRefusingIndex.class.getName()));
+        execute("INSERT INTO %s (a, b, c) VALUES (0, 0, 0)");
+        String query = String.format("SELECT * FROM %s.%s WHERE a = 0 AND expr(%s, 'x')",
+                                     KEYSPACE, currentTable(), indexName);
+        Config.PaxosVariant variant = Paxos.getPaxosVariant();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ch.qos.logback.classic.Logger rootLogger =
+            (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        rootLogger.addAppender(appender);
+        IndexOverloadedException failure = new IndexOverloadedException("serial refusal: overloaded");
+        Paxos.setPaxosVariant(Config.PaxosVariant.v2);
+        ReadRefusingIndex.failure = failure;
+        try
+        {
+            ReadFailureException e =
+                Assertions.catchThrowableOfType(() -> QueryProcessor.execute(query, ConsistencyLevel.SERIAL),
+                                                ReadFailureException.class);
+            assertNotNull(e);
+            assertEquals(ImmutableMap.of(FBUtilities.getBroadcastAddressAndPort(),
+                                         RequestFailureReason.INDEX_OVERLOADED),
+                         e.failureReasonByEndpoint);
+            assertEquals(0, loggedWithCause(appender, failure));
+        }
+        finally
+        {
+            ReadRefusingIndex.failure = null;
+            Paxos.setPaxosVariant(variant);
+            rootLogger.detachAppender(appender);
+        }
+    }
+
+    /**
+     * The columns that an index says its custom expressions read are queried with a projection that leaves them out;
+     * an index that says nothing leaves the queried columns as they are.
+     */
+    @Test
+    public void testCustomExpressionColumnsAreQueried() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, d int, PRIMARY KEY (a, b))");
+        String reading = currentTable() + "_reading";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  reading, ColumnsReadingIndex.class.getName()));
+        ColumnMetadata d = getCurrentColumnFamilyStore().metadata().getColumn(ColumnIdentifier.getInterned("d", false));
+        ReadCommand command = parseReadCommand(String.format("SELECT c FROM %%s WHERE expr(%s, 'x')", reading));
+        assertTrue(command.columnFilter().queriedColumns().contains(d));
+        command = parseReadCommand(String.format("SELECT c FROM %%s WHERE a = 0 AND expr(%s, 'x')", reading));
+        assertTrue(command.columnFilter().queriedColumns().contains(d));
+
+        createTable("CREATE TABLE %s (a int, b int, c int, d int, PRIMARY KEY (a, b))");
+        String stub = currentTable() + "_stub";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'", stub, StubIndex.class.getName()));
+        d = getCurrentColumnFamilyStore().metadata().getColumn(ColumnIdentifier.getInterned("d", false));
+        command = parseReadCommand(String.format("SELECT c FROM %%s WHERE expr(%s, 'x')", stub));
+        assertFalse(command.columnFilter().queriedColumns().contains(d));
+    }
+
+    /**
+     * A custom expression read from a message is built by its index, through the entry point of replicas, when it is
+     * first evaluated and not while the message is read; the entry point of statements is not used.
+     */
+    @Test
+    public void testReceivedExpressionIsBuiltByItsIndexWhenEvaluated() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_evaluating";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  indexName, EvaluatingIndex.class.getName()));
+        for (int i = 0; i < 3; i++)
+            execute("INSERT INTO %s (a, b, c) VALUES (?, 0, ?)", i, i);
+        EvaluatingIndex.statementBuilds.set(0);
+        EvaluatingIndex.replicaBuilds.set(0);
+
+        ReadCommand command = parseReadCommand(String.format("SELECT * FROM %%s WHERE expr(%s, '1')", indexName));
+        assertEquals(1, EvaluatingIndex.statementBuilds.get());
+        ReadCommand received = roundTrip(serialize(command));
+        assertNotNull(received.indexQueryPlan());
+        assertEquals(1, EvaluatingIndex.statementBuilds.get());
+        assertEquals(0, EvaluatingIndex.replicaBuilds.get());
+
+        assertEquals(1, rowCount(Util.getAll(received)));
+        assertEquals(1, EvaluatingIndex.replicaBuilds.get());
+        assertEquals(1, EvaluatingIndex.statementBuilds.get());
+        // built once for the command
+        assertEquals(1, rowCount(Util.getAll(received)));
+        assertEquals(1, EvaluatingIndex.replicaBuilds.get());
+    }
+
+    /**
+     * A custom expression of an index that does not evaluate its expressions accepts every row once read from a
+     * message, as before, without asking its index to build it.
+     */
+    @Test
+    public void testReceivedExpressionOfANonEvaluatingIndexAcceptsEveryRow() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_stub";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'", indexName, StubIndex.class.getName()));
+        for (int i = 0; i < 3; i++)
+            execute("INSERT INTO %s (a, b, c) VALUES (?, 0, ?)", i, i);
+        StubIndex index = (StubIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
+
+        String query = String.format("SELECT * FROM %%s WHERE expr(%s, '1')", indexName);
+        ReadCommand received = roundTrip(serialize(parseReadCommand(query)));
+        assertEquals(3, rowCount(Util.getAll(received)));
+        assertEquals(0, index.calls.to("customExpressionForReplica").size());
+        assertEquals(String.format("expr(%s, %s)", indexName, UTF8Type.instance),
+                     received.rowFilter().expressions().get(0).toCQLString(Redaction.NONE));
+    }
+
+    /**
+     * A message whose custom expression names an index this node does not know is read; the read fails when it is
+     * executed, with {@link RequestFailureReason#INDEX_NOT_AVAILABLE}, a range read before it scans.
+     */
+    @Test
+    public void testUnknownIndexFailsTheReadWhenExecuted() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_dropped";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'", indexName, StubIndex.class.getName()));
+        execute("INSERT INTO %s (a, b, c) VALUES (0, 0, 0)");
+        String rangeQuery = String.format("SELECT * FROM %%s WHERE expr(%s, 'x')", indexName);
+        String pointQuery = String.format("SELECT * FROM %%s WHERE a = 0 AND expr(%s, 'x')", indexName);
+        List<ReadCommand> sent = Arrays.asList(parseReadCommand(rangeQuery), parseReadCommand(pointQuery));
+        List<byte[]> messages = Arrays.asList(serialize(sent.get(0)), serialize(sent.get(1)));
+        UUID indexId = getCurrentColumnFamilyStore().metadata().indexes.get(indexName).get().id;
+        dropIndex(String.format("DROP INDEX %s.%s", KEYSPACE, indexName));
+
+        for (int i = 0; i < sent.size(); i++)
+        {
+            ReadCommand received = roundTrip(messages.get(i));
+            RowFilter.Expression expression = received.rowFilter().expressions().get(0);
+            assertNull(((RowFilter.CustomExpression) expression).getTargetIndex());
+            String cql = received.toCQLString(Redaction.NONE);
+            String quotedId = ColumnIdentifier.maybeQuote(indexId.toString());
+            assertTrue(cql, cql.contains(String.format("expr(%s, ?)", quotedId)));
+            // the expression is written again as it was read
+            assertArrayEquals(serialize(sent.get(i).rowFilter()), serialize(received.rowFilter()));
+            Assertions.assertThatThrownBy(() -> Util.getAll(received))
+                      .isInstanceOf(IndexExpressionUnavailableException.class)
+                      .satisfies(e -> assertEquals(RequestFailureReason.INDEX_NOT_AVAILABLE,
+                                                   ((IndexExpressionUnavailableException) e).getReason()));
+        }
+    }
+
+    /**
+     * A range read without a query plan fails before it scans when its custom expression is of an index that evaluates
+     * its expressions, and scans as before for any other index.
+     */
+    @Test
+    public void testRangeReadWithoutAPlan() throws Throwable
+    {
+        requireNetwork(); // the coordinator needs the ring to find the local replica
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String evaluating = currentTable() + "_planless_evaluating";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  evaluating, PlanlessEvaluatingIndex.class.getName()));
+        String other = currentTable() + "_planless";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(b) USING '%s'", other, PlanlessIndex.class.getName()));
+        for (int i = 0; i < 3; i++)
+            execute("INSERT INTO %s (a, b, c) VALUES (?, 0, ?)", i, i);
+        String table = KEYSPACE + '.' + currentTable();
+
+        String query = "SELECT * FROM %s WHERE expr(%s, '1')";
+        assertNull(parseReadCommand(String.format(query, "%s", evaluating)).indexQueryPlan());
+        ReadFailureException e =
+            Assertions.catchThrowableOfType(() -> QueryProcessor.execute(String.format(query, table, evaluating),
+                                                                         ConsistencyLevel.ONE),
+                                            ReadFailureException.class);
+        assertNotNull(e);
+        assertEquals(ImmutableMap.of(FBUtilities.getBroadcastAddressAndPort(),
+                                     RequestFailureReason.INDEX_NOT_AVAILABLE),
+                     e.failureReasonByEndpoint);
+
+        assertNull(parseReadCommand(String.format(query, "%s", other)).indexQueryPlan());
+        assertEquals(3, QueryProcessor.execute(String.format(query, table, other), ConsistencyLevel.ONE).size());
+    }
+
+    /**
+     * A range read sent as one command for several ranges fails without a query plan, before it scans, as a range read
+     * of one range does.
+     */
+    @Test
+    public void testMultiRangeReadWithoutAPlan() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_planless_evaluating";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  indexName, PlanlessEvaluatingIndex.class.getName()));
+        for (int i = 0; i < 3; i++)
+            execute("INSERT INTO %s (a, b, c) VALUES (?, 0, ?)", i, i);
+        String query = String.format("SELECT * FROM %%s WHERE expr(%s, '1')", indexName);
+        PartitionRangeReadCommand range = (PartitionRangeReadCommand) parseReadCommand(query);
+        MultiRangeReadCommand command =
+            MultiRangeReadCommand.create(range, Collections.singletonList(range.dataRange().keyRange()), false);
+        ReadCommand received = roundTrip(serialize(command));
+        assertTrue(received instanceof MultiRangeReadCommand);
+        assertNull(received.indexQueryPlan());
+        EvaluatingIndex.replicaBuilds.set(0);
+
+        Assertions.assertThatThrownBy(() -> Util.getAll(received))
+                  .isInstanceOf(IndexExpressionUnavailableException.class)
+                  .hasMessageContaining("has no query plan here for a range read");
+        assertEquals(0, EvaluatingIndex.replicaBuilds.get());
+    }
+
+    /**
+     * A read whose message was read while the index of its custom expression existed is not failed by a drop of the
+     * index: it evaluates the expression with the instance it took.
+     */
+    @Test
+    public void testDropOfTheIndexDuringAReadDoesNotFailIt() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_planless_evaluating";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  indexName, PlanlessEvaluatingIndex.class.getName()));
+        for (int i = 0; i < 3; i++)
+            execute("INSERT INTO %s (a, b, c) VALUES (0, ?, ?)", i, i);
+        String query = String.format("SELECT * FROM %%s WHERE a = 0 AND expr(%s, '1')", indexName);
+        ReadCommand received = roundTrip(serialize(parseReadCommand(query)));
+        dropIndex(String.format("DROP INDEX %s.%s", KEYSPACE, indexName));
+        assertNull(getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName));
+
+        assertEquals(1, rowCount(Util.getAll(received)));
+    }
+
+    /**
+     * A read whose custom expression names an index of the schema that has no instance on this node fails when it is
+     * executed, for an index that does not evaluate its expressions too; before, it accepted every row. It is looked up
+     * again when the command is executed again.
+     */
+    @Test
+    public void testIndexWithoutAnInstanceFailsTheRead() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_stub";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'", indexName, StubIndex.class.getName()));
+        execute("INSERT INTO %s (a, b, c) VALUES (0, 0, 0)");
+        String query = String.format("SELECT * FROM %%s WHERE a = 0 AND expr(%s, 'x')", indexName);
+        byte[] message = serialize(parseReadCommand(query));
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        cfs.indexManager.removeIndex(indexName);
+        assertTrue(cfs.metadata().indexes.has(indexName));
+
+        ReadCommand received = roundTrip(message);
+        assertNotNull(((RowFilter.CustomExpression) received.rowFilter().expressions().get(0)).getTargetIndex());
+        Assertions.assertThatThrownBy(() -> Util.getAll(received))
+                  .isInstanceOf(IndexExpressionUnavailableException.class)
+                  .hasMessageContaining("has no instance on this node");
+
+        // once the instance is registered, the same command finds it
+        cfs.indexManager.reload();
+        assertNotNull(cfs.indexManager.getIndexByName(indexName));
+        assertEquals(1, rowCount(Util.getAll(received)));
+    }
+
+    /**
+     * On a table with an SAI index, a filter with a custom expression read from a message keeps the query plan of the
+     * custom index, and SAI still plans the rest of the filter; when the custom index is unknown on the replica, the
+     * range read fails.
+     */
+    @Test
+    public void testCustomExpressionNextToSAI() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, d int, PRIMARY KEY (a, b))");
+        String sai = currentTable() + "_sai";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(d) USING 'StorageAttachedIndex'", sai));
+        String custom = currentTable() + "_evaluating";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  custom, EvaluatingIndex.class.getName()));
+        String query = String.format("SELECT * FROM %%s WHERE d = 1 AND expr(%s, '1') ALLOW FILTERING", custom);
+        ReadCommand sent = parseReadCommand(query);
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        Index customIndex = cfs.indexManager.getIndexByName(custom);
+        assertEquals(Collections.singleton(customIndex), sent.indexQueryPlan().getIndexes());
+        byte[] message = serialize(sent);
+
+        ReadCommand received = roundTrip(message);
+        assertEquals(Collections.singleton(customIndex), received.indexQueryPlan().getIndexes());
+        Index.Group saiGroup = cfs.indexManager.getIndexGroup(cfs.metadata().indexes.get(sai).get());
+        Index.QueryPlan saiPlan = saiGroup.queryPlanFor(received.rowFilter());
+        assertNotNull(saiPlan);
+        assertEquals(Collections.singleton(cfs.indexManager.getIndexByName(sai)), saiPlan.getIndexes());
+
+        dropIndex(String.format("DROP INDEX %s.%s", KEYSPACE, custom));
+        ReadCommand unknown = roundTrip(message);
+        assertNull(unknown.indexQueryPlan());
+        Assertions.assertThatThrownBy(() -> Util.getAll(unknown))
+                  .isInstanceOf(IndexExpressionUnavailableException.class)
+                  .hasMessageContaining("is not in the schema of this node");
+    }
+
+    private static byte[] serialize(ReadCommand command) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            ReadCommand.serializer.serialize(command, out, MessagingService.current_version);
+            return out.toByteArray();
+        }
+    }
+
+    private static byte[] serialize(RowFilter filter) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            RowFilter.serializer.serialize(filter, out, MessagingService.current_version);
+            return out.toByteArray();
+        }
+    }
+
+    private static ReadCommand roundTrip(byte[] bytes) throws IOException
+    {
+        return ReadCommand.serializer.deserialize(new DataInputBuffer(bytes), MessagingService.current_version);
+    }
+
+    private static int rowCount(List<FilteredPartition> partitions)
+    {
+        int rows = 0;
+        for (FilteredPartition partition : partitions)
+            rows += partition.rowCount();
+        return rows;
+    }
+
+    /**
+     * A {@link StubIndex} whose custom expressions read the column {@code d}.
+     */
+    public static final class ColumnsReadingIndex extends StubIndex
+    {
+        private final ColumnMetadata read;
+
+        public ColumnsReadingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+            read = baseCfs.metadata().getColumn(ColumnIdentifier.getInterned("d", false));
+        }
+
+        @Override
+        public Set<ColumnMetadata> customExpressionColumns()
+        {
+            return Collections.singleton(read);
+        }
+    }
+
+    /**
+     * A {@link StubIndex} that evaluates its custom expressions: {@code n} matches the rows whose column {@code c} is
+     * {@code n}. It counts the expressions built by each entry point.
+     */
+    public static class EvaluatingIndex extends StubIndex
+    {
+        static final AtomicInteger statementBuilds = new AtomicInteger();
+        static final AtomicInteger replicaBuilds = new AtomicInteger();
+
+        public EvaluatingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public boolean evaluatesCustomExpressions()
+        {
+            return true;
+        }
+
+        @Override
+        public RowFilter.CustomExpression customExpressionFor(TableMetadata metadata, ByteBuffer value)
+        {
+            statementBuilds.incrementAndGet();
+            return new ColumnEquals(metadata, getIndexMetadata(), value);
+        }
+
+        @Override
+        public RowFilter.CustomExpression customExpressionForReplica(TableMetadata metadata, ByteBuffer value)
+        {
+            replicaBuilds.incrementAndGet();
+            return new ColumnEquals(metadata, getIndexMetadata(), value);
+        }
+    }
+
+    /**
+     * An {@link EvaluatingIndex} that gives no query plan.
+     */
+    public static final class PlanlessEvaluatingIndex extends EvaluatingIndex
+    {
+        public PlanlessEvaluatingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public boolean supportsExpression(ColumnMetadata column, Operator operator)
+        {
+            return false;
+        }
+    }
+
+    /**
+     * A {@link StubIndex} that gives no query plan.
+     */
+    public static final class PlanlessIndex extends StubIndex
+    {
+        public PlanlessIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public boolean supportsExpression(ColumnMetadata column, Operator operator)
+        {
+            return false;
+        }
+    }
+
+    private static final class ColumnEquals extends RowFilter.CustomExpression
+    {
+        ColumnEquals(TableMetadata table, IndexMetadata index, ByteBuffer value)
+        {
+            super(table, index, value);
+        }
+
+        @Override
+        public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
+        {
+            Cell<?> cell = row.getCell(metadata.getColumn(ColumnIdentifier.getInterned("c", false)));
+            int wanted = Integer.parseInt(UTF8Type.instance.compose(getValue()));
+            return cell != null && Int32Type.instance.compose(cell.buffer()) == wanted;
+        }
     }
 
     /**

@@ -27,6 +27,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -87,7 +88,9 @@ import org.apache.cassandra.db.rows.WrappingUnfilteredRowIterator;
 import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.exceptions.InvalidPatternException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.UnknownIndexException;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.sai.utils.GeoUtil;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
@@ -102,6 +105,7 @@ import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.UUIDSerializer;
 import org.apache.lucene.util.SloppyMath;
 
 import static org.apache.cassandra.cql3.statements.RequestValidations.checkBindValueSet;
@@ -1907,7 +1911,7 @@ public class RowFilter
                 // other expressions do.
                 if (expression.kind() == Kind.CUSTOM)
                 {
-                    IndexMetadata.serializer.serialize(((CustomExpression)expression).targetIndex, out, version);
+                    UUIDSerializer.serializer.serialize(((CustomExpression)expression).targetIndexId, out, version);
                     ByteBufferUtil.writeWithShortLength(expression.value, out);
                     return;
                 }
@@ -1949,9 +1953,25 @@ public class RowFilter
                 // custom expressions (3.0+ only) do not contain a column or operator, only a value
                 if (kind == Kind.CUSTOM)
                 {
-                    return new CustomExpression(metadata,
-                            IndexMetadata.serializer.deserialize(in, version, metadata),
-                            ByteBufferUtil.readWithShortLength(in));
+                    IndexMetadata index;
+                    UUID indexId;
+                    try
+                    {
+                        index = IndexMetadata.serializer.deserialize(in, version, metadata);
+                        indexId = index.id;
+                    }
+                    catch (UnknownIndexException e)
+                    {
+                        // the read fails when it evaluates the expression, instead of the message
+                        index = null;
+                        indexId = e.indexId;
+                    }
+                    ByteBuffer value = ByteBufferUtil.readWithShortLength(in);
+                    // the instance is taken now, so that a drop of the index during the read does not fail it
+                    Index instance = index == null
+                                     ? null
+                                     : Keyspace.openAndGetStore(metadata).indexManager.getIndex(index);
+                    return new ReceivedCustomExpression(metadata, index, indexId, instance, value);
                 }
 
                 if (kind == Kind.USER)
@@ -2014,7 +2034,8 @@ public class RowFilter
                               + ByteBufferUtil.serializedSizeWithShortLength(mexpr.value);
                         break;
                     case CUSTOM:
-                        size += IndexMetadata.serializer.serializedSize(((CustomExpression)expression).targetIndex, version)
+                        size += UUIDSerializer.serializer.serializedSize(((CustomExpression) expression).targetIndexId,
+                                                                         version)
                                + ByteBufferUtil.serializedSizeWithShortLength(expression.value);
                         break;
                     case USER:
@@ -2602,14 +2623,25 @@ public class RowFilter
      */
     public static class CustomExpression extends Expression
     {
+        @Nullable
         private final IndexMetadata targetIndex;
+        private final UUID targetIndexId;
         private final TableMetadata table;
 
         public CustomExpression(TableMetadata table, IndexMetadata targetIndex, ByteBuffer value)
         {
+            this(table, targetIndex, targetIndex.id, value);
+        }
+
+        private CustomExpression(TableMetadata table, @Nullable IndexMetadata targetIndex, UUID targetIndexId,
+                                 ByteBuffer value)
+        {
             // The operator is not relevant, but Expression requires it so for now we just hardcode EQ
-            super(makeDefinition(table, targetIndex), Operator.EQ, value);
+            super(makeDefinition(table, targetIndex == null ? targetIndexId.toString() : targetIndex.name),
+                  Operator.EQ,
+                  value);
             this.targetIndex = targetIndex;
+            this.targetIndexId = targetIndexId;
             this.table = table;
         }
 
@@ -2619,13 +2651,18 @@ public class RowFilter
             return Keyspace.openAndGetStore(metadata).indexManager.getIndex(targetIndex).customExpressionFor(metadata, value);
         }
 
-        private static ColumnMetadata makeDefinition(TableMetadata table, IndexMetadata index)
+        private static ColumnMetadata makeDefinition(TableMetadata table, String indexName)
         {
             // Similarly to how we handle non-defined columns in thift, we create a fake column definition to
             // represent the target index. This is definitely something that can be improved though.
-            return ColumnMetadata.regularColumn(table, ByteBuffer.wrap(index.name.getBytes()), BytesType.instance);
+            return ColumnMetadata.regularColumn(table, ByteBuffer.wrap(indexName.getBytes()), BytesType.instance);
         }
 
+        /**
+         * @return the metadata of the target index, or {@code null} for an expression read from a message whose
+         * index this node does not know
+         */
+        @Nullable
         public IndexMetadata getTargetIndex()
         {
             return targetIndex;
@@ -2636,15 +2673,53 @@ public class RowFilter
             return value;
         }
 
+        /**
+         * @return the target index on this node, or {@code null} if it is not in the schema or has no instance here
+         */
+        @Nullable
+        Index localIndex()
+        {
+            return targetIndex == null ? null : Keyspace.openAndGetStore(table).indexManager.getIndex(targetIndex);
+        }
+
+        /**
+         * Fails a read that cannot evaluate this expression on this node: its index is unknown, or it evaluates its
+         * expressions and a range read has no query plan for it.
+         *
+         * @throws IndexExpressionUnavailableException if the read cannot evaluate this expression
+         */
+        public void checkEvaluableWithoutPlan()
+        {
+            Index index = localIndex();
+            if (index == null)
+                throw unknownIndex();
+            if (index.evaluatesCustomExpressions())
+            {
+                String message = String.format("The index %s of %s has no query plan here for a range read",
+                                               targetIndexName(), table);
+                throw new IndexExpressionUnavailableException(message);
+            }
+        }
+
+        IndexExpressionUnavailableException unknownIndex()
+        {
+            String reason = targetIndex == null ? "is not in the schema of this node" : "has no instance on this node";
+            return new IndexExpressionUnavailableException(String.format("The index %s of %s %s",
+                                                                         targetIndexName(), table, reason));
+        }
+
+        private String targetIndexName()
+        {
+            return targetIndex == null ? targetIndexId.toString() : targetIndex.name;
+        }
+
         @Override
         public String toCQLString(Redaction redaction)
         {
+            Index index = localIndex();
             return String.format("expr(%s, %s)",
-                                 ColumnIdentifier.maybeQuote(targetIndex.name),
-                                 Keyspace.openAndGetStore(table)
-                                         .indexManager
-                                         .getIndex(targetIndex)
-                                         .customExpressionValueType());
+                                 ColumnIdentifier.maybeQuote(targetIndexName()),
+                                 index == null ? "?" : index.customExpressionValueType());
         }
 
         @Override
@@ -2658,6 +2733,52 @@ public class RowFilter
         public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
         {
             return true;
+        }
+    }
+
+    /**
+     * A custom expression read from a message. The instance of its index is taken when the message is read, and looked
+     * up again at the first evaluation if it had none; the expression to evaluate is built then, not while the message
+     * is read: an index that evaluates its expressions builds it from the value read, a read on a node that has no
+     * instance of the index fails, and any other index accepts every row.
+     */
+    private static final class ReceivedCustomExpression extends CustomExpression
+    {
+        @Nullable
+        private final Index index;
+
+        // the expression that evaluates the rows, set at the first evaluation; this one when it accepts every row
+        @Nullable
+        private volatile CustomExpression evaluated;
+
+        private ReceivedCustomExpression(TableMetadata table, @Nullable IndexMetadata targetIndex, UUID targetIndexId,
+                                         @Nullable Index index, ByteBuffer value)
+        {
+            super(table, targetIndex, targetIndexId, value);
+            this.index = index;
+        }
+
+        @Override
+        Index localIndex()
+        {
+            return index != null ? index : super.localIndex();
+        }
+
+        @Override
+        public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
+        {
+            CustomExpression expression = evaluated;
+            if (expression == null)
+            {
+                Index index = localIndex();
+                if (index == null)
+                    throw unknownIndex();
+                expression = index.evaluatesCustomExpressions()
+                             ? index.customExpressionForReplica(metadata, value)
+                             : this;
+                evaluated = expression;
+            }
+            return expression == this || expression.isSatisfiedBy(metadata, partitionKey, row, nowInSec);
         }
     }
 

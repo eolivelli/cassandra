@@ -168,6 +168,11 @@ public class StatementRestrictions
     private final IndexRestrictions filterRestrictions;
 
     /**
+     * The non primary key columns that the index of the custom expression of this level reads.
+     */
+    private final ImmutableSet<ColumnMetadata> customExpressionColumns;
+
+    /**
      * <code>true</code> if these restrictions form part of an OR query, <code>false</code> otherwise
      */
     private boolean isDisjunction;
@@ -211,6 +216,7 @@ public class StatementRestrictions
         this.nonPrimaryKeyRestrictions = RestrictionSet.builder().build();
         this.notNullColumns = ImmutableSet.of();
         this.filterRestrictions = IndexRestrictions.of();
+        this.customExpressionColumns = ImmutableSet.of();
         this.children = Collections.emptyList();
     }
 
@@ -238,6 +244,7 @@ public class StatementRestrictions
                                          isKeyRange,
                                          hasRegularColumnsRestrictions,
                                          newIndexRestrictions,
+                                         customExpressionColumns,
                                          children);
     }
 
@@ -265,6 +272,7 @@ public class StatementRestrictions
                                          isKeyRange,
                                          hasRegularColumnsRestrictions,
                                          newIndexRestrictions.build(),
+                                         customExpressionColumns,
                                          children);
     }
 
@@ -279,6 +287,7 @@ public class StatementRestrictions
                                   boolean isKeyRange,
                                   boolean hasRegularColumnsRestrictions,
                                   IndexRestrictions filterRestrictions,
+                                  ImmutableSet<ColumnMetadata> customExpressionColumns,
                                   List<StatementRestrictions> children)
     {
         this.table = table;
@@ -292,6 +301,7 @@ public class StatementRestrictions
         this.usesSecondaryIndexing = usesSecondaryIndexing;
         this.isKeyRange = isKeyRange;
         this.hasRegularColumnsRestrictions = hasRegularColumnsRestrictions;
+        this.customExpressionColumns = customExpressionColumns;
         this.children = children;
     }
 
@@ -536,6 +546,7 @@ public class StatementRestrictions
             boolean hasQueryableIndex = false;
 
             IndexRestrictions.Builder filterRestrictionsBuilder = IndexRestrictions.builder();
+            ImmutableSet.Builder<ColumnMetadata> customExpressionColumns = ImmutableSet.builder();
 
             if (allowUseOfSecondaryIndices)
             {
@@ -543,7 +554,8 @@ public class StatementRestrictions
                 {
                     CustomIndexExpression customExpression = prepareCustomIndexExpression(element.expressions(),
                                                                                           boundNames,
-                                                                                          indexRegistry);
+                                                                                          indexRegistry,
+                                                                                          customExpressionColumns);
                     filterRestrictionsBuilder.add(customExpression);
                 }
 
@@ -742,6 +754,7 @@ public class StatementRestrictions
                                              isKeyRange,
                                              hasRegularColumnsRestrictions,
                                              filterRestrictionsBuilder.build(),
+                                             customExpressionColumns.build(),
                                              children.build());
         }
 
@@ -798,9 +811,13 @@ public class StatementRestrictions
             }
         }
 
+        /**
+         * @param readColumns receives the non primary key columns that the index of the expression reads
+         */
         private CustomIndexExpression prepareCustomIndexExpression(List<CustomIndexExpression> expressions,
                                                                    VariableSpecifications boundNames,
-                                                                   IndexRegistry indexRegistry)
+                                                                   IndexRegistry indexRegistry,
+                                                                   ImmutableSet.Builder<ColumnMetadata> readColumns)
         {
             if (expressions.size() > 1)
                 throw new InvalidRequestException(IndexRestrictions.MULTIPLE_EXPRESSIONS);
@@ -824,6 +841,11 @@ public class StatementRestrictions
                 throw IndexRestrictions.customExpressionNotSupported(expression.targetIndex);
 
             expression.prepareValue(table, expressionType, boundNames);
+            for (ColumnMetadata column : index.customExpressionColumns())
+            {
+                if (!column.isPrimaryKeyColumn())
+                    readColumns.add(column);
+            }
             return expression;
         }
 
@@ -950,6 +972,8 @@ public class StatementRestrictions
                     columns.add(def);
             }
         }
+
+        columns.addAll(customExpressionColumns);
 
         for (StatementRestrictions child : children)
             columns.addAll(child.nonPKRestrictedColumns(includeNotNullRestrictions));

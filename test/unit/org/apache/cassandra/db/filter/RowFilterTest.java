@@ -18,13 +18,19 @@
 
 package org.apache.cassandra.db.filter;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Collections;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
@@ -46,17 +52,70 @@ import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.exceptions.InvalidPatternException;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.btree.BTree;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class RowFilterTest
 {
+    @BeforeClass
+    public static void setUp()
+    {
+        DatabaseDescriptor.daemonInitialization();
+    }
+
+    /**
+     * A custom expression whose index is not in the table is read, and written again byte for byte, at every
+     * supported messaging version.
+     */
+    @Test
+    public void testCustomExpressionOfAnUnknownIndexRoundTrip() throws IOException
+    {
+        TableMetadata metadata = TableMetadata.builder("testks", "testcf")
+                                              .addPartitionKeyColumn("pk", Int32Type.instance)
+                                              .addRegularColumn("r", Int32Type.instance)
+                                              .build();
+        Map<String, String> options = Collections.singletonMap(IndexTarget.CUSTOM_INDEX_OPTION_NAME,
+                                                               "org.example.UnknownIndex");
+        IndexMetadata index = IndexMetadata.fromSchemaMetadata("unknown_index", IndexMetadata.Kind.CUSTOM, options);
+        ByteBuffer value = ByteBufferUtil.bytes("value");
+        RowFilter sent = RowFilter.builder(false).add(new RowFilter.CustomExpression(metadata, index, value)).build();
+        for (MessagingService.Version version : MessagingService.Version.supportedVersions())
+        {
+            byte[] bytes = serialize(sent, version.value);
+            assertEquals(version.toString(), bytes.length, RowFilter.serializer.serializedSize(sent, version.value));
+            RowFilter received = RowFilter.serializer.deserialize(new DataInputBuffer(bytes), version.value,
+                                                                  metadata, false);
+            RowFilter.CustomExpression expression = (RowFilter.CustomExpression) received.expressions().get(0);
+            assertNull(version.toString(), expression.getTargetIndex());
+            assertEquals(version.toString(), value, expression.getValue());
+            assertArrayEquals(version.toString(), bytes, serialize(received, version.value));
+            assertEquals(version.toString(), bytes.length,
+                         RowFilter.serializer.serializedSize(received, version.value));
+        }
+    }
+
+    private static byte[] serialize(RowFilter filter, int version) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            RowFilter.serializer.serialize(filter, out, version);
+            return out.toByteArray();
+        }
+    }
+
     @Test
     public void testRowFilterClose()
     {

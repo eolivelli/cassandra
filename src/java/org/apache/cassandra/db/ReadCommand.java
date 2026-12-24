@@ -587,6 +587,15 @@ public abstract class ReadCommand extends AbstractReadQuery
                                             .map(i -> i.getIndexMetadata().name)
                                             .collect(Collectors.joining(",")));
             }
+            else if (this instanceof MultiPartitionReadQuery)
+            {
+                // without a plan a range read scans every row: it fails if one of its custom expressions needs a plan
+                for (RowFilter.Expression expression : rowFilter().expressions())
+                {
+                    if (expression.isCustom())
+                        ((RowFilter.CustomExpression) expression).checkEvaluableWithoutPlan();
+                }
+            }
 
             Context context = Context.from(this);
 

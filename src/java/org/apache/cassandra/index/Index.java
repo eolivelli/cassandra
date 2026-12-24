@@ -659,7 +659,9 @@ public interface Index
 
     /**
      * The columns that the custom expressions of this index read. They are added to the queried columns of a statement
-     * with such an expression, so that the expression can be evaluated when the projection leaves them out.
+     * with such an expression, so that the expression can be evaluated when the projection leaves them out. They are
+     * resolved when the statement is prepared: expressions added later through
+     * {@link org.apache.cassandra.cql3.restrictions.StatementRestrictions#addExternalRestrictions} contribute none.
      *
      * @return the columns read by the custom expressions of this index
      */
@@ -685,11 +687,15 @@ public interface Index
 
     /**
      * Same as {@link #customExpressionFor}, for an expression read from a message instead of a statement. The two
-     * differ for an index whose value in a message is not the text given by the client.
+     * differ for an index whose value in a message is not the text given by the client. It may be called, and its
+     * expression evaluated, after the index is invalidated, for the reads in flight: neither may depend on resources
+     * that the invalidation releases.
      *
      * @param metadata the indexed table metadata
      * @param value the custom expression value, as found in the message
-     * @return a custom index expression for the specified value
+     * @return a custom index expression for the specified value, never null
+     * @throws RuntimeException an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, such as
+     * {@link IndexExpressionUnavailableException}, not wrapped in another exception, for a value it cannot read
      */
     default RowFilter.CustomExpression customExpressionForReplica(TableMetadata metadata, ByteBuffer value)
     {
@@ -1335,6 +1341,10 @@ public interface Index
         /**
          * Returns a new {@link QueryPlan} for the specified {@link RowFilter}, or {@code null} if none of the indexes in
          * this group supports the expression in the row filter.
+         * <p>
+         * It is also called while a read command is deserialized: it must not parse the value of a custom expression,
+         * and the {@linkplain RowFilter.CustomExpression#getTargetIndex() target index} of a custom expression read
+         * from a message is {@code null} when this node does not know it.
          *
          * @param rowFilter a row filter
          * @return a new query plan for the specified {@link RowFilter} if it's supported, {@code null} otherwise

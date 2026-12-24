@@ -31,6 +31,7 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 
 /**
@@ -172,7 +173,10 @@ public final class IndexReads
         String name = index.getIndexMetadata().name;
         for (RowFilter.Expression expression : filter.expressions())
         {
-            if (expression.isCustom() && ((RowFilter.CustomExpression) expression).getTargetIndex().name.equals(name))
+            if (!expression.isCustom())
+                continue;
+            IndexMetadata target = ((RowFilter.CustomExpression) expression).getTargetIndex();
+            if (target != null && target.name.equals(name))
                 return new RefusingPlan(filter);
         }
         return null;

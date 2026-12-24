@@ -23,18 +23,26 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import com.google.common.base.Strings;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
@@ -45,11 +53,14 @@ import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.IndexReadRequest;
 import org.apache.cassandra.index.IndexReadResult;
+import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.Message;
@@ -58,6 +69,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
 import org.apache.cassandra.net.OutboundConnections;
 import org.apache.cassandra.net.ParamType;
+import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
@@ -472,6 +484,68 @@ public class ReadCommandVerbHandlerTest
         }
         assertNotNull(reply.get());
         return reply.get();
+    }
+
+    /**
+     * A read whose custom expression names an index that is not in the schema of the replica is answered with a
+     * failure of reason {@link RequestFailureReason#INDEX_NOT_AVAILABLE}, logged at WARN without a stack trace.
+     */
+    @Test
+    public void readOfAnUnknownIndexFailsWithIndexNotAvailable() throws Exception
+    {
+        QueryProcessor.executeInternal(String.format("INSERT INTO %s.%s (k, v1) VALUES (1, 'a')", KEYSPACE, TABLE));
+        Map<String, String> options = Collections.singletonMap(IndexTarget.CUSTOM_INDEX_OPTION_NAME,
+                                                               StubIndex.class.getName());
+        IndexMetadata unknown = IndexMetadata.fromSchemaMetadata("unknown_index", IndexMetadata.Kind.CUSTOM, options);
+        RowFilter.Builder filter = RowFilter.builder(false);
+        filter.add(new RowFilter.CustomExpression(metadata, unknown, ByteBufferUtil.bytes("x")));
+        ReadCommand sent = SinglePartitionReadCommand.create(metadata, FBUtilities.nowInSeconds(),
+                                                             ColumnFilter.all(metadata), filter.build(),
+                                                             DataLimits.NONE, KEY,
+                                                             new ClusteringIndexSliceFilter(Slices.ALL, false), null);
+        ReadCommand received;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            ReadCommand.serializer.serialize(sent, out, MessagingService.current_version);
+            received = ReadCommand.serializer.deserialize(new DataInputBuffer(out.toByteArray()),
+                                                          MessagingService.current_version);
+        }
+
+        Message<ReadCommand> request = Message.builder(READ_REQ, received)
+                                              .from(peer())
+                                              .withId(messageId())
+                                              .withFlag(MessageFlag.CALL_BACK_ON_FAILURE)
+                                              .build();
+        MessagingService messaging = MessagingService.instance();
+        AtomicReference<Message<?>> reply = new AtomicReference<>();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        Logger logger = (Logger) LoggerFactory.getLogger(ExpectedReadFailure.class);
+        appender.start();
+        logger.addAppender(appender);
+        messaging.inboundSink.clear();
+        messaging.outboundSink.clear();
+        messaging.outboundSink.add((message, to) -> {
+            reply.set(message);
+            return false;
+        });
+        try
+        {
+            messaging.inboundSink.accept(request);
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+            messaging.outboundSink.clear();
+        }
+        assertNotNull(reply.get());
+        assertEquals(FAILURE_RSP, reply.get().verb());
+        assertEquals(RequestFailureReason.INDEX_NOT_AVAILABLE, reply.get().payload);
+        assertEquals(1, appender.list.size());
+        ILoggingEvent event = appender.list.get(0);
+        assertEquals(Level.WARN, event.getLevel());
+        assertNull(event.getThrowableProxy());
+        String logged = event.getFormattedMessage();
+        assertTrue(logged, logged.contains("is not in the schema of this node"));
     }
 
     @Test (expected = InvalidRequestException.class)

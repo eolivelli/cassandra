@@ -24,6 +24,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.WriteTimeoutException;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -60,6 +61,12 @@ public abstract class PaxosRequestCallback<T> extends FailureRecordingCallback<T
         {
             RequestFailureReason reason = UNKNOWN;
             if (ex instanceof WriteTimeoutException) reason = TIMEOUT;
+            else if (ex instanceof ExpectedReadFailure)
+            {
+                // a refusal of the read of a prepare, as the local read of any other request reports it
+                reason = ((ExpectedReadFailure) ex).getReason();
+                ExpectedReadFailure.logAtLimitedRate(ex);
+            }
             else logger.error("Failed to apply {} locally", parameter, ex);
 
             onFailure(getBroadcastAddressAndPort(), reason);
