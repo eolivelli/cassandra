@@ -60,6 +60,7 @@ import org.apache.cassandra.index.json.engine.MergeTask;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.engine.ShardStatistics;
 import org.apache.cassandra.index.json.journal.FormatVersion;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.model.DocumentLimits;
@@ -118,8 +119,12 @@ final class QueueFixture implements AutoCloseable
         volatile Predicate<DocumentUpdate> reject = update -> false;
         /** What the statistics of the engine throw, when not null. */
         volatile Throwable statisticsFailure;
+        /** What the engine says of its size when set, as a merge backlog that the test chooses. */
+        volatile ShardStatistics statistics;
         /** Runs before each lookup of a reader of the engine, with its key. */
         volatile Consumer<DocumentKey> beforeLookup = key -> {};
+        /** Runs before the engine gives its statistics. */
+        volatile Runnable beforeStatistics = () -> {};
 
         Shard(Path dataDirectory, Path directory, IndexShard shard, int sortPaths)
         {
@@ -164,7 +169,10 @@ final class QueueFixture implements AutoCloseable
     final Path root;
     final IndexerPool pool;
     final ParseSpace parseSpace;
-    final QueueSpace writes;
+    /** The least share of the table in {@link #writes}. */
+    long tableMinimum = 1L << 20;
+    /** {@code queue_space}; {@link #open} registers the table in it. */
+    QueueSpace writes;
     final QueueSpace refreshes;
     final List<Shard> shards = new ArrayList<>();
     final int shardCount;
@@ -177,6 +185,12 @@ final class QueueFixture implements AutoCloseable
     /** The shares of the refresh and the build lanes, in percent. */
     final AtomicInteger refreshShare = new AtomicInteger(10);
     final AtomicInteger buildShare = new AtomicInteger(20);
+    /** {@code flush_wait_timeout}, a third of which bounds the time to apply what a shard holds. */
+    final AtomicLong flushWaitNanos = new AtomicLong(TimeUnit.SECONDS.toNanos(30));
+    /** {@code max_merge_backlog_segments}. */
+    final AtomicInteger maxBacklogSegments = new AtomicInteger(100);
+    /** {@code max_mapped_files_percent}. */
+    final AtomicInteger maxMappedFilesPercent = new AtomicInteger(100);
     /** The base table that refresh entries read. */
     final TestRows rows = new TestRows();
     /** The nonces of the vector indexes of the shards that {@link #addShard} adds. */
@@ -241,6 +255,24 @@ final class QueueFixture implements AutoCloseable
             {
                 return buildShare.get();
             }
+
+            @Override
+            public long flushWaitNanos()
+            {
+                return flushWaitNanos.get();
+            }
+
+            @Override
+            public int maxMergeBacklogSegments()
+            {
+                return maxBacklogSegments.get();
+            }
+
+            @Override
+            public int maxMappedFilesPercent()
+            {
+                return maxMappedFilesPercent.get();
+            }
         };
     }
 
@@ -274,9 +306,23 @@ final class QueueFixture implements AutoCloseable
     Shard addShard(String dataDirectory, ShardRole role, int maxPaths) throws IOException
     {
         int id = shards.size();
+        return addShard(dataDirectory, role, maxPaths, new Range<>(boundary(id), boundary(id + 1)));
+    }
+
+    /**
+     * Adds a shard over the whole ring, for {@link #openTable}.
+     */
+    Shard addWholeShard(String dataDirectory) throws IOException
+    {
+        Token min = PARTITIONER.getMinimumToken();
+        return addShard(dataDirectory, ShardRole.SERVING, 10, new Range<>(min, min));
+    }
+
+    private Shard addShard(String dataDirectory, ShardRole role, int maxPaths, Range<Token> slice) throws IOException
+    {
+        int id = shards.size();
         Path data = root.resolve(dataDirectory);
         Path directory = ShardPaths.shardDirectory(data, NONCE, 1, id);
-        Range<Token> slice = new Range<>(boundary(id), boundary(id + 1));
         ShardCommitData first = new ShardCommitData(NONCE, FormatVersion.V1_0, 1, Map.of(), id, List.of(), role, slice,
                                                     200, List.of(), 0, 0);
         Shard[] made = new Shard[1];
@@ -341,8 +387,12 @@ final class QueueFixture implements AutoCloseable
                 shard[0].beforeRefresh.run();
             if (method.getName().equals("deleteAll"))
                 shard[0].beforeDeleteAll.run();
+            if (method.getName().equals("statistics"))
+                shard[0].beforeStatistics.run();
             if (method.getName().equals("statistics") && shard[0].statisticsFailure != null)
                 throw shard[0].statisticsFailure;
+            if (method.getName().equals("statistics") && shard[0].statistics != null)
+                return shard[0].statistics;
             if (method.getName().equals("acquireReader"))
                 return lookingUp(engine.acquireReader(), shard[0]);
             try
@@ -434,13 +484,23 @@ final class QueueFixture implements AutoCloseable
     /** Opens the queues of the table with its shards; the pool is not started. */
     TableQueues open()
     {
-        table = new TableQueues(TABLE.toString(), pool, writes.register("docs", 1L << 20),
+        table = new TableQueues(TABLE.toString(), pool, writes.register("docs", tableMinimum),
                                 refreshes.register("docs", 0), new MemtableEpochs(0, memtables), COLUMN, rows);
         List<ShardQueue> queues = new ArrayList<>();
         for (Shard shard : shards)
             queues.add(shard.queue);
         table.open(queues, PARTITIONER);
         return table;
+    }
+
+    /** Opens the queue of another table with one shard, which the caller closes. */
+    TableQueues openTable(String name, Shard shard)
+    {
+        TableQueues queues = new TableQueues(name, pool, writes.register(name, tableMinimum),
+                                             refreshes.register(name, 0), new MemtableEpochs(0, memtables), COLUMN,
+                                             rows);
+        queues.open(List.of(shard.queue), PARTITIONER);
+        return queues;
     }
 
     private Token boundary(int index)

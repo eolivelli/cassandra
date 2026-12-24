@@ -82,6 +82,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.messages.ResultMessage;
@@ -310,6 +311,53 @@ public class JsonQueryTest extends CQLTester
     private List<Integer> expected(String filter) throws Throwable
     {
         return expected(filter, row -> true);
+    }
+
+    /**
+     * The coordinator refuses a write, plain or conditional with both Paxos variants, when more than half of the
+     * replicas of its key in its datacenter are over {@code admission_high_mark}: here its own shard, the only replica.
+     * Under the mark, and once the pressure falls, the next write passes.
+     */
+    @Test
+    public void testWritesRefusedOverTheAdmissionMark() throws Throwable
+    {
+        createTableAndIndex();
+        int mark = settings().admission_high_mark;
+        Config.PaxosVariant variant = DatabaseDescriptor.getPaxosVariant();
+        try
+        {
+            pressure(mark - 1);
+            executeNet("INSERT INTO %s (k, doc) VALUES (1, '{}')");
+            pressure(mark);
+            assertThatThrownBy(() -> executeNet("INSERT INTO %s (k, doc) VALUES (2, '{}')"))
+            .isInstanceOf(com.datastax.driver.core.exceptions.OverloadedException.class)
+            .hasMessageContaining("is overloaded on more than half of the replicas");
+            int key = 10;
+            for (Config.PaxosVariant paxos : List.of(Config.PaxosVariant.v1, Config.PaxosVariant.v2))
+            {
+                Paxos.setPaxosVariant(paxos);
+                String insert = "INSERT INTO %s (k, doc) VALUES (" + key++ + ", '{}') IF NOT EXISTS";
+                pressure(mark);
+                assertThatThrownBy(() -> executeNet(insert))
+                .isInstanceOf(com.datastax.driver.core.exceptions.OverloadedException.class);
+                pressure(0);
+                assertThat(executeNet(insert).wasApplied()).isTrue();
+            }
+            executeNet("INSERT INTO %s (k, doc) VALUES (2, '{}')");
+            assertRows(execute("SELECT k FROM %s WHERE k IN (1, 2, 10, 11)"), row(1), row(2), row(10), row(11));
+        }
+        finally
+        {
+            pressure(0);
+            Paxos.setPaxosVariant(variant);
+        }
+    }
+
+    /** Makes every shard of the table report at least this pressure. */
+    private void pressure(int percent)
+    {
+        for (ShardQueue queue : live().queues().queues())
+            queue.setPressureFloor(percent);
     }
 
     @Test

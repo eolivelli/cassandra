@@ -544,7 +544,7 @@ public class LiveShardsFailureTest extends CQLTester
         }
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> index.status().failure() != null);
         assertThat(index.status().failure()).contains("writes of the table were dropped without being indexed")
-                                            .contains("because a flush of the table could not wait for the index");
+                                            .contains("because their shard misses other writes of the same memtable");
     }
 
     /**

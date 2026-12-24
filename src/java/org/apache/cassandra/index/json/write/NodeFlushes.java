@@ -58,12 +58,6 @@ public final class NodeFlushes
     /** How often a waiting flush looks at its shards and at the parked writes. */
     static final long POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
-    /**
-     * Until the indexer knows that commit log replay runs, which it learns from the options of the replayed writes, a
-     * flush never takes itself to be part of a replay: a write parked for memtable space ends its wait then too.
-     */
-    static final BooleanSupplier REPLAY_UNKNOWN = () -> false;
-
     private static volatile NodeFlushes node;
 
     private final IndexerPool pool;
@@ -128,12 +122,13 @@ public final class NodeFlushes
         Map<Path, Executor> executors = new ConcurrentHashMap<>();
         Function<Path, Executor> commitExecutors = directory -> executors.computeIfAbsent(
             directory, d -> executorFactory().pooled("JsonIndexCommit_" + directoryName(d), threads));
-        node = new NodeFlushes(IndexerPool.node(),
+        IndexerPool pool = IndexerPool.node();
+        node = new NodeFlushes(pool,
                                () -> nanoTime(),
                                LockSupport::parkNanos,
                                () -> TimeUnit.MILLISECONDS.toNanos(settings.flush_wait_timeout.toMilliseconds()),
                                AbstractAllocatorMemtable.MEMORY_POOL::hasBlockedWrites,
-                               REPLAY_UNKNOWN,
+                               pool::isCommitLogReplay,
                                Math.max(1, flushWriters - 1),
                                commitExecutors);
     }

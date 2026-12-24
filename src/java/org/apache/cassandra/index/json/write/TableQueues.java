@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
@@ -43,7 +44,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <p>
  * The entries of a write are made on the write thread before the write, charged to the share of the table in
  * {@code queue_space} when there is room, and queued once the memtable holds the write (see {@link PreparedEntry}).
- * What finds no room, or a shard that has failed, is dropped and counted.
+ * What finds no room, a full shard or a shard that has failed is dropped and counted, and a dropped write entry is a
+ * gap of its epoch in the memory of its shard. Only the commit log replay waits for room.
  * <p>
  * Its life: {@link #of}, then {@link #open} with the queues of the open shards, which the threads of the pool serve
  * from then on, then {@link #close}, after which every entry is dropped. {@code IndexWrites} opens and closes it with
@@ -218,7 +220,7 @@ public final class TableQueues implements AutoCloseable
         long byGaps = droppedByGaps();
         if (dropped > 0 && byGaps > 0)
             return dropped + " writes of the table were dropped without being indexed, " + byGaps + " of them " +
-                   "because a flush of the table could not wait for the index";
+                   "because their shard misses other writes of the same memtable";
         if (dropped > 0)
             return dropped + " writes of the table were dropped without being indexed";
         return null;
@@ -254,22 +256,89 @@ public final class TableQueues implements AutoCloseable
      */
     PreparedEntry prepare(PartitionUpdate update)
     {
-        QueueEntry entry = QueueEntry.of(update, column);
-        if (entry == null)
-            return new PreparedEntry(this, null, false);
-        boolean reserved = writes.tryReserve(entry.bytes());
-        if (reserved)
-            entry.charge = writes;
-        return new PreparedEntry(this, entry, reserved);
+        return prepare(update, false);
     }
 
     /**
-     * Queues a charged write entry in the live lane of its shard, or drops it when the shard has failed or has a gap
-     * for its epoch.
+     * As {@link #prepare(PartitionUpdate)}; a write of the commit log replay waits for room, and while its shard is
+     * full by the time that it needs, so what a flush finds queued fits in its wait. It waits as long as the shard
+     * makes progress: until the data directory of the shard is stalled, or no batch has left it for
+     * {@code flush_wait_timeout}.
+     *
+     * @param replayed whether the write comes from the commit log replay
      */
-    void enqueue(QueueEntry entry)
+    PreparedEntry prepare(PartitionUpdate update, boolean replayed)
     {
-        dropRefused(queueOf(entry.key()).place(entry, Lane.LIVE), entry);
+        pool.writePrepared(replayed);
+        QueueEntry entry = QueueEntry.of(update, column);
+        if (entry == null)
+            return new PreparedEntry(this, null, false, replayed);
+        boolean reserved = replayed ? reserveReplayed(entry) : writes.tryReserve(entry.bytes());
+        if (reserved)
+            entry.charge = writes;
+        return new PreparedEntry(this, entry, reserved, replayed);
+    }
+
+    private boolean reserveReplayed(QueueEntry entry)
+    {
+        ShardQueue queue = queueOf(entry.key());
+        try
+        {
+            long start = nanoTime();
+            return writes.reserve(entry.bytes(), () -> !queue.isFullByTime(),
+                                  () -> stopsReplay(queue, start, nanoTime()));
+        }
+        catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /**
+     * Another shard of the table that is stuck gets a gap for the epochs that it holds: it gives its room back, so it
+     * does not hold up the writes of this one.
+     *
+     * @param queue of the shard of a replayed write that waits
+     * @param start when the wait started
+     * @param now the time
+     * @return whether the wait ends: this shard is stuck, or no shard of the table has moved for
+     * {@code flush_wait_timeout}
+     */
+    @VisibleForTesting
+    boolean stopsReplay(ShardQueue queue, long start, long now)
+    {
+        long timeout = pool.flushWaitNanos();
+        if (pool.isStalled(queue.dataDirectory()) || queue.hasStopped(now, timeout))
+            return true;
+        // it waits for its own shard only
+        if (queue.isFullByTime())
+            return false;
+        long lastMove = start;
+        for (ShardQueue other : queues())
+        {
+            if (pool.isStalled(other.dataDirectory()) || other.hasStopped(now, timeout))
+                other.gapHeldEpochs();
+            else if (other.lastMoveNanos() - lastMove > 0)
+                lastMove = other.lastMoveNanos();
+        }
+        return now - lastMove >= timeout;
+    }
+
+    /**
+     * Queues a charged write entry in the live lane of its shard, or drops it when the shard is full, has failed or has
+     * a gap for its epoch.
+     *
+     * @param replayed whether the write comes from the commit log replay: it has waited until the shard was not full by
+     * the time that it needs, so only the merge backlog drops it
+     */
+    void enqueue(QueueEntry entry, boolean replayed)
+    {
+        ShardQueue queue = queueOf(entry.key());
+        if (replayed ? queue.isBacklogFull() : queue.dropsLiveEntries())
+            dropWithGap(entry);
+        else
+            dropRefused(queue.place(entry, Lane.LIVE), entry);
     }
 
     /** Drops an entry that the queue did not take, as a gap drop when a gap refused it. */
@@ -278,7 +347,7 @@ public final class TableQueues implements AutoCloseable
         if (placement == ShardQueue.Placement.GAP)
             dropForGap(entry);
         else if (placement == ShardQueue.Placement.REFUSED)
-            drop(entry);
+            dropWithGap(entry);
     }
 
     BaseRows rows()
@@ -294,16 +363,17 @@ public final class TableQueues implements AutoCloseable
      */
     void enqueueRefresh(DecoratedKey key, long epoch)
     {
-        if (queueOf(key).coalesce(key, epoch))
+        ShardQueue queue = queueOf(key);
+        if (queue.coalesce(key, epoch))
             return;
         QueueEntry entry = QueueEntry.refresh(key, epoch);
-        if (!refreshes.tryReserve(entry.bytes()))
+        if (queue.dropsLiveEntries() || !refreshes.tryReserve(entry.bytes()))
         {
-            dropped.increment();
+            dropWithGap(entry);
             return;
         }
         entry.charge = refreshes;
-        dropRefused(queueOf(key).place(entry, Lane.REFRESH), entry);
+        dropRefused(queue.place(entry, Lane.REFRESH), entry);
     }
 
     /**
@@ -319,6 +389,17 @@ public final class TableQueues implements AutoCloseable
     }
 
     /**
+     * Drops an entry that found no room, a full shard or one that takes no entry. A write entry, or a refresh entry
+     * that stands for a write, leaves a gap of its epoch in its shard, which drops the other entries of the epoch too.
+     */
+    void dropWithGap(QueueEntry entry)
+    {
+        drop(entry);
+        if (entry.epoch() != 0)
+            queueOf(entry.key()).gap(entry.epoch());
+    }
+
+    /**
      * Drops an entry that is not queued.
      */
     void drop(QueueEntry entry)
@@ -328,7 +409,16 @@ public final class TableQueues implements AutoCloseable
     }
 
     /**
-     * Drops an entry that is not queued, as a gap of its shard for its epoch tells: a flush did not wait for it.
+     * @return the bytes that the table holds in the space of the write entries, over what it can hold now, in percent
+     */
+    int spaceFill()
+    {
+        return writes.fill();
+    }
+
+    /**
+     * Drops an entry that is not queued, as a gap of its shard for its epoch tells: the shard misses other writes of
+     * the epoch already.
      */
     void dropForGap(QueueEntry entry)
     {

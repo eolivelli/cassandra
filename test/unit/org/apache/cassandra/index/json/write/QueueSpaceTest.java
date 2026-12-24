@@ -16,10 +16,22 @@
 
 package org.apache.cassandra.index.json.write;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+
+import com.google.common.util.concurrent.Uninterruptibles;
+
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 public class QueueSpaceTest
 {
@@ -77,8 +89,8 @@ public class QueueSpaceTest
         gone.close();
         assertThat(gone.tryReserve(1)).isFalse();
         assertThat(kept.guaranteed()).isEqualTo(25);
-        assertThat(kept.tryReserve(41)).isFalse();
         assertThat(kept.tryReserve(40)).isTrue();
+        assertThat(kept.tryReserve(1)).isFalse();
 
         // once it holds nothing, its share goes to the others
         gone.release(60);
@@ -99,6 +111,167 @@ public class QueueSpaceTest
         assertThat(second.tryReserve(25 + 25)).isTrue();
         assertThat(second.tryReserve(1)).isFalse();
         assertThat(first.tryReserve(1)).isFalse();
+    }
+
+    /**
+     * A table that holds nothing gets an entry of any size, also larger than the space left or than the space; then it
+     * gets nothing more until it holds nothing again.
+     */
+    @Test
+    public void testTableThatHoldsNothingTakesAnEntryOfAnySize()
+    {
+        QueueSpace space = new QueueSpace(100);
+        QueueSpace.Share full = space.register("full", 0);
+        QueueSpace.Share empty = space.register("empty", 0);
+        assertThat(full.tryReserve(75)).isTrue();
+        assertThat(full.tryReserve(1)).isFalse();
+        assertThat(full.fill()).isEqualTo(100);
+        assertThat(empty.fill()).isZero();
+
+        assertThat(empty.tryReserve(200)).isTrue();
+        assertThat(space.used()).isEqualTo(275);
+        assertThat(empty.tryReserve(1)).isFalse();
+        assertThat(empty.fill()).isEqualTo(100);
+        empty.release(200);
+        assertThat(empty.tryReserve(10)).isTrue();
+        assertThat(empty.fill()).isEqualTo(40);
+        empty.release(10);
+        full.release(75);
+        assertThat(space.used()).isZero();
+    }
+
+    /**
+     * A reservation that waits gets its bytes once room is given back, and stops when it is told to, unless there is
+     * room by then, or when its share is closed.
+     */
+    @Test
+    public void testReservationWaitsForRoom() throws Exception
+    {
+        QueueSpace space = new QueueSpace(100);
+        QueueSpace.Share share = space.register("t", 0);
+        assertThat(share.tryReserve(100)).isTrue();
+
+        // no room: until the stop
+        AtomicInteger asked = new AtomicInteger();
+        assertThat(share.reserve(1, () -> true, () -> asked.incrementAndGet() > 1)).isFalse();
+        assertThat(asked.get()).isEqualTo(2);
+        // room that came when it stops
+        assertThat(share.reserve(1, () -> true, () -> {
+            share.release(1);
+            return true;
+        })).isTrue();
+
+        // room given back while it waits
+        CompletableFuture<Boolean> waiting = CompletableFuture.supplyAsync(() -> reserve(share, 10));
+        await().atMost(1, TimeUnit.MINUTES).until(() -> space.waiting() == 1);
+        share.release(10);
+        assertThat(waiting.get(1, TimeUnit.MINUTES)).isTrue();
+        assertThat(space.used()).isEqualTo(100);
+
+        // the share closed while it waits
+        waiting = CompletableFuture.supplyAsync(() -> reserve(share, 10));
+        await().atMost(1, TimeUnit.MINUTES).until(() -> space.waiting() == 1);
+        share.close();
+        assertThat(waiting.get(1, TimeUnit.MINUTES)).isFalse();
+    }
+
+    /**
+     * A reservation that waits asks whether to stop without the lock of the space: the stop may wait for a lock, such
+     * as that of a queue, whose holder gives bytes back to the space meanwhile.
+     */
+    @Test
+    public void testStopIsAskedWithoutTheLockOfTheSpace() throws Exception
+    {
+        QueueSpace space = new QueueSpace(100);
+        QueueSpace.Share share = space.register("t", 0);
+        assertThat(share.tryReserve(100)).isTrue();
+        Object queue = new Object();
+        CountDownLatch asked = new CountDownLatch(1);
+        CompletableFuture<Boolean> waiting = CompletableFuture.supplyAsync(() -> {
+            try
+            {
+                return share.reserve(10, () -> true, () -> {
+                    asked.countDown();
+                    synchronized (queue)
+                    {
+                        return false;
+                    }
+                });
+            }
+            catch (InterruptedException e)
+            {
+                throw new AssertionError(e);
+            }
+        });
+        CompletableFuture<Void> holder = CompletableFuture.runAsync(() -> {
+            synchronized (queue)
+            {
+                Uninterruptibles.awaitUninterruptibly(asked);
+                share.release(10);
+            }
+        });
+        holder.get(1, TimeUnit.MINUTES);
+        assertThat(waiting.get(1, TimeUnit.MINUTES)).isTrue();
+        assertThat(space.used()).isEqualTo(100);
+    }
+
+    /**
+     * The reservations that wait are granted in their order: a small one does not overtake a large one. One that is not
+     * ready has no place yet, and holds up no other; one that stops leaves its place to the next.
+     */
+    @Test
+    public void testReservationsAreGrantedInOrder() throws Exception
+    {
+        QueueSpace space = new QueueSpace(100);
+        QueueSpace.Share share = space.register("t", 0);
+        assertThat(share.tryReserve(100)).isTrue();
+        ExecutorService threads = Executors.newCachedThreadPool();
+        AtomicBoolean ready = new AtomicBoolean();
+        CompletableFuture<Boolean> notReady = CompletableFuture.supplyAsync(() -> reserve(share, 20, ready::get,
+                                                                                          () -> false), threads);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> space.waiting() == 1);
+        AtomicBoolean stop = new AtomicBoolean();
+        CompletableFuture<Boolean> stopped = CompletableFuture.supplyAsync(() -> reserve(share, 90, () -> true,
+                                                                                         stop::get), threads);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> space.waiting() == 2);
+        CompletableFuture<Boolean> large = CompletableFuture.supplyAsync(() -> reserve(share, 60), threads);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> space.waiting() == 3);
+        CompletableFuture<Boolean> small = CompletableFuture.supplyAsync(() -> reserve(share, 10), threads);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> space.waiting() == 4);
+
+        // room for the small one, then for the large one only
+        share.release(50);
+        stop.set(true);
+        assertThat(stopped.get(1, TimeUnit.MINUTES)).isFalse();
+        share.release(10);
+        assertThat(large.get(1, TimeUnit.MINUTES)).isTrue();
+        assertThat(small.isDone()).isFalse();
+        assertThat(share.used()).isEqualTo(100);
+        share.release(30);
+        assertThat(small.get(1, TimeUnit.MINUTES)).isTrue();
+        assertThat(notReady.isDone()).isFalse();
+        ready.set(true);
+        assertThat(notReady.get(1, TimeUnit.MINUTES)).isTrue();
+        assertThat(share.used()).isEqualTo(100);
+        assertThat(space.waiting()).isZero();
+        threads.shutdown();
+    }
+
+    private static boolean reserve(QueueSpace.Share share, long bytes)
+    {
+        return reserve(share, bytes, () -> true, () -> false);
+    }
+
+    private static boolean reserve(QueueSpace.Share share, long bytes, BooleanSupplier ready, BooleanSupplier stop)
+    {
+        try
+        {
+            return share.reserve(bytes, ready, stop);
+        }
+        catch (InterruptedException e)
+        {
+            throw new AssertionError(e);
+        }
     }
 
     @Test

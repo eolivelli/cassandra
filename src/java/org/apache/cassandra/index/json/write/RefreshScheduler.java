@@ -103,12 +103,6 @@ public final class RefreshScheduler
         "The refresh of the JSON index shard {} has run for {} seconds: nothing else is refreshed in the data " +
         "directory {} meanwhile, and what was written to its shards since is not visible to searches";
 
-    /**
-     * Whether a shard counts as full, until the pressure of the shards tells it: none does, so no merge is asked for
-     * by the scheduler.
-     */
-    public static final Predicate<ShardQueue> FULL_UNKNOWN = queue -> false;
-
     /** The time after which the work of one shard is logged at each tick, at a limited rate. */
     @VisibleForTesting
     static final long SLOW_NANOS = TimeUnit.SECONDS.toNanos(10);
@@ -136,6 +130,15 @@ public final class RefreshScheduler
 
         /** @return {@code refresh_min_bytes} */
         long minBytes();
+    }
+
+    /**
+     * A scheduler for which a shard counts as full when its merge backlog says so.
+     */
+    @VisibleForTesting
+    RefreshScheduler(LongSupplier clock, Settings settings, Executor executor)
+    {
+        this(clock, settings, executor, ShardQueue::isBacklogFull);
     }
 
     /**
@@ -195,8 +198,7 @@ public final class RefreshScheduler
             }
         };
         RefreshScheduler scheduler = new RefreshScheduler(() -> nanoTime(), settings,
-                                                          executorFactory().pooled("JsonIndexRefresh", threads),
-                                                          FULL_UNKNOWN);
+                                                          executorFactory().pooled("JsonIndexRefresh", threads));
         ScheduledExecutorPlus timer = ScheduledExecutors.scheduledTasks;
         scheduler.scheduleTick((tick, delay) -> timer.schedule(tick, delay, TimeUnit.NANOSECONDS));
         node = scheduler;

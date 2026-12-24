@@ -42,14 +42,16 @@ final class PreparedEntry implements Index.PreparedWrite, Index.Indexer
     @Nullable
     private final QueueEntry entry;
     private final boolean reserved;
+    private final boolean replayed;
     private boolean started;
     private boolean completed;
 
-    PreparedEntry(TableQueues table, @Nullable QueueEntry entry, boolean reserved)
+    PreparedEntry(TableQueues table, @Nullable QueueEntry entry, boolean reserved, boolean replayed)
     {
         this.table = table;
         this.entry = entry;
         this.reserved = reserved;
+        this.replayed = replayed;
     }
 
     /** @return the queues that the handle was prepared on */
@@ -96,9 +98,9 @@ final class PreparedEntry implements Index.PreparedWrite, Index.Indexer
         if (success)
         {
             if (reserved)
-                table.enqueue(entry);
+                table.enqueue(entry, replayed);
             else
-                table.drop(entry);
+                table.dropWithGap(entry);
             return;
         }
         table.release(entry);

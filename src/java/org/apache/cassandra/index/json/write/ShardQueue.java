@@ -55,6 +55,7 @@ import org.apache.cassandra.index.json.engine.DocumentUpdate;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.engine.ShardStatistics;
 import org.apache.cassandra.index.json.engine.StoredDocument;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentVersion;
@@ -104,6 +105,12 @@ public final class ShardQueue
     /** The indexer time over which the shares of the lanes are counted, about: the times are halved beyond it. */
     @VisibleForTesting
     static final long SHARE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(1);
+    /**
+     * The fast batches after which a slow one is forgotten, so that a shard which is slow in one batch of a few only is
+     * seen to be slow, see {@link #count}.
+     */
+    @VisibleForTesting
+    static final int SLOW_MEMORY = 32;
 
     /** The kinds of entries that share the indexer time of the shard. */
     @VisibleForTesting
@@ -146,13 +153,56 @@ public final class ShardQueue
      * The entries queued and taken, by epoch, those of {@link #waitingReads} left out. Guarded by this.
      */
     private final EpochCounts pendingEpochs = new EpochCounts();
-    /** Set when {@link #pendingEpochs} misses an entry that leaves: the shard fails. Guarded by this. */
+    /** Set when {@link #pendingEpochs} misses an entry that leaves: the shard fails. Written under this. */
     @Nullable
-    private IllegalStateException inconsistency;
+    private volatile IllegalStateException inconsistency;
     /** The epochs whose writes the shard misses, see {@link #gap}. Guarded by this. */
     private final Set<Long> gaps = new HashSet<>();
     /** By part, the entries taken and not yet released or given back. Guarded by this. */
     private final List<QueueEntry>[] takenEntries;
+    /** The entries applied, by {@link Served}, decayed with {@link #servedNanos}. Guarded by this. */
+    private final double[] servedEntries = new double[Served.values().length];
+    /**
+     * The indexer time of {@link #servedEntries} that the service time of an entry counts, see {@link #count}, at most
+     * {@link #servedNanos}. Guarded by this.
+     */
+    private final double[] countedNanos = new double[Served.values().length];
+    /**
+     * How many more fast batches the last slow one is remembered for, by {@link Served}, see {@link #count}. Guarded by
+     * this.
+     */
+    private final int[] slowMarks = new int[Served.values().length];
+    /** When the last slow batch that counted ended, by {@link Served}, while it is remembered. Guarded by this. */
+    private final long[] slowEnds = new long[Served.values().length];
+    /** The service time of an entry of a kind that is not measured. Guarded by this. */
+    private double unmeasuredNanos = IndexerPool.UNMEASURED_SERVICE_NANOS;
+    /**
+     * The entries queued or taken and not applied or dropped yet, by {@link Served}, those of {@link #waitingReads}
+     * left out: no thread can apply them. Guarded by this.
+     */
+    private final long[] heldEntries = new long[Served.values().length];
+    /**
+     * The indexer time that one thread needs to apply {@link #heldEntries}. Written under this, read without it by the
+     * writes.
+     */
+    private volatile long drainNanos;
+    /** When a batch left the queue last, or an entry came to an empty queue after it. Written under this. */
+    private volatile long lastMoveNanos;
+    /**
+     * Whether the merge backlog makes the shard count as full, see {@link #updateBacklog}. Written by one thread at a
+     * time.
+     */
+    private volatile boolean backlogFull;
+    /** Whether the merge backlog is above the effective limit. */
+    private volatile boolean backlogOverLimit;
+    /** Whether the merge backlog is above 1.5 times the effective limit, which is full pressure. */
+    private volatile boolean backlogClosesAdmission;
+    /** The statistics of the shard as last measured, see {@link #updateBacklog}. Written under this. */
+    private volatile ShardStatistics statistics;
+    /** How many truncates have emptied the shard: what was measured before the last one is out of date. */
+    private volatile long truncates;
+    /** The least pressure of the shard, for tests. */
+    private volatile int pressureFloor;
     /** By part, the bucket that the next batch starts with. Guarded by this. */
     private final int[] nextBucket;
     /** By part. Guarded by this. */
@@ -328,9 +378,13 @@ public final class ShardQueue
         pendingEpochs.add(entry.epoch());
         entry.sequence = nextSequence++;
         entry.enqueuedNanos = nanoTime();
+        if (queuedCount + inFlight == 0)
+            lastMoveNanos = entry.enqueuedNanos;
         entry.lane = laneOf(entry, lane);
         lane(bucketOf(entry), entry.lane).addLast(entry);
         queuedCount++;
+        heldEntries[servedOf(entry).ordinal()]++;
+        updateDrain();
         boolean signal = !signalled;
         signalled = true;
         return signal;
@@ -397,7 +451,11 @@ public final class ShardQueue
             // queued, not taken: its read would have started
             if (lane(bucket, pending.lane).removeFirstOccurrence(pending))
             {
+                // one that leaves the build lane is counted with the refresh entries from now on
+                heldEntries[servedOf(pending).ordinal()]--;
                 pending.lane = lane;
+                heldEntries[servedOf(pending).ordinal()]++;
+                updateDrain();
                 insert(bucket, lane, List.of(pending));
             }
         }
@@ -585,6 +643,37 @@ public final class ShardQueue
         for (QueueEntry entry : dropped)
             table.dropForGap(entry);
         failIfInconsistent();
+    }
+
+    /**
+     * Gives the shard a {@linkplain #gap gap} for each epoch of its entries, queued or taken, which gives back the room
+     * of those that are queued.
+     */
+    void gapHeldEpochs()
+    {
+        List<QueueEntry> dropped = new ArrayList<>();
+        synchronized (this)
+        {
+            for (long epoch : pendingEpochs.epochs())
+                markGap(epoch, dropped);
+        }
+        for (QueueEntry entry : dropped)
+            table.dropForGap(entry);
+        failIfInconsistent();
+    }
+
+    /**
+     * @return whether the shard holds entries, other than refresh entries that wait for a stalled directory, and no
+     * batch has left it for the given time
+     */
+    synchronized boolean hasStopped(long now, long nanos)
+    {
+        return queuedCount - waitingReads.size() + inFlight > 0 && now - lastMoveNanos >= nanos;
+    }
+
+    long lastMoveNanos()
+    {
+        return lastMoveNanos;
     }
 
     /**
@@ -794,7 +883,11 @@ public final class ShardQueue
             List<QueueEntry> resumed = new ArrayList<>(waitingReads);
             waitingReads.clear();
             for (QueueEntry entry : resumed)
+            {
                 pendingEpochs.add(entry.epoch());
+                heldEntries[servedOf(entry).ordinal()]++;
+            }
+            updateDrain();
             reinsert(resumed);
         }
         if (takenParts == 0)
@@ -958,9 +1051,11 @@ public final class ShardQueue
      * @param entries the entries of the batch by {@link Served} kind
      * @param nanos the time of the batch, its base reads included
      * @param readNanos the time of the base reads by kind, part of {@code nanos}
+     * @param started when the batch started, its base reads included
+     * @param ended when it ended; a wait for its permit is in between but not in {@code nanos}
      */
     @VisibleForTesting
-    synchronized void served(long[] entries, long nanos, long[] readNanos)
+    synchronized void served(long[] entries, long nanos, long[] readNanos, long started, long ended)
     {
         long count = 0;
         long reads = 0;
@@ -973,15 +1068,79 @@ public final class ShardQueue
             return;
         long rest = Math.max(0, nanos - reads);
         for (int i = 0; i < servedNanos.length; i++)
-            servedNanos[i] += readNanos[i] + rest * entries[i] / count;
+        {
+            if (entries[i] > 0)
+                count(i, entries[i], readNanos[i] + rest * entries[i] / count, started, ended);
+        }
         long total = 0;
         for (long served : servedNanos)
             total += served;
         if (total > SHARE_WINDOW_NANOS)
         {
             for (int i = 0; i < servedNanos.length; i++)
+            {
                 servedNanos[i] /= 2;
+                countedNanos[i] /= 2;
+                servedEntries[i] /= 2;
+            }
         }
+        updateDrain();
+    }
+
+    /**
+     * Counts the time that entries of one kind took, whole for the shares of the lanes. For the service time of an
+     * entry, a batch that takes more than twice the estimate is slow, and counts for twice the estimate. One that is
+     * slow again, with at most {@link #SLOW_MEMORY} fast batches since the last slow one, doubles the estimate itself,
+     * up to the average time measured. Slow batches that run at the same time count as one, as a pause of the process
+     * hits them all: one that started before the last slow one ended counts for the estimate. Guarded by this.
+     *
+     * @param served the {@link Served} kind
+     */
+    private void count(int served, long entries, long nanos, long started, long ended)
+    {
+        double estimate = serviceNanos(served);
+        double expected = entries * estimate;
+        boolean slow = nanos > 2 * expected;
+        boolean remembered = slowMarks[served] > 0;
+        boolean sameTime = slow && remembered && started - slowEnds[served] < 0;
+        if (slow && !sameTime)
+        {
+            slowMarks[served] = SLOW_MEMORY + 1;
+            slowEnds[served] = ended;
+        }
+        else if (!slow && remembered)
+        {
+            slowMarks[served]--;
+        }
+        servedEntries[served] += entries;
+        servedNanos[served] += nanos;
+        if (sameTime)
+            countedNanos[served] += expected;
+        else if (slow && remembered)
+            countedNanos[served] = Math.min(2 * estimate * servedEntries[served], servedNanos[served]);
+        else
+            countedNanos[served] += Math.min(nanos, 2 * expected);
+    }
+
+    /**
+     * @return the estimate of the indexer time of an entry: from those applied lately, or the average of the node once
+     * less than half an entry is left of them, which is what the last one counts after it is halved. Guarded by this.
+     */
+    private double serviceNanos(int served)
+    {
+        return servedEntries[served] >= 0.5 ? countedNanos[served] / servedEntries[served] : unmeasuredNanos;
+    }
+
+    /** After a change of the entries held or of their service time. Guarded by this. */
+    private void updateDrain()
+    {
+        double nanos = 0;
+        for (int i = 0; i < heldEntries.length; i++)
+        {
+            if (heldEntries[i] > 0)
+                nanos += heldEntries[i] * serviceNanos(i);
+        }
+        drainNanos = (long) nanos;
     }
 
     /**
@@ -1033,6 +1192,8 @@ public final class ShardQueue
             takenEntries[part] = null;
             takenParts--;
             inFlight -= batch.size();
+            if (!batch.isEmpty())
+                lastMoveNanos = nanoTime();
             if ((!notStarted.isEmpty() || !unread.isEmpty()) && !failed && !closed && !truncating)
             {
                 Set<QueueEntry> kept = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -1089,7 +1250,8 @@ public final class ShardQueue
 
     /**
      * Refresh entries wait for a stalled directory, in {@link #waitingReads}: a flush does not wait for them, so the
-     * shard gets a gap for each flushing epoch that one of them carries. Guarded by this.
+     * shard gets a gap for each flushing epoch that one of them carries. They are no work for the shard until then.
+     * Guarded by this.
      *
      * @param dropped receives the entries that a gap drops
      */
@@ -1097,6 +1259,7 @@ public final class ShardQueue
     {
         for (QueueEntry entry : entries)
             removeEpoch(entry.epoch());
+        removeHeld(entries);
         passEpochBarriers();
         for (Long epoch : new ArrayList<>(flushingEpochs))
         {
@@ -1195,11 +1358,7 @@ public final class ShardQueue
      */
     private void failIfInconsistent()
     {
-        IllegalStateException cause;
-        synchronized (this)
-        {
-            cause = inconsistency;
-        }
+        IllegalStateException cause = inconsistency;
         if (cause != null)
             fail(cause);
     }
@@ -1212,13 +1371,23 @@ public final class ShardQueue
     {
         for (QueueEntry entry : entries)
             removeEpoch(entry.epoch());
+        // before the charges are given back, which wakes the writes of the commit log replay that wait for both
+        removeHeld(entries);
         passEpochBarriers();
         leaveParked(entries);
     }
 
+    /** Guarded by this. */
+    private void removeHeld(List<QueueEntry> entries)
+    {
+        for (QueueEntry entry : entries)
+            heldEntries[servedOf(entry).ordinal()]--;
+        updateDrain();
+    }
+
     /**
-     * As {@link #leave}, for entries of {@link #waitingReads}, which {@link #pendingEpochs} no longer counts. Guarded
-     * by this.
+     * As {@link #leave}, for entries of {@link #waitingReads}, which {@link #pendingEpochs} and {@link #heldEntries}
+     * no longer count. Guarded by this.
      */
     private void leaveParked(List<QueueEntry> entries)
     {
@@ -1369,7 +1538,8 @@ public final class ShardQueue
         for (QueueEntry entry : refreshes)
             table.enqueueRefresh(entry.key(), 0);
         refreshIfOver(pool.versionMapShare());
-        served(entries, nanoTime() - start + reads.totalNanos(), reads.nanos);
+        long end = nanoTime();
+        served(entries, end - start + reads.totalNanos(), reads.nanos, reads.started, end);
         return reads.notStarted;
     }
 
@@ -1548,6 +1718,8 @@ public final class ShardQueue
         final List<QueueEntry> unread = new ArrayList<>();
         /** The bound of the heap of the parse of what is applied: the entries of the batch, and the rows read. */
         long bound;
+        /** When the reads, and so the batch, started. */
+        private final long started = nanoTime();
         /** The time of the reads, by {@link Served} kind. */
         private final long[] nanos = new long[Served.values().length];
 
@@ -1934,14 +2106,23 @@ public final class ShardQueue
     }
 
     /**
-     * Measures the size of the shard, which decides its division; called by a thread that applied entries. When the
-     * engine cannot tell, the last size stays and the failure is counted: the shard has not failed for that.
+     * Measures the shard: its size, which decides its division, and its segments, merge backlog and reader state.
+     * Called by a thread that applied entries, and by the pool at each tick; never waits. When the engine cannot tell,
+     * the last measure stays and the failure is counted: the shard has not failed for that.
      */
     void measure()
     {
+        long before = truncates;
         try
         {
-            diskBytes = shard.engine().statistics().diskBytes();
+            ShardStatistics current = shard.engine().statistics();
+            synchronized (this)
+            {
+                if (truncates != before)
+                    return;
+                diskBytes = current.diskBytes();
+                statistics = current;
+            }
         }
         catch (RuntimeException e)
         {
@@ -1954,6 +2135,165 @@ public final class ShardQueue
     public long rejectedDocuments()
     {
         return rejectedDocuments.sum();
+    }
+
+    /**
+     * @param unmeasuredNanos the service time of an entry of a kind that the shard has not measured lately, from now on
+     * @return the indexer time that one thread needs to apply what the shard holds, from the service time measured for
+     * each kind of entry over the last seconds
+     */
+    synchronized long drainNanos(double unmeasuredNanos)
+    {
+        this.unmeasuredNanos = unmeasuredNanos;
+        updateDrain();
+        return drainNanos;
+    }
+
+    /**
+     * Adds the indexer time counted lately and its entries, for the average service time of the node.
+     *
+     * @param nanosAndEntries the sums, to which the two are added
+     */
+    synchronized void addServed(double[] nanosAndEntries)
+    {
+        for (int i = 0; i < servedNanos.length; i++)
+        {
+            nanosAndEntries[0] += countedNanos[i];
+            nanosAndEntries[1] += servedEntries[i];
+        }
+    }
+
+    /**
+     * Counts the shard, as last {@linkplain #measure measured}, in the effective backlog limit of the node.
+     */
+    void addTo(BacklogLimit limit)
+    {
+        ShardStatistics current = statistics;
+        if (current != null)
+            limit.add(current, shard.engine().role());
+    }
+
+    /**
+     * Compares the merge backlog of the shard, as last {@linkplain #measure measured}, with the effective backlog limit
+     * of the node. A serving shard counts as full once its backlog passes 3 times the limit, until it is back under 1.5
+     * times; a shard that does not serve yet once it passes the limit, until it is back at it. Above 1.5 times the
+     * backlog closes admission. A shard that a truncate empties has no backlog.
+     *
+     * @param limit the effective backlog limit, in segments
+     */
+    synchronized void updateBacklog(int limit)
+    {
+        ShardStatistics current = statistics;
+        if (current == null)
+            return;
+        long backlog = truncating ? 0 : current.backlogSegments();
+        boolean serving = shard.engine().role() == ShardRole.SERVING;
+        backlogOverLimit = backlog > limit;
+        backlogClosesAdmission = 2 * backlog > 3L * limit;
+        if (serving)
+            backlogFull = backlogFull ? 2 * backlog >= 3L * limit : backlog > 3L * limit;
+        else
+            backlogFull = backlog > limit;
+    }
+
+    /**
+     * @return the pressure on the shard now, from what it holds, what the node holds as last measured, the room of
+     * the table in the space of the write entries and the merge backlog. Without a lock, as every term is kept ready by
+     * the threads that change it.
+     */
+    public Pressure pressure()
+    {
+        long thirdNanos = pool.flushWaitNanos() / 3;
+        IndexerPool.Load load = pool.load();
+        long drain = drainNanos;
+        int drainTerm = drainPercent(drain, thirdNanos);
+        int nodeTerm = nodePercent(load, thirdNanos);
+        boolean aboveAverage = isAboveAverage(drain, load);
+        TableQueues current = table;
+        int spaceTerm = current == null ? 0 : current.spaceFill();
+        return new Pressure(drainTerm, nodeTerm, spaceTerm, backlogClosesAdmission ? 100 : 0, aboveAverage,
+                            backlogFull);
+    }
+
+    private int drainPercent(long drain, long thirdNanos)
+    {
+        return Math.max(Pressure.percent(drain, thirdNanos), pressureFloor);
+    }
+
+    private int nodePercent(IndexerPool.Load load, long thirdNanos)
+    {
+        return Pressure.percent(load.drainNanos / pool.threads(), thirdNanos);
+    }
+
+    private static boolean isAboveAverage(long drain, IndexerPool.Load load)
+    {
+        return load.queues > 0 && drain > (double) load.drainNanos / load.queues;
+    }
+
+    /**
+     * @return the pressure that the shard reports to coordinators, in percent: none for a shard that does not serve
+     * yet, which is built beside the serving one. Asked for every write of a coordinator that is a replica: it takes
+     * no lock and makes no object.
+     */
+    public int reportedPressure()
+    {
+        if (shard.engine().role() != ShardRole.SERVING)
+            return 0;
+        long thirdNanos = pool.flushWaitNanos() / 3;
+        TableQueues current = table;
+        int time = Math.max(drainPercent(drainNanos, thirdNanos), nodePercent(pool.load(), thirdNanos));
+        int room = current == null ? 0 : current.spaceFill();
+        return Math.max(Math.max(time, room), backlogClosesAdmission ? 100 : 0);
+    }
+
+    /**
+     * @return whether a live entry is dropped rather than queued: the shard is full for the time it needs to apply
+     * what it holds, for what the node holds, or for its merge backlog. The room in the space is checked when an entry
+     * is charged to it. Asked for every write: it takes no lock and makes no object.
+     */
+    boolean dropsLiveEntries()
+    {
+        return backlogFull || isFullByTime();
+    }
+
+    /**
+     * @return whether the shard is full for the time it needs to apply what it holds, or for that of the node when it
+     * holds more than the average. Without a lock.
+     */
+    boolean isFullByTime()
+    {
+        long thirdNanos = pool.flushWaitNanos() / 3;
+        long drain = drainNanos;
+        if (drainPercent(drain, thirdNanos) >= 100)
+            return true;
+        IndexerPool.Load load = pool.load();
+        return isAboveAverage(drain, load) && nodePercent(load, thirdNanos) >= 100;
+    }
+
+    /**
+     * @return whether the merge backlog makes the shard count as full, see {@link #updateBacklog}
+     */
+    boolean isBacklogFull()
+    {
+        return backlogFull;
+    }
+
+    /**
+     * @return whether a build, a background task or a purge replacement may give the shard an entry now: its merge
+     * backlog is at most the effective limit and it is not full
+     */
+    public boolean mayBuild()
+    {
+        return !backlogOverLimit && !pressure().isFull();
+    }
+
+    /**
+     * Makes the time to apply what the shard holds count as at least this pressure.
+     */
+    @VisibleForTesting
+    public void setPressureFloor(int percent)
+    {
+        pressureFloor = percent;
     }
 
     /** @return the base reads of refresh entries that failed, each leaving a placeholder without a version */
@@ -1999,6 +2339,8 @@ public final class ShardQueue
         dropQueued();
         // the rows of the epochs that a flush did not wait for are truncated
         gaps.clear();
+        // the segments go too: what is written from now on is not dropped for them
+        updateBacklog(pool.backlogLimit());
         return barrier();
     }
 
@@ -2023,6 +2365,13 @@ public final class ShardQueue
                 versions.clear();
             }
             written |= commit(bootCounter, journalSequence);
+            // before the truncate ends: the segments measured before it do not count, and the shard has no backlog
+            // until it is measured again
+            synchronized (this)
+            {
+                truncates++;
+                statistics = null;
+            }
         }
         catch (Throwable t)
         {

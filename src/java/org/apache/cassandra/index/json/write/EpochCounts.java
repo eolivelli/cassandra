@@ -80,6 +80,12 @@ final class EpochCounts
         return false;
     }
 
+    /** @return the epochs that are counted */
+    long[] epochs()
+    {
+        return Arrays.copyOf(epochs, size);
+    }
+
     /** @return the entries of the epoch */
     int count(long epoch)
     {

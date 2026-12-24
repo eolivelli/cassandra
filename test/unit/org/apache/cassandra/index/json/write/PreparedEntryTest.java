@@ -190,9 +190,12 @@ public class PreparedEntryTest
         assertThat(queue.queuedEntries()).extracting(QueueEntry::kind)
                                          .containsExactly(QueueEntry.Kind.REFRESH, QueueEntry.Kind.REFRESH);
 
-        // no room for a third one
+        // no room for a third one: the shard gets a gap for the epoch, which drops the other two
         PreparedEntry.withoutHandle(table, decorated(3), memtable).completed(true);
-        assertThat(queue.pending()).isEqualTo(2);
-        assertThat(table.droppedEntries()).isEqualTo(1);
+        assertThat(queue.hasGap(table.epochOf(memtable))).isTrue();
+        assertThat(queue.pending()).isZero();
+        assertThat(table.droppedEntries()).isEqualTo(3);
+        assertThat(table.droppedByGaps()).isEqualTo(2);
+        assertThat(refreshes.used()).isZero();
     }
 }

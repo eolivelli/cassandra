@@ -579,8 +579,8 @@ public class RefreshEntryTest
 
     /**
      * A stalled directory takes one read at a time, a probe; a read that fails there does not end the stall, and the
-     * directory is not forgotten for it, although it has no shard: the next read is the next probe, and only a read
-     * that succeeds ends the stall.
+     * directory is not forgotten for it, although it has no shard: the next read is the next probe, from the next tick
+     * of the detector, and only a read that succeeds ends the stall.
      */
     @Test
     public void testOnlyAReadThatSucceedsEndsAStall() throws Exception
@@ -618,7 +618,13 @@ public class RefreshEntryTest
         await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.waitingReads() == 1);
 
         failingDisk.decrement();
-        await().atMost(1, TimeUnit.MINUTES).until(() -> first.queue.failedReads() == 1 && fixture.rows.reads() == 2);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> first.queue.failedReads() == 1);
+        // the next probe waits for the next tick
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+        assertThat(second.queue.waitingReads()).isEqualTo(1);
+        assertThat(fixture.pool.isStalled(dead)).isTrue();
+        fixture.pool.tick(now.addAndGet(TICK_NANOS));
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.rows.reads() == 2);
         assertThat(fixture.pool.isStalled(dead)).isTrue();
         fixture.table.enqueueRefresh(last, 0);
         await().atMost(1, TimeUnit.MINUTES).until(() -> first.queue.waitingReads() == 1);
@@ -653,6 +659,8 @@ public class RefreshEntryTest
         fixture.table.enqueueRefresh(parked, 0);
         drain();
         assertThat(queue.waitingReads()).isEqualTo(1);
+        // no work for the shard while it waits
+        assertThat(queue.drainNanos(1_000)).isZero();
         fixture.table.enqueueRefresh(parked, 4);
         queue.flushing(3);
         fixture.table.enqueueRefresh(parked, 3);
@@ -661,6 +669,7 @@ public class RefreshEntryTest
         fixture.pool.endRead(Set.of(stuck), other, true);
         assertThat(fixture.pool.isStalled(stuck)).isFalse();
         assertThat(queue.claim(1, NO_TARGET)).isZero();
+        assertThat(queue.drainNanos(1_000)).isEqualTo(1_000);
         assertThat(queue.queuedEntries()).extracting(QueueEntry::epoch).containsExactly(4L);
         assertThat(queue.queuedEntries()).extracting(entry -> entry.lane).containsExactly(Lane.REFRESH);
         queue.release(0, List.of());
@@ -688,6 +697,7 @@ public class RefreshEntryTest
         assertThat(fixture.refreshes.used()).isPositive();
         fixture.table.close();
         assertThat(queue.waitingReads()).isZero();
+        assertThat(queue.drainNanos(1_000)).isZero();
         assertThat(fixture.refreshes.used()).isZero();
         fixture.pool.endRead(Set.of(stuck), other, false);
     }
@@ -807,16 +817,16 @@ public class RefreshEntryTest
         open();
         assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.REFRESH, Lane.BUILD,
                                                       Lane.LIVE);
-        queue.served(entries(9, 0, 0), 90_000, reads(0));
-        queue.served(entries(0, 1, 0), 20_000, reads(20_000));
+        served(entries(9, 0, 0), 90_000, reads(0));
+        served(entries(0, 1, 0), 20_000, reads(20_000));
         // refresh 20 of 110: over 10%
         assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.BUILD, Lane.LIVE,
                                                       Lane.REFRESH);
-        queue.served(entries(0, 0, 1), 30_000, reads(0));
+        served(entries(0, 0, 1), 30_000, reads(0));
         // build 30 of 140: over 20%, refresh 20 of 140 still over 10%
         assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.LIVE, Lane.REFRESH,
                                                       Lane.BUILD);
-        queue.served(entries(1, 0, 0), 200_000, reads(0));
+        served(entries(1, 0, 0), 200_000, reads(0));
         assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.REFRESH, Lane.BUILD,
                                                       Lane.LIVE);
         fixture.refreshShare.set(0);
@@ -833,14 +843,14 @@ public class RefreshEntryTest
     public void testBatchFollowsTheShares() throws Exception
     {
         open();
-        queue.served(entries(1, 0, 0), 1000, reads(0));
+        served(entries(1, 0, 0), 1000, reads(0));
         queue.offer(QueueEntry.refresh(decorated(1), 0), Lane.REFRESH);
         queue.offer(entry(2, 0), Lane.LIVE);
         queue.offer(entry(3, 4), Lane.LIVE);
         queue.flushing(4);
         assertThat(keys(take())).containsExactly(3, 1, 2);
 
-        queue.served(entries(0, 1, 0), 1000, reads(1000));
+        served(entries(0, 1, 0), 1000, reads(1000));
         queue.offer(QueueEntry.refresh(decorated(1), 0), Lane.REFRESH);
         queue.offer(entry(2, 0), Lane.LIVE);
         queue.offer(entry(3, 4), Lane.LIVE);
@@ -861,6 +871,28 @@ public class RefreshEntryTest
         assertThat(shard.applied).hasSize(1);
         assertThat(queue.laneOrder()).containsExactly(Lane.FLUSHING, Lane.FLUSHING_REFRESH, Lane.REFRESH, Lane.LIVE,
                                                       Lane.BUILD);
+    }
+
+    /**
+     * A refresh entry of the build lane that a write asks for too moves to the lane of the refresh entries: what the
+     * queue holds counts it there, and counts nothing once it is applied.
+     */
+    @Test
+    public void testEntryThatLeavesTheBuildLaneIsHeldOnce() throws Exception
+    {
+        open();
+        // a refresh entry takes 5 microseconds; one of the build lane is not measured
+        served(entries(0, 1, 0), 5_000, reads(0));
+        int key = shard.key(0);
+        assertThat(queue.offer(QueueEntry.refresh(decorated(key), 0), Lane.BUILD)).isTrue();
+        assertThat(queue.drainNanos(1_000)).isEqualTo(1_000);
+        assertThat(queue.coalesce(decorated(key), 7)).isTrue();
+        assertThat(queue.queuedEntries()).extracting(entry -> entry.lane).containsExactly(Lane.REFRESH);
+        assertThat(queue.drainNanos(1_000)).isEqualTo(5_000);
+        int part = queue.claim(1, NO_TARGET);
+        queue.release(part, queue.take(part, 1, Long.MAX_VALUE));
+        assertThat(queue.pending()).isZero();
+        assertThat(queue.drainNanos(1_000)).isZero();
     }
 
     /**
@@ -894,9 +926,14 @@ public class RefreshEntryTest
     {
         open();
         for (int i = 0; i < 100; i++)
-            queue.served(entries(1, 0, 0), ShardQueue.SHARE_WINDOW_NANOS, reads(0));
-        queue.served(entries(0, 1, 0), ShardQueue.SHARE_WINDOW_NANOS / 2, reads(ShardQueue.SHARE_WINDOW_NANOS / 2));
+            served(entries(1, 0, 0), ShardQueue.SHARE_WINDOW_NANOS, reads(0));
+        served(entries(0, 1, 0), ShardQueue.SHARE_WINDOW_NANOS / 2, reads(ShardQueue.SHARE_WINDOW_NANOS / 2));
         assertThat(queue.laneOrder()).containsSubsequence(Lane.LIVE, Lane.REFRESH);
+    }
+
+    private void served(long[] entries, long nanos, long[] reads)
+    {
+        queue.served(entries, nanos, reads, 0, nanos);
     }
 
     /** @return entries by {@link ShardQueue.Served} kind */

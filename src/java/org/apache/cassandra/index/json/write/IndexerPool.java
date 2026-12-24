@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.ToLongFunction;
 import javax.annotation.Nullable;
@@ -46,8 +47,10 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.index.json.engine.EngineFailedException;
 import org.apache.cassandra.index.json.engine.IoListener;
+import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.space.ParseSpace;
 import org.apache.cassandra.io.FSWriteError;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 
@@ -79,8 +82,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <p>
  * The base reads of refresh entries follow the same rules in the directories of the sstables they read: a thread reads
  * before it takes its permit, and counts as a thread of each directory it reads; a stalled directory takes one read at
- * a time, and only a read that succeeds ends its stall. A read that is not started waits out of its lane until a
- * stall ends or a read leaves such a directory.
+ * a time, the next one after a read that failed there only from the next tick of the detector, so a disk that fails
+ * every read at once takes a probe a second; only a read that succeeds ends its stall. A read that is not started
+ * waits out of its lane until a stall ends or a read leaves such a directory.
  * <p>
  * <b>An indexer thread never waits</b>, directly or through a task it waits for, for a flush of any table, the end of
  * an epoch, memtable space, a write barrier or the completion of a write. It waits only for work, for a permit, which
@@ -117,9 +121,14 @@ public final class IndexerPool implements IoListener
      * takes writes.
      */
     static final long VERSION_MAP_FLOOR = 4 * MAX_BATCH * VersionMap.MIN_ENTRY_BYTES;
+    /** The service time of an entry while no shard of the node has measured one. */
+    static final long UNMEASURED_SERVICE_NANOS = TimeUnit.MICROSECONDS.toNanos(100);
+    /** How often the effective backlog limit is computed again, besides when the number of shards changes. */
+    static final long BACKLOG_LIMIT_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
     /** The defaults of {@code refresh_share} and {@code build_share}. */
-    private static final int DEFAULT_REFRESH_SHARE = new JsonIndexOptions().refresh_share;
-    private static final int DEFAULT_BUILD_SHARE = new JsonIndexOptions().build_share;
+    private static final JsonIndexOptions DEFAULT_OPTIONS = new JsonIndexOptions();
+    private static final int DEFAULT_REFRESH_SHARE = DEFAULT_OPTIONS.refresh_share;
+    private static final int DEFAULT_BUILD_SHARE = DEFAULT_OPTIONS.build_share;
 
     private static volatile IndexerPool node;
 
@@ -155,6 +164,45 @@ public final class IndexerPool implements IoListener
     private final LongAdder replacedThreads = new LongAdder();
     /** Counts the stalls that ended. */
     private final AtomicLong readResumes = new AtomicLong();
+    /** What all the queues hold, as measured at the last tick. */
+    private volatile Load load = Load.NONE;
+    /** The effective backlog limit of the node, in segments; before the first measure, the most it can be. */
+    private volatile int backlogLimit;
+    /** Whether the shards changed since the effective backlog limit was computed. */
+    private volatile boolean backlogLimitStale = true;
+    /** When the effective backlog limit was computed last. Guarded by {@link #loadLock}. */
+    private long backlogLimitNanos;
+    /** Taken by one thread at a time to measure the load, never under the lock of the pool, which it takes inside. */
+    private final Object loadLock = new Object();
+    /** Told of each effective backlog limit that differs from the one before. Guarded by {@link #loadLock}. */
+    private IntConsumer backlogLimitListener = limit -> {};
+    /** The {@code vm.max_map_count} of the node. */
+    private volatile long maxMapCount;
+    /** The heap of the node. */
+    private volatile long heapBytes;
+    /** Whether the budgets of the backlog limit were logged. Guarded by {@link #loadLock}. */
+    private boolean loggedBudgets;
+    /** See {@link #isCommitLogReplay}. */
+    private volatile boolean commitLogReplay;
+
+    /**
+     * What all the queues of the node hold, as one indexer thread needs to apply it.
+     */
+    static final class Load
+    {
+        static final Load NONE = new Load(0, 0);
+
+        /** The indexer time that one thread needs to apply what all the queues hold. */
+        final long drainNanos;
+        /** The queues. */
+        final int queues;
+
+        Load(long drainNanos, int queues)
+        {
+            this.drainNanos = drainNanos;
+            this.queues = queues;
+        }
+    }
 
     /**
      * What the pool reads of the settings of the node, each time it needs it.
@@ -178,6 +226,24 @@ public final class IndexerPool implements IoListener
          * beyond it, they are served only when no live write waits
          */
         int buildShare();
+
+        /** @return {@code flush_wait_timeout}, a third of which bounds the time to apply what a shard holds */
+        default long flushWaitNanos()
+        {
+            return TimeUnit.MILLISECONDS.toNanos(DEFAULT_OPTIONS.flush_wait_timeout.toMilliseconds());
+        }
+
+        /** @return {@code max_merge_backlog_segments} */
+        default int maxMergeBacklogSegments()
+        {
+            return DEFAULT_OPTIONS.max_merge_backlog_segments;
+        }
+
+        /** @return {@code max_mapped_files_percent}, read again each time the effective backlog limit is computed */
+        default int maxMappedFilesPercent()
+        {
+            return DEFAULT_OPTIONS.max_mapped_files_percent;
+        }
 
         static Settings of(JsonIndexOptions options)
         {
@@ -206,6 +272,24 @@ public final class IndexerPool implements IoListener
                 {
                     return options.build_share;
                 }
+
+                @Override
+                public long flushWaitNanos()
+                {
+                    return TimeUnit.MILLISECONDS.toNanos(options.flush_wait_timeout.toMilliseconds());
+                }
+
+                @Override
+                public int maxMergeBacklogSegments()
+                {
+                    return options.max_merge_backlog_segments;
+                }
+
+                @Override
+                public int maxMappedFilesPercent()
+                {
+                    return options.max_mapped_files_percent;
+                }
             };
         }
     }
@@ -231,6 +315,9 @@ public final class IndexerPool implements IoListener
         this.space = space;
         this.settings = settings;
         this.cpuTime = cpuTime;
+        this.backlogLimit = settings.maxMergeBacklogSegments();
+        this.maxMapCount = BacklogLimit.readMaxMapCount();
+        this.heapBytes = Runtime.getRuntime().maxMemory();
     }
 
     /**
@@ -301,6 +388,7 @@ public final class IndexerPool implements IoListener
             return;
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
         IndexerPool pool = new IndexerPool(settings.indexer_threads, ParseSpace.indexing(), Settings.of(settings));
+        pool.onBacklogLimit(NodeShards.node().merges()::setEffectiveBacklogLimit);
         pool.start();
         ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(() -> pool.tick(nanoTime()), TICK_NANOS, TICK_NANOS,
                                                                  TimeUnit.NANOSECONDS);
@@ -361,7 +449,14 @@ public final class IndexerPool implements IoListener
             thread.join();
     }
 
-    synchronized void register(TableQueues table)
+    void register(TableQueues table)
+    {
+        registerLocked(table);
+        backlogLimitStale = true;
+        measure(nanoTime());
+    }
+
+    private synchronized void registerLocked(TableQueues table)
     {
         Preconditions.checkState(!tables.contains(table), "%s is registered already", table);
         for (ShardQueue queue : table.queues())
@@ -378,10 +473,19 @@ public final class IndexerPool implements IoListener
     /**
      * No thread takes a part of the shards of the table from now on; those that hold one finish their batch.
      */
-    synchronized void unregister(TableQueues table)
+    void unregister(TableQueues table)
+    {
+        if (!unregisterLocked(table))
+            return;
+        backlogLimitStale = true;
+        measure(nanoTime());
+    }
+
+    /** @return whether the table was registered */
+    private synchronized boolean unregisterLocked(TableQueues table)
     {
         if (!tables.remove(table))
-            return;
+            return false;
         registeredShards -= table.queues().size();
         for (ShardQueue queue : table.queues())
         {
@@ -390,6 +494,7 @@ public final class IndexerPool implements IoListener
             directory.shards--;
             removeIfUnused(directory);
         }
+        return true;
     }
 
     /**
@@ -415,7 +520,7 @@ public final class IndexerPool implements IoListener
             if (directory == null)
                 continue;
             int others = directory.threads - (path.equals(ownDirectory) ? 1 : 0);
-            if (directory.stalled ? others > 0
+            if (directory.stalled ? others > 0 || directory.probeFailed
                                   : !path.equals(ownDirectory) && known > 1 && threads > 1
                                     && directory.threads >= threads - 1)
                 return false;
@@ -444,8 +549,11 @@ public final class IndexerPool implements IoListener
             Directory directory = directories.get(path);
             directory.leave(Thread.currentThread());
             boolean own = path.equals(ownDirectory);
-            // a read refused here may start now: a probe of a stalled directory, or a thread under the limit
-            if (!own)
+            // a read refused here may start now: a thread under the limit; the next probe of a stalled directory
+            // waits for the next tick when this one failed
+            if (directory.stalled && !succeeded)
+                directory.probeFailed = true;
+            else if (!own)
                 resumed |= directory.stalled || directory.threads >= threads - 1;
             if (!own)
                 directory.threads--;
@@ -568,13 +676,25 @@ public final class IndexerPool implements IoListener
      * @param now the time of the tick, in nanoseconds
      */
     @VisibleForTesting
-    public synchronized void tick(long now)
+    public void tick(long now)
+    {
+        detectStalls(now);
+        measure(now);
+    }
+
+    private synchronized void detectStalls(long now)
     {
         long counted = lastTick == 0 ? 0 : Math.max(0, Math.min(now - lastTick, 2 * TICK_NANOS));
         lastTick = now;
         boolean moved = false;
         for (Directory directory : directories.values())
         {
+            if (directory.probeFailed)
+            {
+                directory.probeFailed = false;
+                readResumes.incrementAndGet();
+                moved = true;
+            }
             if (directory.sawProgress())
             {
                 moved |= unstalled(directory);
@@ -598,6 +718,137 @@ public final class IndexerPool implements IoListener
         }
         if (moved)
             notifyAll();
+    }
+
+    /**
+     * Measures what the queues hold and the merge backlog of their shards, computes the effective backlog limit again
+     * when the shards changed or once a {@link #BACKLOG_LIMIT_INTERVAL_NANOS}, and tells each queue the backlog limit.
+     * Never waits for a shard: their statistics never wait.
+     */
+    @VisibleForTesting
+    void measure(long now)
+    {
+        List<ShardQueue> queues = new ArrayList<>();
+        synchronized (loadLock)
+        {
+            // before the shards are listed: one that registers from here on makes the limit stale again
+            boolean computeLimit = backlogLimitStale || now - backlogLimitNanos >= BACKLOG_LIMIT_INTERVAL_NANOS;
+            backlogLimitStale = false;
+            synchronized (this)
+            {
+                for (TableQueues table : tables)
+                    queues.addAll(table.queues());
+            }
+            for (ShardQueue queue : queues)
+                queue.measure();
+            if (computeLimit)
+            {
+                backlogLimitNanos = now;
+                computeBacklogLimit(queues);
+            }
+            int limit = backlogLimit;
+            double[] served = new double[2];
+            for (ShardQueue queue : queues)
+            {
+                queue.updateBacklog(limit);
+                queue.addServed(served);
+            }
+            double serviceNanos = served[1] > 0 ? served[0] / served[1] : UNMEASURED_SERVICE_NANOS;
+            long drainNanos = 0;
+            for (ShardQueue queue : queues)
+                drainNanos += queue.drainNanos(serviceNanos);
+            load = new Load(drainNanos, queues.size());
+        }
+    }
+
+    /** Guarded by {@link #loadLock}. */
+    private void computeBacklogLimit(List<ShardQueue> queues)
+    {
+        int percent = settings.maxMappedFilesPercent();
+        BacklogLimit computed = new BacklogLimit(settings.maxMergeBacklogSegments(),
+                                                 BacklogLimit.mapBudget(maxMapCount, percent),
+                                                 BacklogLimit.readerStateBudget(heapBytes));
+        for (ShardQueue queue : queues)
+            queue.addTo(computed);
+        String shortage = computed.shortage(maxMapCount, heapBytes);
+        if (shortage != null)
+            noSpamLogger.warn("JSON index: {}", shortage);
+        int limit = computed.limit();
+        if (!queues.isEmpty() && (!loggedBudgets || limit != backlogLimit))
+        {
+            loggedBudgets = true;
+            logger.info("The effective merge backlog limit of the JSON indexes is {} segments, with {} open shards, " +
+                        "{}% of vm.max_map_count {} and an eighth of the heap of {}", limit, queues.size(), percent,
+                        maxMapCount, FBUtilities.prettyPrintMemory(heapBytes));
+        }
+        if (limit != backlogLimit)
+        {
+            backlogLimit = limit;
+            backlogLimitListener.accept(limit);
+        }
+    }
+
+    /** @return what the queues of the node held at the last measure */
+    Load load()
+    {
+        return load;
+    }
+
+    /** @return the effective backlog limit of the node, in segments */
+    public int backlogLimit()
+    {
+        return backlogLimit;
+    }
+
+    /**
+     * @param listener told of the effective backlog limit now, and of each one that differs from the one before, by the
+     * thread that measures
+     */
+    public void onBacklogLimit(IntConsumer listener)
+    {
+        synchronized (loadLock)
+        {
+            backlogLimitListener = listener;
+            listener.accept(backlogLimit);
+        }
+    }
+
+    /**
+     * Sets what the budgets of the effective backlog limit are computed from, read from the node by default.
+     */
+    @VisibleForTesting
+    void setNodeLimits(long maxMapCount, long heapBytes)
+    {
+        this.maxMapCount = maxMapCount;
+        this.heapBytes = heapBytes;
+        backlogLimitStale = true;
+    }
+
+    /**
+     * A write of a table with an index is prepared.
+     *
+     * @param replayed whether it comes from the commit log replay
+     */
+    void writePrepared(boolean replayed)
+    {
+        if (commitLogReplay != replayed)
+            commitLogReplay = replayed;
+    }
+
+    /**
+     * @return whether the last write of the tables with an index came from the commit log replay. The replay ends
+     * before the node takes any other write, so this is false again when the first of those reaches such a table; until
+     * then its memtables hold replayed writes only.
+     */
+    boolean isCommitLogReplay()
+    {
+        return commitLogReplay;
+    }
+
+    /** @return {@code flush_wait_timeout}, in nanoseconds */
+    long flushWaitNanos()
+    {
+        return settings.flushWaitNanos();
     }
 
     /**
@@ -1017,6 +1268,8 @@ public final class IndexerPool implements IoListener
         long seenProgress;
         long idleNanos;
         boolean stalled;
+        /** Whether a base read that probed it while it was stalled failed: the next one waits for the next tick. */
+        boolean probeFailed;
         /** The open shards in it. */
         int shards;
         /** The threads that took a part of one of its shards. */
@@ -1116,6 +1369,7 @@ public final class IndexerPool implements IoListener
         {
             boolean was = stalled;
             stalled = false;
+            probeFailed = false;
             return was;
         }
     }

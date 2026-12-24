@@ -16,8 +16,11 @@
 
 package org.apache.cassandra.index.json.write;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
@@ -33,20 +36,33 @@ import org.apache.cassandra.config.JsonIndexOptions;
  * of another. When the tables change, the shares are computed again, and what a table holds is counted against its new
  * share.
  * <p>
- * Thread-safe. A reservation never waits: it is granted at once or refused.
+ * A table that holds nothing gets an entry of any size, also beyond the space left: an entry larger than the space
+ * is taken alone.
+ * <p>
+ * Thread-safe. A reservation is granted at once or refused, but for the commit log replay, which waits for room.
+ * Locks are taken in the order load (which one thread at a time holds to measure the pool), {@link IndexerPool},
+ * {@link ShardQueue}, space: a queue gives charges back under its own lock, so the lock of a space is the last one; a
+ * reservation that waits asks whether to stop without it.
  */
 public final class QueueSpace
 {
+    /** How often a reservation that waits for room asks whether to stop. */
+    static final long STOP_CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+
     private static volatile QueueSpace writes;
     private static volatile QueueSpace refreshes;
 
     private final long capacity;
     /** Guarded by this. */
     private final List<Share> shares = new ArrayList<>();
-    /** The bytes that the tables hold beyond their guaranteed shares. Guarded by this. */
-    private long commonUsed;
-    /** The space minus the guaranteed shares. Guarded by this. */
-    private long commonCapacity;
+    /** The bytes that the tables hold beyond their guaranteed shares. Written under this. */
+    private volatile long commonUsed;
+    /** The space minus the guaranteed shares. Written under this. */
+    private volatile long commonCapacity;
+    /** The reservations that found no room and wait. Guarded by this. */
+    private int waiting;
+    /** Changes when a reservation that waits may be granted. Guarded by this. */
+    private long changes;
 
     @VisibleForTesting
     public QueueSpace(long capacity)
@@ -103,18 +119,35 @@ public final class QueueSpace
         return share;
     }
 
+    /** @return the reservations that wait for room now */
+    @VisibleForTesting
+    synchronized int waiting()
+    {
+        return waiting;
+    }
+
+    /** A reservation that waits may be granted now. Guarded by this. */
+    private void changed()
+    {
+        changes++;
+        notifyAll();
+    }
+
     /** Guarded by this. */
     private void computeShares()
     {
+        // the room of a table that waits can grow
+        changed();
         long equal = shares.isEmpty() ? 0 : capacity / 2 / shares.size();
         long guaranteed = 0;
-        commonUsed = 0;
+        long beyond = 0;
         for (Share share : shares)
         {
             share.guaranteed = Math.max(equal, share.minimum);
             guaranteed += share.guaranteed;
-            commonUsed += share.beyondShare();
+            beyond += share.beyondShare();
         }
+        commonUsed = beyond;
         // the statement that creates an index refuses shares that pass half of the space; the rest is always common
         commonCapacity = Math.max(0, capacity - guaranteed);
     }
@@ -135,12 +168,14 @@ public final class QueueSpace
     {
         private final String table;
         private final long minimum;
-        /** Guarded by the space. */
-        private long guaranteed;
-        /** Guarded by the space. */
-        private long used;
-        /** Guarded by the space. */
-        private boolean closed;
+        /** Written under the space. */
+        private volatile long guaranteed;
+        /** Written under the space. */
+        private volatile long used;
+        /** Written under the space. */
+        private volatile boolean closed;
+        /** The reservations that wait, in the order in which they are granted. Guarded by the space. */
+        private final ArrayDeque<Object> waiters = new ArrayDeque<>();
 
         private Share(String table, long minimum)
         {
@@ -154,7 +189,8 @@ public final class QueueSpace
         }
 
         /**
-         * @return whether the bytes were reserved; a closed share reserves nothing
+         * @return whether the bytes were reserved: when they fit, or when the table holds nothing; a closed share
+         * reserves nothing
          */
         public boolean tryReserve(long bytes)
         {
@@ -164,12 +200,91 @@ public final class QueueSpace
                 if (closed)
                     return false;
                 long common = Math.max(0, used + bytes - guaranteed) - beyondShare();
-                if (commonUsed + common > commonCapacity)
+                if (commonUsed + common > commonCapacity && used > 0)
                     return false;
                 used += bytes;
                 commonUsed += common;
                 return true;
             }
+        }
+
+        /**
+         * As {@link #tryReserve}, but waits while it is not granted. The reservations that wait are granted in their
+         * order, so small ones do not overtake a large one for ever; one takes its place once {@code ready} answers
+         * true. The wait ends without the bytes when the share is closed or {@code stop} answers true, unless the
+         * bytes can be reserved then.
+         *
+         * @param ready whether the bytes may be reserved now, asked under the lock of the space: it takes no lock
+         * @param stop whether to stop waiting, asked without that lock when the reservation starts to wait, then at
+         * least once a {@link #STOP_CHECK_NANOS}
+         * @return whether the bytes were reserved
+         */
+        public boolean reserve(long bytes, BooleanSupplier ready, BooleanSupplier stop) throws InterruptedException
+        {
+            Object place = new Object();
+            boolean placed = false;
+            boolean waits = false;
+            boolean stopped = false;
+            try
+            {
+                while (true)
+                {
+                    long seen;
+                    synchronized (QueueSpace.this)
+                    {
+                        if (!placed && ready.getAsBoolean())
+                        {
+                            waiters.addLast(place);
+                            placed = true;
+                        }
+                        if (placed && waiters.peekFirst() == place && tryReserve(bytes))
+                            return true;
+                        if (closed || stopped)
+                            return false;
+                        if (!waits)
+                        {
+                            waits = true;
+                            waiting++;
+                        }
+                        seen = changes;
+                    }
+                    // outside the lock of the space, which the callers of stop never wait for
+                    stopped = stop.getAsBoolean();
+                    if (stopped)
+                        continue;
+                    synchronized (QueueSpace.this)
+                    {
+                        if (changes == seen)
+                            TimeUnit.NANOSECONDS.timedWait(QueueSpace.this, STOP_CHECK_NANOS);
+                    }
+                }
+            }
+            finally
+            {
+                synchronized (QueueSpace.this)
+                {
+                    if (waits)
+                        waiting--;
+                    if (placed)
+                    {
+                        waiters.remove(place);
+                        // the next one may be granted
+                        changed();
+                    }
+                }
+            }
+        }
+
+        /**
+         * @return the bytes held by the table over what it can hold now, its own and the room left to all, in
+         * percent: 100 when it can reserve nothing more. Without the lock of the space, so the numbers of a
+         * reservation made meanwhile can be missing.
+         */
+        public int fill()
+        {
+            long held = used;
+            long free = Math.max(0, guaranteed - held) + Math.max(0, commonCapacity - commonUsed);
+            return closed ? 0 : Pressure.percent(held, held + free);
         }
 
         /**
@@ -179,6 +294,7 @@ public final class QueueSpace
         {
             synchronized (QueueSpace.this)
             {
+                changed();
                 Preconditions.checkState(bytes >= 0 && bytes <= used, "%s bytes released of %s held by %s",
                                          bytes, used, table);
                 long before = beyondShare();
@@ -219,6 +335,7 @@ public final class QueueSpace
                 if (closed)
                     return;
                 closed = true;
+                changed();
                 if (used == 0)
                     remove();
             }

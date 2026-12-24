@@ -93,7 +93,7 @@ public class RefreshSchedulerTest
     private long maxInterval = 5 * INTERVAL;
     private long minBytes;
     private long bufferShare = Long.MAX_VALUE;
-    private Predicate<ShardQueue> full = RefreshScheduler.FULL_UNKNOWN;
+    private Predicate<ShardQueue> full = queue -> false;
     private int written;
     private volatile Hook hook = () -> {};
     private volatile Hook refreshed = () -> {};
@@ -1277,7 +1277,7 @@ public class RefreshSchedulerTest
             {
                 return 0;
             }
-        }, pending::add, RefreshScheduler.FULL_UNKNOWN);
+        }, pending::add);
         failing.scheduleTick(timer);
         assertThat(ticks).hasSize(1);
         assertThat(delays).containsExactly(INTERVAL);

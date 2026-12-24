@@ -22,11 +22,13 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.CassandraWriteContext;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.WriteOptions;
@@ -45,7 +47,10 @@ import org.apache.cassandra.index.json.model.InvalidJsonException;
 import org.apache.cassandra.index.json.space.ParseBounds;
 import org.apache.cassandra.index.json.space.ParseSpace;
 import org.apache.cassandra.index.transactions.IndexTransaction;
+import org.apache.cassandra.locator.AbstractReplicationStrategy;
+import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
@@ -125,9 +130,14 @@ public final class IndexWrites
     }
 
     /**
-     * Rejects a document that is not valid JSON, is over a limit of the index or breaks one of its rules. Before it
-     * parses a document it takes a permit for the heap of the parse from the space of the validation, and waits for it
-     * at most until the deadline of the request; then it refuses the write as overloaded. A text over
+     * Refuses the write as overloaded when more than half of the replicas of its key in the datacenter of this node
+     * are at or over {@code admission_high_mark}: this node, when it is one of them, by the pressure of its own shard;
+     * another replica by the pressure it reported (none is kept yet, so another replica never counts as over the
+     * mark). Nothing is persisted on any replica then, and nothing is hinted.
+     * <p>
+     * Then rejects a document that is not valid JSON, is over a limit of the index or breaks one of its rules. Before
+     * it parses a document it takes a permit for the heap of the parse from the space of the validation, and waits for
+     * it at most until the deadline of the request; then it refuses the write as overloaded. A text over
      * {@code max_document_bytes} is rejected without a permit. Nothing is checked when
      * {@code json_index.skip_validation} is true.
      *
@@ -139,6 +149,11 @@ public final class IndexWrites
         IndexView current = view.get();
         if (inert || !current.handlesDocuments() || DatabaseDescriptor.getRawConfig().json_index.skip_validation)
             return;
+
+        int highMark = DatabaseDescriptor.getRawConfig().json_index.admission_high_mark;
+        if (isOverloaded(update, highMark))
+            throw new OverloadedException("The JSON index " + current.metadata().name + " is overloaded on more " +
+                                          "than half of the replicas of the key in the datacenter");
 
         for (Row row : update.rows())
         {
@@ -157,6 +172,40 @@ public final class IndexWrites
     public void validate(PartitionUpdate update, ClientState state)
     {
         validate(update, state, nanoTime() + DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.NANOSECONDS));
+    }
+
+    /**
+     * @return whether more than half of the replicas of the key in the datacenter of this node are at or over the mark
+     */
+    private boolean isOverloaded(PartitionUpdate update, int highMark)
+    {
+        TableQueues current = writableQueues();
+        DecoratedKey key = update.partitionKey();
+        // only this node can count: most writes end here, without a look at the replicas
+        if (current == null || current.queueOf(key).reportedPressure() < highMark)
+            return false;
+
+        AbstractReplicationStrategy strategy = Keyspace.open(update.metadata().keyspace).getReplicationStrategy();
+        IEndpointSnitch snitch = DatabaseDescriptor.getEndpointSnitch();
+        String datacenter = DatabaseDescriptor.getLocalDataCenter();
+        int replicas = 0;
+        int overMark = 0;
+        for (Replica replica : strategy.getNaturalReplicasForToken(key.getToken()))
+        {
+            if (!datacenter.equals(snitch.getDatacenter(replica)))
+                continue;
+            replicas++;
+            if (replica.isSelf())
+                overMark++;
+        }
+        return isMajority(overMark, replicas);
+    }
+
+    /** @return whether the replicas over the mark are more than half of the replicas */
+    @VisibleForTesting
+    static boolean isMajority(int overMark, int replicas)
+    {
+        return 2L * overMark > replicas;
     }
 
     private void validate(ByteBuffer document, IndexView current, long deadline)
@@ -268,7 +317,17 @@ public final class IndexWrites
     public Index.PreparedWrite prepareWrite(PartitionUpdate update, WriteOptions options, WriteOrigin origin)
     {
         TableQueues current = writableQueues();
-        return current == null ? null : current.prepare(update);
+        return current == null ? null : current.prepare(update, waitsForRoom(options));
+    }
+
+    /**
+     * @return whether a write with these options waits for room in the queue: only those of the commit log replay,
+     * when nothing else uses the mutation stage. Every other write is applied and never waits: what finds no room is
+     * dropped, and its shard has a gap.
+     */
+    static boolean waitsForRoom(WriteOptions options)
+    {
+        return options == WriteOptions.FOR_COMMITLOG_REPLAY;
     }
 
     /** @see Index#abortWrite */
