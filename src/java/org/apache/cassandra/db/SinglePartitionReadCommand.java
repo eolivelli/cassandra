@@ -59,6 +59,7 @@ import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.BaseRowIterator;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.db.rows.Rows;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
@@ -82,9 +83,15 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.CacheService;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.QueryInfoTracker;
 import org.apache.cassandra.service.StorageProxy;
+import org.apache.cassandra.service.pager.MultiPartitionPager;
+import org.apache.cassandra.service.pager.PagingState;
+import org.apache.cassandra.service.pager.QueryPager;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.utils.AbstractIterator;
 import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.btree.BTreeSet;
@@ -1345,9 +1352,20 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
             return create(commands, limits);
         }
 
+        /** How many partitions are read at once. */
+        private final int window;
+
         private Group(List<SinglePartitionReadCommand> commands, DataLimits limits)
         {
+            this(commands, limits, Integer.MAX_VALUE);
+        }
+
+        private Group(List<SinglePartitionReadCommand> commands, DataLimits limits, int window)
+        {
             super(commands, limits);
+            if (window < 1)
+                throw new IllegalArgumentException("The window of a group must be at least 1, not " + window);
+            this.window = window;
         }
 
         public static Group one(SinglePartitionReadCommand command)
@@ -1362,9 +1380,86 @@ public class SinglePartitionReadCommand extends ReadCommand implements SinglePar
                    new Group(commands, limits);
         }
 
+        /**
+         * A group whose partitions are read a window at a time: those of a window in parallel, then the next window
+         * once the rows of the previous one are consumed, and paged in the same way.
+         *
+         * @param window how many partitions are read at once, at least 1
+         */
+        public static Group windowed(List<SinglePartitionReadCommand> commands, DataLimits limits, int window)
+        {
+            if (commands.get(0).metadata().isVirtual())
+                throw new IllegalArgumentException("A group of a virtual table is not read in windows");
+            return new Group(commands, limits, window);
+        }
+
         public PartitionIterator execute(ConsistencyLevel consistency, ClientState state, Dispatcher.RequestTime requestTime) throws RequestExecutionException
         {
-            return StorageProxy.read(this, consistency, state, requestTime);
+            if (queries.size() <= window)
+                return StorageProxy.read(this, consistency, state, requestTime);
+
+            // one top level read, whose next window is read only when the limits ask for more rows
+            return StorageProxy.read(this, consistency, state, readTracker -> {
+                PartitionIterator windows = new Windows(consistency, state, requestTime, readTracker);
+                return limits().filter(windows, nowInSec(), selectsFullPartition(), metadata().enforceStrictLiveness());
+            });
+        }
+
+        /**
+         * The partitions of the group, read a window at a time.
+         */
+        private final class Windows extends AbstractIterator<RowIterator> implements PartitionIterator
+        {
+            private final ConsistencyLevel consistency;
+            private final ClientState state;
+            private final Dispatcher.RequestTime requestTime;
+            private final QueryInfoTracker.ReadTracker readTracker;
+            private int next;
+            private PartitionIterator current;
+
+            private Windows(ConsistencyLevel consistency,
+                            ClientState state,
+                            Dispatcher.RequestTime requestTime,
+                            QueryInfoTracker.ReadTracker readTracker)
+            {
+                this.consistency = consistency;
+                this.state = state;
+                this.requestTime = requestTime;
+                this.readTracker = readTracker;
+            }
+
+            @Override
+            protected RowIterator computeNext()
+            {
+                while (current == null || !current.hasNext())
+                {
+                    if (current != null)
+                        current.close();
+                    current = null;
+                    if (next >= queries.size())
+                        return endOfData();
+                    int end = Math.min(queries.size(), next + window);
+                    Group part = new Group(queries.subList(next, end), limits());
+                    next = end;
+                    current = StorageProxy.read(part, consistency, state, requestTime, readTracker);
+                }
+                return current.next();
+            }
+
+            @Override
+            public void close()
+            {
+                if (current != null)
+                    current.close();
+            }
+        }
+
+        @Override
+        public QueryPager getPager(PagingState pagingState, ProtocolVersion protocolVersion)
+        {
+            if (queries.size() == 1 || window == Integer.MAX_VALUE)
+                return super.getPager(pagingState, protocolVersion);
+            return new MultiPartitionPager<>(this, pagingState, protocolVersion, window);
         }
 
         public PartitionIterator postReconciliationProcessing(PartitionIterator result)

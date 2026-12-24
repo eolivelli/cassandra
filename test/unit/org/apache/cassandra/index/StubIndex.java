@@ -336,6 +336,13 @@ public class StubIndex implements Index
     }
 
     @Override
+    public int partitionKeysReadWindow()
+    {
+        calls.record("partitionKeysReadWindow");
+        return Index.super.partitionKeysReadWindow();
+    }
+
+    @Override
     public boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
     {
         calls.record("expressionUsesPartitionKey", expression);

@@ -2371,6 +2371,20 @@ public class StorageProxy implements StorageProxyMBean
                                          ClientState clientState,
                                          Dispatcher.RequestTime requestTime)
     {
+        return read(group, consistencyLevel, clientState,
+                    readTracker -> read(group, consistencyLevel, clientState, requestTime, readTracker));
+    }
+
+    /**
+     * A top level read of the group, with one read of the query tracker and one set of request sensors: the reader
+     * reads its partitions, through {@link #read(SinglePartitionReadCommand.Group, ConsistencyLevel, ClientState,
+     * Dispatcher.RequestTime, QueryInfoTracker.ReadTracker)} with the tracker it receives.
+     */
+    public static PartitionIterator read(SinglePartitionReadCommand.Group group,
+                                         ConsistencyLevel consistencyLevel,
+                                         ClientState clientState,
+                                         Function<QueryInfoTracker.ReadTracker, PartitionIterator> reader)
+    {
         QueryInfoTracker.ReadTracker readTracker = StorageProxy.queryTracker().onRead(clientState,
                                                                                       group.metadata(),
                                                                                       group.queries,
@@ -2391,7 +2405,7 @@ public class StorageProxy implements StorageProxyMBean
             requestSensors.registerSensor(requestContext, Type.WRITE_COST); // covers the Paxos write work of SERIAL/LOCAL_SERIAL reads
         requestSensors.registerSensor(requestContext, Type.TOTAL_COST);
         RequestTracker.instance.set(requestSensors);
-        PartitionIterator partitions = read(group, consistencyLevel, clientState, requestTime, readTracker);
+        PartitionIterator partitions = reader.apply(readTracker);
         partitions = PartitionIterators.filteredRowTrackingIterator(partitions, readTracker::onFilteredPartition, readTracker::onFilteredRow, readTracker::onFilteredRow);
 
         // Partition iteration is lazy: compute cost sensors once the iterator is fully consumed.

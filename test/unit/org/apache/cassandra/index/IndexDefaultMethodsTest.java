@@ -183,6 +183,12 @@ public class IndexDefaultMethodsTest
     }
 
     @Test
+    public void partitionKeysReadWindow()
+    {
+        assertThat(index.partitionKeysReadWindow()).isEqualTo(1);
+    }
+
+    @Test
     public void expressionUsesPartitionKey()
     {
         assertThat(index.expressionUsesPartitionKey(expression)).isFalse();

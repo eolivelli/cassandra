@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +33,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -127,6 +129,7 @@ import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.metrics.ClientRequestSizeMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetrics;
@@ -493,6 +496,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
             rows = execute(state,
                            Pager.forDistributedQuery(pager, cl, state.getClientState()),
+                           query instanceof SinglePartitionReadQuery.Group,
                            options,
                            selectors,
                            pageSize,
@@ -590,7 +594,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         RowFilter rowFilter = getRowFilter(options, state, indexRegistry);
         DataLimits dataLimits = getDataLimits(state, userLimit, perPartitionLimit, userOffset, aggregationSpec);
 
-        if (restrictions.isKeyRange() && restrictions.usesSecondaryIndexing() && !SchemaConstants.isLocalSystemKeyspace(table.keyspace))
+        IndexedKeys indexedKeys = indexedKeys(rowFilter, indexRegistry);
+        // a query restricted to the keys that its index yields reads no range
+        if (indexedKeys == null && restrictions.isKeyRange() && restrictions.usesSecondaryIndexing()
+            && !SchemaConstants.isLocalSystemKeyspace(table.keyspace))
             Guardrails.nonPartitionRestrictedIndexQueryEnabled.ensureEnabled(state);
 
         // Handle additional validation for topK queries
@@ -623,6 +630,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
         if (rowFilter.isUnsatisfiable())
             query = ReadQuery.empty(table, dataLimits);
+        else if (indexedKeys != null)
+            query = getIndexedKeysCommands(indexedKeys, options, state, columnFilter, rowFilter, dataLimits, nowInSec);
         else if (restrictions.isKeyRange())
             query = getRangeCommand(options, state, columnFilter, rowFilter, dataLimits, nowInSec);
         else
@@ -767,6 +776,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
     private ResultMessage.Rows execute(QueryState state,
                                        Pager pager,
+                                       boolean readsByKeys,
                                        QueryOptions options,
                                        Selectors selectors,
                                        PageSize pageSize,
@@ -781,7 +791,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
         if (aggregationSpecFactory != null)
         {
-            if (!restrictions.hasPartitionKeyRestrictions())
+            // without a key restriction, a group of partitions is read by the keys that an index yields
+            if (!restrictions.hasPartitionKeyRestrictions() && !readsByKeys)
             {
                 warn("Aggregation query used without partition key");
                 noSpamLogger.warn(String.format("Aggregation query used without partition key on table %s.%s, aggregation type: %s",
@@ -907,6 +918,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
             return execute(state,
                            Pager.forInternalQuery(pager, executionController),
+                           query instanceof SinglePartitionReadQuery.Group,
                            options,
                            selectors,
                            pageSize,
@@ -1007,6 +1019,104 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     public StatementRestrictions getRestrictions()
     {
         return restrictions;
+    }
+
+    /**
+     * The partition keys to which the index of the custom expression of a query restricts it.
+     */
+    private static final class IndexedKeys
+    {
+        final List<ByteBuffer> keys;
+        final int window;
+
+        IndexedKeys(List<ByteBuffer> keys, int window)
+        {
+            this.keys = keys;
+            this.window = window;
+        }
+    }
+
+    /**
+     * @return the keys that the index of the custom expression of the row filter yields, or {@code null} when it
+     * yields none, when the expression is in a disjunction, or when an index orders the rows
+     */
+    @Nullable
+    private IndexedKeys indexedKeys(RowFilter rowFilter, IndexRegistry indexRegistry)
+    {
+        if (rowFilter.root().isDisjunction() || restrictions.hasIndexBasedOrdering())
+            return null;
+        for (RowFilter.Expression expression : rowFilter.root().expressions())
+        {
+            if (!expression.isCustom())
+                continue;
+            RowFilter.CustomExpression custom = (RowFilter.CustomExpression) expression;
+            Index index = custom.getTargetIndex() == null ? null : indexRegistry.getIndex(custom.getTargetIndex());
+            if (index == null)
+                return null;
+            List<ByteBuffer> keys = index.partitionKeysFor(custom);
+            if (keys == null)
+                return null;
+            String name = custom.getTargetIndex().name;
+            // the keys only choose the partitions: without the expression the rows of the keys would all match
+            if (!index.evaluatesCustomExpressions())
+                throw new IllegalStateException("The index " + name + " yields partition keys but does not evaluate " +
+                                                "its expressions on rows");
+            int window = index.partitionKeysReadWindow();
+            if (window < 1)
+                throw new IllegalStateException("The index " + name + " reads " + window + " partitions at once");
+            return new IndexedKeys(keys, window);
+        }
+        return null;
+    }
+
+    /**
+     * Reads the partitions of the keys that an index yields, also restricted by the partition key restrictions of the
+     * statement, in token order, a window at a time. The row filter applies to them on the replicas.
+     */
+    private ReadQuery getIndexedKeysCommands(IndexedKeys indexed, QueryOptions options, ClientState state,
+                                             ColumnFilter columnFilter, RowFilter rowFilter, DataLimits limit,
+                                             long nowInSec)
+    {
+        AbstractBounds<PartitionPosition> bounds = null;
+        Set<ByteBuffer> restricted = null;
+        if (restrictions.isKeyRange())
+        {
+            bounds = restrictions.getPartitionKeyBounds(options);
+            if (bounds == null)
+                return ReadQuery.empty(table, limit);
+        }
+        else
+        {
+            restricted = new HashSet<>(restrictions.getPartitionKeys(options, state));
+        }
+
+        Set<DecoratedKey> keys = new TreeSet<>();
+        for (ByteBuffer key : indexed.keys)
+        {
+            if (restricted != null && !restricted.contains(key))
+                continue;
+            QueryProcessor.validateKey(key);
+            DecoratedKey decorated = table.partitioner.decorateKey(ByteBufferUtil.clone(key));
+            if (bounds == null || bounds.contains(decorated))
+                keys.add(decorated);
+        }
+        if (keys.size() > 1 && options.getConsistency().isSerialConsistency())
+            throw invalidRequest("SERIAL/LOCAL_SERIAL consistency may only be requested for one partition at a time");
+        if (keys.isEmpty())
+            return ReadQuery.empty(table, limit);
+        Guardrails.partitionKeysInSelect.guard(keys.size(), table.name, false, state);
+
+        ClusteringIndexFilter filter = makeClusteringIndexFilter(options, state, columnFilter);
+        if (filter == null || filter.isEmpty(table.comparator))
+            return ReadQuery.empty(table, limit);
+
+        List<SinglePartitionReadCommand> commands = new ArrayList<>(keys.size());
+        for (DecoratedKey key : keys)
+        {
+            commands.add(SinglePartitionReadCommand.create(table, nowInSec, columnFilter, rowFilter, limit, key,
+                                                           filter));
+        }
+        return SinglePartitionReadCommand.Group.windowed(commands, limit, indexed.window);
     }
 
     private ReadQuery getSliceCommands(QueryOptions options, ClientState state, ColumnFilter columnFilter,

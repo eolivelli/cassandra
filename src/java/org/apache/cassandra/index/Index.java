@@ -704,17 +704,49 @@ public interface Index
     }
 
     /**
-     * The partition keys to which a custom expression restricts a query. Called when a {@code SELECT} is executed, once
-     * its row filter is built: the statement then reads these partitions instead of ranges.
+     * The partition keys to which a custom expression restricts a query. Called on the coordinator, on the thread of
+     * the request, each time a {@code SELECT} is executed, on every page, once its values are bound and its row filter
+     * is built, for its custom expression when it is not in a disjunction and no index orders the rows.
+     * <p>
+     * The statement then reads these partitions instead of ranges: those also allowed by its partition key
+     * restrictions, in token order, {@link #partitionKeysReadWindow()} at a time, each as a single-partition read with
+     * the row filter of the statement. Such a read gets the plan that the group of the index gives single-partition
+     * reads, if any, and only that plan validates it ({@link QueryPlan#validate}). At {@code SERIAL} and
+     * {@code LOCAL_SERIAL} more than one key is an invalid request, and no key reads nothing.
+     * <p>
+     * An index that yields keys must:
+     * <ul>
+     *   <li>evaluate its expressions on rows ({@link #evaluatesCustomExpressions()}): the keys only choose the
+     *   partitions, the replicas apply the expression to their rows;</li>
+     *   <li>yield the same keys for the same value of the expression: a page resumes at the key of its paging state,
+     *   and a key no longer yielded ends the result.</li>
+     * </ul>
      *
-     * @param expression a custom expression of this index
-     * @return the serialized partition keys, empty if no row can match, or {@code null} if the expression does not
+     * @param expression a custom expression of this index, made by {@link #customExpressionFor}
+     * @return the partition keys serialized as {@link TableMetadata#partitionKeyType} serializes them, compared by
+     * their bytes with the keys of the statement; empty if no row can match; {@code null} if the expression does not
      * restrict the partition key
      */
     @Nullable
     default List<ByteBuffer> partitionKeysFor(RowFilter.CustomExpression expression)
     {
         return null;
+    }
+
+    /**
+     * How many of the partitions that {@link #partitionKeysFor} yields a statement reads at once: the reads of one
+     * window run in parallel, the windows one after the other. A paged statement reads in windows only when its pages
+     * and limits count rows, without {@code GROUP BY} and in clustering order; then the coordinator holds up to a
+     * window times the rows left in the page, and drops the rows read for the partitions after the first one that
+     * does not fit in the page, which later windows read again. So that few such rows are read, the windows of a page
+     * grow up to this number, from one partition on a table with clustering columns, and from as many as the page has
+     * rows on a table without. Otherwise it reads one partition at a time.
+     *
+     * @return at least 1
+     */
+    default int partitionKeysReadWindow()
+    {
+        return 1;
     }
 
     /**
