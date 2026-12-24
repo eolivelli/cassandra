@@ -66,7 +66,7 @@ import static org.apache.cassandra.db.TypeSizes.sizeofUnsignedVInt;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -92,7 +92,7 @@ public class IndexReadParamsTest extends CQLTester
     @After
     public void resetReportingIndex()
     {
-        ReportingIndex.result = null;
+        ReportingIndex.result = ReportingIndex.COMPLETE;
         ReportingIndex.reason = null;
         ReportingIndex.stopPositions = true;
         ReportingIndex.failure = null;
@@ -494,8 +494,8 @@ public class IndexReadParamsTest extends CQLTester
     }
 
     /**
-     * The replica hands the plan no request when the message carried none; the coordinator hands the plan the result
-     * that the replica set through {@link MessageParams}, or {@code null} if it set none.
+     * The coordinator sends each replica its limits, and hands the plan the result that the replica set through
+     * {@link MessageParams}.
      */
     @Test
     public void resultReachesThePlanOfTheCoordinator() throws Throwable
@@ -504,18 +504,36 @@ public class IndexReadParamsTest extends CQLTester
         InetAddressAndPort local = FBUtilities.getBroadcastAddressAndPort();
 
         QueryProcessor.execute(query, ConsistencyLevel.ONE);
-        assertEquals(Collections.singletonList(null), ReportingIndex.searches);
+        assertFalse(ReportingIndex.searches.isEmpty());
+        for (IndexReadRequest request : ReportingIndex.searches)
+        {
+            assertNotNull(request);
+            assertTrue(request.rowLimit >= 1);
+            assertTrue(request.byteLimit >= 64 * 1024);
+        }
         assertEquals(1, ReportingIndex.readResults.size());
         assertEquals(local, ReportingIndex.readResults.get(0)[0]);
-        assertNull(ReportingIndex.readResults.get(0)[1]);
+        assertResultsEqual(ReportingIndex.COMPLETE, (IndexReadResult) ReportingIndex.readResults.get(0)[1]);
 
-        IndexReadResult result = new IndexReadResult(token(7), Collections.singletonList(range(1, 2)),
+        IndexReadResult result = new IndexReadResult(null, Collections.singletonList(range(1, 2)),
                                                      Collections.emptyList(), 3);
         ReportingIndex.result = result;
         QueryProcessor.execute(query, ConsistencyLevel.ONE);
         assertEquals(2, ReportingIndex.readResults.size());
         assertEquals(local, ReportingIndex.readResults.get(1)[0]);
         assertResultsEqual(result, (IndexReadResult) ReportingIndex.readResults.get(1)[1]);
+    }
+
+    /**
+     * An answer without a result fails: the replica did not say where it stopped.
+     */
+    @Test
+    public void answerWithoutResultFails() throws Throwable
+    {
+        String query = createReportingTable();
+        ReportingIndex.result = null;
+        assertAnswerFails(query, RequestFailureReason.UNKNOWN);
+        assertTrue(ReportingIndex.readResults.isEmpty());
     }
 
     /**
@@ -590,7 +608,7 @@ public class IndexReadParamsTest extends CQLTester
         assertAnswerFails(query, RequestFailureReason.UNKNOWN);
         assertTrue(ReportingIndex.readResults.isEmpty());
 
-        ReportingIndex.result = null;
+        ReportingIndex.result = ReportingIndex.COMPLETE;
         assertEquals(1, QueryProcessor.execute(query, ConsistencyLevel.ONE).size());
     }
 
@@ -730,7 +748,9 @@ public class IndexReadParamsTest extends CQLTester
      */
     public static final class ReportingIndex extends StubIndex
     {
-        static volatile IndexReadResult result;
+        static final IndexReadResult COMPLETE = new IndexReadResult(null, Collections.emptyList(),
+                                                                    Collections.emptyList(), 0);
+        static volatile IndexReadResult result = COMPLETE;
         static volatile RequestFailureReason reason;
         static volatile RuntimeException failure;
         static volatile boolean stopPositions = true;

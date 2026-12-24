@@ -291,7 +291,6 @@ public class IndexDefaultMethodsTest
     public void onReadResult()
     {
         List<Range<Token>> incomplete = Collections.singletonList(ReplicaUtils.FULL_RANGE);
-        assertThat(plan.onReadResult(REPLICA, null)).isNull();
         assertThat(plan.onReadResult(REPLICA, new IndexReadResult(null, Collections.emptyList(), incomplete, 0))).isNull();
     }
 

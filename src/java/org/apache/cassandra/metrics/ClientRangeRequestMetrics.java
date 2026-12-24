@@ -29,7 +29,8 @@ import static org.apache.cassandra.metrics.CassandraMetricsRegistry.Metrics;
 public class ClientRangeRequestMetrics extends ClientRequestMetrics
 {
     /**
-     * Metric for tracking the number of round trips made for a range request.
+     * Metric for tracking the number of round trips made for a range request. A round with stop positions counts
+     * once: its continuations are requests within the round, and show in tracing.
      */
     public final Histogram roundTrips;
 

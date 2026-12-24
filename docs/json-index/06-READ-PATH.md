@@ -159,21 +159,26 @@ no result, and the coordinator does not hand the plan the result of an answer th
   - **When to continue.** As soon as a replica has answered, without waiting for the others, with one request at a
     time for its ranges; unless the rows already received up to its stop position would fill the page. The test is made
     again when the coordinator has dropped rows.
-  - **Memory.** The rows kept and the byte limits of the unanswered requests fit in `search_merge_space` together, plus
-    one row per attempt, closed ones included, since an answer may pass its limit by one row, plus the first byte limit
-    of an attempt for each unanswered request whose answer will not be used (discard rule 6); rows emitted leave it. A
-    replica ahead of the frontier is continued only when its first byte limit is free.
+  - **Memory.** The rows kept, the rows emitted and not yet consumed, and the byte limits of the unanswered requests
+    fit in `search_merge_space` together, plus one row per attempt, closed ones included, since an answer may pass its
+    limit by one row, plus the first byte limit of an attempt for each unanswered request whose answer will not be used
+    (discard rule 6); rows emitted leave it once consumed. A replica stops only between tokens, so where keys share a
+    token, the row per attempt is the rows of that token. Keys can be written to share a token on purpose, so that
+    margin is not bounded by the hash; it is still reserved from the node-wide space. A replica ahead of the frontier
+    is continued only when its first byte limit is free.
   - **Node-wide.** That space is reserved from `search_space`. The accounting is one object of the index per node,
     shared with the search verb; the range-read code reaches it through `Index.QueryPlan.rowSpace()`
     ([section 13](10-PROJECT.md), C24).
-    - A statement first reserves what it expects to need, the page × the average row size of the table on this node
-      (1 KiB when it holds no data), at least the floor and at most `search_merge_space`, or what is free if less, and
-      grows when it needs more. When it cannot grow, only the replicas at the frontier are continued, inside what it
-      has.
-    - The *floor* is the smallest byte limit worth a request: 64 KiB, or the largest row the statement has received when
-      that is less. No row has been received at the start, so the first requests have at least 64 KiB each.
-    - The statement fails with `INDEX_OVERLOADED` only when the floor is not free at its start, after a wait of
-      `search_queue_timeout`, which the shared code reads as `maxWaitNanos()`; that much it keeps until it ends.
+    - The reservation belongs to the coordinator of a round, one per round of a page. It first reserves what the
+      round expects to need, the page × the average row size of the table on this node (1 KiB when it holds no data),
+      at least the floor and at most `search_merge_space`, or what is free if less, and grows when it needs more. When
+      it cannot grow, only the replicas at the frontier are continued, inside what it has.
+    - The *floor* is the smallest byte limit worth a request: 64 KiB, for every request. Only a request to a
+      substitute ([section 13](10-PROJECT.md), C26) may go under it, down to the largest row the round has received
+      when that is less.
+    - The round fails with `INDEX_OVERLOADED` only when the floor is not free at its start, after a wait of
+      `search_queue_timeout`, which the shared code reads as `maxWaitNanos()`, and no later than the deadline of the
+      request; that much it keeps until the round ends.
     - What these rules let it hold beyond its reservation, such as the row over the limit of an answer, is reserved
       too, whatever is free, so the other statements see it.
     - The `close()` of the coordinator releases everything, the byte limits of unanswered requests included.
@@ -187,13 +192,16 @@ no result, and the coordinator does not hand the plan the result of an answer th
        they came from, and any other started for that place, whether the first one was replaced or is only slow.
     4. To move back to a position is to take it as the stop position. The attempt's own rows after it are discarded, in
        all its ranges, and rule 3 applies to them too. An answer it still owes is ignored when it arrives, unless it is
-       a failure: nothing in it is used and it wins no place. The byte limit of that request stays reserved until then.
+       a failure: nothing in it is used and it wins no place; its index read result does not reach `onReadResult`, and
+       neither a reason of the plan nor a warning in it can fail the read. The byte limit of that request stays
+       reserved until then.
        An attempt whose stop position is already at or before the position does not change.
     5. An attempt that moved back is continued only when the frontier reaches it. A range it had completed is no longer
        complete when the position is before its end.
-    6. When rules 1 and 2 leave nothing to discard, the request waits until no other request **whose answer will be
-       used** is unanswered, and is then sent. The answer of a request is not used when rule 4 ignores it, or when its
-       attempt is closed for all its places.
+    6. When rules 1 and 2 leave nothing to discard, the request waits until the rows held up to the frontier have
+       been consumed, which frees their space, and no other request **whose answer will be used** is unanswered, and is
+       then sent. The answer of a request is not used when rule 4 ignores it, or when its attempt is closed for all its
+       places.
 - **Short-read protection is off** for plans with a stop position: the continuations replace it, and also cover rows the
   coordinator drops after the merge.
 - **Other columns.** Above one-replica levels `expr` cannot be combined with restrictions on other columns

@@ -111,6 +111,36 @@ public class MultiRangeReadCommand extends ReadCommand implements MultiPartition
     }
 
     /**
+     * @param subrangeCommands the range commands of one query, one per subrange, in token order
+     * @return a multi-range read command for the given subrange commands
+     */
+    public static MultiRangeReadCommand forSubrangeCommands(List<PartitionRangeReadCommand> subrangeCommands)
+    {
+        assert !subrangeCommands.isEmpty();
+
+        PartitionRangeReadCommand command = subrangeCommands.get(0);
+        List<DataRange> dataRanges = new ArrayList<>(subrangeCommands.size());
+        boolean trackWarnings = false;
+        for (PartitionRangeReadCommand subrange : subrangeCommands)
+        {
+            dataRanges.add(subrange.dataRange());
+            trackWarnings |= subrange.isTrackingWarnings();
+        }
+
+        return new MultiRangeReadCommand(command.isDigestQuery(),
+                                         command.digestVersion(),
+                                         command.acceptsTransient(),
+                                         command.metadata(),
+                                         command.nowInSec(),
+                                         command.columnFilter(),
+                                         command.rowFilter(),
+                                         command.limits(),
+                                         dataRanges,
+                                         command.indexQueryPlan(),
+                                         trackWarnings);
+    }
+
+    /**
      * @param subrangeHandlers handlers for all vnode ranges replicated in current endpoint.
      * @return multi-range read command for specific endpoint
      */

@@ -35,6 +35,7 @@ import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.db.AbstractReadCommandBuilder;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.MessageParams;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.DataLimits;
@@ -44,9 +45,12 @@ import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexReadRequest;
+import org.apache.cassandra.index.IndexReadResult;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.index.StubIndexGroup;
+import org.apache.cassandra.net.ParamType;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.transport.Dispatcher;
 
@@ -569,6 +573,9 @@ public class RangeCommandsTest extends CQLTester
 
     static final class RoundsGroup extends StubIndexGroup
     {
+        private static final IndexReadResult COMPLETE = new IndexReadResult(null, Collections.emptyList(),
+                                                                            Collections.emptyList(), 0);
+
         @Override
         public Index.QueryPlan queryPlanFor(RowFilter rowFilter)
         {
@@ -606,6 +613,15 @@ public class RangeCommandsTest extends CQLTester
             public boolean supportsMultiRangeReadCommand()
             {
                 return RoundsIndex.grouped;
+            }
+
+            @Override
+            public Index.Searcher searcherFor(ReadCommand command, IndexReadRequest request)
+            {
+                // the stub searcher reads all its ranges: the replica says so, as an index with stop positions must
+                if (RoundsIndex.stopPositions)
+                    MessageParams.add(ParamType.INDEX_READ_RESULT, COMPLETE);
+                return super.searcherFor(command, request);
             }
         }
     }
