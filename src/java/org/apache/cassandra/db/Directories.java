@@ -20,8 +20,11 @@ package org.apache.cassandra.db;
 import java.io.IOError;
 import java.io.IOException;
 import java.nio.file.FileStore;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -123,6 +126,8 @@ public class Directories
     public static final String BACKUPS_SUBDIR = "backups";
     public static final String SNAPSHOT_SUBDIR = "snapshots";
     public static final String TMP_SUBDIR = "tmp";
+    /** The subdirectory of a table that holds the files of its JSON indexes. */
+    public static final String JSON_INDEX_SUBDIR = "json_index";
     public static final String SECONDARY_INDEX_NAME_SEPARATOR = ".";
     public static final String TABLE_DIRECTORY_NAME_SEPARATOR = "-";
 
@@ -479,6 +484,56 @@ public class Directories
                 FileUtils.deleteRecursive(tmpDir);
             }
         }
+    }
+
+    /**
+     * Deletes {@link #JSON_INDEX_SUBDIR} of the table in every data directory. It holds only index files, so one that
+     * cannot be deleted is left in place with a warning. Symbolic links, at any depth, are deleted, not what they point
+     * to.
+     */
+    void removeJsonIndexDirectories()
+    {
+        for (File dataDir : dataPaths)
+        {
+            Path path = new File(dataDir, JSON_INDEX_SUBDIR).toPath();
+            try
+            {
+                if (Files.isSymbolicLink(path))
+                    logger.info("Removing the link {} to {}", path, Files.readSymbolicLink(path));
+                else if (Files.exists(path))
+                    logger.info("Removing {}", path);
+                else
+                    continue;
+                deleteWithoutFollowingLinks(path);
+            }
+            catch (IOException e)
+            {
+                logger.warn("Could not remove {}, left in place", path, e);
+            }
+        }
+    }
+
+    // a walk that does not follow links visits a link as a file, so the link is deleted and not what it points to
+    private static void deleteWithoutFollowingLinks(Path path) throws IOException
+    {
+        Files.walkFileTree(path, new SimpleFileVisitor<Path>()
+        {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException
+            {
+                Files.delete(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path directory, IOException failure) throws IOException
+            {
+                if (failure != null)
+                    throw failure;
+                Files.delete(directory);
+                return FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     /**

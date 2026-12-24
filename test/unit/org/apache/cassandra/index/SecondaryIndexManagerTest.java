@@ -18,7 +18,11 @@
 package org.apache.cassandra.index;
 
 import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.net.SocketException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -37,6 +41,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import com.google.common.collect.Sets;
 import org.junit.After;
 import org.junit.AfterClass;
+import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -47,6 +52,7 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.WriteContext;
@@ -56,11 +62,13 @@ import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.io.FSReadError;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
 import org.apache.cassandra.notifications.SSTableListChangedNotification;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -859,6 +867,174 @@ public class SecondaryIndexManagerTest extends CQLTester
                 CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.setBoolean((boolean)previous);
             else
                 CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE.reset();
+        }
+    }
+
+    @Test
+    public void indexDirectoryIsDeletedWhenTheTableIsOpenedAndNoIndexOwnsIt() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int PRIMARY KEY, b int, c int)");
+        createIndex(String.format("CREATE CUSTOM INDEX ON %%s(b) USING '%s'", StubIndex.class.getName()));
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        File root = cfs.getDirectories().getDirectoryForNewSSTables().parent().resolve("reopened-" + currentTable());
+        Directories directories = new Directories(cfs.metadata(),
+                                                  List.of(new Directories.DataDirectory(root.resolve("1")),
+                                                          new Directories.DataDirectory(root.resolve("2"))));
+        List<File> tableDirectories = directories.getCFDirectories();
+        assertEquals(2, tableDirectories.size());
+        try
+        {
+            createIndexFiles(tableDirectories);
+
+            // without its sstables the table keeps the directory
+            open(cfs, directories, false);
+            assertIndexFiles(tableDirectories, true);
+
+            // with them it deletes it in every data directory, since the index of the table does not own it
+            open(cfs, directories, true);
+            assertIndexFiles(tableDirectories, false);
+            for (File directory : tableDirectories)
+                assertTrue(directory.resolve("other").exists());
+
+            // an index that owns the directory keeps it
+            createIndex(String.format("CREATE CUSTOM INDEX ON %%s(c) USING '%s'",
+                                      DirectoryOwningIndex.class.getName()));
+            createIndexFiles(tableDirectories);
+            open(cfs, directories, true);
+            assertIndexFiles(tableDirectories, true);
+        }
+        finally
+        {
+            root.deleteRecursive();
+        }
+    }
+
+    @Test
+    public void indexDirectoryThatCannotBeDeletedDoesNotStopTheTable() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int PRIMARY KEY, b int)");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        File root = cfs.getDirectories().getDirectoryForNewSSTables().parent().resolve("edges-" + currentTable());
+        Directories directories = new Directories(cfs.metadata(),
+                                                  List.of(new Directories.DataDirectory(root.resolve("1")),
+                                                          new Directories.DataDirectory(root.resolve("2")),
+                                                          new Directories.DataDirectory(root.resolve("3")),
+                                                          new Directories.DataDirectory(root.resolve("4"))));
+        List<File> tableDirectories = directories.getCFDirectories();
+        assertEquals(4, tableDirectories.size());
+        File locked = tableDirectories.get(0).resolve(Directories.JSON_INDEX_SUBDIR).resolve("locked");
+        File link = tableDirectories.get(1).resolve(Directories.JSON_INDEX_SUBDIR);
+        File regularFile = tableDirectories.get(2).resolve(Directories.JSON_INDEX_SUBDIR);
+        File withLink = tableDirectories.get(3).resolve(Directories.JSON_INDEX_SUBDIR);
+        File outside = root.resolve("outside");
+        try
+        {
+            // a directory with a file that cannot be deleted, a link to a directory outside the table, a file, and a
+            // directory with a file and such a link
+            Files.createDirectories(locked.toPath());
+            Files.write(locked.resolve("file").toPath(), new byte[]{ 1 });
+            Files.setPosixFilePermissions(locked.toPath(), PosixFilePermissions.fromString("r-xr-xr-x"));
+            Assume.assumeFalse("a user who can write any directory can delete any file",
+                               Files.isWritable(locked.toPath()));
+            Files.createDirectories(outside.toPath());
+            Files.write(outside.resolve("file").toPath(), new byte[]{ 1 });
+            Files.createSymbolicLink(link.toPath(), outside.toPath().toAbsolutePath());
+            Files.write(regularFile.toPath(), new byte[]{ 1 });
+            Files.createDirectories(withLink.toPath());
+            Files.write(withLink.resolve("file").toPath(), new byte[]{ 1 });
+            Files.createSymbolicLink(withLink.resolve("link").toPath(), outside.toPath().toAbsolutePath());
+            assertTrue(link.resolve("file").exists());
+            assertTrue(withLink.resolve("link").resolve("file").exists());
+
+            open(cfs, directories, true);
+
+            assertTrue(locked.resolve("file").exists());
+            assertFalse(Files.exists(link.toPath(), LinkOption.NOFOLLOW_LINKS));
+            assertTrue(outside.resolve("file").exists());
+            assertFalse(regularFile.exists());
+            assertFalse(withLink.exists());
+        }
+        finally
+        {
+            if (locked.exists())
+                Files.setPosixFilePermissions(locked.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"));
+            root.deleteRecursive();
+        }
+    }
+
+    @Test
+    public void indexDirectoryIsKeptForAnIndexOfAnUnknownClass() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int PRIMARY KEY, b int)");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        File root = cfs.getDirectories().getDirectoryForNewSSTables().parent().resolve("unknown-" + currentTable());
+        Directories directories = new Directories(cfs.metadata(),
+                                                  List.of(new Directories.DataDirectory(root.resolve("1"))));
+        List<File> tableDirectories = directories.getCFDirectories();
+        try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.INDEX_UNKNOWN_IGNORE,
+                                                                  true))
+        {
+            IndexMetadata unknown = IndexMetadata.fromSchemaMetadata("later_index", IndexMetadata.Kind.CUSTOM,
+                                                                     Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME,
+                                                                            "org.example.LaterIndex",
+                                                                            IndexTarget.TARGET_OPTION_NAME, "b"));
+            TableMetadata current = cfs.metadata();
+            TableMetadata withUnknown = current.unbuild().indexes(current.indexes.with(unknown)).build();
+            Schema.instance.transform(schema -> {
+                KeyspaceMetadata ksm = schema.getNullable(KEYSPACE);
+                return schema.withAddedOrUpdated(ksm.withSwapped(ksm.tables.withSwapped(withUnknown)));
+            });
+            assertTrue(cfs.indexManager.getIndexByName("later_index") instanceof NoopIndex);
+            createIndexFiles(tableDirectories);
+
+            open(cfs, directories, true);
+            assertIndexFiles(tableDirectories, true);
+        }
+        finally
+        {
+            root.deleteRecursive();
+        }
+    }
+
+    /**
+     * Opens another store of the table over the given directories. It is left as it is: invalidating it would
+     * unregister the metrics of the table.
+     */
+    private static void open(ColumnFamilyStore cfs, Directories directories, boolean loadSSTables)
+    {
+        new ColumnFamilyStore(cfs.keyspace, cfs.getTableName(), Util.newSeqGen(), cfs.metadata, directories,
+                              loadSSTables, false, true);
+    }
+
+    private static void createIndexFiles(List<File> tableDirectories) throws IOException
+    {
+        for (File directory : tableDirectories)
+        {
+            Files.createDirectories(directory.resolve(Directories.JSON_INDEX_SUBDIR).resolve("data").toPath());
+            Files.write(directory.resolve(Directories.JSON_INDEX_SUBDIR).resolve("data").resolve("file").toPath(),
+                        new byte[]{ 1 });
+            Files.createDirectories(directory.resolve("other").toPath());
+        }
+    }
+
+    private static void assertIndexFiles(List<File> tableDirectories, boolean exist)
+    {
+        for (File directory : tableDirectories)
+            assertEquals(directory.toString(), exist, directory.resolve(Directories.JSON_INDEX_SUBDIR).exists());
+    }
+
+    /** An index that owns the directory of the JSON indexes of its table. */
+    public static class DirectoryOwningIndex extends StubIndex
+    {
+        public DirectoryOwningIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public boolean ownsDirectory(String name)
+        {
+            return Directories.JSON_INDEX_SUBDIR.equals(name);
         }
     }
 

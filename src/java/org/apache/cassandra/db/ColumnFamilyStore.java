@@ -693,6 +693,8 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
         {
             initialBuilds.add(indexManager.addIndex(info, true));
         }
+        if (loadSSTables && DatabaseDescriptor.isDaemonInitialized())
+            removeUnownedJsonIndexDirectories();
 
         metric = new TableMetrics(this, memtableMetrics);
 
@@ -725,6 +727,21 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
             topPartitions = null;
         else
             topPartitions = new TopPartitionTracker(metadata());
+    }
+
+    /**
+     * Deletes the directory of the JSON indexes of the table in every data directory when no index of the table owns
+     * it: the files left by a drop of the last JSON index that did not delete them, because the node stopped first or
+     * the deletion failed.
+     */
+    private void removeUnownedJsonIndexDirectories()
+    {
+        for (Index index : indexManager.listIndexes())
+        {
+            if (index.ownsDirectory(Directories.JSON_INDEX_SUBDIR))
+                return;
+        }
+        directories.removeJsonIndexDirectories();
     }
 
     /**

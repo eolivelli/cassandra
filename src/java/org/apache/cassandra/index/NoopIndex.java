@@ -29,6 +29,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.WriteContext;
@@ -146,6 +147,16 @@ public final class NoopIndex implements Index, INotificationConsumer
     public boolean managesOwnBuildStatus()
     {
         return true;
+    }
+
+    /**
+     * True for the directory of the JSON indexes, whatever the unknown class: the index may be a JSON index that this
+     * release does not know, whose files must be kept.
+     */
+    @Override
+    public boolean ownsDirectory(String name)
+    {
+        return Directories.JSON_INDEX_SUBDIR.equals(name);
     }
 
     /**

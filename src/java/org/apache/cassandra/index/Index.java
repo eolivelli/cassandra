@@ -501,8 +501,9 @@ public interface Index
     }
 
     /**
-     * Whether a directory belongs to this index. Called when the table is opened, once its indexes are registered: the
-     * directory {@code json_index} is deleted when no index of the table owns it. No other directory is.
+     * Whether a directory belongs to this index. Called when a node opens the table with its sstables, once its indexes
+     * are registered: the directory {@link org.apache.cassandra.db.Directories#JSON_INDEX_SUBDIR} is deleted in every
+     * data directory when no index of the table owns it. No other directory is.
      *
      * @param name the name of a directory directly under the directory of the table
      * @return true if the directory holds data of this index
