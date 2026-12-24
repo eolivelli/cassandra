@@ -157,7 +157,11 @@ sequenceDiagram
   ([section 9.1](05-BUILDS-LIFECYCLE.md)); until then its range is pending. A source scan does the same.
 - A refresh entry costs more than the write it stands for (section 6.7), so refresh entries have a bounded share of
   indexer time, `refresh_share` (default 10%), exceeded only when no live write is waiting or a flush waits for them.
-  An overloaded shard therefore never turns writes into refresh entries: it marks a gap.
+  An overloaded shard therefore never turns writes into refresh entries: it marks a gap. Each shard counts the
+  indexer time of its batches by kind of entry, an entry of the build lane as a build entry, each base read going to
+  the kind of its entry, and halves the counts each time they add up to a second, so the shares follow the load of
+  the last seconds. The shares are checked once per batch: a lane that goes before the live one gives at most its
+  share of the entries of the batch before the live writes, and the rest after them.
 
 **Pressure.** Queues are bounded **in time**, from the measured service time of each kind of entry. The pressure on a
 shard is the highest of:
@@ -319,10 +323,15 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   it, so a dead disk never holds more than one thread. A probe that does not move for 10 seconds gives its permit
   back too. With a single directory nothing can be spared: a stuck disk stops the indexing of every table of the
   node, and gaps open.
-- **A refresh entry may read another disk**: shards do not move when the disk boundaries change. A thread blocked in the
-  base read counts for the directory of the sstable it reads, not for the one of the shard. While a directory is
-  stalled, no refresh entry of a key with sstables there is started. It stays in its lane; when it carries an epoch, the
-  flush does not wait for it and leaves a gap.
+- **A refresh entry may read another disk**: shards do not move when the disk boundaries change. The base reads of a
+  batch are done before its permit is taken, so the permit counts the documents they read and no permit is held in a
+  read. The batch is cut to its bound with the rows read: once one more would pass it, the read stops, and the refresh
+  entries left out go back to their places in their lanes. A thread in a base read counts as a thread of each directory of the sstables it reads, beside the one of its
+  shard, and with several directories the reads of one never take the last thread. A stalled directory takes one
+  read at a time, a probe; only a read that succeeds ends the stall, and a directory without shards is kept while it
+  is stalled. A refresh entry that is not started stays queued, out of its lane, until a stall ends or a read leaves
+  such a directory, then goes back to its place; when it carries an epoch, the flush does not wait for it and leaves
+  a gap.
 - **The documents built at once are limited**, because a parsed tree takes several times its text, and the description
   of the document with the Lucene fields that the engine makes of it up to 470 times. The engine makes those fields
   while the description is still held, so both count. Measured on JDK 21 with references of 4 bytes (compressed oops)
