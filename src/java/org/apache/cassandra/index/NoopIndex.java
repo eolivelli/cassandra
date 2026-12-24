@@ -44,12 +44,15 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 
 /**
  * Dummy index used when an unknown index is found in system_schema.index and INDEX_UNKNOWN_IGNORE=true
  *
  * This is just a mock implementation to prevent problems with old schemas containing unknown indexes.
- * It ignores writes, declares that it supports no expressions, and throws an exception when asked to search.
+ * It ignores writes, declares that it supports no expressions, is never queryable nor marked built, and throws an
+ * exception when asked to search.
  */
 public final class NoopIndex implements Index, INotificationConsumer
 {
@@ -125,10 +128,39 @@ public final class NoopIndex implements Index, INotificationConsumer
         return NO_OP_TASK;
     }
 
+    /**
+     * True, as before the index managed its own build status: a build of the no-op index does nothing.
+     */
     @Override
     public boolean shouldBuildBlocking()
     {
         return true;
+    }
+
+    /**
+     * True so that the index manager never marks this index built: it reports no status, so it is never queryable on
+     * this node, and the other nodes see its status as unknown. That does not keep them from routing reads to this
+     * node: the version gate of the index class does.
+     */
+    @Override
+    public boolean managesOwnBuildStatus()
+    {
+        return true;
+    }
+
+    /**
+     * There is nothing to build.
+     */
+    @Override
+    public Future<?> rebuild()
+    {
+        return ImmediateFuture.success(null);
+    }
+
+    @Override
+    public boolean isQueryable(Status status)
+    {
+        return false;
     }
 
     @Override

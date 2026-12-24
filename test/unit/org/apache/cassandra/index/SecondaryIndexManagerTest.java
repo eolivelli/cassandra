@@ -64,7 +64,11 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
 import org.apache.cassandra.notifications.SSTableListChangedNotification;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.streaming.StreamOperation;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMKiller;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.KillerForTests;
@@ -826,7 +830,28 @@ public class SecondaryIndexManagerTest extends CQLTester
                                         Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, "org.apache.cassandra.index.sasi.SASIIndex",
                                                IndexTarget.TARGET_OPTION_NAME, "c"));
 
-            cfs.indexManager.addIndex(indexMetadata, true);
+            TableMetadata current = cfs.metadata();
+            TableMetadata withUnknown = current.unbuild().indexes(current.indexes.with(indexMetadata)).build();
+            Schema.instance.transform(schema -> {
+                KeyspaceMetadata ksm = schema.getNullable(KEYSPACE);
+                return schema.withAddedOrUpdated(ksm.withSwapped(ksm.tables.withSwapped(withUnknown)));
+            });
+            // the mark of an earlier release, which marked the no-op index built
+            SystemKeyspace.setIndexBuilt(KEYSPACE, "index_name");
+            cfs.indexManager.rebuildIndexesBlocking(Collections.singleton("index_name"));
+
+            // the no-op index takes writes, but it is neither queryable nor marked built, also after a rebuild
+            Index noop = cfs.indexManager.getIndexByName("index_name");
+            assertTrue(noop instanceof NoopIndex);
+            assertTrue(cfs.indexManager.isIndexWritable(noop));
+            assertFalse(cfs.indexManager.isIndexQueryable(noop));
+            assertFalse(noop.isQueryable(Index.Status.BUILD_SUCCEEDED));
+            assertEquals(Collections.singletonList("index_name"),
+                         SystemKeyspace.getBuiltIndexes(KEYSPACE, Collections.singleton("index_name")));
+            assertFalse(cfs.indexManager.getBuiltIndexNames().contains("index_name"));
+            assertEquals(Index.Status.UNKNOWN,
+                         IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(),
+                                                                    KEYSPACE, "index_name"));
         }
         finally
         {
