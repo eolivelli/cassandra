@@ -42,6 +42,7 @@ import org.apache.cassandra.index.json.status.IndexStatus;
 import org.apache.cassandra.index.json.write.IndexWrites;
 import org.apache.cassandra.notifications.INotification;
 import org.apache.cassandra.notifications.INotificationConsumer;
+import org.apache.cassandra.notifications.MemtableDiscardedNotification;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -64,8 +65,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * after the schema is applied: from then on the writes that reach the node are queued for them (see
  * {@link LiveShards}). The rows that the table holds already, and the writes whose indexer ran before, are not indexed:
  * a build or a scan of existing data starts only once the shards are open. A failure to open them leaves nothing open,
- * and the index reports it as the failure of its initialization. The shards are closed by the invalidate task, at the
- * drop of the index or of its table, which deletes their files, and by the unload task, which keeps them. Nothing
+ * and the index reports it as the failure of its initialization. The flush task of each memtable commits the shards
+ * (see {@link org.apache.cassandra.index.json.write.TableFlushes}). The shards are closed by the invalidate task, at
+ * the drop of the index or of its table, which deletes their files, and by the unload task, which keeps them. Nothing
  * closes them when the node shuts down: the process ends with them.
  * <p>
  * The index reports itself built, and so queryable, only when its shards cover the table: once they are open, the
@@ -341,7 +343,15 @@ public final class IndexLifecycle
     {
         if (notification instanceof SSTableAddedNotification
             && !((SSTableAddedNotification) notification).memtable().isPresent())
+        {
             uncovered("the table got sstables whose rows are not indexed");
+        }
+        else if (notification instanceof MemtableDiscardedNotification)
+        {
+            LiveShards open = shards;
+            if (open != null)
+                open.flushes().epochEnded(((MemtableDiscardedNotification) notification).memtable);
+        }
     }
 
     /**
@@ -508,18 +518,28 @@ public final class IndexLifecycle
         return null;
     }
 
-    /** @see Index#getBlockingFlushTask(Memtable) */
+    /**
+     * As {@link #getBlockingFlushTask(Memtable, BooleanSupplier)}, with the sstable writers taken as finished.
+     *
+     * @see Index#getBlockingFlushTask(Memtable)
+     */
     @Nullable
     public Callable<?> getBlockingFlushTask(Memtable memtable)
     {
-        return null;
+        return getBlockingFlushTask(memtable, () -> true);
     }
 
-    /** @see Index#getBlockingFlushTask(Memtable, BooleanSupplier) */
+    /**
+     * The flush task of the open shards (see {@link org.apache.cassandra.index.json.write.TableFlushes}); none when
+     * no shard is open.
+     *
+     * @see Index#getBlockingFlushTask(Memtable, BooleanSupplier)
+     */
     @Nullable
     public Callable<?> getBlockingFlushTask(Memtable memtable, BooleanSupplier sstablesWritten)
     {
-        return null;
+        LiveShards open = shards;
+        return open == null ? null : open.flushes().task(memtable, sstablesWritten);
     }
 
     /**

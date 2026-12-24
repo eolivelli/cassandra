@@ -633,8 +633,9 @@ public class RefreshEntryTest
     }
 
     /**
-     * An entry not started, out of its lane, is dropped and uncharged when the queue closes; a request coalesced into
-     * it, or into an entry taken and then given back, moves it to the lane of a flushing memtable when it goes back.
+     * An entry not started, out of its lane, is dropped and uncharged when the queue closes; a request of a flushing
+     * memtable coalesced into it leaves a gap for that epoch, which raises its lowest epoch; a request coalesced into
+     * an entry taken and then given back moves it to the lane of a flushing memtable when it goes back.
      */
     @Test
     public void testEntriesThatWaitForTheirRead() throws Exception
@@ -652,34 +653,105 @@ public class RefreshEntryTest
         fixture.table.enqueueRefresh(parked, 0);
         drain();
         assertThat(queue.waitingReads()).isEqualTo(1);
+        fixture.table.enqueueRefresh(parked, 4);
         queue.flushing(3);
         fixture.table.enqueueRefresh(parked, 3);
+        assertThat(queue.hasGap(3)).isTrue();
         assertThat(queue.waitingReads()).isEqualTo(1);
         fixture.pool.endRead(Set.of(stuck), other, true);
         assertThat(fixture.pool.isStalled(stuck)).isFalse();
         assertThat(queue.claim(1, NO_TARGET)).isZero();
-        assertThat(queue.queuedEntries()).extracting(entry -> entry.lane).containsExactly(Lane.FLUSHING_REFRESH);
+        assertThat(queue.queuedEntries()).extracting(QueueEntry::epoch).containsExactly(4L);
+        assertThat(queue.queuedEntries()).extracting(entry -> entry.lane).containsExactly(Lane.REFRESH);
         queue.release(0, List.of());
+        queue.flushed(3);
+        queue.endEpoch(3);
+        queue.flushing(4);
+        assertThat(queue.queuedEntries()).extracting(entry -> entry.lane).containsExactly(Lane.FLUSHING_REFRESH);
 
         fixture.table.enqueueRefresh(taken, 0);
         int part = queue.claim(1, NO_TARGET);
         List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
         assertThat(batch).extracting(entry -> entry.lane).containsOnly(Lane.FLUSHING_REFRESH, Lane.REFRESH);
-        fixture.table.enqueueRefresh(taken, 3);
+        fixture.table.enqueueRefresh(taken, 4);
         queue.giveBack(part, batch);
         assertThat(queue.queuedEntries()).extracting(entry -> entry.lane)
                                          .containsExactly(Lane.FLUSHING_REFRESH, Lane.FLUSHING_REFRESH);
 
-        // parked again, then the queue closes
+        // parked again once the flush is over, then the queue closes
+        queue.flushed(4);
         assertThat(fixture.pool.startRead(Set.of(stuck), other)).isTrue();
         stall();
         drain();
         assertThat(queue.waitingReads()).isEqualTo(1);
+        assertThat(queue.hasGap(4)).isFalse();
         assertThat(fixture.refreshes.used()).isPositive();
         fixture.table.close();
         assertThat(queue.waitingReads()).isZero();
         assertThat(fixture.refreshes.used()).isZero();
         fixture.pool.endRead(Set.of(stuck), other, false);
+    }
+
+    /**
+     * A flush does not wait for the entries that wait for a stalled directory: the shard gets a gap for the flushing
+     * epoch that one of them carries, when the flush starts or when the entry parks. The gap drops an entry whose
+     * writes are all of that epoch, raises the lowest epoch of one whose lowest only is, and leaves the others; the
+     * barriers of range operations still wait for those that stay.
+     */
+    @Test
+    public void testFlushDoesNotWaitForTheEntriesOfAStalledDirectory() throws Exception
+    {
+        open();
+        Path stuck = folder.getRoot().toPath().resolve("stuck");
+        Path other = folder.getRoot().toPath().resolve("other");
+        DecoratedKey only = decorated(shard.key(0));
+        DecoratedKey lowest = decorated(shard.key(shard.key(0) + 1));
+        DecoratedKey around = decorated(shard.key(shard.key(shard.key(0) + 1) + 1));
+        for (DecoratedKey key : List.of(only, lowest, around))
+            fixture.rows.directories(key, Set.of(stuck));
+        assertThat(fixture.pool.startRead(Set.of(stuck), other)).isTrue();
+        stall();
+        fixture.table.enqueueRefresh(only, 5);
+        fixture.table.enqueueRefresh(lowest, 5);
+        fixture.table.enqueueRefresh(lowest, 7);
+        fixture.table.enqueueRefresh(around, 3);
+        fixture.table.enqueueRefresh(around, 9);
+        drain();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> queue.waitingReads() == 3);
+        assertThat(queue.drained(9).isPassed()).isTrue();
+        assertThat(queue.hasGap(5)).isFalse();
+        ShardQueue.Barrier range = queue.barrier();
+        assertThat(range.isPassed()).isFalse();
+        long dropped = fixture.table.droppedEntries();
+
+        queue.flushing(5);
+        assertThat(queue.hasGap(5)).isTrue();
+        assertThat(fixture.table.droppedEntries()).isEqualTo(dropped + 1);
+        assertThat(queue.waitingReads()).isEqualTo(2);
+        assertThat(queue.drained(9).isPassed()).isTrue();
+        assertThat(range.isPassed()).isFalse();
+        queue.flushed(5);
+
+        // an entry that parks while its epoch is flushing
+        queue.flushing(8);
+        DecoratedKey late = decorated(shard.key(shard.key(shard.key(shard.key(0) + 1) + 1) + 1));
+        fixture.rows.directories(late, Set.of(stuck));
+        fixture.table.enqueueRefresh(late, 8);
+        drain();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> queue.hasGap(8));
+        assertThat(queue.drained(8).isPassed()).isTrue();
+        assertThat(fixture.table.droppedEntries()).isEqualTo(dropped + 2);
+        assertThat(queue.waitingReads()).isEqualTo(2);
+        queue.flushed(8);
+
+        // the stall ends: the entries left are read and applied
+        fixture.pool.endRead(Set.of(stuck), other, true);
+        assertThat(fixture.pool.isStalled(stuck)).isFalse();
+        drain();
+        assertThat(range.await(1, TimeUnit.MINUTES)).isTrue();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> queue.pending() == 0);
+        assertThat(fixture.rows.reads()).isEqualTo(2);
+        assertThat(fixture.refreshes.used()).isZero();
     }
 
     /** Ticks the detector of stalls until a directory where a thread works without progress is stalled. */

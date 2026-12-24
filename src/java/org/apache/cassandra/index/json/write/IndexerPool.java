@@ -116,6 +116,8 @@ public final class IndexerPool implements IoListener
     private volatile int registeredShards;
     /** By data directory. Guarded by this. */
     private final Map<Path, Directory> directories = new HashMap<>();
+    /** The data directories that are stalled, read without the lock of the pool. */
+    private final Set<Path> stalledDirectories = ConcurrentHashMap.newKeySet();
     /** By shard directory, for the I/O calls. */
     private final Map<Path, Directory> byShardDirectory = new ConcurrentHashMap<>();
     /** The threads that have work. Guarded by this. */
@@ -438,6 +440,7 @@ public final class IndexerPool implements IoListener
     {
         if (!directory.unstall())
             return false;
+        stalledDirectories.remove(directory.path);
         readResumes.incrementAndGet();
         return true;
     }
@@ -515,7 +518,10 @@ public final class IndexerPool implements IoListener
                 directory.idleNanos += counted;
                 // also a probe that has not moved since it came in gives its permit back
                 if (directory.idleNanos >= STALL_NANOS)
+                {
                     directory.stall();
+                    stalledDirectories.add(directory.path);
+                }
             }
             else
             {
@@ -527,12 +533,46 @@ public final class IndexerPool implements IoListener
     }
 
     /**
-     * @return whether the data directory is stalled now
+     * @return whether the data directory is stalled now. Without the lock of the pool, so that a flush that waits can
+     * ask it often.
      */
-    public synchronized boolean isStalled(Path dataDirectory)
+    public boolean isStalled(Path dataDirectory)
+    {
+        return stalledDirectories.contains(dataDirectory);
+    }
+
+    /**
+     * A commit of a shard works in the data directory from now on, until the returned work ends: the directory stalls
+     * when nothing moves there meanwhile, as when a thread works there.
+     */
+    public synchronized DirectoryWork commitStarted(Path dataDirectory)
     {
         Directory directory = directories.get(dataDirectory);
-        return directory != null && directory.stalled;
+        if (directory == null)
+            return moved -> {};
+        directory.active++;
+        // a stall measured before the commit came in does not count against it
+        if (directory.active == 1)
+            directory.idleNanos = 0;
+        return moved -> commitEnded(directory, moved);
+    }
+
+    private synchronized void commitEnded(Directory directory, boolean moved)
+    {
+        directory.active--;
+        if (moved)
+            directory.progress.incrementAndGet();
+    }
+
+    /**
+     * Work in a data directory, other than that of the indexer threads.
+     */
+    public interface DirectoryWork
+    {
+        /**
+         * @param moved whether it wrote to the directory: a work that failed or wrote nothing does not end a stall
+         */
+        void ended(boolean moved);
     }
 
     /**

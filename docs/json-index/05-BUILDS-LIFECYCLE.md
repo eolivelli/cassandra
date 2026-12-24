@@ -848,10 +848,10 @@ If no shard can be read, the index is discarded and built.
 record explains: the ranges are not indexed until a build of about the whole node ends. The online
 `nodetool upgradesstables` and `scrub` are recorded as any rewrite.
 
-**Before the journal exists.** Until this startup is built, no journal names the shards and they hold nothing but their
-empty first commit, with generation 0 and boot counter 1: opening the index deletes the `json_index/<nonce>/` left by
-an earlier start and creates empty shards. The startup removes that deletion: a shard directory that no journal record
-names is deleted, never adopted.
+**Before the journal exists.** Until this startup is built, no journal names the shards, and their commits, made by
+the flushes with generation 0 and boot counter 1, are not enough for a restart: opening the index deletes the
+`json_index/<nonce>/` left by an earlier start and creates empty shards. The startup removes that deletion: a shard
+directory that no journal record names is deleted, never adopted.
 
 ### 9.4 Path indexes and generations
 

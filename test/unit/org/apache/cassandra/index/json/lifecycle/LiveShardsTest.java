@@ -49,6 +49,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
@@ -58,6 +59,7 @@ import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.DocumentKey;
+import org.apache.cassandra.index.json.engine.PinnedCommit;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.SearchCursor;
 import org.apache.cassandra.index.json.engine.SearchRequest;
@@ -72,6 +74,7 @@ import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
+import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.index.json.shard.ShardSlices;
 import org.apache.cassandra.index.json.shard.TableEngineSettings;
 import org.apache.cassandra.index.json.write.IndexerPool;
@@ -592,6 +595,78 @@ public class LiveShardsTest extends CQLTester
         assertNotQueryable(index, null);
     }
 
+    /**
+     * The flush of the table commits each shard that applied writes since its last commit, waits for no shard beyond
+     * its writes, and forgets the epoch once its memtable is discarded.
+     */
+    @Test
+    public void testFlushCommitsTheShards() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        LiveShards shards = live(index);
+        Memtable memtable = getCurrentColumnFamilyStore().getCurrentMemtable();
+        for (int key = 0; key < 50; key++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + '}');
+        awaitApplied(index);
+        assertThat(shards.queues().queues()).allSatisfy(queue -> assertThat(queue.committedChanges()).isZero());
+        List<ShardCommitData> before = new ArrayList<>();
+        for (IndexShard shard : shards.shards())
+            before.add(shard.lastCommit());
+
+        flush();
+        for (int i = 0; i < shards.shards().size(); i++)
+        {
+            ShardQueue queue = shards.queues().queues().get(i);
+            assertThat(queue.committedChanges()).isEqualTo(queue.appliedChanges());
+            if (queue.appliedChanges() > 0)
+                assertThat(queue.shard().lastCommit()).isNotSameAs(before.get(i));
+            else
+                assertThat(queue.shard().lastCommit()).isSameAs(before.get(i));
+            assertThat(queue.hasGap(shards.queues().epochOf(memtable))).isFalse();
+        }
+        assertThat(shards.queues().queues()).anySatisfy(queue -> assertThat(queue.appliedChanges()).isPositive());
+        assertThat(shards.flushes().gaps()).isZero();
+        assertThat(shards.flushes().budgetOf(memtable)).isNull();
+        assertThat(shards.queues().droppedEntries()).isZero();
+    }
+
+    /**
+     * A flush of the table waits for the writes queued before it: it ends well before its time runs out, and the
+     * last commit of the shards, not what a refresh shows, holds each document.
+     */
+    @Test
+    public void testFlushWaitsForTheQueuedWrites() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        LiveShards shards = live(index);
+        int keys = 50;
+        for (int key = 0; key < keys; key++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + '}');
+
+        long start = nanoTime();
+        getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        long elapsed = nanoTime() - start;
+        long flushWait = TimeUnit.MILLISECONDS.toNanos(settings().flush_wait_timeout.toMilliseconds());
+        assertThat(elapsed).isLessThan(flushWait / 3);
+        assertThat(shards.flushes().gaps()).isZero();
+        for (int key = 0; key < keys; key++)
+        {
+            int found = 0;
+            for (IndexShard shard : shards.shards())
+            {
+                try (PinnedCommit commit = shard.engine().pinLastCommit();
+                     ShardReader reader = commit.openReader())
+                {
+                    if (reader.lookup(documentKey(key)) != null)
+                        found++;
+                }
+            }
+            assertThat(found).as("key %s", key).isEqualTo(1);
+        }
+    }
+
     @Test
     public void testTwoTables() throws Throwable
     {
@@ -657,6 +732,9 @@ public class LiveShardsTest extends CQLTester
         refresh();
         assertThat(count(index)).isEqualTo(100);
         assertThat(Files.isDirectory(shards.indexDirectories().get(0))).isTrue();
+        flush();
+        assertThat(queues.queues()).anySatisfy(queue -> assertThat(queue.committedChanges()).isPositive());
+        Memtable memtable = getCurrentColumnFamilyStore().getCurrentMemtable();
 
         drop.run();
 
@@ -666,6 +744,8 @@ public class LiveShardsTest extends CQLTester
         assertThat(QueueSpace.writes().used()).isZero();
         assertThat(RefreshScheduler.node().tables()).doesNotContain(name);
         assertThat(NodeShards.node().openShards()).isEqualTo(openBefore);
+        assertThat(shards.flushes().close(0, TimeUnit.NANOSECONDS)).isTrue();
+        assertThat(index.lifecycle().getBlockingFlushTask(memtable, () -> true)).isNull();
         for (IndexShard shard : shards.shards())
             assertThatThrownBy(() -> shard.engine().acquireReader()).isInstanceOf(IllegalStateException.class);
         // the files of the index and the directory of the JSON indexes, now empty, are deleted
@@ -819,6 +899,7 @@ public class LiveShardsTest extends CQLTester
         assertThat(inert.getInitializationTask()).isNull();
         assertThat(inert.lifecycle().shards()).isNull();
         assertThat(inert.writes().queues()).isNull();
+        assertThat(inert.getBlockingFlushTask(getCurrentColumnFamilyStore().getCurrentMemtable(), () -> true)).isNull();
         inert.getUnloadTask().call();
         inert.getInvalidateTask().call();
 

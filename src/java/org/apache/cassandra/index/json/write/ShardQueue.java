@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongPredicate;
 import javax.annotation.Nullable;
@@ -82,6 +83,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * otherwise (the removal of tokens, of matching documents or of all of them, the addition of shards) has to run
  * through the queue, behind its barrier, and then clear the map and refresh: the engine of the shard refuses them
  * meanwhile (see {@link IndexShard#writtenByQueue}).
+ * <p>
+ * The flush of a memtable waits until no entry of its epoch or an earlier one is queued ({@link #drained}), then
+ * commits the shard ({@link #commit}); a flush that stops waiting gives the shard a gap for the epoch ({@link #gap}).
  */
 public final class ShardQueue
 {
@@ -133,6 +137,19 @@ public final class ShardQueue
     private long waitingSince;
     /** The indexer time served, by {@link Served}, decayed. Guarded by this. */
     private final long[] servedNanos = new long[Served.values().length];
+    /** The barriers of {@link #drained}, whose sequence is an epoch. Guarded by this. */
+    private final List<Barrier> epochBarriers = new ArrayList<>();
+    /**
+     * The entries queued and taken, by epoch, those of {@link #waitingReads} left out. Guarded by this.
+     */
+    private final EpochCounts pendingEpochs = new EpochCounts();
+    /** Set when {@link #pendingEpochs} misses an entry that leaves: the shard fails. Guarded by this. */
+    @Nullable
+    private IllegalStateException inconsistency;
+    /** The epochs whose writes the shard misses, see {@link #gap}. Guarded by this. */
+    private final Set<Long> gaps = new HashSet<>();
+    /** By part, the entries taken and not yet released or given back. Guarded by this. */
+    private final List<QueueEntry>[] takenEntries;
     /** By part, the bucket that the next batch starts with. Guarded by this. */
     private final int[] nextBucket;
     /** By part. Guarded by this. */
@@ -160,6 +177,11 @@ public final class ShardQueue
     private final LongAdder failedReads = new LongAdder();
     private final VersionMap versions = new VersionMap();
     private final Object refreshLock = new Object();
+    /** The batches that changed the shard so far. */
+    private final AtomicLong appliedChanges = new AtomicLong();
+    /** The changes that the last commit of {@link #commit} holds. Written under the commit lock. */
+    private volatile long committedChanges;
+    private final Object commitLock = new Object();
     /** The queues of the table, which take the refresh entries; set once they open, before the first entry. */
     private volatile TableQueues table;
 
@@ -191,6 +213,7 @@ public final class ShardQueue
         this.queued = new ArrayDeque[buckets][];
         this.nextBucket = new int[buckets];
         this.taken = new boolean[buckets];
+        this.takenEntries = new List[buckets];
     }
 
     /**
@@ -222,64 +245,140 @@ public final class ShardQueue
         return dataDirectory;
     }
 
+    /** What {@link #place} did with an entry. */
+    enum Placement
+    {
+        QUEUED,
+        /** Not queued: the shard has failed or the queue is closed. */
+        REFUSED,
+        /** Not queued: the shard has a gap for the epoch of the entry. */
+        GAP
+    }
+
     /**
-     * Queues an entry, which must be charged already.
+     * Queues an entry, which must be charged already. Its epoch must not change while it is queued or taken.
      *
-     * @return false when the shard has failed or the queue is closed: the entry is not queued and the caller drops it
+     * @return false when the entry is not queued, see {@link #place}: the caller drops it
      */
     boolean offer(QueueEntry entry, Lane lane)
     {
+        return place(entry, lane) == Placement.QUEUED;
+    }
+
+    /**
+     * As {@link #offer}, with the reason why an entry is not queued, which the caller drops.
+     */
+    Placement place(QueueEntry entry, Lane lane)
+    {
         boolean signal;
         long now = nanoTime();
+        List<QueueEntry> dropped = new ArrayList<>(0);
         synchronized (this)
         {
             if (failed || closed)
-                return false;
+                return Placement.REFUSED;
+            if (entry.epoch() != 0 && gaps.contains(entry.epoch()))
+                return Placement.GAP;
             if (entry.kind() == QueueEntry.Kind.REFRESH)
             {
-                if (coalesce(entry.key(), entry.epoch()))
+                if (coalesce(entry.key(), entry.epoch(), dropped))
                 {
                     if (entry.charge != null)
                         entry.charge.release(entry.bytes());
                     entry.charge = null;
-                    return true;
+                    signal = false;
                 }
-                pendingRefreshes.put(entry.key(), entry);
+                else
+                {
+                    pendingRefreshes.put(entry.key(), entry);
+                    signal = enqueue(entry, lane, now);
+                }
             }
-            entry.sequence = nextSequence++;
-            entry.enqueuedNanos = now;
-            entry.lane = laneOf(entry, lane);
-            lane(bucketOf(entry), entry.lane).addLast(entry);
-            queuedCount++;
-            signal = !signalled;
-            signalled = true;
+            else
+            {
+                signal = enqueue(entry, lane, now);
+            }
         }
+        for (QueueEntry gapped : dropped)
+            table.dropForGap(gapped);
+        failIfInconsistent();
         if (signal)
             pool.signal();
-        return true;
+        return Placement.QUEUED;
+    }
+
+    /**
+     * @return whether the pool is to be signalled. Guarded by this.
+     */
+    private boolean enqueue(QueueEntry entry, Lane lane, long now)
+    {
+        pendingEpochs.add(entry.epoch());
+        entry.sequence = nextSequence++;
+        entry.enqueuedNanos = now;
+        entry.lane = laneOf(entry, lane);
+        lane(bucketOf(entry), entry.lane).addLast(entry);
+        queuedCount++;
+        boolean signal = !signalled;
+        signalled = true;
+        return signal;
     }
 
     /**
      * Makes the refresh entry of the key whose read has not started stand for one more request too: it keeps its
      * enqueue time, and the lowest and the highest epoch of the writes among the requests. A request without a write
-     * changes neither. An entry whose lowest epoch becomes that of a memtable being flushed moves to its lane.
+     * changes neither. An entry whose lowest epoch becomes that of a memtable being flushed moves to its lane; one
+     * that waits for a stalled directory leaves a gap for that epoch instead, as the flush does not wait for it.
      *
      * @param epoch of the write of the request, 0 when none
-     * @return false when the key has no such entry, or the queue takes no entry any more
+     * @return false when the key has no such entry, the queue takes no entry any more or the shard has a gap for the
+     * epoch
      */
-    synchronized boolean coalesce(DecoratedKey key, long epoch)
+    boolean coalesce(DecoratedKey key, long epoch)
+    {
+        List<QueueEntry> dropped = new ArrayList<>(0);
+        boolean coalesced;
+        synchronized (this)
+        {
+            coalesced = coalesce(key, epoch, dropped);
+        }
+        for (QueueEntry entry : dropped)
+            table.dropForGap(entry);
+        failIfInconsistent();
+        return coalesced;
+    }
+
+    /**
+     * See {@link #coalesce(DecoratedKey, long)}. Guarded by this.
+     *
+     * @param dropped receives the entries that a gap drops
+     */
+    private boolean coalesce(DecoratedKey key, long epoch, List<QueueEntry> dropped)
     {
         QueueEntry pending = pendingRefreshes.get(key);
-        if (pending == null || failed || closed)
+        if (pending == null || failed || closed || (epoch != 0 && gaps.contains(epoch)))
             return false;
         if (epoch == 0)
             return true;
+        boolean parked = waitingReads.contains(pending);
         pending.highestEpoch = Math.max(pending.highestEpoch, epoch);
-        if (pending.epoch() != 0 && pending.epoch() <= epoch)
-            return true;
+        if (pending.epoch() == 0 || epoch < pending.epoch())
+            lowerEpoch(pending, epoch, parked);
+        if (parked && flushingEpochs.contains(epoch))
+            markGap(epoch, dropped);
+        return true;
+    }
+
+    /** Guarded by this. */
+    private void lowerEpoch(QueueEntry pending, long epoch, boolean parked)
+    {
+        if (!parked)
+        {
+            removeEpoch(pending.epoch());
+            pendingEpochs.add(epoch);
+        }
         pending.setEpoch(epoch);
         Lane lane = laneOf(pending, Lane.REFRESH);
-        if (pending.lane != null && pending.lane != lane && !waitingReads.contains(pending))
+        if (pending.lane != null && pending.lane != lane && !parked)
         {
             int bucket = bucketOf(pending);
             // queued, not taken: its read would have started
@@ -289,7 +388,6 @@ public final class ShardQueue
                 insert(bucket, lane, List.of(pending));
             }
         }
-        return true;
     }
 
     /**
@@ -337,12 +435,46 @@ public final class ShardQueue
 
     /**
      * The entries of the memtable of this epoch, write and refresh entries, go to the lanes that are served first, also
-     * those queued later, until {@link #flushed}.
+     * those queued later, until {@link #flushed}. So do those that a thread has taken: given back, also after
+     * {@link #flushed}, they return to the lanes served first, ahead of the newer entries of their keys there. The
+     * shard gets a gap for the epoch when one of {@link #waitingReads} carries it (see {@link #carries}), as the flush
+     * does not wait for them.
      */
-    public synchronized void flushing(long epoch)
+    public void flushing(long epoch)
     {
-        if (!flushingEpochs.add(epoch))
-            return;
+        List<QueueEntry> dropped = new ArrayList<>();
+        synchronized (this)
+        {
+            if (!flushingEpochs.add(epoch))
+                return;
+            moveToFlushingLanes(epoch);
+            for (QueueEntry entry : waitingReads)
+            {
+                if (carries(entry, epoch))
+                {
+                    markGap(epoch, dropped);
+                    break;
+                }
+            }
+        }
+        for (QueueEntry entry : dropped)
+            table.dropForGap(entry);
+        failIfInconsistent();
+    }
+
+    /** Guarded by this. */
+    private void moveToFlushingLanes(long epoch)
+    {
+        for (List<QueueEntry> batch : takenEntries)
+        {
+            if (batch == null)
+                continue;
+            for (QueueEntry entry : batch)
+            {
+                if (entry.epoch() == epoch)
+                    entry.lane = laneOf(entry, entry.lane);
+            }
+        }
         for (int bucket = 0; bucket < buckets; bucket++)
         {
             if (queued[bucket] == null)
@@ -406,6 +538,162 @@ public final class ShardQueue
     public synchronized void flushed(long epoch)
     {
         flushingEpochs.remove(epoch);
+    }
+
+    /**
+     * @return a barrier that passes once the queue holds no entry of an epoch above 0 and up to this one, queued or
+     * taken by a thread, including those queued after the call. Refresh entries of epoch 0 do not hold it, nor do
+     * those of {@link #waitingReads}, which leave a gap for the flushing epochs that they carry instead.
+     */
+    public synchronized Barrier drained(long epoch)
+    {
+        Barrier barrier = new Barrier(epoch, 0);
+        if (pendingEpochs.anyUpTo(epoch))
+            epochBarriers.add(barrier);
+        else
+            barrier.passed.decrement();
+        return barrier;
+    }
+
+    /**
+     * The shard misses writes of the epoch: its write entries queued now are dropped, and so are those queued or given
+     * back later, until {@link #endEpoch}; a refresh entry is dropped only when the lowest and the highest epoch of
+     * its writes are both this one, and has its lowest epoch raised to the next one when only that is this one. A
+     * batch that a thread applies goes on. The dropped entries count as dropped by the queues of the table.
+     */
+    public void gap(long epoch)
+    {
+        Preconditions.checkArgument(epoch != 0, "No gap for epoch 0");
+        List<QueueEntry> dropped = new ArrayList<>();
+        synchronized (this)
+        {
+            markGap(epoch, dropped);
+        }
+        for (QueueEntry entry : dropped)
+            table.dropForGap(entry);
+        failIfInconsistent();
+    }
+
+    /**
+     * Marks the gap and applies it to the queued entries, see {@link #gap}. Guarded by this.
+     *
+     * @param dropped receives the entries dropped, which the caller drops from the table outside the lock
+     */
+    private void markGap(long epoch, List<QueueEntry> dropped)
+    {
+        if (!gaps.add(epoch))
+            return;
+        List<QueueEntry> fromLanes = new ArrayList<>();
+        List<QueueEntry> raised = new ArrayList<>();
+        for (ArrayDeque<QueueEntry>[] lanes : queued)
+        {
+            if (lanes == null)
+                continue;
+            for (ArrayDeque<QueueEntry> entries : lanes)
+            {
+                if (entries == null)
+                    continue;
+                Iterator<QueueEntry> iterator = entries.iterator();
+                while (iterator.hasNext())
+                {
+                    QueueEntry entry = iterator.next();
+                    if (entry.epoch() != epoch)
+                        continue;
+                    iterator.remove();
+                    if (keptAfterGaps(entry, true))
+                        raised.add(entry);
+                    else
+                        fromLanes.add(entry);
+                }
+            }
+        }
+        reinsert(raised);
+        List<QueueEntry> parked = new ArrayList<>();
+        Iterator<QueueEntry> iterator = waitingReads.iterator();
+        while (iterator.hasNext())
+        {
+            QueueEntry entry = iterator.next();
+            if (entry.epoch() == epoch && !keptAfterGaps(entry, false))
+            {
+                iterator.remove();
+                parked.add(entry);
+            }
+        }
+        queuedCount -= fromLanes.size() + parked.size();
+        forget(fromLanes);
+        forget(parked);
+        leave(fromLanes);
+        leaveParked(parked);
+        dropped.addAll(fromLanes);
+        dropped.addAll(parked);
+    }
+
+    /**
+     * Applies the gaps to an entry, as {@link #gap} describes: a refresh entry whose lowest epoch is raised goes back
+     * to the lane of its kind. Guarded by this.
+     *
+     * @param counted whether the entry is in {@link #pendingEpochs}, which then counts its new epoch
+     * @return false when the entry is dropped, which the caller does
+     */
+    private boolean keptAfterGaps(QueueEntry entry, boolean counted)
+    {
+        long epoch = entry.epoch();
+        if (epoch == 0 || !gaps.contains(epoch))
+            return true;
+        if (entry.kind() != QueueEntry.Kind.REFRESH)
+            return false;
+        long raised = epoch;
+        while (gaps.contains(raised))
+        {
+            if (raised >= entry.highestEpoch())
+                return false;
+            raised++;
+        }
+        entry.setEpoch(raised);
+        if (entry.lane == Lane.FLUSHING_REFRESH)
+            entry.lane = Lane.REFRESH;
+        if (counted)
+        {
+            removeEpoch(epoch);
+            pendingEpochs.add(raised);
+            passEpochBarriers();
+        }
+        return true;
+    }
+
+    /**
+     * @return whether the entry stands for a write of the epoch, as far as the lowest and the highest epoch of its
+     * writes tell
+     */
+    private static boolean carries(QueueEntry entry, long epoch)
+    {
+        return entry.epoch() != 0 && entry.epoch() <= epoch && epoch <= Math.max(entry.epoch(), entry.highestEpoch());
+    }
+
+    /**
+     * The refresh entries leave the queue before their read starts: a later request for their key makes another
+     * entry. Guarded by this.
+     */
+    private void forget(List<QueueEntry> entries)
+    {
+        for (QueueEntry entry : entries)
+        {
+            if (entry.kind() == QueueEntry.Kind.REFRESH)
+                pendingRefreshes.remove(entry.key(), entry);
+        }
+    }
+
+    public synchronized boolean hasGap(long epoch)
+    {
+        return gaps.contains(epoch);
+    }
+
+    /**
+     * The epoch has ended: its gap, if any, is forgotten.
+     */
+    public synchronized void endEpoch(long epoch)
+    {
+        gaps.remove(epoch);
     }
 
     /**
@@ -481,6 +769,8 @@ public final class ShardQueue
         {
             List<QueueEntry> resumed = new ArrayList<>(waitingReads);
             waitingReads.clear();
+            for (QueueEntry entry : resumed)
+                pendingEpochs.add(entry.epoch());
             reinsert(resumed);
         }
         if (takenParts == 0)
@@ -557,6 +847,7 @@ public final class ShardQueue
         nextBucket[part] = (nextBucket[part] + 1) % Math.max(1, partBuckets);
         queuedCount -= batch.size();
         inFlight += batch.size();
+        takenEntries[part] = batch;
         return batch;
     }
 
@@ -684,7 +975,8 @@ public final class ShardQueue
 
     /**
      * As {@link #release(int, List)}, but for the refresh entries that {@link #apply} did not start, which stay queued,
-     * out of their lanes until a stall ends, or are dropped when the shard has failed or the queue is closed.
+     * out of their lanes until a stall ends, or are dropped when the shard has failed or the queue is closed. The
+     * barriers of {@link #barrier} wait for them, those of {@link #drained} do not (see {@link #park}).
      *
      * @param notStarted what {@link #apply} returned for the batch
      */
@@ -703,10 +995,12 @@ public final class ShardQueue
     void release(int part, List<QueueEntry> batch, List<QueueEntry> notStarted, List<QueueEntry> unread)
     {
         List<QueueEntry> left = batch;
+        List<QueueEntry> dropped = new ArrayList<>();
         synchronized (this)
         {
             Preconditions.checkState(taken[part], "Part %s is not taken", part);
             taken[part] = false;
+            takenEntries[part] = null;
             takenParts--;
             inFlight -= batch.size();
             if ((!notStarted.isEmpty() || !unread.isEmpty()) && !failed && !closed)
@@ -725,43 +1019,99 @@ public final class ShardQueue
                     long since = notStarted.get(0).notStartedAt;
                     waitingSince = waitingReads.isEmpty() ? since : Math.min(waitingSince, since);
                     waitingReads.addAll(notStarted);
+                    queuedCount += notStarted.size();
+                    park(notStarted, dropped);
                 }
-                // the row read for one of them was dropped: requests coalesce into it again
+                // the row read for one of them was dropped: requests coalesce into it again, unless a gap drops it
+                List<QueueEntry> requeued = new ArrayList<>(unread.size());
+                List<QueueEntry> gapped = new ArrayList<>();
                 for (QueueEntry entry : unread)
+                {
+                    if (keptAfterGaps(entry, true))
+                        requeued.add(entry);
+                    else
+                        gapped.add(entry);
+                }
+                for (QueueEntry entry : requeued)
                     pendingRefreshes.putIfAbsent(entry.key(), entry);
-                reinsert(unread);
-                queuedCount += kept.size();
+                reinsert(requeued);
+                queuedCount += requeued.size();
+                forget(gapped);
+                leave(gapped);
+                dropped.addAll(gapped);
             }
-            for (QueueEntry entry : left)
-            {
-                if (entry.kind() == QueueEntry.Kind.REFRESH)
-                    pendingRefreshes.remove(entry.key(), entry);
-            }
+            forget(left);
             leave(left);
+        }
+        for (QueueEntry entry : dropped)
+            table.dropForGap(entry);
+        failIfInconsistent();
+    }
+
+    /**
+     * Refresh entries wait for a stalled directory, in {@link #waitingReads}: a flush does not wait for them, so the
+     * shard gets a gap for each flushing epoch that one of them carries. Guarded by this.
+     *
+     * @param dropped receives the entries that a gap drops
+     */
+    private void park(List<QueueEntry> entries, List<QueueEntry> dropped)
+    {
+        for (QueueEntry entry : entries)
+            removeEpoch(entry.epoch());
+        passEpochBarriers();
+        for (Long epoch : new ArrayList<>(flushingEpochs))
+        {
+            for (QueueEntry entry : entries)
+            {
+                if (carries(entry, epoch))
+                {
+                    markGap(epoch, dropped);
+                    break;
+                }
+            }
         }
     }
 
     /**
      * Gives back a part taken by {@link #claim}, with the entries taken from it, which were not applied: they go back
      * to the head of their lanes and stay queued, so the barriers behind them wait. On a shard that has failed since,
-     * or a queue closed since, they are dropped.
+     * or a queue closed since, they are dropped; so are those of an epoch that has a gap since, as dropped entries.
      */
     void giveBack(int part, List<QueueEntry> batch)
     {
+        List<QueueEntry> gapped = new ArrayList<>();
+        List<QueueEntry> dropped = List.of();
         synchronized (this)
         {
             Preconditions.checkState(taken[part], "Part %s is not taken", part);
             taken[part] = false;
+            takenEntries[part] = null;
             takenParts--;
             inFlight -= batch.size();
-            if (!failed && !closed)
+            if (failed || closed)
             {
-                reinsert(batch);
-                queuedCount += batch.size();
-                return;
+                dropped = batch;
+                leave(dropped);
             }
-            leave(batch);
+            else
+            {
+                List<QueueEntry> kept = new ArrayList<>(batch.size());
+                for (QueueEntry entry : batch)
+                {
+                    if (keptAfterGaps(entry, true))
+                        kept.add(entry);
+                    else
+                        gapped.add(entry);
+                }
+                reinsert(kept);
+                queuedCount += kept.size();
+                forget(gapped);
+                leave(gapped);
+            }
         }
+        for (QueueEntry entry : gapped)
+            table.dropForGap(entry);
+        failIfInconsistent();
     }
 
     /**
@@ -790,12 +1140,75 @@ public final class ShardQueue
     }
 
     /**
+     * An entry of the epoch leaves {@link #pendingEpochs}. One that it does not count is recorded, and the shard fails
+     * at {@link #failIfInconsistent}, after the lock: the caller completes what it does. Guarded by this.
+     */
+    private void removeEpoch(long epoch)
+    {
+        if (!pendingEpochs.remove(epoch) && inconsistency == null)
+            inconsistency = new IllegalStateException("An entry of epoch " + epoch + " left the queue of the shard " +
+                                                      shard + " uncounted");
+    }
+
+    /**
+     * Fails the shard when {@link #removeEpoch} found an inconsistency: the barriers of its epochs could pass too early
+     * or never.
+     */
+    private void failIfInconsistent()
+    {
+        IllegalStateException cause;
+        synchronized (this)
+        {
+            cause = inconsistency;
+        }
+        if (cause != null)
+            fail(cause);
+    }
+
+    /**
      * The entries have left the queue: their charges are given back before a barrier that waits for them passes, so
      * that a caller of {@link #barrier} finds them given back. Guarded by this.
      */
     private void leave(List<QueueEntry> entries)
     {
+        for (QueueEntry entry : entries)
+            removeEpoch(entry.epoch());
+        passEpochBarriers();
+        leaveParked(entries);
+    }
+
+    /**
+     * As {@link #leave}, for entries of {@link #waitingReads}, which {@link #pendingEpochs} no longer counts. Guarded
+     * by this.
+     */
+    private void leaveParked(List<QueueEntry> entries)
+    {
         uncharge(entries);
+        passBarriers(entries);
+    }
+
+    /** Guarded by this. */
+    private void passEpochBarriers()
+    {
+        if (epochBarriers.isEmpty())
+            return;
+        Iterator<Barrier> waiting = epochBarriers.iterator();
+        while (waiting.hasNext())
+        {
+            Barrier barrier = waiting.next();
+            if (!pendingEpochs.anyUpTo(barrier.sequence))
+            {
+                waiting.remove();
+                barrier.passed.decrement();
+            }
+        }
+    }
+
+    /**
+     * The entries, which {@link #pendingEpochs} does not count, have left the queue. Guarded by this.
+     */
+    private void passBarriers(List<QueueEntry> entries)
+    {
         if (barriers.isEmpty())
             return;
         Iterator<Barrier> waiting = barriers.iterator();
@@ -816,7 +1229,7 @@ public final class ShardQueue
     }
 
     /**
-     * Gives back what the entries are charged to, once for each share.
+     * Gives back what the entries are charged to, once for each share, and clears their charges.
      */
     private static void uncharge(List<QueueEntry> entries)
     {
@@ -824,6 +1237,8 @@ public final class ShardQueue
         long bytes = 0;
         for (QueueEntry entry : entries)
         {
+            if (entry.charge == null)
+                continue;
             if (entry.charge != share)
             {
                 if (share != null)
@@ -832,6 +1247,8 @@ public final class ShardQueue
                 bytes = 0;
             }
             bytes += entry.bytes();
+            // no later path can give it back again
+            entry.charge = null;
         }
         if (share != null)
             share.release(bytes);
@@ -900,7 +1317,10 @@ public final class ShardQueue
         }
 
         if (!changes.isEmpty())
+        {
             applyChanges(changes);
+            appliedChanges.incrementAndGet();
+        }
         // the placeholder is durable: these refresh entries belong to no write, and no flush waits for them
         for (QueueEntry entry : refreshes)
             table.enqueueRefresh(entry.key(), 0);
@@ -1221,6 +1641,38 @@ public final class ShardQueue
         }
     }
 
+    /**
+     * Commits the shard as {@link IndexShard#commit}, unless no batch changed it since the last commit made here. One
+     * commit at a time.
+     *
+     * @return whether it committed
+     */
+    public boolean commit(long bootCounter, long journalSequence) throws IOException
+    {
+        synchronized (commitLock)
+        {
+            // read before the commit begins: the commit holds every change counted so far
+            long changes = appliedChanges.get();
+            if (changes == committedChanges)
+                return false;
+            shard.commit(bootCounter, journalSequence);
+            committedChanges = changes;
+            return true;
+        }
+    }
+
+    /** @return the batches that changed the shard so far */
+    public long appliedChanges()
+    {
+        return appliedChanges.get();
+    }
+
+    /** @return the batches whose changes the last commit made by {@link #commit} holds */
+    public long committedChanges()
+    {
+        return committedChanges;
+    }
+
     /** Guarded by {@link #refreshLock}. */
     private boolean refreshLocked() throws IOException
     {
@@ -1416,11 +1868,12 @@ public final class ShardQueue
                 }
             }
         }
+        leave(dropped);
+        leaveParked(waitingReads);
         dropped.addAll(waitingReads);
         waitingReads.clear();
         pendingRefreshes.clear();
         queuedCount = 0;
-        leave(dropped);
         return dropped;
     }
 

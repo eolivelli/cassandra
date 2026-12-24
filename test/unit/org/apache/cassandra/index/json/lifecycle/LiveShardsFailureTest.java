@@ -309,6 +309,42 @@ public class LiveShardsFailureTest extends CQLTester
     }
 
     /**
+     * The indexer threads are held: a flush stops waiting for the shards when its time runs out, and completes; the
+     * shards that hold writes of its memtable get a gap, which drops them, and the index fails with a reason that says
+     * a flush could not wait for it.
+     */
+    @Test
+    public void testFlushThatCannotWaitFailsTheIndex() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        LiveShards shards = index.lifecycle().shards();
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound timeout = settings.flush_wait_timeout;
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
+            apply.awaitHit();
+            for (int key = 1; key <= 100; key++)
+                execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + '}');
+            // below the least value of the setting, to keep the test short: the shards get a second
+            settings.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("6s");
+            flush();
+            assertThat(shards.flushes().gaps()).isPositive();
+            assertThat(shards.queues().droppedByGaps()).isPositive();
+        }
+        finally
+        {
+            settings.flush_wait_timeout = timeout;
+        }
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> index.status().failure() != null);
+        assertThat(index.status().failure()).contains("writes of the table were dropped without being indexed")
+                                            .contains("because a flush of the table could not wait for the index");
+    }
+
+    /**
      * A batch that still runs when the shards close after their time is failed first; the shards are closed and their
      * files deleted all the same.
      */

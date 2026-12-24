@@ -53,8 +53,10 @@ import org.apache.cassandra.index.json.shard.ShardSlices;
 import org.apache.cassandra.index.json.shard.TableEngineSettings;
 import org.apache.cassandra.index.json.write.IndexWrites;
 import org.apache.cassandra.index.json.write.IndexerPool;
+import org.apache.cassandra.index.json.write.NodeFlushes;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableFlushes;
 import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -64,15 +66,15 @@ import org.apache.cassandra.utils.Throwables;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
- * The shards of the document index of a table on this node, open for writing and reading, with their queues and their
- * refreshes: the writes that reach the node from {@link #open} on are indexed, and visible to the readers of the shards
- * after the next refresh.
+ * The shards of the document index of a table on this node, open for writing and reading, with their queues, their
+ * refreshes and their flushes: the writes that reach the node from {@link #open} on are indexed, visible to the readers
+ * of the shards after the next refresh, and committed by the flush of their memtable (see {@link TableFlushes}).
  * <p>
  * Nothing is built: the rows that the table holds before the queues open are not indexed, and neither are the writes
- * whose indexer ran before. Nothing is committed but the first, empty commit of each shard, and no journal names the
- * shards, so they hold nothing a restart needs: the next opening deletes the files of the index and starts again from
- * empty shards. That deletion is safe only as long as nothing is committed and no journal names the shards; a startup
- * that opens the shards a journal names must not delete them.
+ * whose indexer ran before. No journal names the shards or records their gaps, so what they commit is not enough for
+ * a restart: the next opening deletes the files of the index and starts again from empty shards. That deletion is
+ * safe only as long as no journal names the shards; a startup that opens the shards a journal names must not delete
+ * them.
  * <p>
  * Not thread-safe: the {@link IndexLifecycle} of the index opens and closes it. A read may find a shard closed.
  */
@@ -98,6 +100,7 @@ public final class LiveShards implements ReadShards
     private final List<Path> indexDirectories;
     private final TableQueues queues;
     private final RefreshScheduler.Refreshes refreshes;
+    private final TableFlushes flushes;
     private final TableEngineSettings settings;
     private final DocumentSettings documents;
     private final NodeShards node;
@@ -109,6 +112,7 @@ public final class LiveShards implements ReadShards
                        List<Path> indexDirectories,
                        TableQueues queues,
                        RefreshScheduler.Refreshes refreshes,
+                       TableFlushes flushes,
                        TableEngineSettings settings,
                        DocumentSettings documents,
                        NodeShards node,
@@ -121,6 +125,7 @@ public final class LiveShards implements ReadShards
         this.indexDirectories = indexDirectories;
         this.queues = queues;
         this.refreshes = refreshes;
+        this.flushes = flushes;
         this.settings = settings;
         this.documents = documents;
         this.node = node;
@@ -129,7 +134,8 @@ public final class LiveShards implements ReadShards
 
     /**
      * Creates the shards of the document index in the data directories of the table, opens their queues and the
-     * writes of the index, and starts their refreshes. Files of the index left by an earlier start are deleted first.
+     * writes of the index, and starts their refreshes and their flushes. Files of the index left by an earlier start
+     * are deleted first.
      * <p>
      * A failure leaves nothing open and deletes what was created.
      *
@@ -168,6 +174,7 @@ public final class LiveShards implements ReadShards
         List<ShardQueue> shardQueues = new ArrayList<>(planned.size());
         TableQueues queues = null;
         RefreshScheduler.Refreshes refreshes = null;
+        TableFlushes flushes = null;
         try
         {
             for (int id = 0; id < planned.size(); id++)
@@ -200,6 +207,7 @@ public final class LiveShards implements ReadShards
             }
             queues = TableQueues.of(table, view, pool, BOOT_COUNTER);
             queues.open(shardQueues, partitioner);
+            flushes = new TableFlushes(queues, NodeFlushes.node(), BOOT_COUNTER, JOURNAL_SEQUENCE);
             writes.open(queues);
             refreshes = RefreshScheduler.node().register(queues, failed);
         }
@@ -211,6 +219,8 @@ public final class LiveShards implements ReadShards
                 writes.close();
                 queues.close();
             }
+            if (flushes != null)
+                flushes.close(0, TimeUnit.NANOSECONDS);
             if (refreshes != null)
                 refreshes.close(0, TimeUnit.NANOSECONDS);
             failure = closeShards(shards, shardDirectories, node, failure);
@@ -219,8 +229,8 @@ public final class LiveShards implements ReadShards
         }
         logger.info("JSON index {} on {} opened {} shards in {}", view.metadata().name, name, shards.size(),
                     indexDirectories);
-        return new LiveShards(name, shards, shardDirectories, indexDirectories, queues, refreshes, settings, documents,
-                              node, writes);
+        return new LiveShards(name, shards, shardDirectories, indexDirectories, queues, refreshes, flushes, settings,
+                              documents, node, writes);
     }
 
     /**
@@ -272,10 +282,11 @@ public final class LiveShards implements ReadShards
     }
 
     /**
-     * Stops the refreshes and the writes, waits for the batches that the indexer threads apply, and closes the shards;
-     * their files are deleted when asked. The waits share one time. A shard whose batch still runs after it is failed
-     * first, so that what its batch meets on the closed shard is not reported as a new failure, and then closed with
-     * the others; an interrupt ends the waits the same way, and stays set.
+     * Stops the refreshes, the writes and the flushes, waits for the batches that the indexer threads apply and for
+     * the commits that run, and closes the shards; their files are deleted when asked. The waits share one time. A
+     * shard whose batch still runs after it is failed first, so that what its batch meets on the closed shard is not
+     * reported as a new failure, and then closed with the others; an interrupt ends the waits the same way, and stays
+     * set. A waiting flush stops waiting.
      *
      * @param timeout for the waits
      * @param deleteFiles whether the files of the index go, as for a dropped index or table
@@ -286,6 +297,7 @@ public final class LiveShards implements ReadShards
         boolean refreshesEnded = refreshes.close(timeout, unit);
         writes.close();
         queues.close();
+        boolean commitsEnded = flushes.close(Math.max(0, deadline - nanoTime()), TimeUnit.NANOSECONDS);
         List<ShardQueue> running = new ArrayList<>();
         for (ShardQueue queue : queues.queues())
         {
@@ -301,10 +313,11 @@ public final class LiveShards implements ReadShards
                 running.add(queue);
             }
         }
-        if (!refreshesEnded || !running.isEmpty())
+        if (!refreshesEnded || !commitsEnded || !running.isEmpty())
         {
-            logger.warn("After {} ms, {} of {} still apply a batch{}; the shards are closed", unit.toMillis(timeout),
-                        running, table, refreshesEnded ? "" : " and a refresh still runs");
+            logger.warn("After {} ms, {} of {} still apply a batch{}{}; the shards are closed", unit.toMillis(timeout),
+                        running, table, refreshesEnded ? "" : ", a refresh still runs",
+                        commitsEnded ? "" : ", a commit still runs");
             for (ShardQueue queue : running)
                 queue.fail(new IllegalStateException("The shard is closed while it applies a batch"));
         }
@@ -387,6 +400,11 @@ public final class LiveShards implements ReadShards
     public TableQueues queues()
     {
         return queues;
+    }
+
+    public TableFlushes flushes()
+    {
+        return flushes;
     }
 
     @VisibleForTesting

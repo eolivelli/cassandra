@@ -1,0 +1,631 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.write;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.function.BooleanSupplier;
+import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.MapMaker;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.NoSpamLogger;
+
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+
+/**
+ * The flush task of the JSON index of a table: when a memtable of epoch E is flushed, it waits until the queues of
+ * the shards hold no entry of an epoch up to E, refresh entries of a write included, then commits each shard that
+ * changed since its last commit on the commit executor of its data directory, and waits for those commits. The entries
+ * of E are served first meanwhile.
+ * <p>
+ * It runs on a flush thread that every table shares, after the write barrier of the memtable and before the memtable's
+ * memory and its commit log segments are released. So it is bounded, never waits for a flush or for memtable space,
+ * and never throws, but an {@link OutOfMemoryError}: a failure is logged, and fails at most the shard concerned. Its
+ * wait ends:
+ * <ul>
+ * <li>when every shard is done, failed or closed;</li>
+ * <li>at the end of the time of the shards in its {@link FlushBudget};</li>
+ * <li>when writes of any table have been parked for memtable space for {@link NodeFlushes#PARKED_NANOS} without
+ * interruption and the sstable writers of this flush have finished, but during commit log replay;</li>
+ * <li>when its thread is interrupted, which stays set, or when the shards close.</li>
+ * </ul>
+ * A shard that is not done when the wait ends, but for the close of the shards, gets a gap for E, in memory (see
+ * {@link ShardQueue#gap}): what it holds of E is dropped, and its commit, if running, goes on. The next flushes do not
+ * wait for it until a commit that started after the wait ended leaves nothing it applied uncommitted, nor for a shard
+ * of a stalled data directory, which gets its gap at once; a flush that waits stops waiting for the shards of a
+ * directory when it stalls. When the task fails, every shard that is not done gets a gap, or fails when the epoch is
+ * not known.
+ * <p>
+ * An entry never reads the memtable: a write entry holds its own copy of the value, and a refresh entry reads the
+ * table, so an expired wait, after which the memtable is released, leaves nothing that reads it.
+ * <p>
+ * The budget of a flush is kept until its epoch ends, for the commit hook of the flush, which waits for the record of
+ * the flush with what the budget has left. An epoch ends when its memtable is discarded after the flush, which also
+ * forgets its gaps; the epoch of a failed flush does not end before the node restarts. Thread-safe.
+ */
+public final class TableFlushes
+{
+    private static final Logger logger = LoggerFactory.getLogger(TableFlushes.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
+
+    private final String table;
+    private final TableQueues queues;
+    private final NodeFlushes node;
+    private final long bootCounter;
+    private final long journalSequence;
+    private final List<ShardFlush> shards;
+    /**
+     * The flushes whose epoch has not ended, by memtable: a memtable that the table no longer lists may get another
+     * epoch when it is asked for again.
+     */
+    private final Map<Memtable, Flushed> flushed = new MapMaker().weakKeys().makeMap();
+    private final LongAdder gaps = new LongAdder();
+    private final LongAdder failedCommits = new LongAdder();
+    /** Guarded by this. */
+    private boolean closed;
+    /** The shards whose commit is submitted or running. Guarded by this. */
+    private int committing;
+
+    /**
+     * @param queues of the open shards of the table
+     * @param bootCounter written in the commits
+     * @param journalSequence written in the commits
+     */
+    public TableFlushes(TableQueues queues, NodeFlushes node, long bootCounter, long journalSequence)
+    {
+        this.table = queues.toString();
+        this.queues = queues;
+        this.node = node;
+        this.bootCounter = bootCounter;
+        this.journalSequence = journalSequence;
+        List<ShardFlush> list = new ArrayList<>();
+        for (ShardQueue queue : queues.queues())
+            list.add(new ShardFlush(queue));
+        this.shards = List.copyOf(list);
+    }
+
+    /**
+     * @param sstablesWritten whether the sstable writers of the flush have finished
+     * @return the flush task of the memtable, which never throws
+     */
+    public Callable<?> task(Memtable memtable, BooleanSupplier sstablesWritten)
+    {
+        return () -> {
+            flush(memtable, sstablesWritten);
+            return null;
+        };
+    }
+
+    private void flush(Memtable memtable, BooleanSupplier sstablesWritten)
+    {
+        boolean longWait = false;
+        long epoch = 0;
+        boolean awaiting = false;
+        try
+        {
+            epoch = queues.epochOf(memtable);
+            longWait = node.tryLongWait();
+            FlushBudget budget = new FlushBudget(node.now(), node.flushWaitNanos(), longWait);
+            flushed.put(memtable, new Flushed(epoch, budget));
+            awaiting = true;
+            await(epoch, budget, sstablesWritten);
+        }
+        catch (Throwable t)
+        {
+            logger.error("The flush task of the JSON index of {} failed", table, t);
+            // a failed wait gives its own gaps
+            if (!awaiting)
+                notWaited(epoch, Collections.emptySet(), t);
+            JVMStabilityInspector.inspectThrowable(t);
+        }
+        finally
+        {
+            if (longWait)
+                node.endLongWait();
+        }
+    }
+
+    private void await(long epoch, FlushBudget budget, BooleanSupplier sstablesWritten)
+    {
+        List<Waiting> waiting = new ArrayList<>(shards.size());
+        // the shards that are done or have their gap
+        Set<ShardFlush> settled = Collections.newSetFromMap(new IdentityHashMap<>());
+        try
+        {
+            for (ShardFlush shard : shards)
+            {
+                shard.queue.flushing(epoch);
+                if (shard.queue.hasFailed())
+                    continue;
+                if (shard.expired)
+                {
+                    gap(shard, epoch, "it did not commit since an earlier flush stopped waiting for it");
+                    settled.add(shard);
+                    shard.requestCommit();
+                }
+                else if (node.isStalled(shard.queue.dataDirectory()))
+                {
+                    gap(shard, epoch, "its data directory is stalled");
+                    settled.add(shard);
+                }
+                else
+                {
+                    waiting.add(new Waiting(shard, shard.queue.drained(epoch)));
+                }
+            }
+
+            boolean replay = node.isCommitLogReplay();
+            long deadline = budget.shardsDeadline();
+            long parkedSince = Long.MAX_VALUE;
+            while (true)
+            {
+                // the shards close: what they miss no longer matters
+                if (isClosed())
+                    return;
+                Iterator<Waiting> iterator = waiting.iterator();
+                while (iterator.hasNext())
+                {
+                    Waiting shard = iterator.next();
+                    if (shard.isDone())
+                    {
+                        iterator.remove();
+                        settled.add(shard.shard);
+                        ShardQueue queue = shard.shard.queue;
+                        // marked by the queue, which does not hold the flush for a read of a stalled directory
+                        if (!queue.hasFailed() && queue.hasGap(epoch))
+                            countGap(shard.shard, epoch, "a refresh entry of the epoch waits for a stalled data " +
+                                                         "directory");
+                    }
+                    else if (node.isStalled(shard.shard.queue.dataDirectory()))
+                    {
+                        iterator.remove();
+                        gap(shard.shard, epoch, "its data directory stalled");
+                        settled.add(shard.shard);
+                    }
+                }
+                if (waiting.isEmpty())
+                    return;
+
+                long now = node.now();
+                if (now - deadline >= 0)
+                {
+                    end(waiting, settled, epoch, "its time ran out");
+                    return;
+                }
+                if (!replay && node.hasBlockedWrites())
+                {
+                    if (parkedSince == Long.MAX_VALUE)
+                        parkedSince = now;
+                    else if (now - parkedSince >= NodeFlushes.PARKED_NANOS && sstablesWritten.getAsBoolean())
+                    {
+                        end(waiting, settled, epoch, "writes are parked for memtable space");
+                        return;
+                    }
+                }
+                else
+                {
+                    parkedSince = Long.MAX_VALUE;
+                }
+                if (Thread.currentThread().isInterrupted())
+                {
+                    end(waiting, settled, epoch, "its thread was interrupted");
+                    return;
+                }
+                node.pause(Math.min(NodeFlushes.POLL_NANOS, deadline - now));
+            }
+        }
+        catch (Throwable t)
+        {
+            notWaited(epoch, settled, t);
+            throw t;
+        }
+        finally
+        {
+            for (ShardFlush shard : shards)
+                shard.queue.flushed(epoch);
+        }
+    }
+
+    /**
+     * The wait ends with these shards not done: each gets a gap for the epoch, and is not waited for until it commits.
+     */
+    private void end(List<Waiting> waiting, Set<ShardFlush> settled, long epoch, String reason)
+    {
+        for (Waiting shard : waiting)
+        {
+            shard.shard.expire();
+            gap(shard.shard, epoch, "the wait for it ended: " + reason);
+            settled.add(shard.shard);
+            // a commit that runs now started before the expiry: the next one ends it
+            shard.shard.requestCommit();
+        }
+        waiting.clear();
+    }
+
+    /**
+     * The flush task failed: every shard that is not settled nor failed gets a gap for the epoch, or fails when the
+     * epoch is not known or its gap fails, as nothing else covers the writes of the memtable it holds.
+     *
+     * @param epoch 0 when not known
+     */
+    private void notWaited(long epoch, Set<ShardFlush> settled, Throwable failure)
+    {
+        for (ShardFlush shard : shards)
+        {
+            if (settled.contains(shard) || shard.queue.hasFailed())
+                continue;
+            if (epoch == 0)
+            {
+                shard.queue.fail(new IllegalStateException("The flush task of the JSON index of " + table + " failed " +
+                                                           "before it knew the epoch of the memtable", failure));
+                continue;
+            }
+            try
+            {
+                gap(shard, epoch, "the flush task failed: " + failure);
+            }
+            catch (RuntimeException e)
+            {
+                shard.queue.fail(e);
+            }
+        }
+    }
+
+    private void gap(ShardFlush shard, long epoch, String reason)
+    {
+        shard.queue.gap(epoch);
+        countGap(shard, epoch, reason);
+    }
+
+    private void countGap(ShardFlush shard, long epoch, String reason)
+    {
+        gaps.increment();
+        noSpamLogger.warn("The flush of {} did not wait for the JSON index shard {}, which has a gap for the epoch " +
+                          "{} from now on: {}", table, shard.queue, epoch, reason);
+    }
+
+    private synchronized boolean isClosed()
+    {
+        return closed;
+    }
+
+    /**
+     * The epoch of the memtable has ended: its memtable was discarded after its flush. Its budget and its gaps are
+     * forgotten. Nothing is known of a memtable whose flush task did not run.
+     */
+    public void epochEnded(Memtable memtable)
+    {
+        Flushed ended = flushed.remove(memtable);
+        if (ended == null)
+            return;
+        for (ShardFlush shard : shards)
+            shard.queue.endEpoch(ended.epoch);
+    }
+
+    /**
+     * For the commit hook of a flush, which runs after the flush task of its memtable.
+     *
+     * @return the budget of the flush of the memtable, null when its flush task did not run or its epoch has ended
+     */
+    @Nullable
+    public FlushBudget budgetOf(Memtable memtable)
+    {
+        Flushed flush = flushed.get(memtable);
+        return flush == null ? null : flush.budget;
+    }
+
+    /**
+     * No commit starts from now on, and a waiting flush stops waiting without a gap. Waits for the commits that run.
+     *
+     * @return false when a commit still runs after the timeout, or the thread is interrupted, which stays set
+     */
+    public boolean close(long timeout, TimeUnit unit)
+    {
+        long deadline = nanoTime() + unit.toNanos(timeout);
+        synchronized (this)
+        {
+            closed = true;
+            while (committing > 0)
+            {
+                long left = deadline - nanoTime();
+                if (left <= 0)
+                    return false;
+                try
+                {
+                    TimeUnit.NANOSECONDS.timedWait(this, left);
+                }
+                catch (InterruptedException e)
+                {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** @return the gaps given so far */
+    public long gaps()
+    {
+        return gaps.sum();
+    }
+
+    /** @return the commits that failed so far */
+    public long failedCommits()
+    {
+        return failedCommits.sum();
+    }
+
+    /** Asks for a commit of the shard of the queue, as a flush whose entries are drained does. */
+    @VisibleForTesting
+    void requestCommit(ShardQueue queue)
+    {
+        for (ShardFlush shard : shards)
+        {
+            if (shard.queue == queue)
+                shard.requestCommit();
+        }
+    }
+
+    /** @return the shards whose commit is submitted or running */
+    @VisibleForTesting
+    synchronized int committing()
+    {
+        return committing;
+    }
+
+    /** @return the flushes whose epoch has not ended */
+    @VisibleForTesting
+    int keptBudgets()
+    {
+        return flushed.size();
+    }
+
+    @Override
+    public String toString()
+    {
+        return table;
+    }
+
+    private static final class Flushed
+    {
+        final long epoch;
+        final FlushBudget budget;
+
+        Flushed(long epoch, FlushBudget budget)
+        {
+            this.epoch = epoch;
+            this.budget = budget;
+        }
+    }
+
+    /**
+     * A shard that a flush waits for: first for its entries, then for a commit that holds them.
+     */
+    private static final class Waiting
+    {
+        final ShardFlush shard;
+        final ShardQueue.Barrier drained;
+        /** The changes that the commit must hold, -1 until the entries are drained. */
+        long target = -1;
+
+        Waiting(ShardFlush shard, ShardQueue.Barrier drained)
+        {
+            this.shard = shard;
+            this.drained = drained;
+        }
+
+        /**
+         * @return whether the flush waits for it no more, as it is done or failed; asks for its commit once its entries
+         * are drained
+         */
+        boolean isDone()
+        {
+            ShardQueue queue = shard.queue;
+            if (queue.hasFailed())
+                return true;
+            if (target < 0)
+            {
+                if (!drained.isPassed())
+                    return false;
+                target = queue.appliedChanges();
+                if (queue.committedChanges() >= target)
+                    return true;
+                shard.requestCommit();
+                return false;
+            }
+            return queue.committedChanges() >= target;
+        }
+    }
+
+    /**
+     * The commits of one shard: one at a time, and one more when another is asked for while one runs.
+     */
+    private final class ShardFlush
+    {
+        final ShardQueue queue;
+        /**
+         * Set when a wait for the shard ended before it was done, cleared when a commit that started later leaves
+         * nothing applied before it uncommitted. Written under the flushes.
+         */
+        volatile boolean expired;
+        /** Guarded by the flushes. */
+        boolean commitRunning;
+        /** Guarded by the flushes. */
+        boolean commitAgain;
+        /** The commits started so far. Guarded by the flushes. */
+        long commitsStarted;
+        /** {@link #commitsStarted} when it last expired. Guarded by the flushes. */
+        long expiredAfter;
+
+        ShardFlush(ShardQueue queue)
+        {
+            this.queue = queue;
+        }
+
+        void expire()
+        {
+            synchronized (TableFlushes.this)
+            {
+                expired = true;
+                expiredAfter = commitsStarted;
+            }
+        }
+
+        void requestCommit()
+        {
+            synchronized (TableFlushes.this)
+            {
+                if (closed)
+                    return;
+                if (commitRunning)
+                {
+                    commitAgain = true;
+                    return;
+                }
+                commitRunning = true;
+                committing++;
+            }
+            submit();
+        }
+
+        private void submit()
+        {
+            try
+            {
+                node.commitExecutor(queue.dataDirectory()).execute(this::commit);
+            }
+            catch (RejectedExecutionException e)
+            {
+                logger.warn("The commit of the JSON index shard {} of {} was not started, nor any asked for " +
+                            "meanwhile: {}", queue, table, e.getMessage());
+                commitEnded();
+            }
+        }
+
+        private void commit()
+        {
+            IndexerPool.DirectoryWork work = null;
+            boolean committed = false;
+            // whether every change applied before the commit started is committed
+            boolean caughtUp = false;
+            long started = 0;
+            Throwable failure = null;
+            try
+            {
+                synchronized (TableFlushes.this)
+                {
+                    commitAgain = false;
+                    started = ++commitsStarted;
+                    if (closed)
+                        return;
+                }
+                if (!queue.hasFailed())
+                {
+                    // a commit that has nothing to write is no work in the directory, which a stall would not end
+                    if (queue.appliedChanges() != queue.committedChanges())
+                    {
+                        work = node.pool().commitStarted(queue.dataDirectory());
+                        committed = queue.commit(bootCounter, journalSequence);
+                    }
+                    caughtUp = true;
+                }
+            }
+            catch (Throwable t)
+            {
+                failure = t;
+            }
+            finally
+            {
+                try
+                {
+                    if (work != null)
+                        work.ended(committed);
+                    if (failure != null)
+                        markFailed(failure);
+                }
+                finally
+                {
+                    ended(started, caughtUp, failure);
+                }
+            }
+        }
+
+        /**
+         * The commit that started as {@code started} has ended.
+         *
+         * @param caughtUp whether every change applied before it started is committed
+         */
+        private void ended(long started, boolean caughtUp, @Nullable Throwable failure)
+        {
+            boolean again;
+            // decided and cleared at once: a request that comes in meanwhile sees either the commit running and
+            // asks for one more, which this one starts, or no commit running, and starts one itself
+            synchronized (TableFlushes.this)
+            {
+                if (caughtUp && started > expiredAfter)
+                    expired = false;
+                again = commitAgain && !closed && failure == null;
+                if (!again)
+                {
+                    commitRunning = false;
+                    committing--;
+                    TableFlushes.this.notifyAll();
+                }
+            }
+            if (failure != null)
+                JVMStabilityInspector.inspectThrowable(failure);
+            if (again)
+                submit();
+        }
+
+        private void markFailed(Throwable failure)
+        {
+            failedCommits.increment();
+            boolean closing = isClosed();
+            // a shard that closes meanwhile fails its commit as expected
+            if (!closing)
+                queue.fail(failure);
+        }
+
+        private void commitEnded()
+        {
+            synchronized (TableFlushes.this)
+            {
+                commitAgain = false;
+                commitRunning = false;
+                committing--;
+                TableFlushes.this.notifyAll();
+            }
+        }
+    }
+}

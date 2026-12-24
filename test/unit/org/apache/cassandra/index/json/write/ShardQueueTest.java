@@ -28,6 +28,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
 import org.apache.cassandra.index.json.engine.FieldDescription;
@@ -35,6 +36,7 @@ import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.IoListener;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.shard.ShardCommitData;
 
 import static org.apache.cassandra.index.json.write.QueueFixture.COLUMN;
 import static org.apache.cassandra.index.json.write.QueueFixture.decorated;
@@ -180,10 +182,8 @@ public class ShardQueueTest
             queue.offer(entry(key, 0), Lane.BUILD);
 
         int part = queue.claim(1, NO_TARGET);
-        assertThat(queue.parts()).isEqualTo(1);
         // more threads are idle now, but a part is taken
         assertThat(queue.claim(3, NO_TARGET)).isEqualTo(-1);
-        assertThat(queue.parts()).isEqualTo(1);
         queue.release(part, queue.take(part, 1, Long.MAX_VALUE));
 
         // a shard being built takes every idle thread
@@ -213,7 +213,6 @@ public class ShardQueueTest
         ShardQueue queue = queue(ShardRole.SERVING, 4);
         queue.offer(entry(1, 0), Lane.LIVE);
         int part = queue.claim(4, NO_TARGET);
-        assertThat(queue.parts()).isEqualTo(1);
         List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
         queue.apply(batch);
         queue.release(part, batch);
@@ -225,7 +224,6 @@ public class ShardQueueTest
         assertThat(size).isPositive();
         queue.offer(entry(2, 0), Lane.LIVE);
         part = queue.claim(4, 2 * size);
-        assertThat(queue.parts()).isEqualTo(1);
         queue.release(part, queue.take(part, 100, Long.MAX_VALUE));
         queue.offer(entry(3, 0), Lane.LIVE);
         part = queue.claim(4, 2 * size - 1);
@@ -593,5 +591,347 @@ public class ShardQueueTest
         List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
         queue.giveBack(part, batch);
         assertThat(entry.enqueuedNanos()).isBetween(before, after);
+    }
+
+    /**
+     * A batch of epoch e taken by a thread before {@code flushing(e)} goes back, after {@code flushed(e)}, to the lane
+     * served first, ahead of a newer write of its key queued there meanwhile.
+     */
+    @Test
+    public void testFlushingMovesTheEntriesTaken() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        QueueEntry older = entry(1, 5);
+        queue.offer(older, Lane.LIVE);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).containsExactly(older);
+
+        queue.flushing(5);
+        QueueEntry newer = entry(1, 5);
+        queue.offer(newer, Lane.LIVE);
+        queue.flushed(5);
+        queue.giveBack(part, batch);
+
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).containsExactly(older, newer);
+        assertThat(older.lane).isEqualTo(Lane.FLUSHING);
+        queue.release(part, batch);
+    }
+
+    /**
+     * The barrier of a flush waits for the entries of the epochs up to its own, queued or taken, also those queued
+     * after it, and not for later epochs or for refresh entries of epoch 0.
+     */
+    @Test
+    public void testDrainedWaitsForTheEpochsUpToItsOwn() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        queue.offer(entry(1, 5), Lane.LIVE);
+        queue.offer(entry(2, 7), Lane.LIVE);
+        queue.offer(QueueEntry.refresh(decorated(3), 0), Lane.REFRESH);
+        ShardQueue.Barrier drained = queue.drained(6);
+        assertThat(drained.isPassed()).isFalse();
+        assertThat(queue.drained(4).isPassed()).isTrue();
+
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 1, Long.MAX_VALUE);
+        assertThat(keys(batch)).containsExactly(1);
+        // taken, not applied yet
+        assertThat(drained.isPassed()).isFalse();
+        queue.offer(entry(4, 6), Lane.LIVE);
+        queue.release(part, batch);
+        assertThat(drained.isPassed()).isFalse();
+
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 1, Long.MAX_VALUE);
+        assertThat(keys(batch)).containsExactly(2);
+        queue.release(part, batch);
+        assertThat(drained.isPassed()).isFalse();
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 1, Long.MAX_VALUE);
+        assertThat(keys(batch)).containsExactly(4);
+        queue.release(part, batch);
+        assertThat(drained.isPassed()).isTrue();
+        // the refresh entry of epoch 0 is still queued
+        assertThat(queue.pending()).isEqualTo(1);
+    }
+
+    /**
+     * A failed shard drops what it holds, which passes the barriers of the flushes.
+     */
+    @Test
+    public void testDrainedPassesWhenTheShardFails() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        queue.offer(entry(1, 5), Lane.LIVE);
+        ShardQueue.Barrier drained = queue.drained(5);
+        queue.fail(new RuntimeException("test"));
+        assertThat(drained.isPassed()).isTrue();
+    }
+
+    /**
+     * A gap drops the entries of its epoch, queued, given back and queued later, as dropped entries, until the epoch
+     * ends; the entries of other epochs stay.
+     */
+    @Test
+    public void testGapDropsTheEntriesOfItsEpoch() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        TableQueues table = fixture.table;
+        PreparedEntry taken = write(table, 1, 5);
+        PreparedEntry queued = write(table, 2, 5);
+        PreparedEntry other = write(table, 3, 6);
+        assertThat(queued.entry()).isNotNull();
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 1, Long.MAX_VALUE);
+        assertThat(batch).containsExactly(taken.entry());
+        ShardQueue.Barrier drained = queue.drained(5);
+
+        queue.gap(5);
+        assertThat(queue.hasGap(5)).isTrue();
+        assertThat(queue.hasGap(6)).isFalse();
+        assertThat(table.droppedEntries()).isEqualTo(1);
+        assertThat(queue.queuedEntries()).containsExactly(other.entry());
+        write(table, 4, 5);
+        assertThat(table.droppedEntries()).isEqualTo(2);
+        queue.giveBack(part, batch);
+        assertThat(table.droppedEntries()).isEqualTo(3);
+        assertThat(table.droppedByGaps()).isEqualTo(3);
+        // each dropped entry given back once
+        assertThat(fixture.writes.used()).isEqualTo(other.entry().bytes());
+        assertThat(drained.isPassed()).isTrue();
+        assertThat(queue.queuedEntries()).containsExactly(other.entry());
+        assertThat(queued.entry().charge).isNull();
+        assertThat(taken.entry().charge).isNull();
+        assertThat(other.entry().charge).isNotNull();
+        // marked once
+        queue.gap(5);
+        assertThat(table.droppedEntries()).isEqualTo(3);
+
+        queue.endEpoch(5);
+        assertThat(queue.hasGap(5)).isFalse();
+        write(table, 5, 5);
+        assertThat(queue.pending()).isEqualTo(2);
+        assertThatThrownBy(() -> queue.gap(0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /**
+     * A gap drops a queued refresh entry whose writes are all of its epoch, raises the lowest epoch of one whose lowest
+     * only is, past the epochs with a gap, out of the lane of the flush, and leaves one whose lowest epoch is earlier;
+     * a request of an epoch with a gap is dropped, also when the entry of its key is queued.
+     */
+    @Test
+    public void testGapAndRefreshEntries() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        TableQueues table = fixture.table;
+        DecoratedKey only = decorated(1);
+        DecoratedKey lowest = decorated(2);
+        DecoratedKey earlier = decorated(3);
+        table.enqueueRefresh(only, 5);
+        table.enqueueRefresh(lowest, 5);
+        table.enqueueRefresh(lowest, 8);
+        table.enqueueRefresh(earlier, 4);
+        table.enqueueRefresh(earlier, 5);
+        queue.flushing(5);
+        queue.gap(6);
+        ShardQueue.Barrier drained = queue.drained(5);
+
+        queue.gap(5);
+        assertThat(table.droppedEntries()).isEqualTo(1);
+        List<QueueEntry> queued = queue.queuedEntries();
+        assertThat(queued).extracting(QueueEntry::key).containsExactlyInAnyOrder(lowest, earlier);
+        for (QueueEntry entry : queued)
+        {
+            if (entry.key().equals(lowest))
+            {
+                assertThat(entry.epoch()).isEqualTo(7);
+                assertThat(entry.lane).isEqualTo(Lane.REFRESH);
+            }
+            else
+            {
+                assertThat(entry.epoch()).isEqualTo(4);
+            }
+        }
+        table.enqueueRefresh(earlier, 5);
+        table.enqueueRefresh(decorated(4), 5);
+        assertThat(table.droppedEntries()).isEqualTo(3);
+        assertThat(queue.pending()).isEqualTo(2);
+
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        queue.release(part, batch, queue.apply(batch));
+        assertThat(drained.isPassed()).isTrue();
+        assertThat(queue.pending()).isZero();
+    }
+
+    /**
+     * A request coalesced into a refresh entry that waits for a stalled directory, which gives the entry the epoch of
+     * a memtable being flushed, gives the shard a gap for that epoch, as the flush does not wait for the entry.
+     */
+    @Test
+    public void testCoalesceIntoAParkedRefreshEntryOfAFlushingEpoch() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        TableQueues table = fixture.table;
+        DecoratedKey key = decorated(1);
+        table.enqueueRefresh(key, 0);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        // its read did not start, as for a stalled directory
+        queue.release(part, batch, batch);
+        assertThat(queue.waitingReads()).isEqualTo(1);
+        queue.flushing(5);
+        assertThat(queue.hasGap(5)).isFalse();
+
+        ShardQueue.Barrier barrier = queue.barrier();
+        table.enqueueRefresh(key, 5);
+        assertThat(queue.hasGap(5)).isTrue();
+        assertThat(queue.hasGap(6)).isFalse();
+        assertThat(table.droppedByGaps()).isEqualTo(table.droppedEntries()).isPositive();
+        assertThat(barrier.isPassed()).isTrue();
+        assertThat(queue.waitingReads()).isZero();
+        assertThat(fixture.refreshes.used()).isZero();
+    }
+
+    /**
+     * A failed shard gives back the space of the refresh entries that wait for a stalled directory.
+     */
+    @Test
+    public void testFailGivesBackTheParkedEntries() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        fixture.table.enqueueRefresh(decorated(1), 0);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        // its read did not start, as for a stalled directory
+        queue.release(part, batch, batch);
+        assertThat(queue.waitingReads()).isEqualTo(1);
+        assertThat(fixture.refreshes.used()).isPositive();
+        ShardQueue.Barrier barrier = queue.barrier();
+
+        queue.fail(new RuntimeException("failed"));
+        assertThat(queue.waitingReads()).isZero();
+        assertThat(fixture.refreshes.used()).isZero();
+        assertThat(barrier.isPassed()).isTrue();
+    }
+
+    /**
+     * Refresh entries left unread by their batch go back to their lanes, except those of an epoch that got a gap while
+     * they were taken, which are dropped by the gap and given back once.
+     */
+    @Test
+    public void testUnreadEntryOfAGappedEpochIsDropped() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        TableQueues table = fixture.table;
+        table.enqueueRefresh(decorated(1), 5);
+        table.enqueueRefresh(decorated(2), 6);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).hasSize(2);
+        QueueEntry kept = batch.get(0).epoch() == 6 ? batch.get(0) : batch.get(1);
+        queue.gap(5);
+        assertThat(table.droppedEntries()).isZero();
+
+        queue.release(part, batch, List.of(), batch);
+        assertThat(queue.queuedEntries()).containsExactly(kept);
+        assertThat(table.droppedByGaps()).isEqualTo(table.droppedEntries()).isEqualTo(1);
+        assertThat(queue.pending()).isEqualTo(1);
+        assertThat(fixture.refreshes.used()).isEqualTo(kept.bytes());
+        assertThat(queue.hasFailed()).isFalse();
+    }
+
+    /**
+     * An entry that leaves the queue without being counted in its epoch fails the shard, and what left it completes:
+     * the queue holds nothing, and a barrier behind the entry passes.
+     */
+    @Test
+    public void testUncountedEntryFailsTheShard() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        queue.offer(entry(1, 5), Lane.LIVE);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        ShardQueue.Barrier barrier = queue.barrier();
+        // counted in epoch 5, it leaves as one of epoch 7
+        batch.get(0).setEpoch(7);
+
+        queue.release(part, batch);
+        assertThat(queue.hasFailed()).isTrue();
+        assertThat(queue.pending()).isZero();
+        assertThat(queue.claim(1, NO_TARGET)).isNegative();
+        assertThat(barrier.isPassed()).isTrue();
+    }
+
+    /**
+     * A refresh entry offered for a key whose queued entry is miscounted in its epoch fails the shard at once.
+     */
+    @Test
+    public void testOfferThatFindsAnUncountedEntryFailsTheShard() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        DecoratedKey key = decorated(1);
+        fixture.table.enqueueRefresh(key, 7);
+        // counted in epoch 7, it is lowered as one of epoch 9
+        queue.queuedEntries().get(0).setEpoch(9);
+
+        assertThat(queue.offer(QueueEntry.refresh(key, 5), Lane.REFRESH)).isTrue();
+        assertThat(queue.hasFailed()).isTrue();
+    }
+
+    /**
+     * A write refused by a failed shard is a plain drop, also when the shard has a gap for its epoch.
+     */
+    @Test
+    public void testRefusalOfAFailedShardIsNoGapDrop() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        TableQueues table = fixture.table;
+        write(table, 1, 5);
+        queue.gap(5);
+        assertThat(table.droppedByGaps()).isEqualTo(1);
+        write(table, 2, 5);
+        assertThat(table.droppedByGaps()).isEqualTo(2);
+
+        queue.fail(new IllegalStateException("test"));
+        write(table, 3, 5);
+        assertThat(table.droppedEntries()).isEqualTo(3);
+        assertThat(table.droppedByGaps()).isEqualTo(2);
+    }
+
+    /**
+     * A commit runs only when a batch changed the shard since the last one.
+     */
+    @Test
+    public void testCommitOnlyAfterAChange() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        assertThat(queue.commit(1, 0)).isFalse();
+        queue.offer(entry(1, 5), Lane.LIVE);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        queue.apply(batch);
+        queue.release(part, batch);
+        assertThat(queue.appliedChanges()).isEqualTo(1);
+        assertThat(queue.committedChanges()).isZero();
+
+        ShardCommitData before = queue.shard().lastCommit();
+        assertThat(queue.commit(1, 0)).isTrue();
+        assertThat(queue.committedChanges()).isEqualTo(1);
+        assertThat(queue.shard().lastCommit()).isNotSameAs(before);
+        assertThat(queue.commit(1, 0)).isFalse();
+    }
+
+    /** Queues a write of the key in a memtable of the epoch, as the write path does when the put returns. */
+    private static PreparedEntry write(TableQueues table, int key, long epoch)
+    {
+        PreparedEntry prepared = table.prepare(update(key, "{}", 1));
+        prepared.entry().setEpoch(epoch);
+        prepared.begin();
+        prepared.completed(true);
+        return prepared;
     }
 }

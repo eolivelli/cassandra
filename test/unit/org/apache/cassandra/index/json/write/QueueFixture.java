@@ -30,11 +30,13 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
@@ -90,6 +92,12 @@ final class QueueFixture implements AutoCloseable
         void beforeApply(List<DocumentUpdate> updates) throws Exception;
     }
 
+    /** Called before the engine of a shard commits. */
+    interface CommitHook
+    {
+        void beforeCommit() throws Exception;
+    }
+
     final class Shard
     {
         final Path dataDirectory;
@@ -99,6 +107,7 @@ final class QueueFixture implements AutoCloseable
         final List<DocumentUpdate> applied = Collections.synchronizedList(new ArrayList<>());
         final List<String> threads = Collections.synchronizedList(new ArrayList<>());
         volatile Hook hook = updates -> {};
+        volatile CommitHook commitHook = () -> {};
         /** The updates that the engine rejects, without giving them to the engine. */
         volatile Predicate<DocumentUpdate> reject = update -> false;
         /** What the statistics of the engine throw, when not null. */
@@ -166,6 +175,8 @@ final class QueueFixture implements AutoCloseable
     List<String> vectorIndexes = List.of();
     /** Of the last write of {@link #write}. */
     final AtomicLong timestamps = new AtomicLong();
+    /** The memtables of the table, which {@link #open} numbers. */
+    Supplier<Iterable<Memtable>> memtables = List::of;
 
     /**
      * @param shardCount the shards that {@link #addShard} adds, which share the ring evenly
@@ -315,6 +326,8 @@ final class QueueFixture implements AutoCloseable
                 rejections.addAll(applied.rejections());
                 return new AppliedBatch(applied.sequence(), rejections);
             }
+            if (method.getName().equals("commit") && shard[0] != null)
+                shard[0].commitHook.beforeCommit();
             if (method.getName().equals("statistics") && shard[0].statisticsFailure != null)
                 throw shard[0].statisticsFailure;
             if (method.getName().equals("acquireReader"))
@@ -396,7 +409,7 @@ final class QueueFixture implements AutoCloseable
     TableQueues open()
     {
         table = new TableQueues(TABLE.toString(), pool, writes.register("docs", 1L << 20),
-                                refreshes.register("docs", 0), new MemtableEpochs(0, List::of), COLUMN, rows);
+                                refreshes.register("docs", 0), new MemtableEpochs(0, memtables), COLUMN, rows);
         List<ShardQueue> queues = new ArrayList<>();
         for (Shard shard : shards)
             queues.add(shard.queue);

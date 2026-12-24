@@ -56,6 +56,7 @@ public final class TableQueues implements AutoCloseable
     private final ColumnMetadata column;
     private final BaseRows rows;
     private final LongAdder dropped = new LongAdder();
+    private final LongAdder droppedByGaps = new LongAdder();
     /** Set once, by {@link #open}. */
     private volatile ShardRing<ShardQueue> ring;
     /** Guarded by this. */
@@ -178,11 +179,20 @@ public final class TableQueues implements AutoCloseable
     }
 
     /**
-     * Queues a charged write entry in the live lane of its shard, or drops it when the shard has failed.
+     * Queues a charged write entry in the live lane of its shard, or drops it when the shard has failed or has a gap
+     * for its epoch.
      */
     void enqueue(QueueEntry entry)
     {
-        if (!queueOf(entry.key()).offer(entry, Lane.LIVE))
+        dropRefused(queueOf(entry.key()).place(entry, Lane.LIVE), entry);
+    }
+
+    /** Drops an entry that the queue did not take, as a gap drop when a gap refused it. */
+    private void dropRefused(ShardQueue.Placement placement, QueueEntry entry)
+    {
+        if (placement == ShardQueue.Placement.GAP)
+            dropForGap(entry);
+        else if (placement == ShardQueue.Placement.REFUSED)
             drop(entry);
     }
 
@@ -208,8 +218,7 @@ public final class TableQueues implements AutoCloseable
             return;
         }
         entry.charge = refreshes;
-        if (!queueOf(key).offer(entry, Lane.REFRESH))
-            drop(entry);
+        dropRefused(queueOf(key).place(entry, Lane.REFRESH), entry);
     }
 
     /**
@@ -233,10 +242,25 @@ public final class TableQueues implements AutoCloseable
         dropped.increment();
     }
 
+    /**
+     * Drops an entry that is not queued, as a gap of its shard for its epoch tells: a flush did not wait for it.
+     */
+    void dropForGap(QueueEntry entry)
+    {
+        drop(entry);
+        droppedByGaps.increment();
+    }
+
     /** @return the entries dropped so far */
     public long droppedEntries()
     {
         return dropped.sum();
+    }
+
+    /** @return the entries dropped so far by gaps, which {@link #droppedEntries} counts too */
+    public long droppedByGaps()
+    {
+        return droppedByGaps.sum();
     }
 
     @Override
