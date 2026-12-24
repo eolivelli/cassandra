@@ -35,7 +35,10 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import com.datastax.driver.core.ConsistencyLevel;
 import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.SimpleStatement;
+import com.datastax.driver.core.Statement;
 import com.datastax.driver.core.exceptions.ReadTimeoutException;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -462,6 +465,38 @@ public class JsonQueryTest extends CQLTester
         assertEmpty(execute(point, 1, "{\"filter\": {\"a\": 2}}"));
         assertEmpty(execute(point, 2, "{}"));
         assertThat(keys(executeNet(point, 1, "{\"filter\": {\"a\": 1}}"))).containsExactly(1);
+
+        // _id beside the key of the statement: the rows of other keys are not returned
+        String[] accepting = { "{\"filter\": {\"_id\": 1}}",
+                               "{\"filter\": {\"_id\": {\"$in\": [2, 1]}}}",
+                               "{\"filter\": {\"_id\": 1, \"a\": 1}}",
+                               "{\"filter\": {\"$and\": [{\"a\": 1}, {\"_id\": {\"$in\": [1, 1.0]}}]}}" };
+        String[] rejecting = { "{\"filter\": {\"_id\": 2}}",
+                               "{\"filter\": {\"_id\": {\"$in\": [2, 3]}}}",
+                               "{\"filter\": {\"_id\": 1, \"a\": 2}}",
+                               "{\"filter\": {\"$and\": [{\"_id\": 1}, {\"_id\": 2}]}}" };
+        for (String filter : accepting)
+        {
+            assertRows(execute(point, 1, filter), row(1));
+            assertThat(keys(executeNet(point, 1, filter))).as(filter).containsExactly(1);
+            assertThat(keys(executeNet(serial(point, 1, filter)))).as(filter).containsExactly(1);
+        }
+        for (String filter : rejecting)
+        {
+            assertEmpty(execute(point, 1, filter));
+            assertThat(keys(executeNet(point, 1, filter))).as(filter).isEmpty();
+            assertThat(keys(executeNet(serial(point, 1, filter)))).as(filter).isEmpty();
+        }
+        // the expression of the statement as a literal
+        assertRows(execute("SELECT k FROM %s WHERE k = 1 AND expr(" + indexName + ", '{\"filter\": {\"_id\": 1}}')"),
+                   row(1));
+        // none of these reads used the index, which no refresh has shown the row yet
+        assertThat(query("{\"filter\": {\"_id\": 1}}")).isEmpty();
+    }
+
+    private Statement serial(String query, Object... values)
+    {
+        return new SimpleStatement(formatQuery(query), values).setConsistencyLevel(ConsistencyLevel.SERIAL);
     }
 
     @Test

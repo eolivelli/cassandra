@@ -36,10 +36,11 @@ What bounds the cost of each query shape is in section 10.7.
 **no plan for a single-partition read**, whether or not the property that lets reads of full keys skip the indexes is
 set; a point read whose hints include the index (`included_indexes`) is refused on the coordinator, as for any index
 that cannot be used, and excluding it changes nothing: point reads never use the index (section 10.2). The hint
-validation of the shared code is unchanged. One single-partition command still carries a plan: short-read protection
-builds it from a range read with the range plan, and it runs with that plan on the coordinator's own replica, so the
-searcher of the index must accept a single-partition command and answer it as a point read; a remote replica asks the
-group again and runs it without a plan. The second argument is new; its default implementation
+validation of the shared code is unchanged. Short-read protection copies the plan of a range read into the
+single-partition commands that ask a replica for more rows of a partition, but never for a table without clustering
+columns, which a JSON index requires: it stops at a partition whose last row has the empty clustering, and a partition
+without rows has nothing counted. So no single-partition command reaches the searcher, which fails one with an
+`IllegalStateException`. The second argument is new; its default implementation
 calls the present method ([section 13](10-PROJECT.md)). It is given both when the command is created and when a
 replica deserializes it.
 

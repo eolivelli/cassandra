@@ -50,7 +50,10 @@ import org.junit.rules.TemporaryFolder;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryOptions;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.MessageParams;
@@ -119,6 +122,7 @@ import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -476,14 +480,23 @@ public class IndexReadsTest extends CQLTester
     /** The command as a replica reads it from a message. */
     private static <T extends ReadCommand> T received(T command) throws IOException
     {
+        @SuppressWarnings("unchecked")
+        T read = (T) received(serialized(command));
+        return read;
+    }
+
+    private static byte[] serialized(ReadCommand command) throws IOException
+    {
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
             ReadCommand.serializer.serialize(command, out, MessagingService.current_version);
-            @SuppressWarnings("unchecked")
-            T read = (T) ReadCommand.serializer.deserialize(new DataInputBuffer(out.toByteArray()),
-                                                            MessagingService.current_version);
-            return read;
+            return out.toByteArray();
         }
+    }
+
+    private static ReadCommand received(byte[] message) throws IOException
+    {
+        return ReadCommand.serializer.deserialize(new DataInputBuffer(message), MessagingService.current_version);
     }
 
     private static RowFilter.CustomExpression expressionOf(ReadCommand command)
@@ -1137,17 +1150,75 @@ public class IndexReadsTest extends CQLTester
             partitions.next().close();
         }
 
-        // short-read protection makes a single-partition command with the plan of a range read
+        // Only short-read protection copies the plan of a range read into a single-partition command, and never for a
+        // table without clustering columns: ShortReadRowsProtection.moreContents stops at a partition whose last row
+        // has the empty clustering, and one without rows has nothing counted. Such a command would be a bug.
         Index.QueryPlan plan = reads.queryPlanFor(command(matching).rowFilter(), false);
-        for (int k : new int[]{ 3, 4 })
-        {
-            SinglePartitionReadCommand command =
-            SinglePartitionReadCommand.create(currentTableMetadata(), FBUtilities.nowInSeconds(),
-                                              ColumnFilter.all(currentTableMetadata()), point.rowFilter(),
-                                              DataLimits.NONE, decorated(k),
-                                              new ClusteringIndexSliceFilter(Slices.ALL, false), plan);
-            assertThat(search(command)).isEqualTo(k == 3 ? List.of(3) : List.of());
-        }
+        SinglePartitionReadCommand command =
+        SinglePartitionReadCommand.create(currentTableMetadata(), FBUtilities.nowInSeconds(),
+                                          ColumnFilter.all(currentTableMetadata()), point.rowFilter(),
+                                          DataLimits.NONE, decorated(3),
+                                          new ClusteringIndexSliceFilter(Slices.ALL, false), plan);
+        assertThatThrownBy(() -> plan.searcherFor(command)).isInstanceOf(IllegalStateException.class)
+                                                          .hasMessageContaining("has no plan for a single-partition " +
+                                                                                "read");
+        assertThat(queries.running()).isEmpty();
+    }
+
+    @Test
+    public void testPartitionKeys() throws Throwable
+    {
+        // equalities and $in that every row satisfies, at any depth of $and, with the rest of the filter
+        assertKeys("{\"filter\": {\"_id\": 7}}", 7);
+        assertKeys("{\"filter\": {\"_id\": {\"$in\": [3, 1, 3, 1.0]}}}", 3, 1);
+        assertKeys("{\"filter\": {\"_id\": {\"$in\": [3, 4]}, \"name\": \"n3\"}}", 3, 4);
+        assertKeys("{\"filter\": {\"$and\": [{\"name\": \"n3\"}, {\"$and\": [{\"_id\": {\"$eq\": 3}}]}]}}", 3);
+        assertKeys("{\"filter\": {\"$not\": {\"_id\": {\"$ne\": 3}}}}", 3);
+        assertKeys("{\"filter\": {\"$and\": [{\"_id\": {\"$in\": [1, 2, 3]}}, {\"_id\": {\"$in\": [3, 2]}}]}}", 2, 3);
+        // no row can match
+        assertKeys("{\"filter\": {\"$and\": [{\"_id\": 1}, {\"_id\": 2}]}}");
+        assertKeys("{\"filter\": {\"_id\": {\"$in\": []}}}");
+        assertKeys("{\"filter\": {\"name\": {\"$in\": []}}}");
+        // the filter does not name its rows
+        for (String filter : new String[]{ "{}",
+                                           "{\"filter\": {\"name\": \"n3\"}}",
+                                           "{\"filter\": {\"$or\": [{\"_id\": 1}, {\"name\": \"n3\"}]}}",
+                                           "{\"filter\": {\"_id\": {\"$gt\": 1}}}",
+                                           "{\"filter\": {\"_id\": {\"$ne\": 1}}}",
+                                           "{\"filter\": {\"_id\": {\"$nin\": [1, 2]}}}",
+                                           "{\"filter\": {\"$not\": {\"_id\": 1}}}" })
+            assertThat(partitionKeys(filter)).as(filter).isNull();
+
+        // each call gives keys of its own
+        RowFilter.CustomExpression expression = index.customExpressionFor(currentTableMetadata(),
+                                                                          text("{\"filter\": {\"_id\": 7}}"));
+        index.partitionKeysFor(expression).get(0).position(4);
+        assertThat(index.partitionKeysFor(expression)).containsExactly(key(7));
+
+        // a bound value
+        SelectStatement statement = (SelectStatement) QueryProcessor.getStatement(
+        formatQuery("SELECT * FROM %s WHERE expr(" + indexName + ", ?)"), ClientState.forInternalCalls());
+        QueryOptions options = QueryOptions.forInternalCalls(List.of(text("{\"filter\": {\"_id\": 5}}")));
+        RowFilter bound = statement.getRowFilter(options, ClientState.forInternalCalls());
+        assertThat(index.partitionKeysFor((RowFilter.CustomExpression) bound.root().expressions().get(0)))
+        .containsExactly(key(5));
+
+        // the replicas never give the keys
+        RowFilter.CustomExpression received = expressionOf(received(command("{\"filter\": {\"_id\": 7}}")));
+        assertThatThrownBy(() -> index.partitionKeysFor(received)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private List<ByteBuffer> partitionKeys(String filter)
+    {
+        return index.partitionKeysFor(index.customExpressionFor(currentTableMetadata(), text(filter)));
+    }
+
+    private void assertKeys(String filter, int... expected)
+    {
+        List<ByteBuffer> keys = new ArrayList<>();
+        for (int k : expected)
+            keys.add(key(k));
+        assertThat(partitionKeys(filter)).as(filter).isEqualTo(keys);
     }
 
     @Test
@@ -1266,6 +1337,51 @@ public class IndexReadsTest extends CQLTester
         RowFilter.CustomExpression later = index.customExpressionForReplica(currentTableMetadata(),
                                                                             encoded("{\"filter\": {\"a\": 2}}"));
         assertThat(matches(later, 2)).isTrue();
+    }
+
+    @Test
+    public void testPointReadsReceivedAroundTheDrop() throws Throwable
+    {
+        write(1, "{\"a\": 1}");
+        String point = "SELECT * FROM %s WHERE k = 1 AND expr(" + indexName + ", ";
+        String matching = point + "'{\"filter\": {\"_id\": 1, \"a\": 1}}')";
+        // read before the drop, so evaluated with the instance of the index taken then
+        ReadCommand accepting = received(parseReadCommand(matching));
+        ReadCommand rejecting = received(parseReadCommand(point + "'{\"filter\": {\"_id\": 2}}')"));
+        byte[] message = serialized(parseReadCommand(matching));
+        for (IndexShard shard : shards)
+        {
+            shard.close();
+            closed.add(shard);
+        }
+        dropIndex("DROP INDEX %s." + indexName);
+
+        assertThat(keysOf(accepting)).containsExactly(1);
+        assertThat(keysOf(rejecting)).isEmpty();
+        // read after the drop
+        ReadCommand after = received(message);
+        assertUnavailable(() -> keysOf(after), "is not in the schema of this node");
+    }
+
+    /**
+     * @return the keys of the rows that the command reads on this node, without an index
+     */
+    private static List<Integer> keysOf(ReadCommand command)
+    {
+        assertThat(command.indexQueryPlan()).isNull();
+        List<Integer> keys = new ArrayList<>();
+        try (ReadExecutionController controller = command.executionController();
+             UnfilteredPartitionIterator partitions = command.executeLocally(controller))
+        {
+            while (partitions.hasNext())
+            {
+                try (UnfilteredRowIterator partition = partitions.next())
+                {
+                    keys.add(Int32Type.instance.compose(partition.partitionKey().getKey()));
+                }
+            }
+        }
+        return keys;
     }
 
     private boolean matches(RowFilter.CustomExpression expression, int k)

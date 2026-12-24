@@ -76,7 +76,7 @@ import org.apache.cassandra.utils.NoSpamLogger;
  * and returns the row as stored: a rejected candidate, a deleted row and a row whose document changed are not
  * returned, whatever the shard holds for the key. The prepared query lives for this search only.
  * <p>
- * A single-partition command, which short-read protection makes from a range read, is answered as a point read.
+ * A single-partition command never carries the plan, so the search refuses one.
  * <p>
  * The search checks the fingerprint of the expression against the commits of the shards it reads: their nonce must be
  * that of the document index, and their path indexes must hold those of the expression. Otherwise the read fails with
@@ -150,12 +150,6 @@ final class JsonSearcher implements Index.Searcher
         try
         {
             ReadStop stop = new ReadStop(command, clock, () -> query.endedBecause() != null);
-            if (command instanceof SinglePartitionReadCommand)
-            {
-                DecoratedKey key = ((SinglePartitionReadCommand) command).partitionKey();
-                return new Matches(controller, stop, query, null, List.of(), key, List.of(), start);
-            }
-
             List<AbstractBounds<PartitionPosition>> ranges = new ArrayList<>();
             if (command instanceof MultiRangeReadCommand)
             {
@@ -188,7 +182,7 @@ final class JsonSearcher implements Index.Searcher
             }
             parts.sort((a, b) -> Long.compare(a.first(), b.first()));
             TokenIntervals notIndexed = ReadRanges.difference(keys.intervals(), TokenIntervals.of(covered));
-            return new Matches(controller, stop, query, keys, parts, null, ranges(notIndexed), start);
+            return new Matches(controller, stop, query, keys, parts, ranges(notIndexed), start);
         }
         catch (RuntimeException | Error e)
         {
@@ -265,7 +259,6 @@ final class JsonSearcher implements Index.Searcher
         private final ReadExecutionController controller;
         private final ReadStop stop;
         private final RunningQueries.Query registered;
-        @Nullable
         private final ReadRanges keys;
         private final List<Part> parts;
         private final List<Range<Token>> notIndexed;
@@ -276,9 +269,6 @@ final class JsonSearcher implements Index.Searcher
         private final PriorityQueue<Source> heads = new PriorityQueue<>((a, b) -> a.key.compareTo(b.key));
         /** Every source not released yet. */
         private final List<Source> open = new ArrayList<>();
-        /** The key of a point read, until it is read. */
-        @Nullable
-        private DecoratedKey pointKey;
         @Nullable
         private QueryBuilder.PreparedQuery query;
         private int nextPart;
@@ -292,9 +282,8 @@ final class JsonSearcher implements Index.Searcher
         Matches(ReadExecutionController controller,
                 ReadStop stop,
                 RunningQueries.Query registered,
-                @Nullable ReadRanges keys,
+                ReadRanges keys,
                 List<Part> parts,
-                @Nullable DecoratedKey pointKey,
                 List<Range<Token>> notIndexed,
                 long start)
         {
@@ -303,7 +292,6 @@ final class JsonSearcher implements Index.Searcher
             this.registered = registered;
             this.keys = keys;
             this.parts = parts;
-            this.pointKey = pointKey;
             this.notIndexed = notIndexed;
             this.start = start;
             this.table = command.metadata();
@@ -392,12 +380,6 @@ final class JsonSearcher implements Index.Searcher
         @Nullable
         private DecoratedKey nextCandidate() throws IOException
         {
-            if (keys == null)
-            {
-                DecoratedKey key = pointKey;
-                pointKey = null;
-                return key;
-            }
             while (true)
             {
                 // a part that starts at or before the smallest key may hold a smaller one

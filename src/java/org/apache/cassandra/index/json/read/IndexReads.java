@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.read;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -40,6 +41,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.UTF8Type;
@@ -71,7 +73,8 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 /**
  * The queries of a JSON index: its custom expressions, built from the text of a statement on the coordinator and
  * from the value of a message on a replica, and the plan of a range read with one, which searches the shards of the
- * document index on this node. A single-partition read has no plan: the expression evaluates its row.
+ * document index on this node. A single-partition read has no plan: the expression evaluates its row. The keys that a
+ * filter names by {@code _id} are given to the statement, for single-partition reads.
  * <p>
  * A replica fails a read with {@code INDEX_NOT_AVAILABLE} when it cannot evaluate the expression: the index is not
  * the document index here, the nonce of the expression is not that of the index, the value cannot be read, or no
@@ -299,11 +302,30 @@ public final class IndexReads
         return true;
     }
 
-    /** @see Index#partitionKeysFor(RowFilter.CustomExpression) */
+    /**
+     * The keys of the equalities and {@code $in} on {@code _id} that every matching row satisfies, intersected when
+     * there are several. The whole expression still applies to the rows of these keys.
+     *
+     * @param expression of a statement, made by {@link #customExpressionFor}
+     * @return the serialized keys, each once, in the order the filter writes them; empty when no row can match;
+     * {@code null} when the filter does not name its rows
+     * @see Index#partitionKeysFor(RowFilter.CustomExpression)
+     */
     @Nullable
     public List<ByteBuffer> partitionKeysFor(RowFilter.CustomExpression expression)
     {
-        return null;
+        if (!(expression instanceof JsonExpression))
+            throw new IllegalArgumentException("Not the expression of a statement on the JSON index " +
+                                               index.getIndexMetadata().name + ": " +
+                                               expression.getClass().getSimpleName());
+        Set<ByteBuffer> restriction = ((JsonExpression) expression).ids().restriction();
+        if (restriction == null)
+            return null;
+        List<ByteBuffer> keys = new ArrayList<>(restriction.size());
+        // the expression keeps its keys, whose positions the caller may move
+        for (ByteBuffer key : restriction)
+            keys.add(key.duplicate());
+        return keys;
     }
 
     /** @see Index#expressionUsesPartitionKey(RowFilter.CustomExpression) */
@@ -395,11 +417,17 @@ public final class IndexReads
      * @param expression of the filter of the command, the one of the plan
      * @param request what the coordinator asked of this replica, or {@code null}
      * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression, or has no shard open
+     * @throws IllegalStateException if the command is a single-partition read
      */
     Index.Searcher searcherFor(ReadCommand command,
                                RowFilter.CustomExpression expression,
                                @Nullable IndexReadRequest request)
     {
+        // the plan is made for range reads only, and short-read protection, which copies it into the commands for more
+        // rows of a partition, never asks a table without clustering columns for them
+        if (command instanceof SinglePartitionReadCommand)
+            throw new IllegalStateException("The JSON index " + index.getIndexMetadata().name + " has no plan for " +
+                                            "a single-partition read of " + command.metadata());
         // the expression of a statement on its coordinator, else the value of a message
         TableMetadata table = command.metadata();
         JsonExpression parsed = expression instanceof JsonExpression
