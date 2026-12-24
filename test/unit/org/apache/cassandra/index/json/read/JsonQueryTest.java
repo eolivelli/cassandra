@@ -543,7 +543,7 @@ public class JsonQueryTest extends CQLTester
         assertRows(execute("SELECT k FROM %s WHERE k = 1 AND expr(" + indexName + ", '{\"filter\": {\"_id\": 1}}')"),
                    row(1));
         // none of these reads used the index, which no refresh has shown the row yet
-        assertThat(query("{\"filter\": {\"_id\": 1}}")).isEmpty();
+        assertThat(query("{\"filter\": {\"a\": 1}}")).isEmpty();
     }
 
     private Statement serial(String query, Object... values)

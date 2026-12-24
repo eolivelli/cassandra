@@ -55,6 +55,7 @@ import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.MessageParams;
 import org.apache.cassandra.db.MultiRangeReadCommand;
@@ -62,6 +63,7 @@ import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
+import org.apache.cassandra.db.ReadQuery;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.Slices;
 import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
@@ -472,9 +474,25 @@ public class IndexReadsTest extends CQLTester
         return "SELECT * FROM %s WHERE expr(" + indexName + ", '" + expression + "')";
     }
 
+    /**
+     * @return the range read of the statement; for a filter that gives the keys of its rows, which the statement reads
+     * instead, the range read of the same filter
+     */
     private PartitionRangeReadCommand command(String expression)
     {
-        return (PartitionRangeReadCommand) parseReadCommand(select(expression));
+        ClientState state = ClientState.forInternalCalls();
+        String text = formatQuery(select(expression));
+        SelectStatement statement = (SelectStatement) QueryProcessor.getStatement(text, state);
+        ReadQuery query = statement.getQuery(QueryOptions.DEFAULT, FBUtilities.nowInSeconds());
+        if (query instanceof PartitionRangeReadCommand)
+            return (PartitionRangeReadCommand) query;
+        TableMetadata table = currentTableMetadata();
+        return PartitionRangeReadCommand.create(table,
+                                                FBUtilities.nowInSeconds(),
+                                                ColumnFilter.all(table),
+                                                statement.getRowFilter(QueryOptions.DEFAULT, state),
+                                                DataLimits.NONE,
+                                                DataRange.allData(table.partitioner));
     }
 
     /** The command as a replica reads it from a message. */
@@ -1347,7 +1365,7 @@ public class IndexReadsTest extends CQLTester
         String matching = point + "'{\"filter\": {\"_id\": 1, \"a\": 1}}')";
         // read before the drop, so evaluated with the instance of the index taken then
         ReadCommand accepting = received(parseReadCommand(matching));
-        ReadCommand rejecting = received(parseReadCommand(point + "'{\"filter\": {\"_id\": 2}}')"));
+        ReadCommand rejecting = received(parseReadCommand(point + "'{\"filter\": {\"_id\": 1, \"a\": 2}}')"));
         byte[] message = serialized(parseReadCommand(matching));
         for (IndexShard shard : shards)
         {
