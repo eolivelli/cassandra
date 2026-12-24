@@ -59,10 +59,8 @@ import static org.apache.cassandra.index.json.journal.ModelTokens.POINTS;
  * <li>a replay of the records from an earlier checkpoint gives the state in memory;</li>
  * <li>every row of the base table is in the document of its shard, or under a pending entry or a gap of that target,
  * for the serving generation and for each shard being built, in both views while a {@code shards} record waits; a
- * document without a row only in the three cases that the design allows, of an epoch that a startup leaves open, and
- * in three cases that it does not cover: a truncate whose marker was cleared at its timeout when a crash came before
- * its late task, an sstable removed offline after a drop that named it failed, a range window of the generation across
- * the switch of a rebuilt shard that read an sstable dropped since;</li>
+ * document without a row only in the three cases that the design allows, and of an epoch that a startup leaves open
+ * (the placeholders that refresh them are left out);</li>
  * <li>the undo of a switch gives what a replay without it gives;</li>
  * </ul>
  * after a crash that every live sstable that the journal read names, and every sstable it proves was live, is known,
@@ -523,6 +521,26 @@ final class JournalModel
     Map<String, Integer> counts()
     {
         return counts;
+    }
+
+    /**
+     * @return the documents without a row that the design allows now: by shard, the version allowed at each key
+     */
+    Map<Long, Map<Integer, Integer>> exemptions()
+    {
+        Map<Long, Map<Integer, Integer>> all = new TreeMap<>();
+        for (Map.Entry<Long, int[]> shard : exempt.entrySet())
+        {
+            Map<Integer, Integer> versions = new TreeMap<>();
+            for (int p = 0; p < POINTS; p++)
+            {
+                if (shard.getValue()[p] != 0)
+                    versions.put(p, shard.getValue()[p]);
+            }
+            if (!versions.isEmpty())
+                all.put(shard.getKey(), versions);
+        }
+        return all;
     }
 
     /**
@@ -1049,15 +1067,7 @@ final class JournalModel
             removeDropped(table, drop.sequence);
         if (!gone.isEmpty())
             count("drops failed part way");
-        long abort = write(new JournalRecord.Abort(transaction));
-        for (Table table : drop.tables)
-        {
-            if (!gone.contains(table))
-            {
-                table.failedDropSequence = abort;
-                table.failedDropSwitches = switches;
-            }
-        }
+        write(new JournalRecord.Abort(transaction));
         endTransaction(transaction, false);
         log("drop of " + drop.tables + " fails, gone: " + gone);
         return true;
@@ -1674,6 +1684,7 @@ final class JournalModel
                 window.view.put(table.id, table.rows);
         }
         window.isViewTaken = true;
+        window.viewSwitches = switches;
         if (waiting != null)
             count("window views while a switch waits");
         log("window of " + window.target + " " + window.points + " takes its view");
@@ -1705,6 +1716,13 @@ final class JournalModel
                     window.failed.set(p);
                 continue;
             }
+            // a shard that a switch made serve after the view: the view may hold sstables dropped since
+            if (shard.servesSince > window.viewSwitches)
+            {
+                window.failed.set(p);
+                count("windows failed on a shard switched in after their view");
+                continue;
+            }
             int scanned = 0;
             for (int[] rows : window.view.values())
                 scanned = Math.max(scanned, rows[p]);
@@ -1715,14 +1733,6 @@ final class JournalModel
                 Table source = window.source == null ? null : window.sources.get(window.source);
                 if (source != null && source.isDropped && !live.containsKey(source.id) && base(p) < scanned)
                     exempt.computeIfAbsent(shard.id, k -> new int[POINTS])[p] = scanned;
-                // a range window of the generation across the switch of a rebuilt shard, which holds a reference to an
-                // sstable that a drop removed: the switch cut the drop's entry, and the shard's own entry is plain
-                if (window.source == null && window.target.kind() == Target.Kind.GENERATION
-                    && window.switches != switches && base(p) < scanned && isOfGoneSSTable(window, p, scanned))
-                {
-                    exempt.computeIfAbsent(shard.id, k -> new int[POINTS])[p] = scanned;
-                    count("windows across a switch indexing a dropped row");
-                }
             }
             if (window.source == null && window.isChecked && (shard.docs[p] > scanned || scanned == 0))
                 shard.docs[p] = base(p);
@@ -1792,16 +1802,6 @@ final class JournalModel
 
         log("window of " + window.target + " built " + built + ", read " + read);
         return true;
-    }
-
-    private boolean isOfGoneSSTable(Window window, int point, int version)
-    {
-        for (Map.Entry<SSTableId, int[]> rows : window.view.entrySet())
-        {
-            if (rows.getValue()[point] == version && !live.containsKey(rows.getKey()))
-                return true;
-        }
-        return false;
     }
 
     private void failWindows(PhysicalShard shard)
@@ -2203,6 +2203,7 @@ final class JournalModel
                 exempt.remove(done.shard);
                 PhysicalShard empty = new PhysicalShard(done.added);
                 empty.state = ShardState.CLOSED;
+                empty.servesSince = switches;
                 shards.put(empty.id, empty);
                 open(empty);
                 log("shard " + empty.id + " takes the place of " + done.shard);
@@ -2216,6 +2217,7 @@ final class JournalModel
                 break;
             default:
                 shards.get(done.shard).isBuilding = false;
+                shards.get(done.shard).servesSince = switches;
                 for (long id : done.replaced)
                 {
                     shards.remove(id);
@@ -2411,6 +2413,14 @@ final class JournalModel
     {
         if (truncation == null || truncation.isBaseDone || !compactions.isEmpty())
             return false;
+        if (ledger.truncate() == null)
+        {
+            // the marker was cleared at its timeout: the drop hook of the truncate writes it again, and waits for it
+            truncation.startedSequence = write(truncateRecord(TruncateMarker.Step.STARTED, truncation.truncatedAt,
+                                                              truncation.ids));
+            sync();
+            count("truncate markers written again by the base drop");
+        }
         List<SSTableId> gone = new ArrayList<>();
         for (Table table : new ArrayList<>(live.values()))
         {
@@ -2426,9 +2436,8 @@ final class JournalModel
     }
 
     /**
-     * The task of a truncate, which waits for the shards that are opening, and for the open drops when it replaces a
-     * closed shard being built by an empty one, a new target. It cancels the windows, writes the marker again when it
-     * was cleared, and empties the shards only once the marker is durable.
+     * The task of a truncate, which waits for the shards that are opening. It cancels the windows, writes the marker
+     * again when it was cleared, and empties the shards only once the marker is durable.
      */
     boolean truncateTask()
     {
@@ -2436,8 +2445,7 @@ final class JournalModel
             return false;
         for (PhysicalShard shard : shards.values())
         {
-            if (shard.state == ShardState.OPENING
-                || (shard.state == ShardState.CLOSED && shard.isBuilding && !drops.isEmpty()))
+            if (shard.state == ShardState.OPENING)
                 return false;
         }
         if (!truncation.isTaskStarted)
@@ -2465,7 +2473,7 @@ final class JournalModel
 
     /**
      * A truncate after its gap: the survivors become pending, every shard is emptied, and the closed ones are
-     * replaced. The epochs it retires are left out.
+     * replaced, except a shard being built while a drop is open, which is removed. The epochs it retires are left out.
      */
     private void applyTruncate(long truncatedAt)
     {
@@ -2492,6 +2500,14 @@ final class JournalModel
             exempt.remove(shard.id);
             if (shard.state != ShardState.CLOSED)
                 continue;
+            if (shard.isBuilding && !drops.isEmpty())
+            {
+                // no new target while a drop is open: the rebuild of its slice starts again once the drops have ended
+                removedIds.add(shard.id);
+                shards.remove(shard.id);
+                count("closed shards being built removed by a truncate during a drop");
+                continue;
+            }
             Shard record = record(shard.id);
             Shard replacement = shardRecord(nextId++, shard.from, shard.to,
                                             shard.isBuilding ? Shard.State.BUILDING : Shard.State.SERVING,
@@ -2522,7 +2538,11 @@ final class JournalModel
         List<Shard> added = new ArrayList<>();
         for (Shard replacement : replacementRecords)
             added.add(mapReplaces(replacement, replacedBy));
-        added.addAll(replaceInLists(replacedBy));
+        for (Shard updated : replaceInLists(replacedBy))
+        {
+            if (!removedIds.contains(updated.id()))
+                added.add(updated);
+        }
         write(new JournalRecord.Truncate(TruncateMarker.Step.APPLIED, truncatedAt, List.of(), entries, removedIds,
                                          added, List.of()));
         for (PhysicalShard empty : replacements)
@@ -2862,19 +2882,17 @@ final class JournalModel
         if (vanished != null)
         {
             disk.remove(vanished.id);
-            // its documents stay when a window read it and its built was not durable, since the add is dropped; when
-            // its flush leaves its epoch open, whose documents a startup turns into placeholders (left out); and when
-            // a drop that named it failed and a switch followed: the startup takes it for dropped by that drop, whose
-            // checked entry the switch of a rebuilt shard may have cut
+            // its documents stay when its flush leaves its epoch open, whose documents a startup turns into
+            // placeholders (left out); and when a window of a target that had no entry for it read it, and no durable
+            // built names it: the startup drops its add, whose entries no longer cover what the window indexed
             boolean isOfOpenEpoch = false;
             for (EpochInfo info : epochs.values())
                 isOfOpenEpoch |= info.table == vanished && !isEndedAtRestart(info, lastRead, disk);
-            boolean isOfFailedDrop = vanished.failedDropSequence != 0 && vanished.failedDropSequence <= lastRead
-                                     && switches > vanished.failedDropSwitches;
-            if (isOfFailedDrop)
-                count("sstables removed offline after a failed drop");
-            if (isOfOpenEpoch || isOfFailedDrop
-                || (vanished.isAdded && (vanished.builtSequence == 0 || vanished.builtSequence > lastRead)))
+            boolean isOfDroppedAdd = vanished.isAdded
+                                     && (vanished.builtSequence == 0 || vanished.builtSequence > lastRead);
+            if (isOfDroppedAdd)
+                count("sstables of an add removed offline, unread by a durable built");
+            if (isOfOpenEpoch || isOfDroppedAdd)
                 removed.add(new Removed(vanished, Long.MAX_VALUE));
             count("sstables removed offline");
             log("sstable " + vanished.id + " vanishes");
@@ -2885,7 +2903,7 @@ final class JournalModel
         ModelLedger restarted = fileLedger.copy();
         for (JournalEntry entry : read.records())
             restarted.apply(entry.record(), entry.sequence(), entry.wallClock());
-        restarted.resolve(disk.keySet());
+        restarted.resolve(disk.keySet(), lastRead);
         Set<SSTableId> known = new HashSet<>();
         for (KnownSSTable sstable : resolved.known())
             known.add(sstable.id());
@@ -2903,12 +2921,17 @@ final class JournalModel
                 stillOpen.add(info.getKey());
         }
 
-        // documents without a row: the records that name an sstable, or its drop or truncate, were not durable; or the
-        // marker of a truncate was cleared at its timeout, and the base table dropped its sstables before its late task
+        // documents without a row: the records that name an sstable, or its drop or truncate, were not durable, as the
+        // marker that the base drop writes again when its truncate was cleared at its timeout
         boolean isTruncateLost = truncation != null && truncation.isBaseDone && !truncation.isTaskStarted
                                  && restarted.truncate() == null;
         if (isTruncateLost)
-            count("truncates lost at a crash, their task late");
+        {
+            if (truncation.startedSequence <= lastRead)
+                throw new IllegalStateException("The truncate marker at " + truncation.startedSequence
+                                                + " was read, and the startup does not have it");
+            count("truncates lost at a crash, their marker not durable");
+        }
         List<int[]> exemptions = new ArrayList<>();
         for (Removed gone : removed)
         {
@@ -3164,7 +3187,7 @@ final class JournalModel
             if (live.containsKey(sstable.id()))
                 continue;
             gone.add(sstable.id());
-            BitSet range = ModelTokens.slice(point(sstable.first()), point(sstable.last()));
+            BitSet range = ModelTokens.slice(ModelTokens.point(sstable.first()), ModelTokens.point(sstable.last()));
             for (Map.Entry<Target, BitSet> target : targets.entrySet())
             {
                 BitSet points = ModelTokens.and(range, target.getValue());
@@ -3560,16 +3583,6 @@ final class JournalModel
         return lastTable;
     }
 
-    private static int point(Token token)
-    {
-        for (int p = 0; p < POINTS; p++)
-        {
-            if (ModelTokens.token(p).equals(token))
-                return p;
-        }
-        throw new AssertionError(token);
-    }
-
     private static Shard shardRecord(long id, int from, int to, Shard.State state, List<Long> replaces, int attempts)
     {
         return new Shard(id, GENERATION, ModelTokens.range(from, to), DIRECTORY, 1, "9.12.0", CodedValue.of(state),
@@ -3616,9 +3629,6 @@ final class JournalModel
         long builtSequence;
         /** The sequence of the first {@code replace}, {@code drop} or truncate marker that names it, 0 for none. */
         long namedSequence;
-        /** The {@code abort} of the last drop that named it and left it live, or 0, and the switches done by then. */
-        long failedDropSequence;
-        int failedDropSwitches;
         /** Whether a drop removed it from the live set. */
         boolean isDropped;
         /** Whether an {@code add} names it: a stream, or a startup that found it live and unknown. */
@@ -3654,8 +3664,6 @@ final class JournalModel
                 builtSequence = 0;
             if (namedSequence > lastRead)
                 namedSequence = 0;
-            if (failedDropSequence > lastRead)
-                failedDropSequence = 0;
         }
 
         void named(long sequence)
@@ -3693,6 +3701,8 @@ final class JournalModel
         /** For a shard being built: the gap after its barrier is marked, so its windows can start. */
         boolean isGapMarked;
         int builtWindows;
+        /** The number of the switch that made it serve, 0 for none. */
+        int servesSince;
 
         PhysicalShard(Shard record)
         {
@@ -3794,8 +3804,9 @@ final class JournalModel
         final Target target;
         final long start;
         final int counter;
-        /** The switches made durable before it started. */
+        /** The switches made durable before it started, and before it took its view. */
         final int switches;
+        int viewSwitches;
         @Nullable
         final SSTableId source;
         final BitSet points;
@@ -3899,8 +3910,8 @@ final class JournalModel
     }
 
     /**
-     * The state under test, whatever implements it: an exception it throws breaks a rule, it is not an error of the
-     * model.
+     * The state under test, whatever implements it: anything it throws, an assertion included, breaks a rule; it is not
+     * an error of the model. Only a {@link VirtualMachineError} goes through.
      */
     private static final class CheckedState implements ModelState
     {
@@ -3913,151 +3924,97 @@ final class JournalModel
 
         static ModelState.Factory of(ModelState.Factory factory)
         {
-            return (checkpoint, sequence) -> {
-                try
-                {
-                    return new CheckedState(factory.create(checkpoint, sequence));
-                }
-                catch (RuntimeException e)
-                {
-                    throw thrown("create", e);
-                }
-            };
+            return (checkpoint, sequence) -> call("create", () -> new CheckedState(factory.create(checkpoint,
+                                                                                                    sequence)));
         }
 
-        private static Violation thrown(String call, RuntimeException e)
+        private interface Call<T>
         {
-            return new Violation("The state threw at " + call + ": " + e, e);
+            T run();
+        }
+
+        private static <T> T call(String name, Call<T> call)
+        {
+            try
+            {
+                return call.run();
+            }
+            catch (VirtualMachineError e)
+            {
+                throw e;
+            }
+            catch (Throwable e)
+            {
+                throw new Violation("The state threw at " + name + ": " + e, e);
+            }
+        }
+
+        private static void run(String name, Runnable call)
+        {
+            call(name, () -> {
+                call.run();
+                return null;
+            });
         }
 
         @Override
         public void apply(JournalEntry entry)
         {
-            try
-            {
-                state.apply(entry);
-            }
-            catch (RuntimeException e)
-            {
-                throw thrown("apply of " + entry.sequence(), e);
-            }
+            run("apply of " + entry.sequence(), () -> state.apply(entry));
         }
 
         @Override
         public void endTransaction(TimeUUID transaction, boolean isCommitted, Set<SSTableId> live)
         {
-            try
-            {
-                state.endTransaction(transaction, isCommitted, live);
-            }
-            catch (RuntimeException e)
-            {
-                throw thrown("endTransaction", e);
-            }
+            run("endTransaction", () -> state.endTransaction(transaction, isCommitted, live));
         }
 
         @Override
         public void resolve(Set<SSTableId> live)
         {
-            try
-            {
-                state.resolve(live);
-            }
-            catch (RuntimeException e)
-            {
-                throw thrown("resolve", e);
-            }
+            run("resolve", () -> state.resolve(live));
         }
 
         @Override
         public void markGap(long epoch, long shard, List<Range<Token>> ranges)
         {
-            try
-            {
-                state.markGap(epoch, shard, ranges);
-            }
-            catch (RuntimeException e)
-            {
-                throw thrown("markGap", e);
-            }
+            run("markGap", () -> state.markGap(epoch, shard, ranges));
         }
 
         @Override
         public void durable(long sequence)
         {
-            try
-            {
-                state.durable(sequence);
-            }
-            catch (RuntimeException e)
-            {
-                throw thrown("durable", e);
-            }
+            run("durable", () -> state.durable(sequence));
         }
 
         @Override
         public void undo()
         {
-            try
-            {
-                state.undo();
-            }
-            catch (RuntimeException e)
-            {
-                throw thrown("undo", e);
-            }
+            run("undo", state::undo);
         }
 
         @Override
         public void checkpointSequence(long sequence)
         {
-            try
-            {
-                state.checkpointSequence(sequence);
-            }
-            catch (RuntimeException e)
-            {
-                throw thrown("checkpointSequence", e);
-            }
+            run("checkpointSequence", () -> state.checkpointSequence(sequence));
         }
 
         @Override
         public List<Gap> gaps(long epoch)
         {
-            try
-            {
-                return state.gaps(epoch);
-            }
-            catch (RuntimeException e)
-            {
-                throw thrown("gaps", e);
-            }
+            return call("gaps", () -> state.gaps(epoch));
         }
 
         @Override
         public Checkpoint checkpoint()
         {
-            try
-            {
-                return state.checkpoint();
-            }
-            catch (RuntimeException e)
-            {
-                throw thrown("checkpoint", e);
-            }
+            return call("checkpoint", state::checkpoint);
         }
 
         @Override
         public long lastSequence()
         {
-            try
-            {
-                return state.lastSequence();
-            }
-            catch (RuntimeException e)
-            {
-                throw thrown("lastSequence", e);
-            }
+            return call("lastSequence", state::lastSequence);
         }
     }
 }

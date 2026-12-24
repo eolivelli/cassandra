@@ -16,35 +16,52 @@
 
 package org.apache.cassandra.index.json.journal;
 
+import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import org.junit.Test;
 
-import static org.junit.Assert.assertTrue;
-
 /**
- * The share of the default seeds of {@link JournalModelTest} that each defect of {@link JournalModel} must fail, a
- * separate entry point ({@code ant long-testsome}).
+ * The share of the default seeds of {@link JournalModelTest} that each defect of {@link JournalModel} fails with the
+ * bursts, a separate entry point ({@code ant long-testsome}); {@link JournalModelDefectsWithoutBurstsLongTest} gives
+ * it without them. The shares are printed, not asserted: they move with any change to how the model draws its
+ * operations. The fixed case of each defect and its failure on one of the default seeds are the gates, in
+ * {@code JournalModelTest}.
  */
 public class JournalModelDefectsLongTest
 {
-    /** Each defect fails at least this share of the default seeds, in percent. */
-    private static final int MIN_FAILING_PERCENT = 5;
-
-    /**
-     * Each defect alone breaks a rule in at least 5% of the default runs, bursts included as in every run: the share
-     * measures the search as a whole, the bursts with the operations drawn one by one. The count stops once enough
-     * seeds have failed.
-     */
     @Test
-    public void testDefectsFailEnoughSeeds()
+    public void testShareOfFailingSeeds() throws Exception
     {
-        int enough = MIN_FAILING_PERCENT * JournalModelTest.RUNS / 100;
-        for (JournalModel.Defect defect : JournalModel.Defect.values())
+        printShares(true);
+    }
+
+    static void printShares(boolean areBurstsOn) throws Exception
+    {
+        // the runs of a defect are independent: one task for each defect
+        ExecutorService executor = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors());
+        try
         {
-            int failures = JournalModelTest.failures(EnumSet.of(defect), JournalModelTest.FIRST_SEED,
-                                                     JournalModelTest.RUNS, JournalModelTest.STEPS, enough);
-            assertTrue(defect + " fails " + failures + " of " + JournalModelTest.RUNS + " seeds", failures >= enough);
+            Map<JournalModel.Defect, Future<Integer>> failures = new EnumMap<>(JournalModel.Defect.class);
+            for (JournalModel.Defect defect : JournalModel.Defect.values())
+            {
+                failures.put(defect, executor.submit(() -> JournalModelTest.failures(EnumSet.of(defect),
+                                                                                     JournalModelTest.FIRST_SEED,
+                                                                                     JournalModelTest.RUNS,
+                                                                                     JournalModelTest.STEPS,
+                                                                                     areBurstsOn)));
+            }
+            for (JournalModel.Defect defect : JournalModel.Defect.values())
+                System.out.println(defect + " fails " + failures.get(defect).get() + " of " + JournalModelTest.RUNS
+                                   + " seeds " + (areBurstsOn ? "with" : "without") + " bursts");
+        }
+        finally
+        {
+            executor.shutdownNow();
         }
     }
 }

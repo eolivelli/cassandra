@@ -276,8 +276,10 @@ public class JournalModelTest
             assertTrue(model.truncateTimeout(true));
             assertTrue(model.windowStart(GENERATION_TARGET, flushed, ModelTokens.slice(0, 7)));
             assertTrue(model.windowView(0));
+            // the base drop has written the marker again and synced it: the task empties the shards at once
             assertTrue(model.truncateBase());
-            finishTruncateTask(model);
+            assertTrue(model.truncateTask());
+            assertFalse(model.truncateTask());
             model.windowApply(0);
             model.windowCommit(0);
         });
@@ -332,6 +334,7 @@ public class JournalModelTest
             JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
             scenario.getValue().run(model);
             model.checkRules();
+            assertEquals(scenario.getKey().toString(), Map.of(), model.exemptions());
             model.quiesce();
             try
             {
@@ -359,6 +362,7 @@ public class JournalModelTest
         shardReopenedDuringAWindowThenSplit(model);
         model.checkRules();
         assertEquals(1, sourceEntries(model));
+        assertEquals(Map.of(), model.exemptions());
         model.quiesce();
         assertEquals(List.of(), model.pending());
     }
@@ -391,6 +395,7 @@ public class JournalModelTest
             {
                 assertTrue(model.windowCommit(0));
                 model.checkRules();
+                assertEquals(Map.of(), model.exemptions());
                 model.quiesce();
                 assertTrue(defects.isEmpty());
             }
@@ -427,6 +432,7 @@ public class JournalModelTest
         assertTrue(model.openingEnd(fresh));
         build(model, Target.shard(fresh), null, 0, 7);
         model.checkRules();
+        assertEquals(Map.of(), model.exemptions());
         model.quiesce();
         assertEquals(List.of(), model.pending());
     }
@@ -454,16 +460,17 @@ public class JournalModelTest
         model.checkRules();
         model.crash(true, null);
         model.checkRules();
+        assertEquals(Map.of(), model.exemptions());
         model.quiesce();
         assertEquals(List.of(), model.pending());
     }
 
     /**
-     * A truncate whose marker is cleared at its timeout, its sstables dropped by the base table, then a crash before its
-     * late task: no record read names the truncate, and the shards keep the documents of the rows it removed.
+     * A truncate whose marker is cleared at its timeout, its sstables dropped by the base table, then a crash before
+     * its late task: the base drop has written the marker again, and the startup finishes the truncate.
      */
     @Test
-    public void testTruncateLostAtACrashBeforeItsLateTask() throws IOException
+    public void testTruncateDroppedAfterItsTimeoutEndsAtTheStartup() throws IOException
     {
         JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
@@ -474,18 +481,44 @@ public class JournalModelTest
         assertTrue(model.truncateTimeout(true));
         assertTrue(model.sync());
         assertTrue(model.truncateBase());
+        assertEquals(Integer.valueOf(1), model.counts().get("truncate markers written again by the base drop"));
         model.crash(true, null);
         model.checkRules();
-        assertEquals(Integer.valueOf(1), model.counts().get("truncates lost at a crash, their task late"));
+        assertEquals(Map.of(), model.exemptions());
+        model.quiesce();
+        assertEquals(List.of(), model.pending());
+    }
+
+    /**
+     * The same with the journal unavailable at the base drop: the marker written again is lost at the crash, and the
+     * shards keep the documents of the rows that the truncate removed.
+     */
+    @Test
+    public void testTruncateMarkerLostAtACrashBeforeItsLateTask() throws IOException
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        model.setPartChance(0);
+        for (int p = 0; p < 4; p++)
+            model.writeNow(p);
+        flush(model);
+        assertTrue(model.truncateStart());
+        assertTrue(model.truncateTimeout(true));
+        assertTrue(model.sync());
+        assertTrue(model.journalFail(true));
+        assertTrue(model.truncateBase());
+        model.crash(true, null);
+        model.checkRules();
+        assertEquals(Integer.valueOf(1), model.counts().get("truncates lost at a crash, their marker not durable"));
+        assertEquals(Map.of(1L, Map.of(0, 1, 1, 2, 2, 3, 3, 4)), model.exemptions());
         model.quiesce();
     }
 
     /**
-     * A drop fails, a rebuilt shard switches and cuts its checked entry, then its sstable is removed offline: the startup
-     * takes the sstable for dropped by the drop, and the shards keep the documents of its rows.
+     * A drop fails, a rebuilt shard switches and cuts its checked entry, then its sstable is removed offline: the
+     * startup gives the id of the failed drop that is gone a checked range entry.
      */
     @Test
-    public void testSSTableRemovedOfflineAfterAFailedDropAndASwitch() throws IOException
+    public void testSSTableRemovedOfflineAfterAFailedDropGetsACheckedEntry() throws IOException
     {
         JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
@@ -502,17 +535,99 @@ public class JournalModelTest
         assertTrue(model.sync());
         model.crash(true, flushed);
         model.checkRules();
-        assertEquals(Integer.valueOf(1), model.counts().get("sstables removed offline after a failed drop"));
+        assertEquals(Map.of(), model.exemptions());
+        assertEquals(ModelTokens.slice(0, 3), checkedPoints(model, PendingEntry.Cause.RECONCILE,
+                                                            PendingEntry.Report.INCOMPLETE));
+        model.quiesce();
+        assertEquals(List.of(), model.pending());
+    }
+
+    /**
+     * A stream whose sstable is removed offline before any window read it: the startup drops its add, and its entries
+     * become checked range entries of the same cause and report.
+     */
+    @Test
+    public void testDroppedAddLeavesCheckedEntries() throws IOException
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        model.setPartChance(0);
+        assertTrue(model.streamBegin(0, 2, 1));
+        assertTrue(model.streamEnd(true));
+        SSTableId streamed = model.lastTable();
+        BitSet sources = new BitSet();
+        for (CheckpointEntry entry : model.pending())
+        {
+            assertEquals(streamed, entry.entry().source());
+            sources.or(ModelTokens.points(entry.entry().ranges()));
+        }
+        assertFalse(sources.isEmpty());
+        assertTrue(model.sync());
+        model.crash(true, streamed);
+        model.checkRules();
+        assertEquals(Map.of(), model.exemptions());
+        BitSet checked = new BitSet();
+        for (CheckpointEntry entry : model.pending())
+        {
+            assertEquals(null, entry.entry().source());
+            assertEquals(PendingEntry.Mode.CHECKED, entry.entry().mode().known());
+            checked.or(ModelTokens.points(entry.entry().ranges()));
+        }
+        assertEquals(sources, checked);
+        model.quiesce();
+        assertEquals(List.of(), model.pending());
+    }
+
+    /**
+     * A stream, then a shard built beside another, whose window reads the streamed sstable under no entry for it,
+     * and switches; the sstable is removed offline: the startup drops the add, whose entries no longer cover that
+     * slice, and the shard keeps the documents of its rows.
+     */
+    @Test
+    public void testAddReadUnderNoEntryThenRemovedOffline() throws IOException
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        model.setPartChance(0);
+        assertTrue(model.streamBegin(0, 2, 1));
+        assertTrue(model.streamEnd(true));
+        SSTableId streamed = model.lastTable();
+        long built = rebuild(model);
+        build(model, Target.shard(built), null, 0, 7);
+        assertTrue(model.rebuildSwitch(true));
+        assertTrue(model.sync());
+        model.crash(true, streamed);
+        model.checkRules();
+        assertEquals(Integer.valueOf(1),
+                     model.counts().get("sstables of an add removed offline, unread by a durable built"));
+        assertEquals(Map.of(built, Map.of(0, 1, 1, 2)), model.exemptions());
+        model.quiesce();
+    }
+
+    /**
+     * A flush and a drop while the journal is unavailable, then a crash: no record names the sstable, and the shard
+     * keeps the document of its row.
+     */
+    @Test
+    public void testSSTableUnknownToTheJournalLeavesItsDocument() throws IOException
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        model.setPartChance(0);
+        assertTrue(model.journalFail(true));
+        model.writeNow(1);
+        flush(model);
+        assertTrue(model.dropLast());
+        assertTrue(model.dropEnd(true));
+        model.crash(true, null);
+        model.checkRules();
+        assertEquals(Map.of(1L, Map.of(1, 1)), model.exemptions());
         model.quiesce();
     }
 
     /**
      * A range window of the generation takes its view, a drop removes an sstable it read, and a shard rebuilt after the
-     * drop switches before the window applies: the window indexes the dropped rows in the new shard, whose entry, moved
-     * to the generation, is plain.
+     * drop switches before the window applies: the window applies nothing to the new shard and fails for its slice.
      */
     @Test
-    public void testWindowAcrossASwitchIndexesADroppedRow()
+    public void testWindowFailsOnAShardSwitchedInAfterItsView()
     {
         JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
         model.setPartChance(0);
@@ -529,8 +644,44 @@ public class JournalModelTest
         assertTrue(model.windowApply(0));
         assertTrue(model.windowCommit(0));
         model.checkRules();
-        assertTrue(model.counts().containsKey("windows across a switch indexing a dropped row"));
+        assertEquals(Integer.valueOf(8), model.counts().get("windows failed on a shard switched in after their view"));
+        assertEquals(Map.of(), model.exemptions());
         model.quiesce();
+        assertEquals(List.of(), model.pending());
+    }
+
+    /**
+     * A truncate while a drop is open and a shard being built is closed: the truncate does not wait, removes the shard,
+     * and its rebuild starts again once the drop has ended.
+     */
+    @Test
+    public void testTruncateRemovesAClosedShardBeingBuiltDuringADrop()
+    {
+        JournalModel model = new JournalModel(0, EnumSet.noneOf(Defect.class));
+        model.setPartChance(0);
+        for (int p = 0; p < 8; p++)
+            model.writeNow(p);
+        flush(model);
+        long built = rebuild(model);
+        assertTrue(model.shardFail(built, true));
+        assertTrue(model.dropLast());
+        assertTrue(model.truncateStart());
+        assertTrue(model.truncateBase());
+        finishTruncateTask(model);
+        assertEquals(Integer.valueOf(1),
+                     model.counts().get("closed shards being built removed by a truncate during a drop"));
+        assertTrue(model.buildingShard() < 0);
+        assertFalse(model.rebuildStart(1));
+        model.checkRules();
+        assertTrue(model.dropEnd(true));
+        assertTrue(model.truncateClear());
+        long again = rebuild(model);
+        assertTrue(again != built);
+        build(model, Target.shard(again), null, 0, 7);
+        model.checkRules();
+        assertEquals(Map.of(), model.exemptions());
+        model.quiesce();
+        assertEquals(List.of(), model.pending());
     }
 
     /**
@@ -622,6 +773,22 @@ public class JournalModelTest
         assertTrue(model.truncateTask());
     }
 
+    /**
+     * @return the points of the checked range entries of this cause and report
+     */
+    private static BitSet checkedPoints(JournalModel model, PendingEntry.Cause cause, PendingEntry.Report report)
+    {
+        BitSet points = new BitSet();
+        for (CheckpointEntry entry : model.pending())
+        {
+            PendingEntry pending = entry.entry();
+            if (pending.source() == null && pending.mode().is(PendingEntry.Mode.CHECKED) && pending.cause().is(cause)
+                && pending.report().is(report))
+                points.or(ModelTokens.points(pending.ranges()));
+        }
+        return points;
+    }
+
     private static int sourceEntries(JournalModel model)
     {
         int count = 0;
@@ -657,17 +824,19 @@ public class JournalModelTest
     }
 
     /**
-     * @param enough the number of failures after which the count stops
-     * @return how many of the runs break a rule, at most {@code enough}; a failure of the model itself is thrown
+     * @param areBurstsOn whether the runs draw bursts of operations on one shard, as by default
+     * @return how many of the runs break a rule; a failure of the model itself is thrown
      */
-    static int failures(Set<Defect> defects, long firstSeed, int runs, int steps, int enough)
+    static int failures(Set<Defect> defects, long firstSeed, int runs, int steps, boolean areBurstsOn)
     {
         int failures = 0;
-        for (long seed = firstSeed; seed < firstSeed + runs && failures < enough; seed++)
+        for (long seed = firstSeed; seed < firstSeed + runs; seed++)
         {
             try
             {
-                new JournalModel(seed, defects).run(steps);
+                JournalModel model = new JournalModel(seed, defects);
+                model.setBursts(areBurstsOn);
+                model.run(steps);
             }
             catch (JournalModel.Failure e)
             {

@@ -51,6 +51,16 @@ final class ModelTokens
         return new Range<>(new Murmur3Partitioner.LongToken(FIRST + from * STEP - 1), token(to));
     }
 
+    static int point(Token token)
+    {
+        for (int p = 0; p < POINTS; p++)
+        {
+            if (token(p).equals(token))
+                return p;
+        }
+        throw new IllegalArgumentException("Not a point: " + token);
+    }
+
     static BitSet points(Range<Token> range)
     {
         BitSet points = new BitSet(POINTS);

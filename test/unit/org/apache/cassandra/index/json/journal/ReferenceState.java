@@ -509,9 +509,47 @@ final class ReferenceState implements ModelState
                 isCommitted = false;
             if (transaction.record instanceof JournalRecord.Flush && has(JournalModel.Defect.RESOLVE_FLUSH_ALWAYS))
                 isCommitted = true;
+            // a window may have read the sstables of an add dropped, or the startup imported them
+            if (transaction.record instanceof JournalRecord.Add && !isCommitted)
+                sourcesToRanges(new HashSet<>(outputs(transaction.record)));
+            // a failed drop may have removed an id, or an offline tool after it: the startup cannot tell
+            List<KnownSSTable> gone = new ArrayList<>();
+            if (transaction.record instanceof JournalRecord.Drop && transaction.isAborted)
+            {
+                for (KnownSSTable sstable : known)
+                {
+                    if (((JournalRecord.Drop) transaction.record).ids().contains(sstable.id())
+                        && !live.contains(sstable.id()))
+                        gone.add(sstable);
+                }
+            }
             finish(transaction, isCommitted, live);
+            for (KnownSSTable sstable : gone)
+            {
+                BitSet range = ModelTokens.slice(ModelTokens.point(sstable.first()), ModelTokens.point(sstable.last()));
+                for (Target target : targets())
+                {
+                    BitSet met = ModelTokens.and(range, slice(target));
+                    if (!met.isEmpty())
+                        add(target, met, null, PendingEntry.Mode.CHECKED, PendingEntry.Cause.RECONCILE,
+                            PendingEntry.Report.INCOMPLETE);
+                }
+            }
         }
         isResolving = false;
+    }
+
+    /**
+     * The entries of these sources become checked range entries of their target, cause and report.
+     */
+    private void sourcesToRanges(Set<SSTableId> sources)
+    {
+        for (Entry entry : new ArrayList<>(pending))
+        {
+            if (entry.source != null && sources.contains(entry.source))
+                addEntry(new Entry(entry.target, entry.sequences.clone(), null,
+                                   CodedValue.of(PendingEntry.Mode.CHECKED), entry.cause, entry.report, entry.since));
+        }
     }
 
     /**

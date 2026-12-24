@@ -160,6 +160,10 @@ final class ModelLedger
     private final Set<SSTableId> wereLive = new HashSet<>();
     @Nullable
     private TruncateMarker truncate;
+    /** The open transactions whose {@code abort} was applied. */
+    private final Set<TimeUUID> aborted = new HashSet<>();
+    /** The newest wall clock of the records applied, and of the first checkpoint. */
+    private long time;
 
     ModelLedger(long generation)
     {
@@ -184,6 +188,7 @@ final class ModelLedger
         for (KnownSSTable sstable : checkpoint.known())
             ledger.known.put(sstable.id(), sstable);
         ledger.truncate = checkpoint.truncate();
+        ledger.time = checkpoint.time();
         return ledger;
     }
 
@@ -215,6 +220,8 @@ final class ModelLedger
         copy.known.putAll(known);
         copy.wereLive.addAll(wereLive);
         copy.truncate = truncate;
+        copy.aborted.addAll(aborted);
+        copy.time = time;
         return copy;
     }
 
@@ -333,6 +340,7 @@ final class ModelLedger
      */
     void apply(JournalRecord record, long sequence, long wallClock)
     {
+        time = Math.max(time, wallClock);
         if (record instanceof JournalRecord.TransactionRecord)
         {
             JournalRecord.TransactionRecord transaction = (JournalRecord.TransactionRecord) record;
@@ -343,7 +351,10 @@ final class ModelLedger
         switch (record.type())
         {
             case ABORT:
-                // only the end of the transaction, or a startup, decides
+                // only the end of the transaction, or a startup, decides; a startup checks the ids of a failed drop
+                TimeUUID abort = ((JournalRecord.Abort) record).transaction();
+                if (open.containsKey(abort))
+                    aborted.add(abort);
                 break;
             case BUILT:
                 applyBuilt((JournalRecord.Built) record);
@@ -539,6 +550,7 @@ final class ModelLedger
     void ended(TimeUUID transaction, boolean isCommitted, Collection<SSTableId> live)
     {
         JournalRecord.TransactionRecord record = open.remove(transaction);
+        aborted.remove(transaction);
         if (record == null)
             return;
         if (record instanceof JournalRecord.Drop)
@@ -565,12 +577,61 @@ final class ModelLedger
 
     /**
      * A startup resolves the open transactions by the sstables that are live: committed when their outputs are or were
-     * live, a replace without output when its inputs are gone, a flush without sstables always; a drop per id.
+     * live, a replace without output when its inputs are gone, a flush without sstables always; a drop per id. The
+     * entries of an add dropped become checked range entries; the ids of a failed drop that are gone get a checked
+     * range entry from their first to their last token.
+     *
+     * @param sequence that of the last record read: the ranges that the startup adds take it
      */
-    void resolve(Set<SSTableId> live)
+    void resolve(Set<SSTableId> live, long sequence)
     {
         for (JournalRecord.TransactionRecord record : new ArrayList<>(open.values()))
-            ended(record.transaction(), isCommitted(record, live), live);
+        {
+            boolean isCommitted = isCommitted(record, live);
+            if (record instanceof JournalRecord.Add && !isCommitted)
+                sourcesToRanges(outputs(record));
+            List<KnownSSTable> gone = new ArrayList<>();
+            if (record instanceof JournalRecord.Drop && aborted.contains(record.transaction()))
+            {
+                for (SSTableId id : ((JournalRecord.Drop) record).ids())
+                {
+                    if (!live.contains(id) && known.containsKey(id))
+                        gone.add(known.get(id));
+                }
+            }
+            ended(record.transaction(), isCommitted, live);
+            for (KnownSSTable sstable : gone)
+            {
+                BitSet range = ModelTokens.slice(ModelTokens.point(sstable.first()), ModelTokens.point(sstable.last()));
+                for (Target target : targets())
+                    add(target, new Key(PendingEntry.Mode.CHECKED, PendingEntry.Cause.RECONCILE,
+                                        PendingEntry.Report.INCOMPLETE),
+                        ModelTokens.and(range, slice(target)), sequence, time);
+            }
+        }
+    }
+
+    /**
+     * The entries of these sources become checked range entries of their target, cause and report, with their
+     * sequences and times.
+     */
+    private void sourcesToRanges(Set<SSTableId> sources)
+    {
+        for (Map<Key, List<Lack>> keys : pending.values())
+        {
+            List<Map.Entry<Key, List<Lack>>> converted = new ArrayList<>();
+            for (Map.Entry<Key, List<Lack>> key : keys.entrySet())
+            {
+                if (key.getKey().source() != null && sources.contains(key.getKey().source()))
+                    converted.add(key);
+            }
+            for (Map.Entry<Key, List<Lack>> key : converted)
+            {
+                Key range = new Key(PendingEntry.Mode.CHECKED, key.getKey().cause, key.getKey().report);
+                for (Lack lack : key.getValue())
+                    add(keys, range, lack.copy());
+            }
+        }
     }
 
     private boolean isCommitted(JournalRecord.TransactionRecord record, Set<SSTableId> live)
@@ -626,6 +687,7 @@ final class ModelLedger
         ModelLedger copy = copy();
         copy.marks.clear();
         copy.wereLive.clear();
+        copy.aborted.clear();
         return copy;
     }
 

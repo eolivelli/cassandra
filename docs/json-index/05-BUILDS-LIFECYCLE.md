@@ -56,12 +56,14 @@ target only, from
 and, in both cases, only where the **sequence of the entry's range is lower than the start sequence**. A range has the
 sequence of the record that added it or moved it to its present target (section 9.3). One added since may stand for data
 the window did not see. One moved since, by the switch of a rebuilt shard, stands for data that the window sent to the
-shard replaced and not to the new one.
+shard replaced and not to the new one. A window applies nothing to a shard that a switch made serve after the window
+took its view: it fails for that shard's slice, as for a shard that closed.
 
 A window does not clear the range entries of a `drop` whose transaction is still open: it does not take them, and a
-range window that meets them waits, before it takes its view, until the drop has ended. Otherwise it would read the sstables still live and clear
-the entry, and the shards would keep documents of rows that leave the base table with them. A token range of a target
-is in at most one running range window: the scheduler never starts one that overlaps another of the same target.
+range window that meets them waits, before it takes its view, until the drop has ended. Otherwise it would read the
+sstables still live and clear the entry, and the shards would keep documents of rows that leave the base table with
+them. A token range of a target is in at most one running range window: the scheduler never starts one that overlaps
+another of the same target.
 
 The `built` record carries these facts, the ids read and the start sequence, so a replay clears exactly what was cleared
 in memory.
@@ -785,11 +787,15 @@ so it always covers them, with no separate record. Nothing about vector ids or s
      inputs). Inputs that are gone and that no later record explains are found by step 9;
    - a `flush` without a `confirmed` record and without sstables is committed: its memtable held no row, and its epoch
      ends;
-   - a `flush` without a `confirmed` record, whose outputs are not live and never were: its epoch stays open. An `add`
-     in the same case is dropped. The entries that name these outputs are removed;
+   - a `flush` without a `confirmed` record, whose outputs are not live and never were: its epoch stays open. The
+     entries that name its outputs are removed. An `add` in the same case is dropped; its entries become checked range
+     entries for their ranges, with the same cause and report: a window may have read its sstables, or a startup
+     imported them, before they were removed;
    - a `drop`: when a drop ends, committed or failed, and at this step, the ids that are no longer live (in the tracker
      when it ends; in `CANONICAL` at this step) leave the known sstables and the others stay; the entries of the drop
-     stay in both cases.
+     stay in both cases. A `drop` with an `abort` record has failed: its ids that are not live at this step leave the
+     known sstables and get a checked range entry from their first to their last token, incomplete, as a known sstable
+     gone in step 9.
 7. Open the shards the journal names.
    - **One whose attempts are exhausted stays failed**, whether its files are corrupt or not. Its range is reported not
      indexed and it is not replaced automatically; the rebuild asked by the operator sets the count back to 0. The rules
@@ -987,8 +993,10 @@ the index, including those that had lost to a document the truncate removes:
    every shard**, write `truncate applied`, delete the files of the vector stores, now that no commit has a document
    that names their vectors, release the barrier. **A shard that is closed** (failed, paused, or every shard while the
    index is disabled) has no writer, and reopened at its last commit it would bring the truncated documents back:
-   `truncate applied` replaces it by an empty one, and its directory is dropped. The disabled index runs steps 1, 3 and
-   4 in this form, without queues. **A shard on a stalled directory** ([section 6.3](04-WRITE-PATH.md)), also when it
+   `truncate applied` replaces it by an empty one, and its directory is dropped. A closed shard being built is not
+   replaced while a `drop` is open: the truncate removes it, and the rebuild of its slice starts again, under the rule
+   of section 9.1 step 1, once the drops have ended. The disabled index runs steps 1, 3 and 4 in this form, without
+   queues. **A shard on a stalled directory** ([section 6.3](04-WRITE-PATH.md)), also when it
    stalls during these steps, is replaced in the same way without waiting for its barrier or its commit; what its thread
    still applies goes to the dropped writer. The task touches no file there: the empty shard is opened, as a closed one
    is, outside the task. An *opening* shard has a writer: it is emptied like an open one, and its opening goes on. **The
@@ -1015,7 +1023,9 @@ transaction, so:
 
 On a running node, if the snapshot or the drop of sstables fails after the notification, the task never comes: the
 same test runs after `truncate_marker_timeout`, and the stopped builds resume. When the task was only late, its step 2
-stops them again.
+stops them again. When the sstables of a truncate are dropped while its marker is cleared (at `truncate_marker_timeout`,
+its task only late), the `drop` hook writes `truncate started` again, as the late task would, and waits for it as for a
+note; a crash before the task then finds the marker at step 10 with none of its ids live, and finishes it.
 
 **Documents without a row.** In three cases the index can keep documents whose rows left the base table with their
 sstables:
@@ -1024,8 +1034,13 @@ sstables:
   a range build has cleared the same tokens;
 - the records that name an sstable, or its `drop` or truncate, were not durable when the node crashed: the journal
   was unavailable, or the wait of the note had ended;
-- an sstable of an `add` was removed from the data directory while the node was down, after a window had read it
-  and before its `built` was durable: startup step 6 drops the `add` with its entries.
+- an sstable of an `add` was removed from the data directory while the node was down, after a window of a target
+  that had no entry for it (a shard built beside another after the `add`) had read it, and before a `built` naming it
+  was durable: startup step 6 drops the `add`, whose entries do not cover that target, nor its slice once that shard
+  has switched.
+
+In these cases a document can also be of a newer version than a row that is still live, from an older sstable; queries
+that filter on the live value then miss that row until a checked build covers it or its shard is rebuilt.
 
 Queries that return rows reject them, since the matcher is applied to the base row; each time that costs a read.
 `json_index_count`, and `json_index_aggs` by default, may include them; `SELECT count(*)` and `json_index_aggs` with

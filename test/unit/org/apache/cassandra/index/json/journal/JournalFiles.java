@@ -24,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.cassandra.io.util.FileSystems;
 
@@ -36,7 +37,8 @@ final class JournalFiles
 {
     static final long WALL_CLOCK = 1_700_000_000_000L;
     private static final FileSystem FILES = FileSystems.jimfs();
-    private static int count;
+    /** Names the files, also of runs in parallel. */
+    private static final AtomicInteger COUNT = new AtomicInteger();
 
     private JournalFiles()
     {
@@ -165,7 +167,7 @@ final class JournalFiles
 
     static Read read(byte[] content) throws IOException
     {
-        Path path = FILES.getPath("/journal-" + count++ + ".log");
+        Path path = FILES.getPath("/journal-" + COUNT.getAndIncrement() + ".log");
         Files.write(path, content);
         try (FileChannel channel = FileChannel.open(path, READ))
         {
