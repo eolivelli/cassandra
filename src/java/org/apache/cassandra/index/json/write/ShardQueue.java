@@ -24,11 +24,14 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.LongPredicate;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
@@ -43,9 +46,12 @@ import org.apache.cassandra.index.json.document.DocumentStamp;
 import org.apache.cassandra.index.json.document.PathIndexValues;
 import org.apache.cassandra.index.json.document.PathIndexer;
 import org.apache.cassandra.index.json.engine.AppliedBatch;
+import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
+import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.engine.StoredDocument;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.shard.IndexShard;
@@ -67,6 +73,11 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * the builder of the shard, so its set of dedicated paths.
  * <p>
  * Thread-safe. Queuing never waits but for the lock of the queue, which no thread holds while it applies.
+ * <p>
+ * The version map of the shard knows the keys written since the last refresh. Whatever removes or adds documents
+ * otherwise (the removal of tokens, of matching documents or of all of them, the addition of shards) has to run
+ * through the queue, behind its barrier, and then clear the map and refresh: the engine of the shard refuses them
+ * meanwhile (see {@link IndexShard#writtenByQueue}).
  */
 public final class ShardQueue
 {
@@ -74,6 +85,12 @@ public final class ShardQueue
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
     private static final Lane[] LANES = Lane.values();
+
+    /**
+     * Which epochs have ended is not known: the same write again is written again rather than skipped, which costs a
+     * write and keeps the document right.
+     */
+    private static final LongPredicate NO_EPOCH_ENDED = epoch -> false;
 
     private final IndexerPool pool;
     private final IndexShard shard;
@@ -114,6 +131,10 @@ public final class ShardQueue
     private volatile long diskBytes;
     private final LongAdder rejectedDocuments = new LongAdder();
     private final LongAdder failedMeasures = new LongAdder();
+    private final VersionMap versions = new VersionMap();
+    private final Object refreshLock = new Object();
+    /** The queues of the table, which take the refresh entries; set once they open, before the first entry. */
+    private volatile TableQueues table;
 
     /**
      * @param settings what the indexes of the table say about the documents
@@ -132,6 +153,7 @@ public final class ShardQueue
     {
         this.pool = pool;
         this.shard = shard;
+        shard.writtenByQueue();
         // one builder, so one set of dedicated paths, for all the parts
         this.builder = new DocumentBuilder(settings, shard.dedicatedPaths());
         this.shardDirectory = shardDirectory;
@@ -142,6 +164,15 @@ public final class ShardQueue
         this.queued = new ArrayDeque[buckets][];
         this.nextBucket = new int[buckets];
         this.taken = new boolean[buckets];
+    }
+
+    /**
+     * Called once, when the queues of the table open with this one.
+     */
+    void openIn(TableQueues table)
+    {
+        Preconditions.checkState(this.table == null, "%s is open already", this);
+        this.table = table;
     }
 
     public IndexShard shard()
@@ -549,60 +580,130 @@ public final class ShardQueue
     }
 
     /**
-     * Applies the entries taken in one batch to the shard. A write entry replaces the document of its key. A refresh
-     * entry replaces it with a placeholder without a version, which every query rechecks against the row.
+     * Applies the entries taken in one batch to the shard. A write entry is compared with the stored document of its
+     * key under the rules of the base table ({@link VersionRules}): its document takes the place of the stored one,
+     * or nothing changes, or a placeholder takes its place and the row is read again. A refresh entry replaces the
+     * document with a placeholder without a version. A placeholder keeps the vector fields of the document it replaces.
      * <p>
-     * A document that the engine rejects is replaced by a rejected document, with the stamp of its entry and without
-     * the content, which every query rechecks against the row; such a document is counted and logged. A placeholder or
-     * a rejected document that the engine rejects too fails the shard, rather than leave the key with the document it
-     * had.
+     * The key is looked up first in the entries of the batch, then in the version map, then in the reader. Only the
+     * last change of a key in the batch reaches the engine, as an addition when the lookup found no document.
+     * <p>
+     * A document that the engine rejects is replaced by a rejected document, with the stamp that the document had and
+     * without the content, which every query rechecks against the row; such a document is counted and logged. A
+     * placeholder or a rejected document that the engine rejects too fails the shard, rather than leave the key with
+     * the document it had.
+     * <p>
+     * When the version map of the shard takes more than its share of the heap, the shard is refreshed.
      *
      * @throws IllegalStateException when a placeholder or a rejected document is rejected
      */
     void apply(List<QueueEntry> batch) throws IOException
     {
-        List<DocumentUpdate> updates = new ArrayList<>(batch.size());
-        Map<DocumentUpdate, QueueEntry> entries = new IdentityHashMap<>();
-        for (QueueEntry entry : batch)
+        Map<DocumentKey, Change> changes = new LinkedHashMap<>();
+        List<QueueEntry> refreshes = new ArrayList<>();
+        try (Lookup lookup = new Lookup())
         {
-            DocumentUpdate update = describe(entry);
-            updates.add(update);
-            entries.put(update, entry);
+            for (QueueEntry entry : batch)
+            {
+                DocumentKey key = keyOf(entry);
+                Change previous = changes.get(key);
+                VersionMap.Entry stored = previous == null ? lookup.find(key) : previous.entry;
+                boolean isStored = previous == null ? stored != null : previous.isStored;
+                if (entry.kind() == QueueEntry.Kind.REFRESH)
+                {
+                    changes.put(key, placeholder(entry, key, stored, isStored));
+                    continue;
+                }
+                DocumentVersion version = VersionRules.versionOf(entry);
+                VersionRules.Outcome outcome = VersionRules.decide(version, entry.epoch(), stored, NO_EPOCH_ENDED);
+                if (outcome.needsRefresh())
+                    refreshes.add(entry);
+                if (outcome == VersionRules.Outcome.PLACEHOLDER)
+                    changes.put(key, placeholder(entry, key, stored, isStored));
+                else if (outcome == VersionRules.Outcome.WRITE || outcome == VersionRules.Outcome.WRITE_AGAIN)
+                    changes.put(key, document(entry, key, version, outcome == VersionRules.Outcome.WRITE_AGAIN
+                                                                   && stored.isLate(), isStored));
+            }
         }
-        AppliedBatch applied = shard.engine().apply(updates);
-        if (applied.rejections().isEmpty())
-            return;
 
-        List<DocumentUpdate> replacements = new ArrayList<>(applied.rejections().size());
-        for (AppliedBatch.Rejection rejection : applied.rejections())
-        {
-            QueueEntry entry = entries.get(rejection.update());
-            if (entry.kind() == QueueEntry.Kind.REFRESH)
-                throw new IllegalStateException("The placeholder of " + entry.key() + " was rejected",
-                                                rejection.cause());
-            rejectedDocuments.increment();
-            noSpamLogger.warn("The shard {} rejected a document, which is recorded in its place for every query to " +
-                              "check against its row: {}", shard, rejection.cause());
-            replacements.add(DocumentUpdate.replace(builder.rejected(keyOf(entry), stampOf(entry))));
-        }
-        AppliedBatch replaced = shard.engine().apply(replacements);
-        if (!replaced.rejections().isEmpty())
-        {
-            AppliedBatch.Rejection rejection = replaced.rejections().get(0);
-            throw new IllegalStateException("The rejected document of " + rejection.update().key() + " was rejected",
-                                            rejection.cause());
-        }
+        if (!changes.isEmpty())
+            applyChanges(changes);
+        // the placeholder is durable: these refresh entries belong to no write, and no flush waits for them
+        for (QueueEntry entry : refreshes)
+            table.enqueueRefresh(entry.key(), 0);
+        refreshIfOver(pool.versionMapShare());
     }
 
-    private DocumentUpdate describe(QueueEntry entry)
+    private void applyChanges(Map<DocumentKey, Change> changes) throws IOException
     {
-        DocumentKey key = keyOf(entry);
-        // until the keys replaced since the last refresh are known, the vectors of the document are not kept
-        if (entry.kind() == QueueEntry.Kind.REFRESH)
-            return DocumentUpdate.replace(builder.placeholder(key, null, PathIndexValues.NONE));
-        if (entry.isDeletion())
-            return DocumentUpdate.replace(builder.tombstone(key, stampOf(entry)));
-        return DocumentUpdate.replace(builder.document(key, stampOf(entry), entry.value(), false, PathIndexer.NONE));
+        List<DocumentUpdate> updates = new ArrayList<>(changes.size());
+        Map<DocumentUpdate, Change> byUpdate = new IdentityHashMap<>();
+        for (Change change : changes.values())
+        {
+            updates.add(change.update);
+            byUpdate.put(change.update, change);
+        }
+        AppliedBatch applied = shard.engine().apply(updates);
+        if (!applied.rejections().isEmpty())
+        {
+            List<DocumentUpdate> replacements = new ArrayList<>(applied.rejections().size());
+            for (AppliedBatch.Rejection rejection : applied.rejections())
+            {
+                Change change = byUpdate.get(rejection.update());
+                if (change.stamp == null)
+                    throw new IllegalStateException("The placeholder of " + change.key + " was rejected",
+                                                    rejection.cause());
+                rejectedDocuments.increment();
+                noSpamLogger.warn("The shard {} rejected a document, which is recorded in its place for every query " +
+                                  "to check against its row: {}", shard, rejection.cause());
+                Change rejected = change.rejected(builder.rejected(change.key, change.stamp));
+                changes.put(change.key, rejected);
+                replacements.add(rejected.update);
+            }
+            AppliedBatch replaced = shard.engine().apply(replacements);
+            if (!replaced.rejections().isEmpty())
+            {
+                AppliedBatch.Rejection rejection = replaced.rejections().get(0);
+                throw new IllegalStateException("The rejected document of " + rejection.update().key() +
+                                                " was rejected", rejection.cause());
+            }
+        }
+        // once applied, so that the refresh that forgets an entry shows its document
+        for (Change change : changes.values())
+            versions.put(change.key, change.entry);
+    }
+
+    private Change document(QueueEntry entry,
+                            DocumentKey key,
+                            DocumentVersion version,
+                            boolean isLate,
+                            boolean isStored)
+    {
+        DocumentStamp stamp = new DocumentStamp(version, entry.epoch(), isLate);
+        DocumentDescription document = entry.isDeletion()
+                                       ? builder.tombstone(key, stamp)
+                                       : builder.document(key, stamp, entry.value(),
+                                                          VersionRules.hasInvalidDeletionTime(entry), PathIndexer.NONE);
+        return new Change(key, stamp, isStored, document, isStored ? DocumentUpdate.replace(document)
+                                                                    : DocumentUpdate.add(document));
+    }
+
+    /**
+     * @param stored the document that the placeholder replaces, null when none
+     */
+    private Change placeholder(QueueEntry entry, DocumentKey key, @Nullable VersionMap.Entry stored, boolean isStored)
+    {
+        PathIndexValues vectors = stored == null ? builder.withoutVectors() : stored.vectors();
+        if (vectors == null)
+        {
+            // the vector fields are those of the view of the last refresh, which the engine copies
+            DocumentDescription placeholder = builder.placeholder(key, null, PathIndexValues.NONE);
+            return new Change(key, null, isStored, new VersionMap.Entry(null, 0, true, false, null),
+                              DocumentUpdate.replaceKeepingVectors(placeholder));
+        }
+        DocumentDescription placeholder = builder.placeholder(key, null, vectors);
+        return new Change(key, null, isStored, placeholder, isStored ? DocumentUpdate.replace(placeholder)
+                                                                      : DocumentUpdate.add(placeholder));
     }
 
     private static DocumentKey keyOf(QueueEntry entry)
@@ -610,21 +711,136 @@ public final class ShardQueue
         return DocumentBuilder.key(entry.key().getKey(), entry.key().getToken().getLongValue());
     }
 
-    private static DocumentStamp stampOf(QueueEntry entry)
+    /**
+     * Refreshes the shard: what was applied before is visible to the readers acquired afterwards, and the version map
+     * forgets it. One refresh at a time: a caller waits for the one that runs. Thread-safe.
+     * <p>
+     * A shard behind a queue is refreshed only through its queue: a refresh of its engine alone is safe, but leaves the
+     * version map holding keys that the reader shows already.
+     *
+     * @return as {@link org.apache.cassandra.index.json.engine.ShardEngine#refresh}
+     */
+    public boolean refresh() throws IOException
     {
-        return new DocumentStamp(version(entry), entry.epoch(), false);
+        synchronized (refreshLock)
+        {
+            return refreshLocked();
+        }
     }
 
-    private static DocumentVersion version(QueueEntry entry)
+    /**
+     * Refreshes the shard when the keys of its version map put since the last refresh take at least these bytes, after
+     * the refresh that runs, if any.
+     */
+    @VisibleForTesting
+    void refreshIfOver(long bytes) throws IOException
     {
-        long seconds = Math.floorDiv(entry.timestamp(), 1_000_000L);
-        if (entry.isDeletion())
-            return DocumentVersion.of(entry.timestamp(), entry.localDeletionTime(), 0,
-                                      Math.max(entry.localDeletionTime(), seconds), null);
-        if (entry.ttl() > 0)
-            return DocumentVersion.of(entry.timestamp(), entry.localDeletionTime(), entry.ttl(),
-                                      Math.max(entry.localDeletionTime() - entry.ttl(), seconds), entry.value());
-        return DocumentVersion.of(entry.timestamp(), Long.MAX_VALUE, 0, Long.MAX_VALUE, entry.value());
+        if (versions.currentBytes() < bytes)
+            return;
+        synchronized (refreshLock)
+        {
+            if (versions.currentBytes() >= bytes)
+                refreshLocked();
+        }
+    }
+
+    /** Guarded by {@link #refreshLock}. */
+    private boolean refreshLocked() throws IOException
+    {
+        versions.beforeRefresh();
+        boolean changed = shard.engine().refresh();
+        versions.afterRefresh();
+        return changed;
+    }
+
+    @VisibleForTesting
+    VersionMap versions()
+    {
+        return versions;
+    }
+
+    /**
+     * What a batch changes for a key.
+     */
+    private static final class Change
+    {
+        final DocumentKey key;
+        /** Of the document, null for a placeholder. */
+        @Nullable
+        final DocumentStamp stamp;
+        /** Whether the key had a document before the batch. */
+        final boolean isStored;
+        final VersionMap.Entry entry;
+        final DocumentUpdate update;
+
+        Change(DocumentKey key, @Nullable DocumentStamp stamp, boolean isStored, VersionMap.Entry entry,
+               DocumentUpdate update)
+        {
+            this.key = key;
+            this.stamp = stamp;
+            this.isStored = isStored;
+            this.entry = entry;
+            this.update = update;
+        }
+
+        Change(DocumentKey key, @Nullable DocumentStamp stamp, boolean isStored, DocumentDescription document,
+               DocumentUpdate update)
+        {
+            this(key, stamp, isStored, entryOf(stamp, document), update);
+        }
+
+        private static VersionMap.Entry entryOf(@Nullable DocumentStamp stamp, DocumentDescription document)
+        {
+            PathIndexValues vectors = PathIndexValues.vectorsOf(document);
+            return stamp == null ? new VersionMap.Entry(null, 0, true, false, vectors)
+                                 : new VersionMap.Entry(stamp.version(), stamp.epoch(), false, stamp.isLate(), vectors);
+        }
+
+        /** @return the change that writes a rejected document in the place of this one */
+        Change rejected(DocumentDescription document)
+        {
+            return new Change(key, stamp, isStored, document, isStored ? DocumentUpdate.replace(document)
+                                                                        : DocumentUpdate.add(document));
+        }
+    }
+
+    /**
+     * Finds the stored document of a key in the version map, then in a reader acquired after the last refresh that
+     * made the map forget keys.
+     */
+    private final class Lookup implements AutoCloseable
+    {
+        @Nullable
+        private ShardReader reader;
+        /** {@link VersionMap#refreshes} when the reader was acquired. */
+        private long refreshes;
+
+        @Nullable
+        VersionMap.Entry find(DocumentKey key) throws IOException
+        {
+            VersionMap.Entry entry = versions.get(key);
+            if (entry != null)
+                return entry;
+            long current = versions.refreshes();
+            if (reader == null || current != refreshes)
+            {
+                close();
+                refreshes = current;
+                reader = shard.engine().acquireReader();
+            }
+            StoredDocument document = reader.lookup(key);
+            return document == null ? null : VersionMap.Entry.of(document);
+        }
+
+        @Override
+        public void close() throws IOException
+        {
+            if (reader != null)
+            {
+                reader.close();
+                reader = null;
+            }
+        }
     }
 
     /**

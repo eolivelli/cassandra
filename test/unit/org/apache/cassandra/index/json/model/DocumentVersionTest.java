@@ -66,6 +66,23 @@ public class DocumentVersionTest
     {
         DocumentVersion empty = DocumentVersion.of(1, 2, 3, 4, ByteBuffer.allocate(0));
         assertThat(empty.hasSameValue(DocumentVersion.of(1, 2, 3, 4, null))).isFalse();
+        assertThat(empty.isDeletion()).isFalse();
+        assertThat(DocumentVersion.of(1, 2, 0, 4, null).isDeletion()).isTrue();
+    }
+
+    @Test
+    public void testEqualityComparesEveryPart()
+    {
+        ByteBuffer value = ByteBuffer.wrap(new byte[]{ 1 });
+        DocumentVersion version = DocumentVersion.of(1, 2, 3, 4, value);
+        assertThat(version).isEqualTo(DocumentVersion.of(1, 2, 3, 4, value.duplicate()));
+        assertThat(version).hasSameHashCodeAs(DocumentVersion.of(1, 2, 3, 4, value.duplicate()));
+        assertThat(version).isEqualTo(DocumentVersion.decode(version.encode()));
+        assertThat(version).isNotEqualTo(DocumentVersion.of(0, 2, 3, 4, value));
+        assertThat(version).isNotEqualTo(DocumentVersion.of(1, 0, 3, 4, value));
+        assertThat(version).isNotEqualTo(DocumentVersion.of(1, 2, 0, 4, value));
+        assertThat(version).isNotEqualTo(DocumentVersion.of(1, 2, 3, 0, value));
+        assertThat(version).isNotEqualTo(DocumentVersion.of(1, 2, 3, 4, ByteBuffer.wrap(new byte[]{ 2 })));
     }
 
     @Test

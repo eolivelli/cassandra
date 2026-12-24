@@ -24,6 +24,7 @@ import java.util.Set;
 import com.google.common.base.Preconditions;
 
 import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.FieldDescription;
 import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.TextToken;
@@ -52,6 +53,34 @@ public final class PathIndexValues
         vectorIndexes = Set.copyOf(builder.vectorIndexes);
         textFields = List.copyOf(builder.textFields);
         analysisCuts = List.copyOf(builder.analysisCuts);
+    }
+
+    /**
+     * @return the vector fields of a document, as a placeholder that replaces it keeps them
+     */
+    public static PathIndexValues vectorsOf(DocumentDescription document)
+    {
+        Builder builder = builder();
+        for (FieldValue value : document.values())
+        {
+            String name = value.field().name();
+            if (name.startsWith(FieldDescription.VECTOR_ID_PREFIX))
+            {
+                builder.addVectorIndex(name.substring(FieldDescription.VECTOR_ID_PREFIX.length()));
+                builder.vectorFields.add(value);
+            }
+            else if (name.startsWith(FieldDescription.VECTOR_HASH_PREFIX))
+            {
+                builder.vectorFields.add(value);
+            }
+        }
+        return builder.build();
+    }
+
+    /** @return the vector ids and hashes */
+    public List<FieldValue> vectorFields()
+    {
+        return vectorFields;
     }
 
     static FieldValue noVector(String nonce)

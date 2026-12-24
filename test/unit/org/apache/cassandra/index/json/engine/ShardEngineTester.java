@@ -276,6 +276,11 @@ public abstract class ShardEngineTester
         return replace(key(token), values);
     }
 
+    protected static DocumentUpdate add(long token, FieldValue... values)
+    {
+        return DocumentUpdate.add(DocumentDescription.document(key(token), Arrays.asList(values)));
+    }
+
     protected static DocumentUpdate tombstone(long token, FieldValue... values)
     {
         return DocumentUpdate.replace(DocumentDescription.tombstone(key(token), Arrays.asList(values)));
@@ -2158,6 +2163,24 @@ public abstract class ShardEngineTester
             done.set(true);
             executor.shutdown();
         }
+    }
+
+    /**
+     * A document added for a key that has none is found and replaced as any other, also in the same batch.
+     */
+    @Test
+    public void testAddedDocumentIsReplacedLikeAnother() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        apply(engine, add(1), add(2), replace(2));
+        apply(engine, replace(1), add(3));
+        engine.refresh();
+        try (ShardReader reader = engine.acquireReader())
+        {
+            assertThat(tokensWithTombstones(reader)).containsExactly(1L, 2L, 3L);
+            assertThat(reader.lookup(key(1))).isNotNull();
+        }
+        assertThat(engine.statistics().liveDocuments()).isEqualTo(3);
     }
 
     @Test(timeout = 60_000)

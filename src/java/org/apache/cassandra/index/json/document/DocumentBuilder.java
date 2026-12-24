@@ -183,6 +183,17 @@ public final class DocumentBuilder
         return DocumentDescription.document(key, values);
     }
 
+    /**
+     * @return the vector fields of a document without a vector: -1 for each vector index
+     */
+    public PathIndexValues withoutVectors()
+    {
+        PathIndexValues.Builder vectors = PathIndexValues.builder();
+        for (String nonce : settings.vectorIndexes)
+            vectors.noVector(nonce);
+        return vectors.build();
+    }
+
     private static void addStamp(DocumentStamp stamp, List<FieldValue> values)
     {
         addVersion(stamp.version, values);

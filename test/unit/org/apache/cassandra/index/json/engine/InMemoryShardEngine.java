@@ -217,13 +217,15 @@ public class InMemoryShardEngine implements ShardEngine
             document = withVectorsOf(visible.get(update.key()), document);
         }
 
+        if (update.kind() == DocumentUpdate.Kind.ADD && documents.containsKey(update.key()))
+            throw new AssertionError(update + ": the key has a document");
         checkLength(document.key().term());
         for (FieldValue value : document.values())
             checkLength(value);
         for (FieldValue value : document.values())
             checkType(value.field());
         documents.put(document.key(), document);
-        if (update.kind() == DocumentUpdate.Kind.REPLACE)
+        if (update.kind() != DocumentUpdate.Kind.REPLACE_KEEPING_VECTORS)
             changedKeys.add(update.key());
         bufferedDocuments++;
         bufferedBytes += size(document);

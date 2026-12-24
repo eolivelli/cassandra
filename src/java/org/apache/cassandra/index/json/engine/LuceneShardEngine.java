@@ -495,6 +495,8 @@ final class LuceneShardEngine implements ShardEngine
             document = withVectorsOfTheView(document);
         // the methods for several documents take a query too, unlike the one for a single document
         List<List<IndexableField>> documents = Collections.singletonList(LuceneDocuments.translate(document));
+        if (update.kind() == DocumentUpdate.Kind.ADD)
+            return writer.addDocuments(documents);
         return key.isTermHashed() ? writer.updateDocuments(new DocumentKeyQuery(key), documents)
                                   : writer.updateDocuments(term(key), documents);
     }

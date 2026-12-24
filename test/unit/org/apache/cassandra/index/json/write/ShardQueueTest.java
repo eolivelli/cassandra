@@ -282,17 +282,32 @@ public class ShardQueueTest
         int key = shard.key(0);
         fixture.write(key, "{\"a\":1}");
         fixture.table.enqueueRefresh(decorated(key), 0);
-
         int part = queue.claim(1, NO_TARGET);
-        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
-        assertThat(batch).extracting(QueueEntry::kind).containsExactly(QueueEntry.Kind.WRITE, QueueEntry.Kind.REFRESH);
-        queue.apply(batch);
-        queue.release(part, batch);
+        List<QueueEntry> write = queue.take(part, 1, Long.MAX_VALUE);
+        assertThat(write).extracting(QueueEntry::kind).containsExactly(QueueEntry.Kind.WRITE);
+        queue.apply(write);
+        queue.release(part, write);
+        part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> refresh = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(refresh).extracting(QueueEntry::kind).containsExactly(QueueEntry.Kind.REFRESH);
+        queue.apply(refresh);
+        queue.release(part, refresh);
+        // changed since the last refresh: the vectors of the key are those of the version map
         assertThat(shard.applied).extracting(DocumentUpdate::kind)
-                                 .containsExactly(DocumentUpdate.Kind.REPLACE, DocumentUpdate.Kind.REPLACE);
+                                 .containsExactly(DocumentUpdate.Kind.ADD, DocumentUpdate.Kind.REPLACE);
         assertThat(has(shard.applied.get(1), Fields.REINDEX)).isTrue();
         assertThat(shard.shard.engine().failure()).isNull();
-        assertThat(shard.shard.engine().refresh()).isTrue();
+        assertThat(queue.refresh()).isTrue();
+        assertThat(shard.shard.engine().statistics().liveDocuments()).isEqualTo(1);
+
+        // unchanged since: the engine keeps the vectors of its view
+        fixture.table.enqueueRefresh(decorated(key), 0);
+        part = queue.claim(1, NO_TARGET);
+        refresh = queue.take(part, 100, Long.MAX_VALUE);
+        queue.apply(refresh);
+        queue.release(part, refresh);
+        assertThat(shard.applied.get(2).kind()).isEqualTo(DocumentUpdate.Kind.REPLACE_KEEPING_VECTORS);
+        assertThat(queue.refresh()).isTrue();
         assertThat(shard.shard.engine().statistics().liveDocuments()).isEqualTo(1);
     }
 
@@ -487,7 +502,8 @@ public class ShardQueueTest
         assertThat(shard.appliedKeys()).containsExactly(rejected, accepted, rejected);
         DocumentUpdate original = shard.applied.get(0);
         DocumentUpdate replacement = shard.applied.get(2);
-        assertThat(replacement.kind()).isEqualTo(DocumentUpdate.Kind.REPLACE);
+        // the key had no document: the rejected document is added
+        assertThat(replacement.kind()).isEqualTo(DocumentUpdate.Kind.ADD);
         assertThat(has(replacement, Fields.RECHECK)).isTrue();
         assertThat(has(replacement, Fields.DOCUMENT)).isFalse();
         assertThat(has(replacement, Fields.REINDEX)).isFalse();

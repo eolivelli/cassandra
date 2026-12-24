@@ -52,8 +52,10 @@ import org.apache.cassandra.index.json.engine.InMemoryShards;
 import org.apache.cassandra.index.json.engine.LuceneShards;
 import org.apache.cassandra.index.json.engine.MergeGuard;
 import org.apache.cassandra.index.json.engine.MergeTask;
+import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.schema.TableMetadata;
 
 import static org.apache.cassandra.index.json.shard.ShardCommitDataTest.NONCE;
@@ -177,6 +179,38 @@ public class IndexShardTest
         {
             assertThat(shard.lastCommit()).isEqualTo(first);
             assertThat(shard.dedicatedPaths().find("x").isBoth()).isTrue();
+        }
+    }
+
+    /**
+     * Once a queue writes to the shard, its engine refuses to remove or add documents behind the queue, and does the
+     * rest as before.
+     */
+    @Test
+    public void testEngineBehindAQueueRefusesRemovalsAndAdditions() throws IOException
+    {
+        try (IndexShard shard = IndexShard.create(factory, directory, first(), PARTITIONER, MAX_PATHS))
+        {
+            // before, the removals are the engine's
+            shard.engine().deleteAll();
+            shard.writtenByQueue();
+            ShardEngine queued = shard.engine();
+            assertThatThrownBy(queued::deleteAll).isInstanceOf(UnsupportedOperationException.class);
+            assertThatThrownBy(() -> queued.deleteTokens(TokenIntervals.ALL))
+            .isInstanceOf(UnsupportedOperationException.class);
+            assertThatThrownBy(() -> queued.deleteMatching(QueryDescription.everyDocument()))
+            .isInstanceOf(UnsupportedOperationException.class);
+            assertThatThrownBy(() -> queued.addShards(List.of(folder.newFolder().toPath())))
+            .isInstanceOf(UnsupportedOperationException.class)
+            .hasMessageContaining("queue");
+            queued.refresh();
+            assertThat(queued.role()).isEqualTo(ShardRole.SERVING);
+            assertThat(queued.statistics().liveDocuments()).isZero();
+            shard.commit(5, 100);
+            assertThat(queued.failure()).isNull();
+            // the engine itself, for the tests
+            assertThat(shard.engineBehindTheQueue()).isNotSameAs(queued);
+            assertThat(shard.engineBehindTheQueue().statistics().liveDocuments()).isZero();
         }
     }
 

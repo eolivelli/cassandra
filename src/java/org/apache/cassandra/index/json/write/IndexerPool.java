@@ -98,11 +98,14 @@ public final class IndexerPool implements IoListener
     private final int threads;
     private final ParseSpace space;
     private final LongSupplier targetShardBytes;
+    private final LongSupplier versionMapSpace;
 
     /** Guarded by this. */
     private final List<TableQueues> tables = new ArrayList<>();
     /** Guarded by this. */
     private int nextTable;
+    /** The shards of the registered tables. Written under this. */
+    private volatile int registeredShards;
     /** By data directory. Guarded by this. */
     private final Map<Path, Directory> directories = new HashMap<>();
     /** By shard directory, for the I/O calls. */
@@ -124,14 +127,25 @@ public final class IndexerPool implements IoListener
      * @param threads the indexer threads
      * @param space where the threads take their permits
      * @param targetShardBytes the target size of a shard, which decides the division of a serving shard
+     * @param versionMapSpace the heap of the version maps of all the shards, which the shards share evenly
      */
     @VisibleForTesting
-    public IndexerPool(int threads, ParseSpace space, LongSupplier targetShardBytes)
+    public IndexerPool(int threads, ParseSpace space, LongSupplier targetShardBytes, LongSupplier versionMapSpace)
     {
         Preconditions.checkArgument(threads > 0, "%s threads", threads);
         this.threads = threads;
         this.space = space;
         this.targetShardBytes = targetShardBytes;
+        this.versionMapSpace = versionMapSpace;
+    }
+
+    /**
+     * A pool whose version maps have no bound: a shard is never refreshed for the heap of its map.
+     */
+    @VisibleForTesting
+    public IndexerPool(int threads, ParseSpace space, LongSupplier targetShardBytes)
+    {
+        this(threads, space, targetShardBytes, () -> Long.MAX_VALUE);
     }
 
     /**
@@ -151,7 +165,8 @@ public final class IndexerPool implements IoListener
             return;
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
         IndexerPool pool = new IndexerPool(settings.indexer_threads, ParseSpace.indexing(),
-                                           () -> settings.shard_target_size.toBytes());
+                                           () -> settings.shard_target_size.toBytes(),
+                                           () -> settings.version_map_space.toBytes());
         pool.start();
         ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(() -> pool.tick(nanoTime()), TICK_NANOS, TICK_NANOS,
                                                                  TimeUnit.NANOSECONDS);
@@ -221,6 +236,7 @@ public final class IndexerPool implements IoListener
             directory.shards++;
             byShardDirectory.put(queue.shardDirectory(), directory);
         }
+        registeredShards += table.queues().size();
         tables.add(table);
         notifyAll();
     }
@@ -232,6 +248,7 @@ public final class IndexerPool implements IoListener
     {
         if (!tables.remove(table))
             return;
+        registeredShards -= table.queues().size();
         for (ShardQueue queue : table.queues())
         {
             byShardDirectory.remove(queue.shardDirectory());
@@ -239,6 +256,14 @@ public final class IndexerPool implements IoListener
             if (--directory.shards == 0 && directory.threads == 0)
                 directories.remove(queue.dataDirectory());
         }
+    }
+
+    /**
+     * @return the heap of the version map of a shard above which it is refreshed
+     */
+    long versionMapShare()
+    {
+        return versionMapSpace.getAsLong() / Math.max(1, registeredShards);
     }
 
     /**

@@ -110,4 +110,39 @@ public final class DocumentVersion
     {
         return Arrays.equals(valueHash, other.valueHash);
     }
+
+    /**
+     * @return whether it is the version of a deletion, which has no value
+     */
+    public boolean isDeletion()
+    {
+        for (byte b : valueHash)
+        {
+            if (b != 0)
+                return false;
+        }
+        return true;
+    }
+
+    @Override
+    public boolean equals(Object other)
+    {
+        if (!(other instanceof DocumentVersion))
+            return false;
+        DocumentVersion version = (DocumentVersion) other;
+        return timestamp == version.timestamp && localDeletionTime == version.localDeletionTime &&
+               ttl == version.ttl && purgeBase == version.purgeBase && Arrays.equals(valueHash, version.valueHash);
+    }
+
+    @Override
+    public int hashCode()
+    {
+        return Long.hashCode(timestamp) * 31 + Arrays.hashCode(valueHash);
+    }
+
+    @Override
+    public String toString()
+    {
+        return (isDeletion() ? "deletion@" : "value@") + timestamp + " ldt " + localDeletionTime + " ttl " + ttl;
+    }
 }

@@ -62,7 +62,8 @@ version of the entry and the version the document stores in `_ver`. Applied in t
    timestamp, the higher deletion time is kept. **An incoming deletion that wins is always applied**, also when it is
    already purgeable, except in the case of rule 7.
 3. Same timestamp, two values: tombstone, then expiring, then live; then the higher local deletion time; then the
-   lower TTL.
+   lower TTL. A legacy expiring cell (an invalid deletion time, which the version records as never expiring, with its
+   TTL) against another expiring cell of the same timestamp is still tied: rule 5.
 4. Same timestamp, expiration and value hash: the same write again. It is skipped when the stored epoch is 0 or has
    ended (an sstable holds this version, section 6.5) or is not older than the entry's epoch. Otherwise the document is
    written again with the entry's epoch, so it never keeps an open epoch older than its own; it keeps its `_late`. In a
@@ -73,7 +74,8 @@ version of the entry and the version the document stores in `_ver`. Applied in t
    enqueued: the key stays a candidate until the winner is indexed, whatever happens in between.
 6. An entry that reaches a **placeholder** (`_reindex`, section 6.5) is compared with the version the placeholder
    keeps:
-   - the same version: the base table has it. The document is indexed and the placeholder is gone;
+   - the same version: the base table has it. The document is indexed and the placeholder is gone; it keeps the
+     `_late` of the placeholder, which a placeholder that keeps a version keeps from the document it replaced;
    - a version that wins under rules 2 and 3: it wins over everything the index ever saw for the key, because a
      placeholder that may stand for a write the index did not see keeps no version. The same;
    - a version that loses or ties, or a placeholder that keeps no version: the placeholder stays, and a refresh entry
@@ -426,9 +428,18 @@ between the two steps):
 
 1. the in-memory map of the keys written since the last refresh of the shard (two maps swapped at refresh). It holds
    the version, the epoch, the marks, and the vector id and hash per vector index. Search threads read it too
-   ([section 10.4](06-READ-PATH.md)): it is a concurrent map;
+   ([section 10.4](06-READ-PATH.md)): it is a concurrent map. A key enters it once its document is applied, so the
+   refresh that removes it shows the document. A shard's share of `version_map_space` is an equal part for each open
+   shard of the node; when the keys entered since the last refresh reach it, the indexer thread that applied them
+   refreshes the shard, after waiting for a refresh that runs. The share bounds the keys entered since the last
+   refresh: those entered before it are held too until it returns, so a shard holds up to twice its share. The heap
+   of an entry is counted from the measured sizes of its objects, each copy of the key included, and its node in the
+   map at the fullest table (a resize in progress and bins of colliding hashes are not counted);
 2. per segment of the shard's reader: the `_pk` bloom filter, then a term seek only where the bloom answers "maybe".
-   The reader shows tombstone documents (hard live documents, not the soft-delete view).
+   The reader shows tombstone documents (hard live documents, not the soft-delete view). It is acquired after the
+   map is read, and again when a refresh has returned since it was acquired.
+
+Within a batch a key is looked up first in the changes of the batch: only its last change reaches the engine.
 
 **Update.** Deleting the old document and adding the new one must be **one atomic operation**: a commit or a refresh
 between two separate calls could expose, or after a crash persist, a key with no document. The indexer uses Lucene's

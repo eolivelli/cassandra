@@ -106,6 +106,8 @@ public final class TableQueues implements AutoCloseable
     {
         Preconditions.checkState(ring == null && !closed, "%s is open or closed already", table);
         ring = new ShardRing<>(queues, ShardQueue::slice, partitioner);
+        for (ShardQueue queue : queues)
+            queue.openIn(this);
         pool.register(this);
     }
 

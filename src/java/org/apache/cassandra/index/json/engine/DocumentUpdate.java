@@ -49,7 +49,16 @@ public final class DocumentUpdate
         REPLACE_KEEPING_VECTORS,
 
         /** The document of the key is removed and nothing takes its place. */
-        REMOVE
+        REMOVE,
+
+        /**
+         * The document is added for a key that has none, a tombstone included: the caller has looked the key up after
+         * its last change and found nothing. The engine does not look for a document to replace, which saves the cost
+         * of a replacement at the next refresh. A key that has a document then has two, and lookups and searches give
+         * wrong results. The documents that {@link ShardEngine#addShards} adds are not in the view until the next
+         * refresh: a refresh comes before the next update of this kind.
+         */
+        ADD
     }
 
     private final Kind kind;
@@ -75,6 +84,14 @@ public final class DocumentUpdate
     public static DocumentUpdate replaceKeepingVectors(DocumentDescription document)
     {
         return new DocumentUpdate(Kind.REPLACE_KEEPING_VECTORS, document.key(), document);
+    }
+
+    /**
+     * @see Kind#ADD
+     */
+    public static DocumentUpdate add(DocumentDescription document)
+    {
+        return new DocumentUpdate(Kind.ADD, document.key(), document);
     }
 
     public static DocumentUpdate remove(DocumentKey key)

@@ -444,7 +444,7 @@ public class JsonQueryTest extends CQLTester
         assertThat(query("{}")).hasSize(ROWS);
         List<ShardEngine> engines = new ArrayList<>();
         for (IndexShard shard : live().shards())
-            engines.add(shard.engine());
+            engines.add(shard.engineBehindTheQueue());
         dropIndex("DROP INDEX %s." + indexName);
         assertThatThrownBy(() -> query("{}")).isInstanceOf(InvalidRequestException.class);
         // no read kept a reader of a shard

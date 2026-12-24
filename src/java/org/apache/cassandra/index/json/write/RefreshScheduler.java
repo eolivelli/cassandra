@@ -223,10 +223,13 @@ public final class RefreshScheduler
         }
     }
 
-    /** The only place where the scheduler refreshes a shard. */
+    /**
+     * The only place where the scheduler refreshes a shard: through its queue, the only way a shard behind a queue is
+     * refreshed, so that its version map forgets what the reader shows.
+     */
     private static void refresh(ShardQueue queue) throws IOException
     {
-        queue.shard().engine().refresh();
+        queue.refresh();
     }
 
     private void failed(ShardRefresh shard, Throwable failure)

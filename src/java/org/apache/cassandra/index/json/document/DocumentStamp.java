@@ -37,4 +37,19 @@ public final class DocumentStamp
         this.epoch = epoch;
         this.isLate = isLate;
     }
+
+    public DocumentVersion version()
+    {
+        return version;
+    }
+
+    public long epoch()
+    {
+        return epoch;
+    }
+
+    public boolean isLate()
+    {
+        return isLate;
+    }
 }

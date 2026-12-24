@@ -140,6 +140,8 @@ public class IndexerPoolTest
         int b = second.key(0);
         fixture.write(a, SMALL);
         fixture.write(b, SMALL);
+        // after the first is applied, so that no batch takes both writes of the key, which would apply only the last
+        await().atMost(1, TimeUnit.MINUTES).until(() -> first.applied.size() == 1);
         fixture.write(a, "{\"a\":2}");
         await().atMost(1, TimeUnit.MINUTES).until(() -> first.applied.size() == 2 && second.applied.size() == 1);
         assertThat(first.appliedKeys()).containsExactly(a, a);
@@ -606,9 +608,8 @@ public class IndexerPoolTest
 
     /**
      * Writers, indexer threads and barriers together, on a shard that serves and one being built whose division
-     * follows the idle threads: the writes of each key are applied in their order, none after a refresh entry queued
-     * after it, every barrier passes after what was queued before it, refresh entries included, and every space is
-     * given back.
+     * follows the idle threads: no write replaces a newer one or a placeholder without a version, every barrier passes
+     * after what was queued before it, refresh entries included, and every space is given back.
      */
     @Test
     public void testOrderAndBarriersUnderLoad() throws Exception
@@ -633,35 +634,26 @@ public class IndexerPoolTest
         QueueFixture.Shard serving = fixture.addShard("data", ShardRole.SERVING, 10);
         QueueFixture.Shard building = fixture.addShard("data", ShardRole.BUILDING, 10);
         fixture.open();
-        Map<Integer, List<Long>> applied = new ConcurrentHashMap<>();
-        // by key, for each refresh entry in its order, the last write of the key queued before it
-        Map<Integer, List<Long>> refreshedAfter = new ConcurrentHashMap<>();
-        Map<Integer, Integer> placeholders = new ConcurrentHashMap<>();
-        Map<Integer, Long> floors = new ConcurrentHashMap<>();
+        // by key, the last version applied and whether a placeholder without a version was applied
+        Map<Integer, long[]> applied = new ConcurrentHashMap<>();
         AtomicLong violations = new AtomicLong();
         QueueFixture.Hook record = updates -> {
             for (DocumentUpdate update : updates)
             {
                 int key = ByteBuffer.wrap(update.key().key().array()).getInt(0);
                 long version = versionOf(update);
-                List<Long> seen = applied.computeIfAbsent(key, k -> new ArrayList<>());
-                synchronized (seen)
+                long[] state = applied.computeIfAbsent(key, k -> new long[2]);
+                synchronized (state)
                 {
                     if (version < 0)
                     {
-                        int placeholder = placeholders.merge(key, 1, Integer::sum) - 1;
-                        List<Long> after = refreshedAfter.get(key);
-                        synchronized (after)
-                        {
-                            floors.put(key, after.get(placeholder));
-                        }
+                        state[1] = 1;
                         continue;
                     }
-                    if (!seen.isEmpty() && seen.get(seen.size() - 1) >= version)
+                    // a write never replaces an older one, nor a placeholder without a version
+                    if (state[1] == 1 || version <= state[0])
                         violations.incrementAndGet();
-                    if (version <= floors.getOrDefault(key, 0L))
-                        violations.incrementAndGet();
-                    seen.add(version);
+                    state[0] = version;
                 }
             }
         };
@@ -677,7 +669,6 @@ public class IndexerPoolTest
         CompletableFuture<Void> writer = CompletableFuture.runAsync(() -> {
             ThreadLocalRandom random = ThreadLocalRandom.current();
             long[] timestamps = new long[keys];
-            long[] queuedLast = new long[keys];
             for (int i = 0; i < writes; i++)
             {
                 int k = random.nextInt(keys);
@@ -686,20 +677,9 @@ public class IndexerPoolTest
                                                                                    "{\"n\":" + timestamp + "}",
                                                                                    timestamp));
                 prepared.begin();
-                // one put in fifty fails after it started: a refresh entry is queued in its place
-                boolean success = random.nextInt(50) != 0;
-                if (success)
-                {
-                    queuedLast[k] = timestamp;
-                }
-                else
-                {
-                    List<Long> after = refreshedAfter.computeIfAbsent(keyOf[k], key -> new ArrayList<>());
-                    synchronized (after)
-                    {
-                        after.add(queuedLast[k]);
-                    }
-                }
+                // on four keys, one put in fifty fails after it started: a refresh entry is queued in its place, and
+                // the key keeps a placeholder
+                boolean success = k >= 4 || random.nextInt(50) != 0;
                 prepared.completed(success);
                 if (success && prepared.isReserved())
                     lastQueued.put(keyOf[k], timestamp);
@@ -719,14 +699,17 @@ public class IndexerPoolTest
             {
                 if (!shard.queue.slice().contains(QueueFixture.token(entry.getKey())))
                     continue;
-                List<Long> seen = applied.get(entry.getKey());
-                long last;
-                synchronized (seen)
+                long[] state = applied.get(entry.getKey());
+                if (state == null)
                 {
-                    last = seen.get(seen.size() - 1);
+                    early.add(entry.getKey() + ": " + entry.getValue() + " queued, nothing applied");
+                    continue;
                 }
-                if (last < entry.getValue())
-                    early.add(entry.getKey() + ": " + entry.getValue() + " queued, " + last + " applied");
+                synchronized (state)
+                {
+                    if (state[1] == 0 && state[0] < entry.getValue())
+                        early.add(entry.getKey() + ": " + entry.getValue() + " queued, " + state[0] + " applied");
+                }
             }
             barriers++;
         }

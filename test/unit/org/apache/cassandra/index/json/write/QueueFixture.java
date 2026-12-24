@@ -25,6 +25,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -41,6 +43,7 @@ import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.engine.AppliedBatch;
 import org.apache.cassandra.index.json.engine.CommitData;
+import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
 import org.apache.cassandra.index.json.engine.EngineSettings;
 import org.apache.cassandra.index.json.engine.InMemoryMergeExecutor;
@@ -50,6 +53,7 @@ import org.apache.cassandra.index.json.engine.LuceneShards;
 import org.apache.cassandra.index.json.engine.MergeGuard;
 import org.apache.cassandra.index.json.engine.MergeTask;
 import org.apache.cassandra.index.json.engine.ShardEngine;
+import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.index.json.journal.FormatVersion;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
@@ -98,14 +102,17 @@ final class QueueFixture implements AutoCloseable
         volatile Predicate<DocumentUpdate> reject = update -> false;
         /** What the statistics of the engine throw, when not null. */
         volatile Throwable statisticsFailure;
+        /** Runs before each lookup of a reader of the engine, with its key. */
+        volatile Consumer<DocumentKey> beforeLookup = key -> {};
 
         Shard(Path dataDirectory, Path directory, IndexShard shard, int sortPaths)
         {
             this.dataDirectory = dataDirectory;
             this.directory = directory;
             this.shard = shard;
-            this.queue = new ShardQueue(pool, shard, DocumentSettings.builder().limits(LIMITS).build(), directory,
-                                        dataDirectory, LIMITS, sortPaths);
+            this.queue = new ShardQueue(pool, shard,
+                                        DocumentSettings.builder().limits(LIMITS).vectorIndexes(vectorIndexes).build(),
+                                        directory, dataDirectory, LIMITS, sortPaths);
         }
 
         /** @return a key of this shard, the first from the given one on whose bucket is as asked */
@@ -147,6 +154,12 @@ final class QueueFixture implements AutoCloseable
     final int shardCount;
     final ShardEngine.Factory factory;
     TableQueues table;
+    /** The heap of the version maps of the shards of the pool. */
+    final AtomicLong versionMapSpace = new AtomicLong(Long.MAX_VALUE);
+    /** The nonces of the vector indexes of the shards that {@link #addShard} adds. */
+    List<String> vectorIndexes = List.of();
+    /** Of the last write of {@link #write}. */
+    final AtomicLong timestamps = new AtomicLong();
 
     /**
      * @param shardCount the shards that {@link #addShard} adds, which share the ring evenly
@@ -169,7 +182,7 @@ final class QueueFixture implements AutoCloseable
         this.root = root;
         this.shardCount = shardCount;
         this.parseSpace = new ParseSpace(parseSpaceBytes);
-        this.pool = new IndexerPool(threads, parseSpace, () -> targetShardBytes);
+        this.pool = new IndexerPool(threads, parseSpace, () -> targetShardBytes, versionMapSpace::get);
         this.writes = new QueueSpace(64L << 20);
         this.refreshes = new QueueSpace(1L << 20);
         this.factory = engines.apply(pool);
@@ -268,9 +281,29 @@ final class QueueFixture implements AutoCloseable
             }
             if (method.getName().equals("statistics") && shard[0].statisticsFailure != null)
                 throw shard[0].statisticsFailure;
+            if (method.getName().equals("acquireReader"))
+                return lookingUp(engine.acquireReader(), shard[0]);
             try
             {
                 return method.invoke(engine, args);
+            }
+            catch (InvocationTargetException e)
+            {
+                throw e.getCause();
+            }
+        });
+    }
+
+    /** A reader that runs the hook of the shard before each lookup. */
+    private static ShardReader lookingUp(ShardReader reader, Shard shard)
+    {
+        return (ShardReader) Proxy.newProxyInstance(ShardReader.class.getClassLoader(),
+                                                    new Class<?>[]{ ShardReader.class }, (proxy, method, args) -> {
+            if (method.getName().equals("lookup"))
+                shard.beforeLookup.accept((DocumentKey) args[0]);
+            try
+            {
+                return method.invoke(reader, args);
             }
             catch (InvocationTargetException e)
             {
@@ -360,10 +393,10 @@ final class QueueFixture implements AutoCloseable
         return PARTITIONER.decorateKey(Int32Type.instance.decompose(key));
     }
 
-    /** Writes a document through a handle, as the write path does when the put returns. */
+    /** Writes a document through a handle, as the write path does when the put returns, later than the others. */
     PreparedEntry write(int key, String json)
     {
-        PreparedEntry prepared = table.prepare(update(key, json, 1));
+        PreparedEntry prepared = table.prepare(update(key, json, timestamps.incrementAndGet()));
         prepared.begin();
         prepared.completed(true);
         return prepared;

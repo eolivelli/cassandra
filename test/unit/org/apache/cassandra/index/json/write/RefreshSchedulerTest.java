@@ -133,6 +133,9 @@ public class RefreshSchedulerTest
         assertThat(scheduler.failures()).isZero();
     }
 
+    /**
+     * A refresh makes the documents applied before it visible, and the version map of the queue forgets them.
+     */
     @Test
     public void testRefreshMakesAppliedDocumentsVisible() throws Exception
     {
@@ -149,11 +152,14 @@ public class RefreshSchedulerTest
         {
             assertThat(reader.lookup(key(shard.key(0)))).isNull();
         }
+        assertThat(queue.versions().bytes()).isPositive();
         tick(INTERVAL);
         try (ShardReader reader = shard.shard.engine().acquireReader())
         {
             assertThat(reader.lookup(key(shard.key(0)))).isNotNull();
         }
+        // refreshed through the queue, whose version map forgets what the reader shows
+        assertThat(queue.versions().bytes()).isZero();
     }
 
     private static DocumentKey key(int key)

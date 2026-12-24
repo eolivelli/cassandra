@@ -149,8 +149,9 @@ public interface ShardEngine extends AutoCloseable
     /**
      * Applies updates in the order given: for a key that is there twice the last one counts.
      * <p>
-     * Each update is atomic: no reader and no commit has a key without its document, or with two, or with a part of the
-     * new document. The batch as a whole is not: a refresh or a commit at the same time can take some of its updates.
+     * Each update is atomic: no reader and no commit has a key without its document, or with two (unless an
+     * {@link DocumentUpdate.Kind#ADD} is given for a key that has one), or with a part of the new document. The batch
+     * as a whole is not: a refresh or a commit at the same time can take some of its updates.
      * <p>
      * An update whose content the engine does not accept, such as a term over the size it can index, is not applied and
      * is listed in the result; the others are.

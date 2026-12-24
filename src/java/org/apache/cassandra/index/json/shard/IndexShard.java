@@ -20,6 +20,8 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Set;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.index.json.document.DedicatedPaths;
 import org.apache.cassandra.index.json.engine.CommitData;
@@ -43,6 +45,8 @@ public final class IndexShard implements AutoCloseable
     private static final Set<String> MAINTAINED_VECTOR_INDEXES = Set.of();
 
     private final ShardEngine engine;
+    /** What {@link #engine()} gives: the engine, or once a queue writes to the shard, the view of others. */
+    private volatile ShardEngine exposed;
     private final IPartitioner partitioner;
     private final DedicatedPaths dedicatedPaths;
     private volatile ShardCommitData lastCommit;
@@ -53,6 +57,7 @@ public final class IndexShard implements AutoCloseable
                        ShardCommitData lastCommit)
     {
         this.engine = engine;
+        this.exposed = engine;
         this.partitioner = partitioner;
         this.dedicatedPaths = dedicatedPaths;
         this.lastCommit = lastCommit;
@@ -131,9 +136,35 @@ public final class IndexShard implements AutoCloseable
         return sequence;
     }
 
+    /**
+     * @return the engine; once a queue writes to the shard, one that refuses to remove or add documents behind the
+     * queue (see {@link #writtenByQueue})
+     */
     public ShardEngine engine()
     {
+        return exposed;
+    }
+
+    /**
+     * @return the engine itself, without the checks of {@link #writtenByQueue}: for the tests that look at its
+     * implementation
+     */
+    @VisibleForTesting
+    public ShardEngine engineBehindTheQueue()
+    {
         return engine;
+    }
+
+    /**
+     * A queue writes to the shard from now on, and keeps the versions of the keys it wrote since the last refresh:
+     * {@link ShardEngine#deleteTokens}, {@link ShardEngine#deleteMatching}, {@link ShardEngine#deleteAll} and
+     * {@link ShardEngine#addShards} of {@link #engine()} throw {@link UnsupportedOperationException}, as they would
+     * make those versions wrong. They are for the queue to run. A shard that is opened again is a new one, with a new
+     * queue.
+     */
+    public void writtenByQueue()
+    {
+        exposed = new QueuedShardEngine(engine);
     }
 
     public DedicatedPaths dedicatedPaths()
