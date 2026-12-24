@@ -1856,7 +1856,10 @@ public interface Index
          * @param endpoint the replica that answered; an answer can cover many ranges
          * @param result what the replica reported about its answer
          * @return {@code null} to accept the answer, or a reason for which every range of the answer fails, as when
-         * the replica answers with a failure
+         * the replica answers with a failure. For a plan that {@linkplain #retriesPerRange() retries per range},
+         * {@link RequestFailureReason#INDEX_RANGE_INCOMPLETE} retries only the ranges reported incomplete, and another
+         * reason that can be retried moves every range of the replica. The coordinator retries the ranges reported not
+         * indexed itself, so the plan returns {@code null} for them
          */
         @Nullable
         default RequestFailureReason onReadResult(InetAddressAndPort endpoint, IndexReadResult result)
@@ -1905,13 +1908,27 @@ public interface Index
 
         /**
          * Whether the coordinator of a range read grouped by replica asks another replica for the ranges of one that
-         * fails or is slow, instead of failing the read.
+         * fails or is slow, instead of failing the read. Called by the coordinator of a plan that
+         * {@linkplain #usesStopPositions() uses stop positions}, once per round; the other coordinators fail the read.
          *
          * @return true if the ranges are retried one by one
          */
         default boolean retriesPerRange()
         {
             return false;
+        }
+
+        /**
+         * When {@link #retriesPerRange()} is true, the most replicas that may owe an answer for the ranges of a
+         * slow one to be moved to other replicas, however many attempts each of them has: moving work away from a
+         * replica helps when it is an outlier, and multiplies the load when every replica is busy. Called once per
+         * round.
+         *
+         * @return the most replicas that owe an answer for a slow one to be replaced, 0 to never move a range
+         */
+        default int maxMovedAttempts()
+        {
+            return 2;
         }
 
         /**

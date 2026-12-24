@@ -41,6 +41,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiPredicate;
 
 import javax.annotation.Nullable;
@@ -51,6 +52,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.Util;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.AbstractReadCommandBuilder;
@@ -85,6 +87,7 @@ import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ReadAbortException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadSizeAbortException;
+import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.TombstoneAbortException;
 import org.apache.cassandra.index.Index;
@@ -118,6 +121,7 @@ import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.cassandra.utils.FBUtilities;
 
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_RANDOM_SEED;
 import static org.apache.cassandra.service.reads.range.RowReservation.FLOOR;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -157,6 +161,8 @@ public class StopPositionMergeTest extends CQLTester
     {
         MergeIndex.space = null;
         MergeIndex.results.clear();
+        MergeIndex.retries = false;
+        MergeIndex.strict = false;
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int, p blob)");
         createIndex(String.format("CREATE CUSTOM INDEX ON %%s(v) USING '%s'", MergeIndex.class.getName()));
         cfs = getCurrentColumnFamilyStore();
@@ -393,6 +399,199 @@ public class StopPositionMergeTest extends CQLTester
     }
 
     /**
+     * Random rings and levels whose replicas fail, from their first request or after answers whose rows were kept, with
+     * a reason that is retried, or report ranges not indexed, or incomplete with a plan that refuses that, after a
+     * first answer; small spaces discard rows of replaced attempts. Each version of a row is on enough replicas that
+     * any places on distinct replicas see it: the read returns what a correct read returns, or fails only when a range
+     * may have no replica left; its reservation stays within its bound and nothing stays reserved.
+     */
+    @Test
+    public void randomizedRetriesMatchTheOracle() throws Throwable
+    {
+        long seed = TEST_RANDOM_SEED.getLong(System.nanoTime());
+        logger.info("Seed {}: -D{}={} reproduces the data", seed, TEST_RANDOM_SEED.getKey(), seed);
+        Random random = new Random(seed);
+        MergeIndex.retries = true;
+        int substitutedAndDiscarded = 0;
+        int failed = 0;
+        for (int run = 0; run < 100; run++)
+        {
+            Random data = new Random(random.nextLong());
+            int nodes = 2 + data.nextInt(5);
+            ConsistencyLevel level = data.nextInt(4) == 0 ? ConsistencyLevel.ONE : ConsistencyLevel.QUORUM;
+            Sim sim = new Sim(data, nodes, data.nextBoolean() ? 1 : 4, 2 + data.nextInt(4), level);
+            MergeIndex.strict = data.nextBoolean();
+            sim.fillOnEnoughReplicas(20 + data.nextInt(300), 1 + data.nextInt(3), data.nextBoolean(),
+                                     data.nextInt(3) == 0 ? 1 : 0);
+            sim.earlyStop = data.nextBoolean() ? 0 : 0.2;
+            sim.stopBetween = data.nextBoolean();
+            for (InetAddressAndPort node : sim.nodes)
+            {
+                if (data.nextInt(3) == 0)
+                    sim.faults.put(node, randomFault(data));
+            }
+            long[] spaces = { FLOOR, 2 * FLOOR, 8 * FLOOR, 1 << 30 };
+            Space space = new Space(spaces[data.nextInt(spaces.length)]);
+            int limit = data.nextInt(3) == 0 ? Integer.MAX_VALUE : 1 + data.nextInt(60);
+            String context = "seed " + seed + ", run " + run + ", " + sim + ", faults " + sim.faults + ", strict "
+                             + MergeIndex.strict + ", space " + space.size + ", limit " + limit;
+            try
+            {
+                sim.readAndCheck(space, sim.plans, limit, context);
+                if (sim.last.attemptCount() > sim.last.endpoints() && sim.last.discardedTokens() > 0)
+                    substitutedAndDiscarded++;
+            }
+            catch (AssertionError e)
+            {
+                Throwable cause = e.getCause();
+                boolean failure = cause instanceof ReadFailureException || cause instanceof ReadTimeoutException;
+                if (!failure || !sim.mayRunOutOfReplicas())
+                    throw e;
+                assertEquals(context, 0, space.total);
+                failed++;
+            }
+        }
+        logger.info("{} runs substituted and discarded, {} failed with no replica left", substitutedAndDiscarded,
+                    failed);
+        assertTrue(substitutedAndDiscarded > 0);
+    }
+
+    /**
+     * A replica fails while its rows are ahead of the frontier, where another one lags, in a space that is short: the
+     * attempts at the frontier get the space that is discarded for them, whatever substitutes wait ahead of it, so the
+     * read ends. Some of the rows that the replaced replica gave are discarded later, in ranges that it had completed,
+     * and its substitutes read them again: runs are added until that has happened.
+     */
+    @Test
+    public void rowsOfAReplacedReplicaAreDiscardedAndReadAgain() throws Throwable
+    {
+        long seed = TEST_RANDOM_SEED.getLong(System.nanoTime());
+        MergeIndex.retries = true;
+        Random random = new Random(seed);
+        int discarded = 0;
+        int run = 0;
+        for (; run < 40 || (discarded == 0 && run < 400); run++)
+        {
+            Random data = new Random(random.nextLong());
+            Sim sim = new Sim(data, 5, 4, 5, ConsistencyLevel.QUORUM);
+            sim.rowSize = 4000;
+            sim.fillOnEnoughReplicas(200, 3, true, 0);
+            sim.earlyStop = data.nextBoolean() ? 0.2 : 0.05;
+            sim.laggard = sim.contacted().get(1);
+            sim.faults.put(sim.contacted().get(0),
+                           new Fault(Fault.Kind.FAIL, 4 + data.nextInt(5), RequestFailureReason.INDEX_OVERLOADED));
+            Space space = new Space((run % 2 == 0 ? 2 : 4) * FLOOR);
+            sim.readAndCheck(space, sim.plans, Integer.MAX_VALUE, "seed " + seed + ", run " + run + ", " + sim);
+            discarded += sim.last.discardedOfReplaced();
+        }
+        logger.info("Seed {}: {} runs discarded {} partitions of a replaced replica", seed, run, discarded);
+        assertTrue("seed " + seed, discarded > 0);
+    }
+
+    private static Fault randomFault(Random random)
+    {
+        Fault.Kind[] kinds = { Fault.Kind.FAIL, Fault.Kind.NOT_INDEXED_ALL, Fault.Kind.NOT_INDEXED_FIRST,
+                               Fault.Kind.INCOMPLETE_FIRST };
+        RequestFailureReason[] reasons = { RequestFailureReason.INDEX_NOT_AVAILABLE,
+                                           RequestFailureReason.INDEX_BUILD_IN_PROGRESS,
+                                           RequestFailureReason.INDEX_OVERLOADED, RequestFailureReason.TIMEOUT };
+        return new Fault(kinds[random.nextInt(kinds.length)], 1 + random.nextInt(3),
+                         reasons[random.nextInt(reasons.length)]);
+    }
+
+    /**
+     * At {@code QUORUM} with 5 replicas, two of the replicas contacted first fail, one after rows of its were kept:
+     * their places move to the two others, and the read returns the versions that every 3 replicas see. A third failure
+     * leaves a place without a replica, and the read fails.
+     */
+    @Test
+    public void twoFailuresAtQuorumAreRetriedAndAThirdFailsTheRead() throws Throwable
+    {
+        MergeIndex.retries = true;
+        Sim sim = new Sim(new Random(11), 5, 1, 5, ConsistencyLevel.QUORUM);
+        sim.fillOnEnoughReplicas(300, 3, true, 0);
+        List<InetAddressAndPort> contacted = sim.contacted();
+        sim.faults.put(contacted.get(0), new Fault(Fault.Kind.FAIL, 1, RequestFailureReason.INDEX_NOT_AVAILABLE));
+        sim.faults.put(contacted.get(1), new Fault(Fault.Kind.FAIL, 2, RequestFailureReason.INDEX_OVERLOADED));
+        sim.readAndCheck(new Space(FLOOR), sim.plans, Integer.MAX_VALUE, "two failures");
+        assertTrue(sim.last.attemptCount() > sim.last.endpoints());
+
+        sim.faults.put(contacted.get(2), new Fault(Fault.Kind.FAIL, 1, RequestFailureReason.INDEX_NOT_AVAILABLE));
+        Space space = new Space(FLOOR);
+        assertThatThrownBy(() -> sim.readAndCheck(space, sim.plans, Integer.MAX_VALUE, "three failures"))
+        .hasRootCauseInstanceOf(ReadFailureException.class);
+        assertEquals(0, space.total);
+    }
+
+    /**
+     * Without retries per range, a failure that could be retried fails the read, as before.
+     */
+    @Test
+    public void failureFailsTheReadWithoutRetries()
+    {
+        Sim sim = new Sim(new Random(12), 3, 1, 3, ConsistencyLevel.ONE);
+        sim.fillOnEnoughReplicas(100, 1, false, 0);
+        sim.faults.put(sim.contacted().get(0), new Fault(Fault.Kind.FAIL, 1, RequestFailureReason.INDEX_NOT_AVAILABLE));
+        assertThatThrownBy(() -> sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "no retries"))
+        .hasRootCauseInstanceOf(ReadFailureException.class);
+        assertEquals(sim.last.endpoints(), sim.last.attemptCount());
+    }
+
+    /**
+     * A failure with less time left than a retry needs fails the read with its reason, a timeout as such.
+     */
+    @Test
+    public void failureCloseToTheDeadlineIsNotRetried()
+    {
+        MergeIndex.retries = true;
+        Sim sim = new Sim(new Random(13), 3, 1, 3, ConsistencyLevel.ONE);
+        sim.fillOnEnoughReplicas(100, 1, false, 0);
+        sim.faults.put(sim.contacted().get(0), new Fault(Fault.Kind.FAIL, 1, RequestFailureReason.TIMEOUT));
+        sim.clockOffset.set(Math.min(DatabaseDescriptor.getRangeRpcTimeout(NANOSECONDS),
+                                     DatabaseDescriptor.getNativeTransportTimeout(NANOSECONDS))
+                            - StopPositionCoordinator.MIN_RETRY_NANOS + TimeUnit.MILLISECONDS.toNanos(10));
+        assertThatThrownBy(() -> sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "deadline"))
+        .hasRootCauseInstanceOf(ReadTimeoutException.class);
+        assertEquals(sim.last.endpoints(), sim.last.attemptCount());
+    }
+
+    /**
+     * A replica reports a range not indexed in its second answer: that range alone is read from another replica, from
+     * where the answer started, and the replica keeps its other ranges.
+     */
+    @Test
+    public void rangeReportedNotIndexedAfterAFirstAnswerIsReadElsewhere() throws Throwable
+    {
+        MergeIndex.retries = true;
+        Sim sim = new Sim(new Random(14), 3, 4, 3, ConsistencyLevel.QUORUM);
+        sim.fillOnEnoughReplicas(300, 2, false, 0);
+        sim.earlyStop = 0.2;
+        sim.faults.put(sim.contacted().get(0), new Fault(Fault.Kind.NOT_INDEXED_FIRST, 2, null));
+        sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "not indexed");
+        assertTrue(sim.last.attemptCount() > sim.last.endpoints());
+    }
+
+    /**
+     * A range reported incomplete after a first answer is read from another replica when the plan refuses it
+     * ({@code "strict": true}), and used otherwise.
+     */
+    @Test
+    public void rangeReportedIncompleteIsReadElsewhereOnlyWhenStrict() throws Throwable
+    {
+        MergeIndex.retries = true;
+        for (boolean strict : new boolean[]{ false, true })
+        {
+            MergeIndex.strict = strict;
+            Sim sim = new Sim(new Random(15), 3, 4, 3, ConsistencyLevel.QUORUM);
+            sim.fillOnEnoughReplicas(300, 2, false, 0);
+            sim.earlyStop = 0.2;
+            sim.faults.put(sim.contacted().get(0), new Fault(Fault.Kind.INCOMPLETE_FIRST, 2, null));
+            sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "incomplete, strict " + strict);
+            assertEquals(strict, sim.last.attemptCount() > sim.last.endpoints());
+        }
+    }
+
+    /**
      * Simulated replicas, and the network between them and the coordinator.
      */
     private final class Sim
@@ -410,6 +609,8 @@ public class StopPositionMergeTest extends CQLTester
         final Map<InetAddressAndPort, Set<List<Range<Token>>>> askedTokenRanges = new ConcurrentHashMap<>();
         final Map<InetAddressAndPort, Map<DecoratedKey, ImmutableBTreePartition>> states = new ConcurrentHashMap<>();
         double earlyStop;
+        // a node that stops after one token in every answer
+        InetAddressAndPort laggard;
         boolean stopBetween;
         boolean stopAtMaxToken;
         boolean reportRing;
@@ -422,6 +623,14 @@ public class StopPositionMergeTest extends CQLTester
         long largestRow;
         final AtomicInteger requestsFromTheGreatestToken = new AtomicInteger();
         int rowSize = 100;
+        // what goes wrong on a node, from one of its requests
+        final Map<InetAddressAndPort, Fault> faults = new HashMap<>();
+        final Map<InetAddressAndPort, AtomicInteger> requestsTo = new ConcurrentHashMap<>();
+        // added to the clock of the coordinator
+        final AtomicLong clockOffset = new AtomicLong();
+        // whether every version is on enough replicas that the read sees it whichever replicas serve the places
+        boolean onEnoughReplicas;
+        StopPositionCoordinator last;
 
         Sim(Random random, int nodeCount, int tokensPerNode, int rf, ConsistencyLevel consistency)
         {
@@ -557,6 +766,90 @@ public class StopPositionMergeTest extends CQLTester
             Collections.sort(keys);
         }
 
+        /**
+         * As {@link #fill}, but each version is on at least the replicas of its range less its places plus one, so that
+         * places on distinct replicas always see it.
+         */
+        void fillOnEnoughReplicas(int count, int versions, boolean deletes, int largeRows)
+        {
+            onEnoughReplicas = true;
+            long timestamp = 1000;
+            int places = places();
+            for (int k = 0; k < count; k++)
+            {
+                DecoratedKey key = key(k);
+                keys.add(key);
+                List<InetAddressAndPort> replicas = replicasOf(key);
+                int copies = replicas.size() - Math.min(places, replicas.size()) + 1;
+                int n = 1 + random.nextInt(versions);
+                for (int i = 0; i < n; i++)
+                {
+                    timestamp += 1 + random.nextInt(3);
+                    PartitionUpdate update;
+                    if (deletes && random.nextInt(5) == 0)
+                    {
+                        update = PartitionUpdate.fullPartitionDelete(cfs.metadata(), key, timestamp,
+                                                                     FBUtilities.nowInSeconds());
+                    }
+                    else
+                    {
+                        int size = rowSize;
+                        if (largeRows > 0 && random.nextInt(10) == 0)
+                            size = (int) FLOOR + random.nextInt(20_000);
+                        update = row(key, timestamp, random.nextInt(3) == 0 ? MATCH + 1 : MATCH, size);
+                    }
+                    List<InetAddressAndPort> holders = new ArrayList<>(replicas);
+                    Collections.shuffle(holders, random);
+                    int on = copies + random.nextInt(replicas.size() - copies + 1);
+                    for (InetAddressAndPort replica : holders.subList(0, on))
+                        applied.get(replica).computeIfAbsent(key, x -> new ArrayList<>()).add(update);
+                }
+            }
+            Collections.sort(keys);
+        }
+
+        int places()
+        {
+            return consistency == ConsistencyLevel.ONE ? 1 : consistency == ConsistencyLevel.ALL ? rf : rf / 2 + 1;
+        }
+
+        /**
+         * @return the replicas contacted first for the ranges, in the order of the ranges
+         */
+        List<InetAddressAndPort> contacted()
+        {
+            List<InetAddressAndPort> contacted = new ArrayList<>();
+            for (ReplicaPlan.ForRangeRead plan : plans)
+            {
+                for (Replica replica : plan.contacts())
+                {
+                    if (!contacted.contains(replica.endpoint()))
+                        contacted.add(replica.endpoint());
+                }
+            }
+            return contacted;
+        }
+
+        /**
+         * @return whether a range may be left without a replica for one of its places: it has more faulty replicas than
+         * spare ones
+         */
+        boolean mayRunOutOfReplicas()
+        {
+            for (ReplicaPlan.ForRangeRead plan : plans)
+            {
+                int faulty = 0;
+                for (Replica replica : plan.readCandidates())
+                {
+                    if (faults.containsKey(replica.endpoint()))
+                        faulty++;
+                }
+                if (faulty > plan.readCandidates().size() - plan.contacts().size())
+                    return true;
+            }
+            return false;
+        }
+
         private ReplicaPlan.ForRangeRead planOf(List<ReplicaPlan.ForRangeRead> readPlans, DecoratedKey key)
         {
             for (ReplicaPlan.ForRangeRead plan : readPlans)
@@ -653,7 +946,7 @@ public class StopPositionMergeTest extends CQLTester
                 if (plan == null)
                     continue;
                 List<PartitionUpdate> union = new ArrayList<>();
-                for (Replica place : plan.contacts())
+                for (Replica place : onEnoughReplicas ? plan.readCandidates() : plan.contacts())
                 {
                     List<PartitionUpdate> versions = applied.get(place.endpoint()).get(key);
                     if (versions != null)
@@ -680,6 +973,21 @@ public class StopPositionMergeTest extends CQLTester
         private void onRangeRequest(Message<?> message, InetAddressAndPort to)
         {
             requests.incrementAndGet();
+            int sent = requestsTo.computeIfAbsent(to, t -> new AtomicInteger()).incrementAndGet();
+            Fault fault = faults.get(to);
+            if (fault != null && sent >= fault.atRequest)
+            {
+                if (fault.kind == Fault.Kind.FAIL)
+                {
+                    network.execute(() -> {
+                        RequestCallbacks callbacks = MessagingService.instance().callbacks;
+                        RequestCallbacks.CallbackInfo callback = callbacks.remove(message.id(), to);
+                        if (callback != null)
+                            callback.callback.onFailure(to, fault.reason);
+                    });
+                    return;
+                }
+            }
             for (DataRange range : ((MultiRangeReadCommand) message.payload).ranges())
             {
                 if (range.keyRange().left.getToken().equals(Murmur3Partitioner.instance.getMaximumToken()))
@@ -704,6 +1012,18 @@ public class StopPositionMergeTest extends CQLTester
                 for (DataRange range : command.ranges())
                     asked.add(range.keyRange());
                 List<Range<Token>> notIndexed = Collections.emptyList();
+                List<Range<Token>> incomplete = Collections.emptyList();
+                Fault fault = faults.get(to);
+                if (fault != null && requestsTo.get(to).get() == fault.atRequest)
+                {
+                    List<Range<Token>> first = Collections.singletonList(tokens(asked.get(0)));
+                    if (fault.kind == Fault.Kind.NOT_INDEXED_ALL)
+                        notIndexed = Collections.singletonList(ring());
+                    else if (fault.kind == Fault.Kind.NOT_INDEXED_FIRST)
+                        notIndexed = first;
+                    else if (fault.kind == Fault.Kind.INCOMPLETE_FIRST)
+                        incomplete = first;
+                }
                 if (reportRing)
                 {
                     IndexReadResult ring = new IndexReadResult(null, Collections.singletonList(ring()),
@@ -720,7 +1040,7 @@ public class StopPositionMergeTest extends CQLTester
                                                     MultiRangeReadResponse.serializer);
                 EnumMap<ParamType, Object> params = new EnumMap<>(ParamType.class);
                 params.put(ParamType.INDEX_READ_RESULT,
-                           new IndexReadResult(stop, notIndexed, Collections.emptyList(), 0));
+                           new IndexReadResult(stop, notIndexed, incomplete, 0));
                 if (abort != null && to.equals(nodes.get(0)))
                     params.put(abort, abort == ParamType.TOMBSTONE_FAIL ? (Object) 1000 : (Object) 1000L);
                 callback.callback.onResponse(Message.remoteResponse(to, Verb.MULTI_RANGE_RSP, params, response));
@@ -766,7 +1086,8 @@ public class StopPositionMergeTest extends CQLTester
                         continue;
                     Token token = key.getToken();
                     if (previous != null && !token.equals(previous)
-                        && (rows >= limits.rowLimit || bytes >= limits.byteLimit || nextDouble() < earlyStop))
+                        && (rows >= limits.rowLimit || bytes >= limits.byteLimit || to.equals(laggard)
+                            || nextDouble() < earlyStop))
                         return stopAfter(previous, token);
                     ImmutableBTreePartition state = stateOf(to, key);
                     Row row = matching(state, nowInSec);
@@ -805,6 +1126,17 @@ public class StopPositionMergeTest extends CQLTester
             BigInteger span = BigInteger.valueOf(high).subtract(BigInteger.valueOf(low));
             long offset = new BigDecimal(span).multiply(BigDecimal.valueOf(nextDouble())).longValue();
             return new LongToken(BigInteger.valueOf(low).add(BigInteger.valueOf(offset)).longValue());
+        }
+
+        /**
+         * @return the tokens of a key range, those of its left key included
+         */
+        private Range<Token> tokens(AbstractBounds<PartitionPosition> bounds)
+        {
+            Token left = bounds.left.getToken();
+            if (!left.isMinimum())
+                left = new LongToken(((LongToken) left).token - 1);
+            return new Range<>(left, bounds.right.getToken());
         }
 
         private void onPointRead(Message<?> message, InetAddressAndPort to)
@@ -864,7 +1196,10 @@ public class StopPositionMergeTest extends CQLTester
                 new StopPositionCoordinator(command, readPlans, limit, expectedBytes,
                                             StopPositionCoordinator.MessagingTransport.instance,
                                             Dispatcher.RequestTime.forImmediateExecution(),
-                                            QueryInfoTracker.ReadTracker.NOOP, ranges -> {}, Clock.Global::nanoTime);
+                                            QueryInfoTracker.ReadTracker.NOOP, ranges -> {},
+                                            () -> Clock.Global.nanoTime() + clockOffset.get());
+            last = coordinator;
+            requestsTo.clear();
             try
             {
                 coordinator.start(true);
@@ -891,7 +1226,7 @@ public class StopPositionMergeTest extends CQLTester
             long bound;
             synchronized (this)
             {
-                bound = space.size + (long) coordinator.endpoints() * largestRow
+                bound = space.size + (long) coordinator.attemptCount() * largestRow
                         + (coordinator.ignoredAnswers() + 1L) * coordinator.firstByteLimit();
             }
             assertTrue(context + ": reserved " + space.max + " beyond " + bound, space.max <= bound);
@@ -992,6 +1327,40 @@ public class StopPositionMergeTest extends CQLTester
         }
     }
 
+    /** What goes wrong on a simulated node, from its request of a given number on. */
+    private static final class Fault
+    {
+        enum Kind
+        {
+            // every request fails with the reason
+            FAIL,
+            // the answer to that request reports the whole ring not indexed
+            NOT_INDEXED_ALL,
+            // the answer to that request reports the first range asked not indexed
+            NOT_INDEXED_FIRST,
+            // the answer to that request reports the first range asked incomplete
+            INCOMPLETE_FIRST
+        }
+
+        final Kind kind;
+        final int atRequest;
+        @Nullable
+        final RequestFailureReason reason;
+
+        Fault(Kind kind, int atRequest, @Nullable RequestFailureReason reason)
+        {
+            this.kind = kind;
+            this.atRequest = atRequest;
+            this.reason = reason;
+        }
+
+        @Override
+        public String toString()
+        {
+            return kind + " from request " + atRequest + (reason == null ? "" : " with " + reason);
+        }
+    }
+
     /** A space of a given size that counts what is reserved. */
     private static final class Space implements Index.RowSpace
     {
@@ -1059,6 +1428,9 @@ public class StopPositionMergeTest extends CQLTester
     {
         static volatile Index.RowSpace space;
         static volatile boolean recordResults;
+        static volatile boolean retries;
+        // the plan refuses a result with incomplete sub-ranges, as a query with "strict": true
+        static volatile boolean strict;
         static final List<Object[]> results = new CopyOnWriteArrayList<>();
 
         public MergeIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
@@ -1119,12 +1491,26 @@ public class StopPositionMergeTest extends CQLTester
             }
 
             @Override
+            public boolean retriesPerRange()
+            {
+                return MergeIndex.retries;
+            }
+
+            @Override
+            public int maxMovedAttempts()
+            {
+                // no attempt is moved for being slow, whatever pauses the machine makes
+                return 0;
+            }
+
+            @Override
             @Nullable
             public RequestFailureReason onReadResult(InetAddressAndPort from, IndexReadResult result)
             {
                 if (MergeIndex.recordResults)
                     MergeIndex.results.add(new Object[]{ from, result });
-                return null;
+                return MergeIndex.strict && !result.incomplete.isEmpty() ? RequestFailureReason.INDEX_RANGE_INCOMPLETE
+                                                                         : null;
             }
         }
     }

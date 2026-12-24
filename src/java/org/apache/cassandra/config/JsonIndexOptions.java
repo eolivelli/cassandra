@@ -259,7 +259,7 @@ public class JsonIndexOptions
     /** Matching rows read by an aggregate. */
     public volatile int count_max_rows = 1000;
 
-    /** Unanswered requests of a query up to which a slow one is moved to another replica. */
+    /** Replicas that owe an answer to a query, up to which the ranges of a slow one are moved to others. */
     public volatile int search_max_moved = 2;
 
     /** Largest number of keys read in one batch of completion reads. */

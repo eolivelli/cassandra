@@ -17,16 +17,21 @@
 package org.apache.cassandra.service.reads.range;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
@@ -37,6 +42,8 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.concurrent.ExecutorLocals;
+import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.MultiRangeReadCommand;
@@ -94,6 +101,7 @@ import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.AbstractIterator;
 import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.Closeable;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
@@ -120,11 +128,22 @@ import static java.util.concurrent.TimeUnit.NANOSECONDS;
  * attempt holds after the frontier. The attempt that held them moves back to just before their token, its rows after
  * that position are discarded and the answer it still owes is ignored; it is continued when the frontier reaches it.
  * When nothing can be discarded, the request waits until the rows held up to the frontier have been consumed and no
- * other request whose answer will be used is unanswered, and is then sent.
+ * other request whose answer will be used is unanswered, and is then sent beyond the space; it does not wait for the
+ * request of a slow attempt when each range that attempt has left has a substitute.
  * <p>
  * An ignored answer is dropped: its rows, its warnings and its index read result are not used, and it cannot fail the
  * read; a request that fails does, ignored or not. Short-read protection is not used: the continuations replace it.
- * A failed attempt fails the read.
+ * <p>
+ * A level that reads N replicas gives every range N <em>places</em>. When the plan {@linkplain
+ * Index.QueryPlan#retriesPerRange() retries per range}, an attempt that fails with a retriable reason is replaced, for
+ * each of its places, by a <em>substitute</em>: a replica of the range that the read has not contacted for it yet,
+ * which takes all the ranges of the place, those completed included, from the stop position of the attempt it
+ * replaces; the rows that the replaced attempt gave are kept. A range that a replica reports not indexed, or
+ * incomplete when the plan refuses it as {@link RequestFailureReason#INDEX_RANGE_INCOMPLETE}, is read from a substitute
+ * alone, from the position the answer started at, and the rows of the replica there are dropped. An attempt that does
+ * not answer in three times the time its part of the ring is expected to take gets substitutes too, once per range,
+ * and stays open: the first answer for a place wins it. When a range has no replica left the read fails. Otherwise a
+ * failed attempt fails the read.
  */
 public class StopPositionCoordinator extends AbstractIterator<RowIterator> implements PartitionIterator
 {
@@ -138,11 +157,40 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
          * {@link StopPositionCoordinator#onFailure}, on any thread.
          */
         void send(StopPositionCoordinator coordinator, Request request);
+
+        /**
+         * Runs the check of slow attempts every {@code periodNanos} after {@code delayNanos}, until the returned future
+         * is cancelled. The check takes the lock of the coordinator and sends requests, so it must not run on
+         * {@link ScheduledExecutors#scheduledFastTasks}, whose thread advances the approximate clock of the node.
+         */
+        default ScheduledFuture<?> scheduleSlowChecks(Runnable check, long delayNanos, long periodNanos)
+        {
+            return ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(check, delayNanos, periodNanos,
+                                                                            NANOSECONDS);
+        }
     }
+
+    /** The fewest nanoseconds after which an attempt counts as slow. */
+    @VisibleForTesting
+    static final long MIN_SLOW_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+    /**
+     * The fewest nanoseconds that must be left before the deadline for an attempt to be retried: with less, the read
+     * fails with the failure of the attempt, a timeout as such.
+     */
+    @VisibleForTesting
+    static final long MIN_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+    private static final long SLOW_CHECK_PERIOD_NANOS = MIN_SLOW_NANOS / 4;
+    // the answers whose times give the expected time of an attempt, the most recent ones
+    private static final int MAX_TIMED_ANSWERS = 1024;
 
     private final PartitionRangeReadCommand command;
     private final List<RangeState> ranges;
-    private final Map<InetAddressAndPort, Attempt> attempts;
+    // every attempt, closed ones included, in the order they were made
+    private final List<Attempt> attempts;
+    private final int endpoints;
+    private final boolean retries;
+    private final int maxMovedAttempts;
+    private final long maxReadinessWaitNanos;
     private final Transport transport;
     private final Dispatcher.RequestTime requestTime;
     private final QueryInfoTracker.ReadTracker readTracker;
@@ -150,13 +198,14 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     private final long expectedBytes;
     private final IntConsumer onRangesComplete;
     private final LongSupplier clock;
-    private final ExecutionTimeSensorAccumulator execTimeAccumulator;
     private final RequestSensors requestSensors;
     private final int vnodeRanges;
 
     // guarded by this
     private RowReservation reservation;
     private final Map<InetAddressAndPort, RequestFailureReason> failures = new HashMap<>();
+    // why other replicas were asked in place of these; only reported when the read fails
+    private final Map<InetAddressAndPort, RequestFailureReason> replaced = new HashMap<>();
     private WarningContext warnings;
     @Nullable
     private PartitionPosition emittedUpTo;
@@ -171,6 +220,14 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     private int discardedTokens;
     private int discardedWhileUnanswered;
     private int ignoredAnswers;
+    private int slowMoves;
+    private int discardedOfReplaced;
+    // the largest row received
+    private long largestRow;
+    // for the answers used, their time without the time they were queued, per part of the ring asked
+    private final ArrayDeque<Double> nanosPerRing = new ArrayDeque<>();
+    @Nullable
+    private ScheduledFuture<?> slowChecks;
 
     // read by the scheduler, written by the thread that consumes the rows
     private volatile int rowsEmitted;
@@ -208,23 +265,27 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         this.requestSensors = RequestTracker.instance.get();
 
         ranges = new ArrayList<>(replicaPlans.size());
-        attempts = new LinkedHashMap<>();
+        Map<InetAddressAndPort, Attempt> byEndpoint = new LinkedHashMap<>();
         int vnodes = 0;
         for (ReplicaPlan.ForRangeRead plan : replicaPlans)
         {
             RangeState range = new RangeState(ranges.size(), plan, command.forSubRange(plan.range(), ranges.isEmpty()));
             ranges.add(range);
             vnodes += plan.vnodeCount();
-            for (Replica replica : plan.contacts())
+            for (Place place : range.places)
             {
-                Attempt attempt = attempts.computeIfAbsent(replica.endpoint(), Attempt::new);
-                attempt.add(range);
-                range.places.add(attempt);
+                Attempt attempt = byEndpoint.computeIfAbsent(place.label, e -> new Attempt(e, false));
+                attempt.add(place);
+                attempt.open(place);
             }
-            range.heldRows = new long[range.places.size()];
         }
+        attempts = new ArrayList<>(byEndpoint.values());
+        endpoints = attempts.size();
         vnodeRanges = vnodes;
-        execTimeAccumulator = new ExecutionTimeSensorAccumulator(attempts.size());
+        Index.QueryPlan plan = command.indexQueryPlan();
+        retries = plan != null && plan.retriesPerRange();
+        maxMovedAttempts = retries ? plan.maxMovedAttempts() : 0;
+        maxReadinessWaitNanos = retries ? Math.max(0, plan.maxReadinessWaitNanos()) : 0;
     }
 
     /**
@@ -248,9 +309,12 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         return vnodeRanges;
     }
 
+    /**
+     * @return the endpoints of the first attempts
+     */
     int endpoints()
     {
-        return attempts.size();
+        return endpoints;
     }
 
     PartitionRangeReadCommand command()
@@ -291,12 +355,34 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         {
             reservation = started;
             this.started = true;
-            firstByteLimit = Math.max(RowReservation.FLOOR, reservation.free() / attempts.size());
+            firstByteLimit = Math.max(RowReservation.FLOOR, reservation.free() / endpoints);
             toSend = schedule();
         }
         try
         {
             send(toSend);
+            if (retries && maxMovedAttempts > 0)
+            {
+                // the check traces and sends for this statement
+                ExecutorLocals locals = ExecutorLocals.current();
+                Runnable check = () -> {
+                    try (Closeable ignored = locals.get())
+                    {
+                        checkSlowAttempts();
+                    }
+                };
+                // nothing is slow before the first delay
+                ScheduledFuture<?> checks = transport.scheduleSlowChecks(check, MIN_SLOW_NANOS,
+                                                                         SLOW_CHECK_PERIOD_NANOS);
+                boolean cancel;
+                synchronized (this)
+                {
+                    slowChecks = checks;
+                    cancel = closed;
+                }
+                if (cancel)
+                    checks.cancel(false);
+            }
         }
         catch (Throwable t)
         {
@@ -305,12 +391,35 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         }
     }
 
+    /**
+     * Sends requests from a thread that does not consume the rows: a failure to send fails the read, which would wait
+     * for the answers otherwise.
+     */
+    private void sendOrFail(List<Request> requests)
+    {
+        try
+        {
+            send(requests);
+        }
+        catch (Throwable t)
+        {
+            JVMStabilityInspector.inspectThrowable(t);
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.SECONDS,
+                             "Failing an index read: its requests could not be sent", t);
+            synchronized (this)
+            {
+                fail(FBUtilities.getBroadcastAddressAndPort(), RequestFailureReason.UNKNOWN);
+                notifyAll();
+            }
+        }
+    }
+
     private void send(List<Request> requests)
     {
         for (Request request : requests)
         {
             Tracing.trace("Sending a range read with stop positions to {} for {} ranges, limits {}",
-                          request.attempt.endpoint, request.ranges.size(), request.limits);
+                          request.attempt.endpoint, request.places.size(), request.limits);
             transport.send(this, request);
         }
     }
@@ -357,7 +466,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
                             throw failure(true);
                         try
                         {
-                            TimeUnit.NANOSECONDS.timedWait(this, left);
+                            awaitEvent(left);
                         }
                         catch (InterruptedException e)
                         {
@@ -380,6 +489,15 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         }
     }
 
+    /**
+     * Waits for an answer, a failure or a change of the attempts, under the lock.
+     */
+    @VisibleForTesting
+    void awaitEvent(long nanos) throws InterruptedException
+    {
+        TimeUnit.NANOSECONDS.timedWait(this, nanos);
+    }
+
     private long deadlineNanos()
     {
         return requestTime.computeDeadline(DatabaseDescriptor.getRangeRpcTimeout(NANOSECONDS));
@@ -399,8 +517,14 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     {
         int received = Math.min(blockFor(), placesAnswered());
         boolean dataPresent = received > 0;
-        Map<InetAddressAndPort, RequestFailureReason> reasons = new HashMap<>(failures);
-        boolean timedOut = reasons.isEmpty() ? deadlinePassed : RequestCallback.isTimeout(reasons);
+        Map<InetAddressAndPort, RequestFailureReason> reasons;
+        boolean timedOut;
+        synchronized (this)
+        {
+            timedOut = failures.isEmpty() ? deadlinePassed : RequestCallback.isTimeout(failures);
+            reasons = new HashMap<>(replaced);
+            reasons.putAll(failures);
+        }
         WarningsSnapshot snapshot = updateCoordinatorWarnings();
         if (snapshot != null)
             snapshot.maybeAbort(command, consistencyLevel(), received, blockFor(), dataPresent, reasons);
@@ -411,7 +535,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     private synchronized int placesAnswered()
     {
         int places = 0;
-        for (Attempt attempt : attempts.values())
+        for (Attempt attempt : attempts)
         {
             if (attempt.answers > 0)
                 places++;
@@ -446,16 +570,17 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     }
 
     /**
-     * @return the lowest stop position of the attempts that have not completed their ranges, or {@code null} when they
-     * all have
+     * @return the lowest stop position of the open attempts that have not completed their ranges, or {@code null} when
+     * they all have
      */
     @Nullable
     private PartitionPosition frontier()
     {
         PartitionPosition frontier = null;
-        for (Attempt attempt : attempts.values())
+        for (Attempt attempt : attempts)
         {
-            if (!attempt.complete && (frontier == null || attempt.answeredUpTo.compareTo(frontier) < 0))
+            if (attempt.isOpen() && !attempt.complete
+                && (frontier == null || attempt.answeredUpTo.compareTo(frontier) < 0))
                 frontier = attempt.answeredUpTo;
         }
         return frontier;
@@ -474,7 +599,8 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             if (!range.emitted && (frontier == null || range.start.compareTo(frontier) < 0))
                 byRange.put(range.index, new Piece(range));
         }
-        for (Attempt attempt : attempts.values())
+        // the rows that closed attempts gave are kept too
+        for (Attempt attempt : attempts)
         {
             NavigableMap<PartitionPosition, Held> rows = attempt.held;
             if (frontier != null)
@@ -482,9 +608,8 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             for (Iterator<Held> it = rows.values().iterator(); it.hasNext(); )
             {
                 Held held = it.next();
-                byRange.computeIfAbsent(held.range.index, i -> new Piece(ranges.get(i)))
-                       .add(attempt.endpoint, held);
-                held.range.addHeldRows(attempt, -held.rows);
+                byRange.computeIfAbsent(held.place.range.index, i -> new Piece(ranges.get(i))).add(held);
+                held.place.heldRows -= held.rows;
                 unconsumedBytes += held.bytes;
                 it.remove();
             }
@@ -512,8 +637,9 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     }
 
     /**
-     * Merges the rows of each place of each range, in token order. Every contacted place of a range has an answer,
-     * empty if it holds no rows there, so that replica filtering protection asks it about the rows of the other places.
+     * Merges the rows of each place of each range, in token order. Every place of a range has an answer, empty if it
+     * holds no rows there, so that replica filtering protection asks it about the rows of the other places. The answer
+     * of a place carries the replica of the attempt that holds it last.
      */
     private PartitionIterator resolve(List<Piece> pieces)
     {
@@ -522,12 +648,10 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         for (Piece piece : pieces)
         {
             PieceResolver resolver = new PieceResolver(piece.range.command, piece.range.plan, requestTime, readTracker);
-            for (Replica place : piece.range.plan.contacts())
+            for (Place place : piece.range.places)
             {
-                List<ImmutableBTreePartition> rows = piece.rows.get(place.endpoint());
-                ReadResponse response = new HeldResponse(rows == null ? Collections.emptyList() : rows);
-                resolver.preprocess(Message.remoteResponse(place.endpoint(), Verb.RANGE_RSP, Message.NO_PARAMS,
-                                                           response));
+                ReadResponse response = new HeldResponse(piece.rows(place));
+                resolver.preprocess(Message.remoteResponse(place.label, Verb.RANGE_RSP, Message.NO_PARAMS, response));
             }
             consumed.add(piece);
             merged.add(resolver.resolve());
@@ -625,9 +749,9 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         HeldRowCounts heldRows = new HeldRowCounts();
         List<Attempt> candidates = new ArrayList<>();
         List<Attempt> ahead = new ArrayList<>();
-        for (Attempt attempt : attempts.values())
+        for (Attempt attempt : attempts)
         {
-            if (attempt.complete || attempt.unanswered != null)
+            if (!attempt.isOpen() || attempt.complete || attempt.unanswered != null)
                 continue;
             boolean atFrontier = attempt.answeredUpTo.compareTo(frontier) == 0;
             // an attempt that moved back is continued when the frontier reaches it
@@ -650,6 +774,9 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         {
             boolean atFrontier = attempt.answeredUpTo.compareTo(frontier) == 0;
             long first = firstByteLimit;
+            // a substitute may go under the floor, down to the largest row received, but only at the frontier: ahead of
+            // it, it would take the space that is discarded for the attempts at the frontier again and again
+            long least = atFrontier && attempt.substitute && largestRow > 0 && largestRow < first ? largestRow : first;
             long byteLimit = attempt.answers == 0 ? first : Math.max(first, reservation.free() / remaining);
             remaining--;
 
@@ -659,9 +786,14 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
                 byteLimit = first;
                 taken = reservation.tryTake(byteLimit);
             }
+            if (!taken && least < first && reservation.free() >= least)
+            {
+                byteLimit = reservation.free();
+                taken = reservation.tryTake(byteLimit);
+            }
             if (!taken && atFrontier)
             {
-                byteLimit = first;
+                byteLimit = least;
                 if (discards == null)
                     discards = new Discards(frontier);
                 while (!taken && discards.discardOne())
@@ -670,8 +802,10 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
                     taken = reservation.tryTake(byteLimit);
                 }
                 // rows up to the frontier leave the space once they are consumed: the request waits for that first
-                if (!taken && unconsumedBytes == 0 && !holdsRowsUpTo(frontier) && !hasUnansweredUsedRequest())
+                if (!taken && unconsumedBytes == 0 && !holdsRowsUpTo(frontier) && !mustWaitForAnswer())
                 {
+                    // reserved whatever is free: under the floor it would only take more requests
+                    byteLimit = first;
                     reservation.take(byteLimit);
                     taken = true;
                 }
@@ -689,7 +823,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
 
     private boolean holdsRowsUpTo(PartitionPosition frontier)
     {
-        for (Attempt attempt : attempts.values())
+        for (Attempt attempt : attempts)
         {
             if (!attempt.held.headMap(frontier, true).isEmpty())
                 return true;
@@ -697,11 +831,15 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         return false;
     }
 
-    private boolean hasUnansweredUsedRequest()
+    /**
+     * @return whether a request whose answer will be used is unanswered; that of a slow attempt does not count when
+     * each range it has left has a substitute, which could not be sent otherwise; those of the substitutes do
+     */
+    private boolean mustWaitForAnswer()
     {
-        for (Attempt attempt : attempts.values())
+        for (Attempt attempt : attempts)
         {
-            if (attempt.unanswered != null && !attempt.unanswered.ignored)
+            if (attempt.hasUnansweredUsedRequest() && !attempt.isSubstitutedWhereUnfinished())
                 return true;
         }
         return false;
@@ -716,7 +854,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         long limit;
         if (attempt.answers == 0)
         {
-            long share = (long) rowsWanted * attempt.ranges.size() / ranges.size();
+            long share = (long) rowsWanted * attempt.places.size() / ranges.size();
             limit = share + share / 2;
         }
         else
@@ -780,8 +918,9 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
 
     /**
      * Discards, one token at a time, the rows of the furthest token held after the frontier, except the first token
-     * that each attempt holds after it, and moves the attempt that held them back to just before that token. The
-     * attempts are ordered once by their last token held; only the attempt that discards changes.
+     * that each attempt, closed ones included, holds after it, and moves the attempt that held them back to just before
+     * that token, as {@link #moveBack(Attempt, PartitionPosition)} says. The attempts are ordered by their
+     * last token held, again after a discard that moved more than one attempt.
      */
     private final class Discards
     {
@@ -794,12 +933,21 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             this.frontier = frontier;
             this.byLastToken = new PriorityQueue<>(Math.max(1, attempts.size()),
                                                    (a, b) -> b.lastToken().compareTo(a.lastToken()));
-            for (Attempt attempt : attempts.values())
+            fill();
+            for (Attempt attempt : attempts)
+            {
+                if (attempt.unanswered != null)
+                    anyUnanswered = true;
+            }
+        }
+
+        private void fill()
+        {
+            byLastToken.clear();
+            for (Attempt attempt : attempts)
             {
                 if (canDiscard(attempt))
                     byLastToken.add(attempt);
-                if (attempt.unanswered != null)
-                    anyUnanswered = true;
             }
         }
 
@@ -820,21 +968,61 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             PartitionPosition position = furthest.lastToken().minKeyBound();
             if (position.compareTo(frontier) < 0)
                 position = frontier;
-            furthest.moveBack(position);
+            int moved = moveBack(furthest, position);
             discardedTokens++;
             if (anyUnanswered)
                 discardedWhileUnanswered++;
-            if (canDiscard(furthest))
+            if (moved > 1)
+                fill();
+            else if (canDiscard(furthest))
                 byLastToken.add(furthest);
             return true;
         }
     }
 
     /**
-     * Takes the answer of a request. An answer to an ignored request is dropped.
+     * Moves an attempt back to a position, and with it every open attempt of a place whose rows that discards. The
+     * other attempts that gave rows for a place that moves back, closed ones included, discard those after the
+     * position too, since they are read again.
+     *
+     * @return the attempts that discarded rows or moved
+     */
+    private int moveBack(Attempt first, PartitionPosition position)
+    {
+        Set<Attempt> moved = new HashSet<>();
+        ArrayDeque<Attempt> work = new ArrayDeque<>();
+        work.add(first);
+        while (!work.isEmpty())
+        {
+            Attempt attempt = work.poll();
+            Set<Place> discarded = attempt.moveBack(position);
+            if (discarded == null)
+                continue;
+            moved.add(attempt);
+            // what the attempt reads again is not kept from the others that gave rows there
+            for (Place place : attempt.openPlaces())
+            {
+                for (Attempt holder : place.holders)
+                {
+                    if (holder != attempt && holder.discard(place, position))
+                    {
+                        moved.add(holder);
+                        discarded.add(place);
+                    }
+                }
+            }
+            for (Place place : discarded)
+                work.addAll(place.open);
+        }
+        return moved.size();
+    }
+
+    /**
+     * Takes the answer of a request. An answer to an ignored request, or of an attempt closed for all its places, is
+     * dropped.
      *
      * @param params the parameters of the answer, with its warnings and its index read result
-     * @param rowsByRange the partitions of the answer for each range of the request, in its order; not read if the
+     * @param rowsByRange the partitions of the answer for each place of the request, in its order; not read if the
      * request is ignored
      */
     void onAnswer(Request request, InetAddressAndPort from, Map<ParamType, Object> params,
@@ -850,61 +1038,145 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             answers++;
             attempt.unanswered = null;
             reservation.give(request.byteLimit);
-            if (request.ignored)
-            {
+            if (request.ignored || !attempt.isOpen())
                 ignoredAnswers++;
-            }
             else
-            {
-                RequestFailureReason reason = answerFailure(request, from, params);
-                if (reason != null)
-                {
-                    failures.put(from, reason);
-                    notifyAll();
-                    return;
-                }
-                take(request, rowsByRange, ((IndexReadResult) params.get(ParamType.INDEX_READ_RESULT)).stopPosition);
-            }
+                takeAnswer(request, from, params, rowsByRange);
             toSend = schedule();
             notifyAll();
         }
-        send(toSend);
+        sendOrFail(toSend);
     }
 
     /**
-     * @return why an answer that is not ignored fails the read: a warning threshold aborted by the replica, an index
-     * read result that is missing, malformed, refused by the plan or that does not move past the position asked from;
-     * {@code null} if it does not
+     * Takes an answer that is not ignored: it fails the read, it is retried, or its rows are held, those of the ranges
+     * that it reports not indexed, or incomplete when the plan refuses that, apart, which are retried alone.
      */
-    @Nullable
-    private RequestFailureReason answerFailure(Request request, InetAddressAndPort from, Map<ParamType, Object> params)
+    private void takeAnswer(Request request, InetAddressAndPort from, Map<ParamType, Object> params,
+                            List<List<ImmutableBTreePartition>> rowsByRange)
     {
+        Attempt attempt = request.attempt;
         if (WarningContext.isSupported(params.keySet()))
         {
             RequestFailureReason reason = updateWarnings(params, from);
             if (reason != null)
-                return reason;
+            {
+                fail(from, reason);
+                return;
+            }
         }
         IndexReadResult result = (IndexReadResult) params.get(ParamType.INDEX_READ_RESULT);
         RequestFailureReason reason = readResultFailure(command.indexQueryPlan(), from, result, request.bounds());
-        if (reason != null)
-            return reason;
+        boolean incompleteRetried = retries && reason == RequestFailureReason.INDEX_RANGE_INCOMPLETE;
+        if (reason != null && !incompleteRetried)
+        {
+            if (isRetriable(reason))
+                onAttemptFailed(attempt, from, reason);
+            else
+                fail(from, reason);
+            return;
+        }
         Token stop = result.stopPosition;
-        if (stop != null && stop.maxKeyBound().compareTo(request.attempt.answeredUpTo) <= 0)
+        if (stop != null && stop.maxKeyBound().compareTo(request.from) <= 0)
         {
             // a replica always moves past one token: an answer that does not would be asked again forever
             NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.SECONDS,
                              "Failing the answer of {}: it stopped at {}, not after the position asked from",
                              from, stop);
-            return RequestFailureReason.UNKNOWN;
+            fail(from, RequestFailureReason.UNKNOWN);
+            return;
         }
-        return null;
+        Map<Place, RequestFailureReason> reported = retries ? reportedPlaces(request, result, incompleteRetried)
+                                                            : Collections.emptyMap();
+        if (incompleteRetried && !reported.containsValue(RequestFailureReason.INDEX_RANGE_INCOMPLETE))
+        {
+            fail(from, reason);
+            return;
+        }
+        recordTime(request, result);
+        take(request, rowsByRange, stop, reported.keySet());
+        // substituted together, so that a replica gets one request for all the ranges it takes over
+        List<Place> alone = new ArrayList<>(reported.size());
+        for (Map.Entry<Place, RequestFailureReason> entry : reported.entrySet())
+        {
+            Place place = entry.getKey();
+            replaced.put(from, entry.getValue());
+            attempt.close(place);
+            if (!place.open.isEmpty())
+                continue;
+            if (!retryTimeLeft() || place.range.uncontacted(Collections.emptySet()) == null)
+            {
+                fail(from, entry.getValue());
+                return;
+            }
+            alone.add(place);
+        }
+        substitute(alone, request.from, false, false, false);
     }
 
     /**
-     * Holds the rows of an answer up to its stop position and moves its attempt there, or completes it.
+     * @return the places of the request whose range intersects a sub-range that the answer reports not indexed, or
+     * incomplete if {@code incomplete}, with the reason to fail the read when no other replica is left for them
      */
-    private void take(Request request, List<List<ImmutableBTreePartition>> rowsByRange, @Nullable Token stop)
+    private Map<Place, RequestFailureReason> reportedPlaces(Request request, IndexReadResult result, boolean incomplete)
+    {
+        if (result.notIndexed.isEmpty() && (!incomplete || result.incomplete.isEmpty()))
+            return Collections.emptyMap();
+        IndexReadResult kept = intersect(result, request.bounds());
+        Map<Place, RequestFailureReason> reported = new LinkedHashMap<>();
+        for (int i = 0; i < request.places.size(); i++)
+        {
+            Range<Token> asked = tokenRange(request.commands.get(i).dataRange().keyRange());
+            if (intersects(kept.notIndexed, asked))
+                reported.put(request.places.get(i), RequestFailureReason.INDEX_NOT_AVAILABLE);
+            else if (incomplete && intersects(kept.incomplete, asked))
+                reported.put(request.places.get(i), RequestFailureReason.INDEX_RANGE_INCOMPLETE);
+        }
+        return reported;
+    }
+
+    private static boolean intersects(List<Range<Token>> reported, Range<Token> asked)
+    {
+        for (Range<Token> range : reported)
+        {
+            if (range.intersects(asked))
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * @return whether a failure of an attempt is retried on other replicas
+     */
+    private boolean isRetriable(RequestFailureReason reason)
+    {
+        if (!retries)
+            return false;
+        switch (reason)
+        {
+            case INDEX_NOT_AVAILABLE:
+            case INDEX_BUILD_IN_PROGRESS:
+            case INDEX_OVERLOADED:
+            // a lost connection fails the request with a timeout
+            case TIMEOUT:
+            case NODE_DOWN:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void fail(InetAddressAndPort from, RequestFailureReason reason)
+    {
+        failures.put(from, reason);
+    }
+
+    /**
+     * Holds the rows of an answer up to its stop position and moves its attempt there, or completes it. The answer wins
+     * the places that another attempt also holds; the rows of the places it lost, or that are retried, are dropped.
+     */
+    private void take(Request request, List<List<ImmutableBTreePartition>> rowsByRange, @Nullable Token stop,
+                      Set<Place> retried)
     {
         Attempt attempt = request.attempt;
         // a stop at the greatest token has passed every token
@@ -913,13 +1185,22 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
                                  : stop.maxKeyBound();
         for (int i = 0; i < rowsByRange.size(); i++)
         {
-            RangeState range = request.ranges.get(i);
+            Place place = request.places.get(i);
+            if (retried.contains(place) || !place.open.contains(attempt))
+                continue;
+            // the first answer for a place wins it
+            for (Attempt other : new ArrayList<>(place.open))
+            {
+                if (other != attempt)
+                    other.close(place);
+            }
+            place.label = attempt.endpoint;
             for (ImmutableBTreePartition partition : rowsByRange.get(i))
             {
                 // a replica answers up to its stop position; anything after it is asked again
                 if (upTo != null && partition.partitionKey().compareTo(upTo) > 0)
                     continue;
-                attempt.hold(range, partition);
+                attempt.hold(place, partition);
             }
         }
         attempt.answers++;
@@ -928,15 +1209,29 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             attempt.complete = true;
         else
             attempt.answeredUpTo = upTo;
-        if (!attempt.endIsMinimum() && attempt.answeredUpTo.compareTo(attempt.end()) >= 0)
-            attempt.complete = true;
+        attempt.updateComplete();
     }
 
     /**
-     * Takes the failure of a request: it fails the read.
+     * Records the time of an answer, without the time it was queued, per part of the ring it was asked for.
+     */
+    private void recordTime(Request request, IndexReadResult result)
+    {
+        if (!retries || request.ringPart <= 0)
+            return;
+        long nanos = clock.getAsLong() - request.sentAtNanos - TimeUnit.MILLISECONDS.toNanos(result.queuedMillis);
+        if (nanosPerRing.size() == MAX_TIMED_ANSWERS)
+            nanosPerRing.removeFirst();
+        nanosPerRing.addLast(Math.max(0, nanos) / request.ringPart);
+    }
+
+    /**
+     * Takes the failure of a request. Without retries it fails the read. With them, a failure of an attempt closed for
+     * all its places is dropped, a retriable one replaces the attempt by substitutes, and any other fails the read.
      */
     void onFailure(Request request, InetAddressAndPort from, RequestFailureReason reason)
     {
+        List<Request> toSend;
         synchronized (this)
         {
             if (closed)
@@ -947,9 +1242,181 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
                 request.attempt.unanswered = null;
                 reservation.give(request.byteLimit);
             }
-            failures.put(from, reason);
+            if (!retries)
+                fail(from, reason);
+            else if (request.attempt.isOpen())
+            {
+                if (isRetriable(reason))
+                    onAttemptFailed(request.attempt, from, reason);
+                else
+                    fail(from, reason);
+            }
+            toSend = schedule();
             notifyAll();
         }
+        sendOrFail(toSend);
+    }
+
+    /**
+     * Replaces a failed attempt: it is closed for all its places, and each place that has no other open attempt gets a
+     * substitute, from the stop position of the attempt. The read fails when a place has no replica left, or when too
+     * little time is left for another attempt.
+     */
+    private void onAttemptFailed(Attempt attempt, InetAddressAndPort from, RequestFailureReason reason)
+    {
+        List<Place> places = attempt.openPlaces();
+        // closing the places can complete the attempt
+        boolean complete = attempt.complete;
+        replaced.put(from, reason);
+        for (Place place : places)
+            attempt.close(place);
+        List<Place> alone = new ArrayList<>(places.size());
+        for (Place place : places)
+        {
+            if (place.open.isEmpty() && !place.range.emitted)
+                alone.add(place);
+        }
+        if (alone.isEmpty())
+            return;
+        if (!retryTimeLeft() || !substitute(alone, attempt.answeredUpTo, complete, attempt.movedBack, false))
+        {
+            fail(from, reason);
+        }
+    }
+
+    /**
+     * @return whether at least {@link #MIN_RETRY_NANOS} are left before the deadline
+     */
+    private boolean retryTimeLeft()
+    {
+        return deadlineNanos() - clock.getAsLong() >= MIN_RETRY_NANOS;
+    }
+
+    /**
+     * Gives the places substitutes: for each, a replica of its range that the read has not contacted for it yet,
+     * grouped by replica into new attempts from the position.
+     *
+     * @param complete whether the substitutes start complete, as the attempt they replace
+     * @param movedBack whether the substitutes wait for the frontier, as the attempt they replace
+     * @param slow whether the places are moved for being slow: a place without a replica left is then not moved
+     * @return false if a place has no replica left and {@code slow} is false
+     */
+    private boolean substitute(List<Place> places, PartitionPosition position, boolean complete, boolean movedBack,
+                               boolean slow)
+    {
+        Map<InetAddressAndPort, Attempt> byEndpoint = new LinkedHashMap<>();
+        for (Place place : places)
+        {
+            InetAddressAndPort endpoint = place.range.uncontacted(byEndpoint.keySet());
+            if (endpoint == null)
+            {
+                if (slow)
+                    continue;
+                return false;
+            }
+            place.range.contacted.add(endpoint);
+            byEndpoint.computeIfAbsent(endpoint, e -> new Attempt(e, true)).add(place);
+        }
+        for (Attempt substitute : byEndpoint.values())
+        {
+            substitute.answeredUpTo = position;
+            substitute.complete = complete;
+            substitute.movedBack = movedBack;
+            for (Place place : substitute.places)
+            {
+                substitute.open(place);
+                if (!slow)
+                    place.label = substitute.endpoint;
+            }
+            substitute.updateComplete();
+            attempts.add(substitute);
+            Tracing.trace("Substituting {} for {} ranges{}", substitute.endpoint, substitute.places.size(),
+                          slow ? " of a slow replica" : "");
+        }
+        return true;
+    }
+
+    /**
+     * Gives substitutes to the attempts that have waited for their answer more than three times the time it is expected
+     * to take, at least {@link #MIN_SLOW_NANOS}, while at most {@link Index.QueryPlan#maxMovedAttempts()} replicas
+     * owe an answer, however many attempts each has, and enough time is left for a retry. A place is moved from the
+     * attempt opened last for it, a slow substitute included, and only to a replica not contacted for its range yet, so
+     * at most as often as the range has replicas; the slow attempts stay open.
+     */
+    @VisibleForTesting
+    void checkSlowAttempts()
+    {
+        List<Request> toSend;
+        synchronized (this)
+        {
+            if (!started || closed || !failures.isEmpty() || !retryTimeLeft())
+                return;
+            // an attempt whose request is ignored waits for its answer too before it is continued
+            List<Attempt> waiting = new ArrayList<>();
+            Set<InetAddressAndPort> replicas = new HashSet<>();
+            for (Attempt attempt : attempts)
+            {
+                if (attempt.isOpen() && attempt.unanswered != null)
+                {
+                    waiting.add(attempt);
+                    replicas.add(attempt.endpoint);
+                }
+            }
+            if (waiting.isEmpty() || replicas.size() > maxMovedAttempts)
+                return;
+            long now = clock.getAsLong();
+            double median = medianNanosPerRing();
+            for (Attempt attempt : waiting)
+            {
+                Request request = attempt.unanswered;
+                if (now - request.sentAtNanos <= slowAfterNanos(request, median))
+                    continue;
+                List<Place> movable = new ArrayList<>();
+                for (Place place : attempt.openPlaces())
+                {
+                    if (place.last() == attempt && !place.range.emitted)
+                        movable.add(place);
+                }
+                int before = attempts.size();
+                substitute(movable, attempt.answeredUpTo, false, attempt.movedBack, true);
+                if (attempts.size() > before)
+                    slowMoves++;
+            }
+            toSend = schedule();
+            notifyAll();
+        }
+        sendOrFail(toSend);
+    }
+
+    /**
+     * @return the time after which a request is slow: three times the median time per part of the ring of the answers
+     * so far times its part, at least {@link #MIN_SLOW_NANOS}, or a third of the timeout of the statement without
+     * answers; plus the time that the readiness of the index may hold it back
+     */
+    private long slowAfterNanos(Request request, double medianNanosPerRing)
+    {
+        long timeout = requestTime.computeTimeout(requestTime.startedAtNanos(),
+                                                  DatabaseDescriptor.getRangeRpcTimeout(NANOSECONDS));
+        long expected = medianNanosPerRing < 0
+                        ? timeout / 3
+                        : Math.max(MIN_SLOW_NANOS, (long) Math.min(Long.MAX_VALUE / 2,
+                                                                   3 * medianNanosPerRing * request.ringPart));
+        return expected + maxReadinessWaitNanos;
+    }
+
+    /**
+     * @return the median of the times per part of the ring of the answers so far, or -1 without answers
+     */
+    private double medianNanosPerRing()
+    {
+        if (nanosPerRing.isEmpty())
+            return -1;
+        double[] times = new double[nanosPerRing.size()];
+        int i = 0;
+        for (double time : nanosPerRing)
+            times[i++] = time;
+        Arrays.sort(times);
+        return times[times.length / 2];
     }
 
     private synchronized RequestFailureReason updateWarnings(Map<ParamType, Object> params, InetAddressAndPort from)
@@ -963,12 +1430,16 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     public void close()
     {
         boolean first;
+        ScheduledFuture<?> checks;
         synchronized (this)
         {
             // nothing is sent once closed, also while the piece gives back its bytes
             first = !closed;
             closed = true;
+            checks = slowChecks;
         }
+        if (checks != null)
+            checks.cancel(false);
         try
         {
             if (piece != null)
@@ -976,18 +1447,44 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         }
         finally
         {
+            List<Attempt> all;
             synchronized (this)
             {
                 if (reservation != null)
                     reservation.close();
                 notifyAll();
+                all = new ArrayList<>(attempts);
             }
-            // every replica once, with the times of all its answers, whether its attempt completed or not
             if (first && requestSensors != null)
+                flushExecutionTimes(all);
+        }
+    }
+
+    /**
+     * Adds the execution times of every replica once, with the times of all its answers in all its attempts.
+     */
+    private void flushExecutionTimes(List<Attempt> all)
+    {
+        Map<InetAddressAndPort, Map<Context, Map<Type, Double>>> byEndpoint = new LinkedHashMap<>();
+        for (Attempt attempt : all)
+        {
+            Map<Context, Map<Type, Double>> times = byEndpoint.computeIfAbsent(attempt.endpoint, e -> new HashMap<>());
+            for (Map.Entry<Context, Map<Type, Double>> context : attempt.executionTimes().entrySet())
             {
-                for (Attempt attempt : attempts.values())
-                    attempt.flushExecutionTime();
+                Map<Type, Double> types = times.computeIfAbsent(context.getKey(), c -> new HashMap<>());
+                for (Map.Entry<Type, Double> type : context.getValue().entrySet())
+                    types.merge(type.getKey(), type.getValue(), Double::sum);
             }
+        }
+        ExecutionTimeSensorAccumulator accumulator = new ExecutionTimeSensorAccumulator(byEndpoint.size());
+        for (Map<Context, Map<Type, Double>> times : byEndpoint.values())
+        {
+            for (Map.Entry<Context, Map<Type, Double>> context : times.entrySet())
+            {
+                for (Map.Entry<Type, Double> type : context.getValue().entrySet())
+                    accumulator.accumulate(context.getKey(), type.getKey(), type.getValue());
+            }
+            accumulator.onResponse(requestSensors);
         }
     }
 
@@ -1016,6 +1513,33 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     }
 
     /**
+     * @return the partitions discarded of ranges that an attempt had completed before it was replaced
+     */
+    @VisibleForTesting
+    synchronized int discardedOfReplaced()
+    {
+        return discardedOfReplaced;
+    }
+
+    /**
+     * @return the slow attempts that got substitutes
+     */
+    @VisibleForTesting
+    synchronized int slowMoves()
+    {
+        return slowMoves;
+    }
+
+    /**
+     * @return the attempts made, closed ones included
+     */
+    @VisibleForTesting
+    synchronized int attemptCount()
+    {
+        return attempts.size();
+    }
+
+    /**
      * @return the bytes in use: those of the rows held, of the rows emitted and not consumed, and the byte limits of
      * the unanswered requests
      */
@@ -1023,7 +1547,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     synchronized long accountedBytes()
     {
         long bytes = heldBytes() + unconsumedBytes;
-        for (Attempt attempt : attempts.values())
+        for (Attempt attempt : attempts)
         {
             if (attempt.unanswered != null)
                 bytes += attempt.unanswered.byteLimit;
@@ -1044,7 +1568,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     synchronized long heldBytes()
     {
         long bytes = 0;
-        for (Attempt attempt : attempts.values())
+        for (Attempt attempt : attempts)
         {
             for (Held held : attempt.held.values())
                 bytes += held.bytes;
@@ -1093,6 +1617,18 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         return new Range<>(left, right);
     }
 
+    /**
+     * @return the part of the ring that the tokens of a key range cover, 0 for a range within one token
+     */
+    private static double ringPart(AbstractBounds<PartitionPosition> bounds)
+    {
+        Token left = bounds.left.getToken();
+        Token right = bounds.right.getToken();
+        if (left.equals(right) && !left.isMinimum())
+            return 0;
+        return left.size(right);
+    }
+
     /** A range of the round, with its places. */
     private static final class RangeState
     {
@@ -1101,9 +1637,9 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         final PartitionRangeReadCommand command;
         final AbstractBounds<PartitionPosition> bounds;
         final PartitionPosition start;
-        // the attempts of the contacted places, and the rows that each holds in the range
-        final List<Attempt> places = new ArrayList<>();
-        long[] heldRows;
+        final Place[] places;
+        // the replicas that the read contacted for the range, at any place
+        final Set<InetAddressAndPort> contacted = new HashSet<>();
         boolean emitted;
 
         RangeState(int index, ReplicaPlan.ForRangeRead plan, PartitionRangeReadCommand command)
@@ -1113,6 +1649,14 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             this.command = command;
             this.bounds = command.dataRange().keyRange();
             this.start = bounds.inclusiveLeft() ? bounds.left.getToken().minKeyBound() : bounds.left;
+            this.places = new Place[plan.contacts().size()];
+            int i = 0;
+            for (Replica replica : plan.contacts())
+            {
+                places[i] = new Place(this, replica.endpoint());
+                contacted.add(replica.endpoint());
+                i++;
+            }
         }
 
         boolean endIsMinimum()
@@ -1120,16 +1664,31 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             return bounds.right.isMinimum();
         }
 
-        void addHeldRows(Attempt place, int rows)
+        /**
+         * @return a candidate of the range that the read has not contacted for it: one of {@code preferred} if there is
+         * one, so that one attempt takes more places, otherwise the first in the order of the plan
+         */
+        @Nullable
+        InetAddressAndPort uncontacted(Set<InetAddressAndPort> preferred)
         {
-            heldRows[places.indexOf(place)] += rows;
+            for (InetAddressAndPort endpoint : preferred)
+            {
+                if (!contacted.contains(endpoint) && plan.readCandidates().contains(endpoint))
+                    return endpoint;
+            }
+            for (Replica replica : plan.readCandidates())
+            {
+                if (!contacted.contains(replica.endpoint()))
+                    return replica.endpoint();
+            }
+            return null;
         }
 
         long mostHeldRows()
         {
             long most = 0;
-            for (long rows : heldRows)
-                most = Math.max(most, rows);
+            for (Place place : places)
+                most = Math.max(most, place.heldRows);
             return most;
         }
 
@@ -1139,13 +1698,16 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         long mostHeldRowsUpTo(PartitionPosition position)
         {
             long most = 0;
-            for (Attempt place : places)
+            for (Place place : places)
             {
                 long rows = 0;
-                for (Held held : place.held.subMap(start, true, position, true).values())
+                for (Attempt holder : place.holders)
                 {
-                    if (held.range == this)
-                        rows += held.rows;
+                    for (Held held : holder.held.subMap(start, true, position, true).values())
+                    {
+                        if (held.place == place)
+                            rows += held.rows;
+                    }
                 }
                 most = Math.max(most, rows);
             }
@@ -1172,11 +1734,42 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         }
     }
 
-    /** One replica for the ranges it holds a place for. */
+    /**
+     * One of the replicas that a range is read from at the consistency level: the attempts open for it, one or two
+     * while a slow attempt and its substitute compete, every attempt that was open for it, and the rows held for it.
+     */
+    private static final class Place
+    {
+        final RangeState range;
+        final List<Attempt> open = new ArrayList<>(2);
+        final List<Attempt> holders = new ArrayList<>(1);
+        // the replica of the attempt that holds the place last, which its answer to the merge carries
+        InetAddressAndPort label;
+        long heldRows;
+
+        Place(RangeState range, InetAddressAndPort label)
+        {
+            this.range = range;
+            this.label = label;
+        }
+
+        /**
+         * @return the open attempt that was opened last
+         */
+        Attempt last()
+        {
+            return open.get(open.size() - 1);
+        }
+    }
+
+    /** One replica for the places it holds. */
     final class Attempt
     {
         final InetAddressAndPort endpoint;
-        final List<RangeState> ranges = new ArrayList<>();
+        // a substitute may ask for less than the floor
+        final boolean substitute;
+        // the places given to the attempt, in token order, also those it was closed for since
+        final List<Place> places = new ArrayList<>();
         final NavigableMap<PartitionPosition, Held> held = new TreeMap<>();
         private final Map<Context, Map<Type, Double>> executionTimes = new HashMap<>();
         PartitionPosition answeredUpTo;
@@ -1184,24 +1777,98 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         boolean movedBack;
         int answers;
         int lastRowLimit;
+        // the places this attempt is open for
+        private int openPlaces;
         @Nullable
         Request unanswered;
 
-        Attempt(InetAddressAndPort endpoint)
+        Attempt(InetAddressAndPort endpoint, boolean substitute)
         {
             this.endpoint = endpoint;
+            this.substitute = substitute;
         }
 
-        void add(RangeState range)
+        void add(Place place)
         {
-            if (ranges.isEmpty())
-                answeredUpTo = range.start;
-            ranges.add(range);
+            if (places.isEmpty())
+                answeredUpTo = place.range.start;
+            places.add(place);
+            place.holders.add(this);
         }
 
-        PartitionPosition end()
+        void open(Place place)
         {
-            return ranges.get(ranges.size() - 1).bounds.right;
+            place.open.add(this);
+            openPlaces++;
+        }
+
+        /**
+         * Closes the attempt for a place: its rows there are kept. Closed for all its places, its answer is not used.
+         */
+        void close(Place place)
+        {
+            if (!place.open.remove(this))
+                return;
+            openPlaces--;
+            if (openPlaces == 0)
+            {
+                if (unanswered != null)
+                    unanswered.ignored = true;
+            }
+            else
+            {
+                updateComplete();
+            }
+        }
+
+        boolean isOpen()
+        {
+            return openPlaces > 0;
+        }
+
+        List<Place> openPlaces()
+        {
+            List<Place> open = new ArrayList<>(openPlaces);
+            for (Place place : places)
+            {
+                if (place.open.contains(this))
+                    open.add(place);
+            }
+            return open;
+        }
+
+        boolean hasUnansweredUsedRequest()
+        {
+            return unanswered != null && !unanswered.ignored;
+        }
+
+        /**
+         * @return whether each place that the attempt is open for, and whose range it has not finished, has another
+         * attempt that was opened after it
+         */
+        boolean isSubstitutedWhereUnfinished()
+        {
+            for (Place place : places)
+            {
+                if (place.open.contains(this) && place.last() == this && !place.range.endsAtOrBefore(answeredUpTo))
+                    return false;
+            }
+            return true;
+        }
+
+        /**
+         * Completes the attempt when no place it is open for has a range left after its stop position.
+         */
+        void updateComplete()
+        {
+            if (complete)
+                return;
+            for (Place place : places)
+            {
+                if (place.open.contains(this) && !place.range.endsAtOrBefore(answeredUpTo))
+                    return;
+            }
+            complete = true;
         }
 
         /**
@@ -1212,61 +1879,103 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             return held.lastKey().getToken();
         }
 
-        boolean endIsMinimum()
-        {
-            return ranges.get(ranges.size() - 1).endIsMinimum();
-        }
-
-        void hold(RangeState range, ImmutableBTreePartition partition)
+        void hold(Place place, ImmutableBTreePartition partition)
         {
             Held previous = held.remove(partition.partitionKey());
             if (previous != null)
             {
-                previous.range.addHeldRows(this, -previous.rows);
+                previous.place.heldRows -= previous.rows;
                 reservation.give(previous.bytes);
             }
-            Held kept = new Held(range, partition);
+            Held kept = new Held(place, partition);
             held.put(partition.partitionKey(), kept);
-            range.addHeldRows(this, kept.rows);
+            place.heldRows += kept.rows;
             reservation.take(kept.bytes);
+            largestRow = Math.max(largestRow, kept.largestRow);
         }
 
         /**
-         * Takes the position as the stop position: the rows held after it are discarded, and the answer still owed
-         * is ignored.
+         * Takes the position as the stop position, if the attempt is open: the rows held after it are discarded, and
+         * the answer still owed is ignored. An open attempt whose stop position is at or before the position does not
+         * change; a closed one only discards its rows after it.
+         *
+         * @return the places whose rows were discarded, or {@code null} if the attempt did not change
          */
-        void moveBack(PartitionPosition position)
+        @Nullable
+        Set<Place> moveBack(PartitionPosition position)
         {
-            if (!complete && answeredUpTo.compareTo(position) <= 0)
-                return;
-            for (Held discarded : held.tailMap(position, false).values())
+            NavigableMap<PartitionPosition, Held> after = held.tailMap(position, false);
+            boolean moves = isOpen() && (complete || answeredUpTo.compareTo(position) > 0);
+            if (!moves && after.isEmpty())
+                return null;
+            Set<Place> discarded = new HashSet<>();
+            for (Held row : after.values())
             {
-                discarded.range.addHeldRows(this, -discarded.rows);
-                reservation.give(discarded.bytes);
+                discarded(row);
+                discarded.add(row.place);
             }
-            held.tailMap(position, false).clear();
-            answeredUpTo = position;
-            complete = false;
-            movedBack = true;
-            if (unanswered != null)
-                unanswered.ignored = true;
+            after.clear();
+            if (moves)
+            {
+                answeredUpTo = position;
+                complete = false;
+                movedBack = true;
+                if (unanswered != null)
+                    unanswered.ignored = true;
+                // the rows may be of places it is closed for, and the others finished
+                updateComplete();
+            }
+            return discarded;
+        }
+
+        /**
+         * Discards the rows held for a place after the position.
+         *
+         * @return whether there were any
+         */
+        boolean discard(Place place, PartitionPosition position)
+        {
+            boolean any = false;
+            for (Iterator<Held> it = held.tailMap(position, false).values().iterator(); it.hasNext(); )
+            {
+                Held row = it.next();
+                if (row.place != place)
+                    continue;
+                discarded(row);
+                it.remove();
+                any = true;
+            }
+            return any;
+        }
+
+        private void discarded(Held row)
+        {
+            row.place.heldRows -= row.rows;
+            reservation.give(row.bytes);
+            if (!row.place.open.contains(this) && row.place.range.endsAtOrBefore(answeredUpTo))
+                discardedOfReplaced++;
         }
 
         Request request(long byteLimit, int rowLimit)
         {
-            List<RangeState> asked = new ArrayList<>(ranges.size());
-            List<PartitionRangeReadCommand> commands = new ArrayList<>(ranges.size());
-            for (RangeState range : ranges)
+            List<Place> asked = new ArrayList<>(places.size());
+            List<PartitionRangeReadCommand> commands = new ArrayList<>(places.size());
+            double ringPart = 0;
+            for (Place place : places)
             {
-                if (range.endsAtOrBefore(answeredUpTo))
+                if (!place.open.contains(this) || place.range.endsAtOrBefore(answeredUpTo))
                     continue;
-                asked.add(range);
-                commands.add(range.after(answeredUpTo));
+                asked.add(place);
+                PartitionRangeReadCommand after = place.range.after(answeredUpTo);
+                commands.add(after);
+                ringPart += ringPart(after.dataRange().keyRange());
             }
-            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(Math.max(0, clock.getAsLong()
-                                                                           - requestTime.startedAtNanos()));
+            assert !asked.isEmpty() : "a request without ranges";
+            long now = clock.getAsLong();
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(Math.max(0, now - requestTime.startedAtNanos()));
             Request request = new Request(this, asked, commands, new IndexReadRequest(rowLimit, byteLimit,
-                                                                                         elapsedMillis), byteLimit);
+                                                                                         elapsedMillis), byteLimit,
+                                          answeredUpTo, now, ringPart);
             unanswered = request;
             return request;
         }
@@ -1276,38 +1985,27 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             executionTimes.computeIfAbsent(context, c -> new HashMap<>()).merge(type, value, Double::sum);
         }
 
-        /**
-         * Adds the execution times of all the answers of the replica, once, when the read ends.
-         */
-        void flushExecutionTime()
+        synchronized Map<Context, Map<Type, Double>> executionTimes()
         {
-            Map<Context, Map<Type, Double>> times;
-            synchronized (this)
-            {
-                times = new HashMap<>(executionTimes);
-            }
-            for (Map.Entry<Context, Map<Type, Double>> context : times.entrySet())
-            {
-                for (Map.Entry<Type, Double> type : context.getValue().entrySet())
-                    execTimeAccumulator.accumulate(context.getKey(), type.getKey(), type.getValue());
-            }
-            execTimeAccumulator.onResponse(requestSensors);
+            return new HashMap<>(executionTimes);
         }
     }
 
     /** The rows of one partition held for a place. */
     private static final class Held
     {
-        final RangeState range;
+        final Place place;
         final ImmutableBTreePartition partition;
         final long bytes;
         final int rows;
+        final long largestRow;
 
-        Held(RangeState range, ImmutableBTreePartition partition)
+        Held(Place place, ImmutableBTreePartition partition)
         {
-            this.range = range;
+            this.place = place;
             this.partition = partition;
             long bytes = 0;
+            long largest = 0;
             Row staticRow = partition.staticRow();
             if (staticRow != null && !staticRow.isEmpty())
                 bytes += staticRow.dataSize();
@@ -1319,37 +2017,49 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
                     Unfiltered unfiltered = iterator.next();
                     if (unfiltered.isRow())
                     {
-                        bytes += ((Row) unfiltered).dataSize();
+                        int size = ((Row) unfiltered).dataSize();
+                        bytes += size;
+                        largest = Math.max(largest, size);
                         rows++;
                     }
                 }
             }
             this.bytes = bytes;
             this.rows = rows;
+            this.largestRow = largest;
         }
     }
 
-    /** A request to one replica for the ranges it has left. */
+    /** A request to one replica for the places it has left. */
     static final class Request
     {
         final Attempt attempt;
-        final List<RangeState> ranges;
+        final List<Place> places;
         final List<PartitionRangeReadCommand> commands;
         final IndexReadRequest limits;
         final long byteLimit;
-        // the attempt moved back after the request was sent: its answer is not used
+        // the stop position of the attempt when the request was made
+        final PartitionPosition from;
+        final long sentAtNanos;
+        // the part of the ring that the request asks
+        final double ringPart;
+        // the attempt moved back, or was closed for all its places, after the request was sent: its answer is not used
         volatile boolean ignored;
         // the request was answered or failed; guarded by the coordinator
         boolean answered;
 
-        private Request(Attempt attempt, List<RangeState> ranges, List<PartitionRangeReadCommand> commands,
-                        IndexReadRequest limits, long byteLimit)
+        private Request(Attempt attempt, List<Place> places, List<PartitionRangeReadCommand> commands,
+                        IndexReadRequest limits, long byteLimit, PartitionPosition from, long sentAtNanos,
+                        double ringPart)
         {
             this.attempt = attempt;
-            this.ranges = ranges;
+            this.places = places;
             this.commands = commands;
             this.limits = limits;
             this.byteLimit = byteLimit;
+            this.from = from;
+            this.sentAtNanos = sentAtNanos;
+            this.ringPart = ringPart;
         }
 
         InetAddressAndPort endpoint()
@@ -1370,20 +2080,43 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     private static final class Piece
     {
         final RangeState range;
-        final Map<InetAddressAndPort, List<ImmutableBTreePartition>> rows = new HashMap<>();
+        final Map<Place, List<ImmutableBTreePartition>> rows = new HashMap<>();
         final Map<PartitionPosition, Long> bytesByKey = new HashMap<>();
-        final Map<InetAddressAndPort, Long> rowsByPlace = new HashMap<>();
+        final Map<Place, Long> rowsByPlace = new HashMap<>();
 
         Piece(RangeState range)
         {
             this.range = range;
         }
 
-        void add(InetAddressAndPort place, Held held)
+        void add(Held held)
         {
-            rows.computeIfAbsent(place, p -> new ArrayList<>()).add(held.partition);
+            rows.computeIfAbsent(held.place, p -> new ArrayList<>()).add(held.partition);
             bytesByKey.merge(held.partition.partitionKey(), held.bytes, Long::sum);
-            rowsByPlace.merge(place, (long) held.rows, Long::sum);
+            rowsByPlace.merge(held.place, (long) held.rows, Long::sum);
+        }
+
+        /**
+         * @return the rows of a place in key order: the attempts that held it give rows of disjoint positions
+         */
+        List<ImmutableBTreePartition> rows(Place place)
+        {
+            List<ImmutableBTreePartition> held = rows.get(place);
+            if (held == null)
+                return Collections.emptyList();
+            held.sort((a, b) -> a.partitionKey().compareTo(b.partitionKey()));
+            assert strictlyIncreasing(held) : "a place holds a partition twice";
+            return held;
+        }
+
+        private static boolean strictlyIncreasing(List<ImmutableBTreePartition> partitions)
+        {
+            for (int i = 1; i < partitions.size(); i++)
+            {
+                if (partitions.get(i - 1).partitionKey().compareTo(partitions.get(i).partitionKey()) >= 0)
+                    return false;
+            }
+            return true;
         }
 
         long mostRows()

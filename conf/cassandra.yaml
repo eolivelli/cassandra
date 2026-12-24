@@ -1940,7 +1940,7 @@ transparent_data_encryption_options:
   # max_recheck_rows: 1000
   ## Matching rows read by an aggregate.
   # count_max_rows: 1000
-  ## Unanswered requests of a query up to which a slow one is moved to another replica.
+  ## A slow replica is replaced for its ranges only while at most this many replicas owe an answer.
   # search_max_moved: 2
   ## Largest number of keys read in one batch of completion reads.
   # fetch_window: 128

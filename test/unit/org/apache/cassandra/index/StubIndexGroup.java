@@ -225,6 +225,13 @@ public class StubIndexGroup implements Index.Group
         }
 
         @Override
+        public int maxMovedAttempts()
+        {
+            calls.record("maxMovedAttempts");
+            return super.maxMovedAttempts();
+        }
+
+        @Override
         public boolean batchesCompletionReads()
         {
             calls.record("batchesCompletionReads");

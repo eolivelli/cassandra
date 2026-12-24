@@ -361,6 +361,12 @@ public class IndexDefaultMethodsTest
     }
 
     @Test
+    public void maxMovedAttempts()
+    {
+        assertThat(plan.maxMovedAttempts()).isEqualTo(2);
+    }
+
+    @Test
     public void batchesCompletionReads()
     {
         assertThat(plan.batchesCompletionReads()).isFalse();

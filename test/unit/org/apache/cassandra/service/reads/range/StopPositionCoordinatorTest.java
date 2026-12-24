@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiPredicate;
 import java.util.function.IntConsumer;
 import java.util.function.IntPredicate;
+import java.util.function.ToIntFunction;
 
 import javax.annotation.Nullable;
 
@@ -118,6 +119,7 @@ public class StopPositionCoordinatorTest extends CQLTester
     public void createIndexedTable()
     {
         StopIndex.space = null;
+        StopIndex.retries = false;
         StopIndex.results.clear();
         sensorsBefore = RequestTracker.instance.get();
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int, p blob)");
@@ -219,6 +221,141 @@ public class StopPositionCoordinatorTest extends CQLTester
         config.answerTime = 1000;
         readWithADiscardWhileAnAnswerIsInFlight(config, () -> assertEquals(0, sensorValue(sensors), 0));
         assertEquals(sim.slowestReplicaTime(), sensorValue(sensors), 0);
+    }
+
+    /**
+     * Two substitutes wait ahead of the frontier for a space of two requests: the space that the answer at the frontier
+     * gives back is less than a request until its row is consumed, and no substitute takes it, although a substitute
+     * may ask for less than the others. The attempt at the frontier is continued once its row is consumed.
+     */
+    @Test
+    public void substitutesAheadDoNotTakeTheSpaceOfTheFrontier() throws Throwable
+    {
+        StopIndex.retries = true;
+        Config config = new Config();
+        config.nodes = 4;
+        config.ringTokens = ringTokens();
+        // the second node holds the places of two others
+        config.rangeReplicas = new int[][]{ { 0 }, { 1, 2 }, { 1, 3 }, { 1, 3 }, { 1, 3 } };
+        config.rowSize = 4000;
+        config.matches = k -> true;
+        config.maxVisited = 1;
+        Space space = new Space(2 * FLOOR, 2 * FLOOR);
+        StopIndex.space = space;
+        sim = new Sim(config, new Random(17));
+        sim.inline = true;
+        sim.queueIf = (endpoint, sent) -> true;
+        InetAddressAndPort frontier = sim.nodes.get(0);
+        InetAddressAndPort failing = sim.nodes.get(1);
+        InetAddressAndPort substitute = sim.nodes.get(2);
+        StopPositionCoordinator coordinator = sim.coordinator(command(), Integer.MAX_VALUE);
+        List<DecoratedKey> keys = new ArrayList<>();
+        try
+        {
+            coordinator.start(true);
+            assertEquals(Arrays.asList(frontier, failing), sim.queuedEndpoints());
+            sim.fail(failing);
+            assertEquals(4, coordinator.attemptCount());
+            assertEquals(Arrays.asList(frontier, substitute), sim.queuedEndpoints());
+
+            sim.deliver(frontier);
+            assertEquals(Collections.singletonList(substitute), sim.queuedEndpoints());
+            consume(coordinator, keys, 1);
+            assertEquals(Arrays.asList(substitute, frontier), sim.queuedEndpoints());
+
+            sim.queueIf = (endpoint, sent) -> false;
+            sim.deliver(frontier);
+            sim.deliver(substitute);
+            consume(coordinator, keys, Integer.MAX_VALUE);
+        }
+        finally
+        {
+            coordinator.close();
+        }
+        assertEquals(new ArrayList<>(sim.expected().keySet()), keys);
+        assertEquals(0, space.total);
+    }
+
+    /**
+     * Rows that a replaced replica gave are discarded, for a row of its substitute that is larger than its request: the
+     * substitute moves back with them, and reads them again.
+     */
+    @Test
+    public void substituteReadsAgainTheDiscardedRowsOfTheReplicaItReplaced() throws Throwable
+    {
+        StopIndex.retries = true;
+        Config config = new Config();
+        config.nodes = 4;
+        config.ringTokens = ringTokens();
+        config.rangeReplicas = new int[][]{ { 0 }, { 1, 2 }, { 1, 2 }, { 1, 2 }, { 3 } };
+        config.matches = k -> true;
+        int answered = 10;
+        List<DecoratedKey> all = new ArrayList<>();
+        for (int k = 0; k < config.keys; k++)
+        {
+            DecoratedKey key = cfs.metadata().partitioner.decorateKey(ByteBufferUtil.bytes(k));
+            if (key.getToken().compareTo(new LongToken(config.ringTokens[0])) > 0)
+                all.add(key);
+        }
+        Collections.sort(all);
+        // the first row of the substitute
+        DecoratedKey large = all.get(answered);
+        config.rowSizes = key -> key.equals(large) ? 300_000 : 4000;
+        Space space = new Space(6 * FLOOR, 6 * FLOOR);
+        StopIndex.space = space;
+        sim = new Sim(config, new Random(18));
+        sim.inline = true;
+        sim.queueIf = (endpoint, sent) -> true;
+        InetAddressAndPort frontier = sim.nodes.get(0);
+        InetAddressAndPort failing = sim.nodes.get(1);
+        InetAddressAndPort substitute = sim.nodes.get(2);
+        StopPositionCoordinator coordinator = sim.coordinator(command(), Integer.MAX_VALUE);
+        List<DecoratedKey> keys = new ArrayList<>();
+        try
+        {
+            coordinator.start(true);
+            config.maxVisited = 1;
+            sim.deliver(sim.nodes.get(3));
+            config.maxVisited = answered;
+            sim.deliver(failing);
+            sim.fail(failing);
+            config.maxVisited = 1;
+            sim.deliver(substitute);
+            assertEquals(0, coordinator.discardedTokens());
+            sim.deliver(frontier);
+            assertTrue(coordinator.discardedTokens() > 0);
+
+            config.maxVisited = Integer.MAX_VALUE;
+            sim.queueIf = (endpoint, sent) -> false;
+            for (InetAddressAndPort endpoint : sim.queuedEndpoints())
+                sim.deliver(endpoint);
+            consume(coordinator, keys, Integer.MAX_VALUE);
+        }
+        finally
+        {
+            coordinator.close();
+        }
+        assertEquals(new ArrayList<>(sim.expected().keySet()), keys);
+        assertEquals(0, space.total);
+    }
+
+    /** The ends of four of five ranges, the first and the last ones a quarter of the ring each. */
+    private static long[] ringTokens()
+    {
+        long quarter = Long.MAX_VALUE / 2;
+        return new long[]{ -quarter, -quarter / 3, quarter / 3, quarter };
+    }
+
+    private static void consume(StopPositionCoordinator coordinator, List<DecoratedKey> keys, int count)
+    {
+        for (int i = 0; i < count && coordinator.hasNext(); i++)
+        {
+            try (RowIterator partition = coordinator.next())
+            {
+                keys.add(partition.partitionKey());
+                partition.next();
+            }
+        }
     }
 
     private void readWithADiscardWhileAnAnswerIsInFlight(Config config, Runnable beforeClose) throws Throwable
@@ -867,6 +1004,12 @@ public class StopPositionCoordinatorTest extends CQLTester
         // the tokens of the nodes, one each, instead of random ones
         @Nullable
         long[] ringTokens;
+        // the replicas of each range between the tokens, by the index of their node, instead of those after its end
+        @Nullable
+        int[][] rangeReplicas;
+        // the size of the row of each key, instead of the one of all
+        @Nullable
+        ToIntFunction<DecoratedKey> rowSizes;
         // the number of tokens that the keys share, or 0 for the tokens of their partitioner
         int sharedTokens;
         // the execution time that each answer reports, or 0 for none
@@ -990,7 +1133,9 @@ public class StopPositionCoordinatorTest extends CQLTester
                 Token right = i == tokens.size() ? minimum : token(tokens.get(i));
                 int owner = i == tokens.size() ? 0 : i;
                 List<InetAddressAndPort> replicas = new ArrayList<>();
-                for (int j = 0; replicas.size() < config.rf; j++)
+                for (int j = 0; config.rangeReplicas != null && j < config.rangeReplicas[i].length; j++)
+                    replicas.add(nodes.get(config.rangeReplicas[i][j]));
+                for (int j = 0; config.rangeReplicas == null && replicas.size() < config.rf; j++)
                 {
                     InetAddressAndPort node = ring.get(tokens.get((owner + j) % tokens.size()));
                     if (!replicas.contains(node))
@@ -1089,7 +1234,7 @@ public class StopPositionCoordinatorTest extends CQLTester
         private synchronized void write(InetAddressAndPort replica, DecoratedKey key)
         {
             long ts = timestamp += 1 + random.nextInt(3);
-            int size = config.rowSize;
+            int size = config.rowSizes == null ? config.rowSize : config.rowSizes.applyAsInt(key);
             if (config.largeRows > 0 && random.nextInt(10) == 0)
                 size = config.largeRows == 1 ? (int) FLOOR + random.nextInt(20_000) : (int) (8 * FLOOR + 1);
             Row row = new RowUpdateBuilder(metadata, ts, key.getKey())
@@ -1206,19 +1351,42 @@ public class StopPositionCoordinatorTest extends CQLTester
          */
         void deliver(InetAddressAndPort endpoint)
         {
-            Object[] next = null;
-            synchronized (this)
-            {
-                for (Object[] request : queued)
-                {
-                    if (((StopPositionCoordinator.Request) request[1]).endpoint().equals(endpoint))
-                        next = request;
-                }
-                assertTrue(endpoint + " has no queued request", next != null);
-                queued.remove(next);
-            }
+            Object[] next = takeQueued(endpoint);
             answer((StopPositionCoordinator) next[0], (StopPositionCoordinator.Request) next[1],
                    endpoint.equals(refuseQueuedOf));
+        }
+
+        /**
+         * Fails the queued request to the endpoint.
+         */
+        void fail(InetAddressAndPort endpoint)
+        {
+            Object[] next = takeQueued(endpoint);
+            ((StopPositionCoordinator) next[0]).onFailure((StopPositionCoordinator.Request) next[1], endpoint, failure);
+        }
+
+        private synchronized Object[] takeQueued(InetAddressAndPort endpoint)
+        {
+            Object[] next = null;
+            for (Object[] request : queued)
+            {
+                if (((StopPositionCoordinator.Request) request[1]).endpoint().equals(endpoint))
+                    next = request;
+            }
+            assertTrue(endpoint + " has no queued request", next != null);
+            queued.remove(next);
+            return next;
+        }
+
+        /**
+         * @return the endpoints that have a queued request, in the order they were sent
+         */
+        synchronized List<InetAddressAndPort> queuedEndpoints()
+        {
+            List<InetAddressAndPort> endpoints = new ArrayList<>();
+            for (Object[] request : queued)
+                endpoints.add(((StopPositionCoordinator.Request) request[1]).endpoint());
+            return endpoints;
         }
 
         /**
@@ -1449,6 +1617,7 @@ public class StopPositionCoordinatorTest extends CQLTester
     public static final class StopIndex extends StubIndex
     {
         static volatile Index.RowSpace space;
+        static volatile boolean retries;
         // the endpoints and the results handed to the plan
         static final List<Object[]> results = new CopyOnWriteArrayList<>();
 
@@ -1507,6 +1676,19 @@ public class StopPositionCoordinatorTest extends CQLTester
             public Index.RowSpace rowSpace()
             {
                 return StopIndex.space;
+            }
+
+            @Override
+            public boolean retriesPerRange()
+            {
+                return StopIndex.retries;
+            }
+
+            @Override
+            public int maxMovedAttempts()
+            {
+                // no attempt is moved for being slow, whatever pauses the machine makes
+                return 0;
             }
 
             @Override
