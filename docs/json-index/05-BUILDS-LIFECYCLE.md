@@ -58,6 +58,11 @@ sequence of the record that added it or moved it to its present target (section 
 the window did not see. One moved since, by the switch of a rebuilt shard, stands for data that the window sent to the
 shard replaced and not to the new one.
 
+A window does not clear the range entries of a `drop` whose transaction is still open: it does not take them, and a
+range window that meets them waits, before it takes its view, until the drop has ended. Otherwise it would read the sstables still live and clear
+the entry, and the shards would keep documents of rows that leave the base table with them. A token range of a target
+is in at most one running range window: the scheduler never starts one that overlaps another of the same target.
+
 The `built` record carries these facts, the ids read and the start sequence, so a replay clears exactly what was cleared
 in memory.
 
@@ -95,7 +100,10 @@ scan entries are compared by version and refresh entries read the base row when 
 1. Create the empty shards (a journal record). From now on live writes for their slices go to them too, and to the
    shards they will replace. The slices enter the pending set as plain range entries of the new target. The outputs of
    the `add` transactions open at that moment become pending for it too: they are not live yet, and their records were
-   written before the target existed.
+   written before the target existed. A target is created only when no `drop` is open: the step waits for the open
+   drops to end. Their entries name only the targets of their records, so a window of the new target would read their
+   sstables, still live, under no entry that keeps it waiting, and the new shard would keep documents of rows that leave
+   with them. An empty shard that replaces a shard being built waits in the same way.
 2. Issue a barrier on `Keyspace.writeOrder` and wait for it, **mark a gap of the new shards for every epoch open at
    that instant**, then flush. A write that took its index transaction before the index was registered may not have
    reached the memtable yet, and `forceFlush` returns at once when the memtable looks clean. The `flush` record turns
@@ -369,7 +377,9 @@ happens when a record cannot be made durable.
   sequence is lower than the start sequence and whose source is one of the ids; for a range build, also the parts
   without a source. The rest stays.
 - **Unknown targets.** A target named by a `flush`, a `pending`, a `drop` or a `built` that is neither a generation nor
-  a shard being built, in the state the record is applied to, is ignored, in memory and in a replay.
+  a shard being built, in the state the record is applied to, is ignored, in memory and in a replay. A `shard-failed`
+  or `shard-reopened` that names a shard not in the state is ignored. While a switch waits they are written for the
+  shards it removes too, so that an undo finds the state of the shard.
 - **Attempts.** `shard-failed` gives the count after this failure: one more than before, or 1 when the shard had been
   open for 1 hour without a failure. The hour is measured in memory and starts again at a restart. **A shard that
   replaces a failed one takes its count**, in the `shards` record, so files that become corrupt again and again reach
@@ -490,7 +500,8 @@ different data directories; with a single data directory, in two files there (`<
   none, and as the end of what holds the end of that record, or the end of the header.
 - *Rotation*: when a file passes `journal_file_size` (default 16 MiB) and twice its own checkpoint, the next one is
   written: checkpoint, sync, rename from a temporary name, sync of the directory. The previous file is kept, older
-  ones are deleted.
+  ones are deleted. No checkpoint is written while a switch waits: the rotation waits for it to be durable or undone.
+  A checkpoint written meanwhile would hold the switch, and its undo, by the other records alone, could not remove it.
 
 **Bytes of the payloads** (format 1.0). A payload holds the fields of its record in the order below, and nothing else;
 a later minor format adds fields only at the end of a record, of a value marked [v] or of an item, each with a default:
@@ -639,7 +650,7 @@ the transaction:
 
 | Site | Record | Data |
 | :--- | :--- | :--- |
-| `ColumnFamilyStore.Flush.flushMemtable`, after `openResult` of the writers and before they commit | `flush` | the memtable (its epoch) and the readers, none when the flush wrote nothing. The flush transaction is an offline one over a dummy tracker and never lists its sstables. A flush that fails after the call while its memtable is still flushing reports the abort, also when its transaction has committed: those sstables are then live after a restart, as in step 6. A flush whose sstables reached the tracker reports no abort |
+| `ColumnFamilyStore.Flush.flushMemtable`, after `openResult` of the writers and before they commit | `flush` | the memtable (its epoch) and the readers, none when the flush wrote nothing. The flush transaction is an offline one over a dummy tracker and never lists its sstables. A flush that fails after the call while its memtable is still flushing reports the abort, also when its transaction has committed: those sstables are then live after a restart. When a later checkpoint no longer holds the flush, startup step 9 finds its sstables live and unknown and pends them by size; the epoch, never confirmed, is replayed. A flush whose sstables reached the tracker reports no abort |
 | `CassandraStreamReceiver.finished`, before `finishTransaction`, when the stream does not go through the write path | `add` | the readers and `session.streamOperation()`, which the transaction does not know. A stream through the write path (views, CDC) records nothing here: its rows are indexed as writes and its flush records them |
 | `LifecycleTransaction.doCommit`, before `log.commit`, for a real tracker | `replace` | inputs = originals made obsolete, outputs = new readers that are not originals, compared by sstable id. When both are empty nothing is written: early opening and index summary redistribution replace a reader by another of the same sstable. The outputs are already live in the tracker, marked as compacting, and the inputs are already out of the live set. Only the groups that observe the transactions are called |
 | `Tracker.dropSSTables` before its log transaction finishes; `Tracker.addSSTables`, before the sstables enter the view | `drop`; `add` | the sstables. A `drop` is a truncate, a drop of the table or the removal of an unreadable directory; the call of a truncate must not wait for a compaction of the table, which is stopped meanwhile, and that of a drop of the table must not wait for the schema, whose update it runs in. A removal that a failure of the index leads to (an `FSReadError` under `best_effort`) runs once every group has been told of the event, before the operation goes on, and is recorded as any other. Received streams also come through `addSSTables`, which does not record them again; an import or a stream that fails after the call stays an open transaction until a tracker notification or a `replace` names its sstables, or the next start |
@@ -769,9 +780,13 @@ so it always covers them, with no separate record. Nothing about vector ids or s
    - inputs live and no output: aborted, the record is ignored;
    - every other `replace` with outputs is aborted too (its `abort` was lost, and a later `replace` may have taken the
      inputs). Inputs that are gone and that no later record explains are found by step 9;
+   - a `flush` without a `confirmed` record and without sstables is committed: its memtable held no row, and its epoch
+     ends;
    - a `flush` without a `confirmed` record, whose outputs are not live and never were: its epoch stays open. An `add`
      in the same case is dropped. The entries that name these outputs are removed;
-   - a `drop` whose sstables are still live did not happen: they stay known, and its entries stay too.
+   - a `drop`: when a drop ends, committed or failed, and at this step, the ids that are no longer live (in the tracker
+     when it ends; in `CANONICAL` at this step) leave the known sstables and the others stay; the entries of the drop
+     stay in both cases.
 7. Open the shards the journal names.
    - **One whose attempts are exhausted stays failed**, whether its files are corrupt or not. Its range is reported not
      indexed and it is not replaced automatically; the rebuild asked by the operator sets the count back to 0. The rules
@@ -959,7 +974,12 @@ the index, including those that had lost to a document the truncate removes:
    for **every target**, shards being built included, in the record of step 4: a flush whose record is written but which
    has not committed is not in the live set yet, and its record says nothing of this gap. A transaction that aborts
    removes its entries again;
-4. delete every document of every shard (`IndexWriter.deleteAll`), empty the vector stores (a barrier on their insert
+4. step 4 begins only once the `truncate started` marker is durable; step 1 wrote it at the notification, so it
+   normally is. While it is not, the task deletes nothing and returns, and steps 3 and 4 run when the marker becomes
+   durable, or at the next start for a marker not applied. Emptied earlier, a crash that loses the marker would leave
+   the outputs of a flush or an `add` running at the truncate committed for the journal and absent from the shards,
+   under no entry, since a shard commit carries only the last sequence durable when it began. Then delete every
+   document of every shard (`IndexWriter.deleteAll`), empty the vector stores (a barrier on their insert
    queues, running freezes and compactions cancelled, an empty manifest), clear the version maps, refresh, **commit
    every shard**, write `truncate applied`, delete the files of the vector stores, now that no commit has a document
    that names their vectors, release the barrier. **A shard that is closed** (failed, paused, or every shard while the
@@ -971,6 +991,9 @@ the index, including those that had lost to a document the truncate removes:
    is, outside the task. An *opening* shard has a writer: it is emptied like an open one, and its opening goes on. **The
    task never throws**: the base table saves its truncation record after it, and an index error must not prevent that;
 5. outside the task: flush, build the pending entries as any other, write `truncate cleared`.
+
+Compactions of the table are stopped from the notification to the end of the task; streams, imports, drops and flushes
+are not, and step 3 covers the open `flush` and `add` transactions; the entries of an open `drop` stay.
 
 `truncate applied` also removes the dropped ids from the known sstables and from the pending set, retires the epochs
 dropped with their memtables, which it names, and puts a building generation back to its first window: a build never
@@ -991,12 +1014,15 @@ On a running node, if the snapshot or the drop of sstables fails after the notif
 same test runs after `truncate_marker_timeout`, and the stopped builds resume. When the task was only late, its step 2
 stops them again.
 
-**Documents without a row.** In two cases the index can keep documents whose rows left the base table with their
+**Documents without a row.** In three cases the index can keep documents whose rows left the base table with their
 sstables:
 
 - a source scan holds a reference to an sstable that a `drop` removes (section 9.3), and indexes some of its keys after
   a range build has cleared the same tokens;
-- the journal is unavailable during a `drop` or a truncate, and the node crashes before a new file is written.
+- the records that name an sstable, or its `drop` or truncate, were not durable when the node crashed: the journal
+  was unavailable, or the wait of the note had ended;
+- an sstable of an `add` was removed from the data directory while the node was down, after a window had read it
+  and before its `built` was durable: startup step 6 drops the `add` with its entries.
 
 Queries that return rows reject them, since the matcher is applied to the base row; each time that costs a read.
 `json_index_count`, and `json_index_aggs` by default, may include them; `SELECT count(*)` and `json_index_aggs` with
