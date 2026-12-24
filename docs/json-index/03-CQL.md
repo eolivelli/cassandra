@@ -50,7 +50,9 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - **Which release accepts what.** The first release accepts the document index without `sort_paths`. A `path` (analyzer,
   `sortable`, vector options) and `sort_paths` are rejected with an `InvalidRequestException` that names the feature.
   Each feature is enabled when the minimum version of the cluster is a release that ships it; an unknown minimum is a
-  rejection. A table indexed with the first release gets sort paths later through path indexes with `sortable`.
+  rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but cannot tell an HCD 2
+  build without the index from one with it: `json_index.allow_create` stays false until every node runs a release
+  with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A table indexed with the first release gets sort paths later through path indexes with `sortable`.
   A path index already in the schema whose feature the release does not have (a node rolled back from a later release)
   is registered as not queryable, with a log line; it never fails the table. When it has `dimension`, its path
   stays a vector path for validation and for the walk ([section 14.2](07-SEARCH.md)).
@@ -107,7 +109,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - entries are separated by commas; spaces around an entry are dropped; an empty entry is an error;
 - an entry is a path in the escaped form of section 5.2, with three more escapes, valid only in options: `&,` a
   comma, `&*` a literal `*`, `& ` (ampersand, space) a space at the start or the end of a name;
-- a segment `*` is allowed only in the `path` of an index with an analyzer (section 5.5);
+- a segment `*` is allowed only in the `path` of an index with an analyzer (section 5.5); a `*` inside a longer
+  segment must be written `&*`, unescaped it is an error;
 - `sort_paths` and `dedicated_paths` accept no all-digit segment, no `_id`, and no segment starting with `$`; `path`
   accepts `$lexical` (analyzer) and `$vector` (vector index) besides;
 - lists are compared as **sets** of normalized entries: order and spaces do not matter. A duplicate is an error, and
@@ -118,8 +121,11 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - an entry longer than `max_path_length`, or with more segments than `max_depth`
   ([section 4.5](02-DOCUMENT-MODEL.md)), is an error: no accepted document has a value there. A `*` counts as one
   segment and, like an array position, no character;
-- a table has at most **64 sort paths**, those added by path indexes included, and `dedicated_paths` has at most **256
-  entries**. Both are constants. They bound the Lucene fields that `max_paths` does not count.
+- a table has at most **64 sort paths**, those added by path indexes included: a constant. `dedicated_paths` has at
+  most **256 entries** by default; the system property `cassandra.json_index.max_dedicated_paths` changes this ceiling.
+  Only the coordinator of `CREATE INDEX` reads it: an index never meets it again, so the value of one node cannot
+  refuse a later statement or the schema of another. Both bound the Lucene fields that `max_paths` does not count.
+  `max_paths` is another limit: the undeclared paths that become dedicated in each shard, an option of the index.
 
 ### 5.2 Queries
 
