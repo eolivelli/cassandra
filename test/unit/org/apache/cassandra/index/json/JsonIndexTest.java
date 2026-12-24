@@ -506,6 +506,7 @@ public class JsonIndexTest extends CQLTester
         injectTable(withJson.unbuild().indexes(Indexes.of(sai)).build());
         assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("i"))
         .isInstanceOf(StorageAttachedIndex.class);
+        first.lifecycle().closing().get(1, TimeUnit.MINUTES);
         assertThat(indexDirectories()).isEmpty();
         waitForIndexQueryable("i");
         assertRows(execute("SELECT k FROM %s WHERE doc = '{\"a\": 1}'"), row(1));

@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -93,10 +94,10 @@ final class QueueFixture implements AutoCloseable
         void beforeApply(List<DocumentUpdate> updates) throws Exception;
     }
 
-    /** Called before the engine of a shard commits. */
-    interface CommitHook
+    /** Called before a call of the engine of a shard. */
+    interface EngineHook
     {
-        void beforeCommit() throws Exception;
+        void run() throws Exception;
     }
 
     final class Shard
@@ -108,7 +109,11 @@ final class QueueFixture implements AutoCloseable
         final List<DocumentUpdate> applied = Collections.synchronizedList(new ArrayList<>());
         final List<String> threads = Collections.synchronizedList(new ArrayList<>());
         volatile Hook hook = updates -> {};
-        volatile CommitHook commitHook = () -> {};
+        volatile EngineHook commitHook = () -> {};
+        /** Called before the engine refreshes. */
+        volatile EngineHook beforeRefresh = () -> {};
+        /** Called before the engine deletes every document. */
+        volatile EngineHook beforeDeleteAll = () -> {};
         /** The updates that the engine rejects, without giving them to the engine. */
         volatile Predicate<DocumentUpdate> reject = update -> false;
         /** What the statistics of the engine throw, when not null. */
@@ -331,7 +336,11 @@ final class QueueFixture implements AutoCloseable
                 return new AppliedBatch(applied.sequence(), rejections);
             }
             if (method.getName().equals("commit") && shard[0] != null)
-                shard[0].commitHook.beforeCommit();
+                shard[0].commitHook.run();
+            if (method.getName().equals("refresh") && shard[0] != null)
+                shard[0].beforeRefresh.run();
+            if (method.getName().equals("deleteAll"))
+                shard[0].beforeDeleteAll.run();
             if (method.getName().equals("statistics") && shard[0].statisticsFailure != null)
                 throw shard[0].statisticsFailure;
             if (method.getName().equals("acquireReader"))
@@ -406,6 +415,19 @@ final class QueueFixture implements AutoCloseable
         {
             index.writes().close();
             shard.close();
+        }
+    }
+
+    /** Empties the shards for a truncate, on this thread. */
+    void truncate(long timeout, TimeUnit unit)
+    {
+        try
+        {
+            table.truncate(table.truncating(), timeout, unit, 1, 0);
+        }
+        catch (InterruptedException e)
+        {
+            throw new AssertionError(e);
         }
     }
 

@@ -1176,4 +1176,103 @@ public class IndexerPoolTest
         await().atMost(1, TimeUnit.MINUTES).until(() -> shard.applied.size() == 1);
         await().atMost(1, TimeUnit.MINUTES).until(() -> !fixture.pool.isStalled(shard.dataDirectory));
     }
+
+    /**
+     * A truncate held in its commit, the step that waits for the disk, stalls the directory too.
+     */
+    @Test
+    public void testTruncateHeldInItsCommitStallsItsDirectory() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, NO_TARGET, 1);
+        QueueFixture.Shard shard = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        CountDownLatch gate = CountDownLatch.newCountDownLatch(1);
+        gates.add(gate);
+        CountDownLatch committing = CountDownLatch.newCountDownLatch(1);
+        shard.commitHook = () -> {
+            committing.decrement();
+            gate.awaitUninterruptibly();
+        };
+        Thread truncate = new Thread(() -> fixture.truncate(1, TimeUnit.MINUTES), "truncate");
+        truncate.start();
+        assertThat(committing.await(1, TimeUnit.MINUTES)).isTrue();
+        tickPool(12);
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isTrue();
+        gate.decrement();
+        truncate.join(TimeUnit.MINUTES.toMillis(1));
+        assertThat(truncate.isAlive()).isFalse();
+        assertThat(shard.queue.hasFailed()).isFalse();
+        tickPool(12);
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isFalse();
+    }
+
+    /** @return whether an indexer thread waits to be told of entries */
+    private static boolean isAnIndexerIdle()
+    {
+        for (Thread thread : Thread.getAllStackTraces().keySet())
+        {
+            if (thread.getName().startsWith("JsonIndexer:") && thread.getState() == Thread.State.WAITING)
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * What is queued while a truncate empties the shard is applied once it ends, without another write.
+     */
+    @Test
+    public void testWriteQueuedDuringATruncateIsApplied() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, NO_TARGET, 1);
+        QueueFixture.Shard shard = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        CountDownLatch gate = CountDownLatch.newCountDownLatch(1);
+        gates.add(gate);
+        CountDownLatch deleting = CountDownLatch.newCountDownLatch(1);
+        shard.beforeDeleteAll = () -> {
+            deleting.decrement();
+            gate.awaitUninterruptibly();
+        };
+        Thread truncate = new Thread(() -> fixture.truncate(1, TimeUnit.MINUTES), "truncate");
+        truncate.start();
+        assertThat(deleting.await(1, TimeUnit.MINUTES)).isTrue();
+        fixture.write(shard.key(0), SMALL);
+        // a thread that starts now looks at the queue, takes nothing and waits to be told
+        fixture.pool.start();
+        await().atMost(1, TimeUnit.MINUTES).until(IndexerPoolTest::isAnIndexerIdle);
+        assertThat(shard.applied).isEmpty();
+        gate.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> shard.applied.size() == 1);
+        truncate.join(TimeUnit.MINUTES.toMillis(1));
+        assertThat(truncate.isAlive()).isFalse();
+    }
+
+    /**
+     * A truncate held while it empties a shard stalls the directory, and ends the stall once it has written.
+     */
+    @Test
+    public void testTruncateHeldInItsDeletionStallsItsDirectory() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, NO_TARGET, 1);
+        QueueFixture.Shard shard = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        CountDownLatch gate = CountDownLatch.newCountDownLatch(1);
+        gates.add(gate);
+        CountDownLatch deleting = CountDownLatch.newCountDownLatch(1);
+        shard.beforeDeleteAll = () -> {
+            deleting.decrement();
+            gate.awaitUninterruptibly();
+        };
+        Thread truncate = new Thread(() -> fixture.truncate(1, TimeUnit.MINUTES), "truncate");
+        truncate.start();
+        assertThat(deleting.await(1, TimeUnit.MINUTES)).isTrue();
+        tickPool(12);
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isTrue();
+        gate.decrement();
+        truncate.join(TimeUnit.MINUTES.toMillis(1));
+        assertThat(truncate.isAlive()).isFalse();
+        assertThat(shard.queue.hasFailed()).isFalse();
+        tickPool(12);
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isFalse();
+    }
 }

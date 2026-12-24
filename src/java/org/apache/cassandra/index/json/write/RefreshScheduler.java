@@ -593,27 +593,6 @@ public final class RefreshScheduler
         }
 
         /**
-         * @return why the shards of the table miss documents, null when they miss none
-         */
-        @Nullable
-        private String failure()
-        {
-            for (ShardRefresh shard : shards)
-            {
-                if (shard.queue.hasFailed())
-                    return "The shard " + shard.queue + " failed and takes no entry any more";
-            }
-            long dropped = queues.droppedEntries();
-            long byGaps = queues.droppedByGaps();
-            if (dropped > 0 && byGaps > 0)
-                return dropped + " writes of the table were dropped without being indexed, " + byGaps + " of them " +
-                       "because a flush of the table could not wait for the index";
-            if (dropped > 0)
-                return dropped + " writes of the table were dropped without being indexed";
-            return null;
-        }
-
-        /**
          * Adds the work of the shards of the table that are due and not skipped, by data directory, and moves the
          * watermark of the idle ones.
          *
@@ -645,7 +624,7 @@ public final class RefreshScheduler
         {
             if (toldFailed || isClosed())
                 return;
-            String failure = failure();
+            String failure = queues.failure();
             if (failure == null)
                 return;
             failed.accept(failure);

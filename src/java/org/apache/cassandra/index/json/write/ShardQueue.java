@@ -52,6 +52,7 @@ import org.apache.cassandra.index.json.engine.AppliedBatch;
 import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
+import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.index.json.engine.StoredDocument;
@@ -113,6 +114,8 @@ public final class ShardQueue
 
     private final IndexerPool pool;
     private final IndexShard shard;
+    /** The engine of the shard, without the checks that keep others from changing it behind the queue. */
+    private final ShardEngine engine;
     private final DocumentBuilder builder;
     private final Path shardDirectory;
     private final Path dataDirectory;
@@ -168,6 +171,8 @@ public final class ShardQueue
     private boolean failed;
     /** Guarded by this. */
     private boolean closed;
+    /** Set while a truncate empties the shard: no thread takes an entry. Guarded by this. */
+    private boolean truncating;
     /** Whether the pool was told of entries that no thread looked at since. Guarded by this. */
     private boolean signalled;
     /** The bytes of the shard on disk, as measured last. */
@@ -208,7 +213,7 @@ public final class ShardQueue
     {
         this.pool = pool;
         this.shard = shard;
-        shard.writtenByQueue();
+        this.engine = shard.writtenByQueue();
         // one builder, so one set of dedicated paths, for all the parts
         this.builder = new DocumentBuilder(settings, shard.dedicatedPaths());
         this.shardDirectory = shardDirectory;
@@ -754,6 +759,17 @@ public final class ShardQueue
         return failed;
     }
 
+    /** @return whether a truncate has started and has not emptied the shard yet */
+    synchronized boolean isTruncating()
+    {
+        return truncating;
+    }
+
+    synchronized boolean isClosed()
+    {
+        return closed;
+    }
+
     @VisibleForTesting
     synchronized int parts()
     {
@@ -771,7 +787,7 @@ public final class ShardQueue
     {
         // a thread looks now: what is queued from here on is signalled again
         signalled = false;
-        if (failed || closed)
+        if (failed || closed || truncating)
             return -1;
         if (!waitingReads.isEmpty() && pool.readResumes() != waitingSince)
         {
@@ -816,15 +832,21 @@ public final class ShardQueue
     }
 
     /**
-     * Takes entries of a part, in the order of the lanes, at least one, as long as the bounds of their heap fit in
-     * the given bytes. Once an entry of a bucket does not fit, no entry of a later lane of the bucket is taken: it
-     * could be of the same key. A refresh or a build lane that goes before the live one gives at most its share of
-     * the entries of a batch before the live lane, and the rest after it.
+     * Takes entries of a part, in the order of the lanes, at least one, as long as the bounds of their heap fit in the
+     * given bytes. Once an entry of a bucket does not fit, no entry of a later lane of the bucket is taken: it could be
+     * of the same key. None is taken while a truncate empties the shard. A refresh or a build lane that goes before the
+     * live one gives at most its share of the entries of a batch before the live lane, and the rest after it.
      */
     synchronized List<QueueEntry> take(int part, int maxEntries, long maxBound)
     {
         Preconditions.checkState(taken[part], "Part %s is not taken", part);
         List<QueueEntry> batch = new ArrayList<>();
+        // the part was taken before the truncate started: what is queued since is for the emptied shard
+        if (truncating)
+        {
+            takenEntries[part] = batch;
+            return batch;
+        }
         long[] bound = { 0 };
         int partBuckets = (buckets - part + parts - 1) / parts;
         boolean[] blocked = new boolean[partBuckets];
@@ -983,9 +1005,9 @@ public final class ShardQueue
 
     /**
      * As {@link #release(int, List)}, but for the refresh entries that {@link #apply} did not start, which stay queued,
-     * out of their lanes until a stall ends, or are dropped when the shard has failed, the queue is closed or their
-     * epoch got a gap since they were taken. The barriers of {@link #barrier} wait for them, those of {@link #drained}
-     * do not (see {@link #park}).
+     * out of their lanes until a stall ends, or are dropped when the shard has failed, the queue is closed, a truncate
+     * runs or their epoch got a gap since they were taken. The barriers of {@link #barrier} wait for them, those of
+     * {@link #drained} do not (see {@link #park}).
      *
      * @param notStarted what {@link #apply} returned for the batch
      */
@@ -1011,7 +1033,7 @@ public final class ShardQueue
             takenEntries[part] = null;
             takenParts--;
             inFlight -= batch.size();
-            if ((!notStarted.isEmpty() || !unread.isEmpty()) && !failed && !closed)
+            if ((!notStarted.isEmpty() || !unread.isEmpty()) && !failed && !closed && !truncating)
             {
                 Set<QueueEntry> kept = Collections.newSetFromMap(new IdentityHashMap<>());
                 kept.addAll(notStarted);
@@ -1092,12 +1114,12 @@ public final class ShardQueue
     /**
      * Gives back a part taken by {@link #claim}, with the entries taken from it, which were not applied: they go back
      * to the head of their lanes and stay queued, so the barriers behind them wait. On a shard that has failed since,
-     * or a queue closed since, they are dropped; so are those of an epoch that has a gap since, as dropped entries.
+     * or a queue closed since, they are dropped, as for a truncate that runs, before which they were queued; so are
+     * those of an epoch that has a gap since, as dropped entries.
      */
     void giveBack(int part, List<QueueEntry> batch)
     {
         List<QueueEntry> gapped = new ArrayList<>();
-        List<QueueEntry> dropped = List.of();
         synchronized (this)
         {
             Preconditions.checkState(taken[part], "Part %s is not taken", part);
@@ -1105,10 +1127,10 @@ public final class ShardQueue
             takenEntries[part] = null;
             takenParts--;
             inFlight -= batch.size();
-            if (failed || closed)
+            if (failed || closed || truncating)
             {
-                dropped = batch;
-                leave(dropped);
+                forget(batch);
+                leave(batch);
             }
             else
             {
@@ -1962,6 +1984,59 @@ public final class ShardQueue
         }
         logger.error("The shard {} takes no entry any more; {} queued entries are dropped", shard, dropped.size(),
                      cause);
+    }
+
+    /**
+     * Starts a truncate of the table: the entries queued now are dropped and given back to their spaces, without
+     * counting as dropped, as their rows are truncated, the gaps are forgotten, and no thread takes a part until
+     * {@link #truncate} ends. The entries queued from now on wait for it.
+     *
+     * @return a barrier that passes once the batches that threads apply now have ended
+     */
+    public synchronized Barrier truncating()
+    {
+        truncating = true;
+        dropQueued();
+        // the rows of the epochs that a flush did not wait for are truncated
+        gaps.clear();
+        return barrier();
+    }
+
+    /**
+     * Empties the shard for a truncate, once the barrier of {@link #truncating} has passed: deletes every document,
+     * refreshes, forgets the versions of the keys and commits. A shard that this fails to empty fails. Threads take
+     * parts again afterwards. The whole counts as work in the data directory of the shard, as {@link #refresh} does.
+     */
+    public void truncate(long bootCounter, long journalSequence)
+    {
+        IndexerPool.DirectoryWork work = pool.workStarted(dataDirectory);
+        boolean written = false;
+        try
+        {
+            synchronized (refreshLock)
+            {
+                engine.deleteAll();
+                appliedChanges.incrementAndGet();
+                written = refreshLocked();
+                // a refresh that follows a failed one keeps the versions put since; after the refresh, which shows
+                // the shard empty: until then a reader may still show the documents
+                versions.clear();
+            }
+            written |= commit(bootCounter, journalSequence);
+        }
+        catch (Throwable t)
+        {
+            fail(t);
+        }
+        finally
+        {
+            work.ended(written);
+            synchronized (this)
+            {
+                truncating = false;
+            }
+            pool.signal();
+        }
     }
 
     /**

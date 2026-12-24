@@ -22,15 +22,22 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
@@ -45,6 +52,7 @@ import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.Keyspace;
@@ -697,6 +705,159 @@ public class LiveShardsTest extends CQLTester
         assertThat(count(secondIndex)).isEqualTo(2);
     }
 
+    /**
+     * A truncate empties the shards and commits them; the index, built before, is built after, as the table holds no
+     * row, and the writes that follow are indexed.
+     */
+    @Test
+    public void testTruncateEmptiesTheShards() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        assertQueryable(index);
+        LiveShards shards = live(index);
+        for (int key = 0; key < 100; key++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + '}');
+        awaitApplied(index);
+        refresh();
+        assertThat(count(index)).isEqualTo(100);
+        Map<ShardQueue, Long> committed = new IdentityHashMap<>();
+        for (ShardQueue queue : shards.queues().queues())
+            committed.put(queue, queue.committedChanges());
+
+        execute("TRUNCATE %s");
+        assertThat(index.lifecycle().shards()).isSameAs(shards);
+        // emptied and refreshed by the truncate
+        assertThat(count(index)).isZero();
+        for (ShardQueue queue : shards.queues().queues())
+        {
+            assertThat(queue.hasFailed()).isFalse();
+            assertThat(queue.committedChanges()).isGreaterThan(committed.get(queue));
+        }
+        assertThat(shards.queues().droppedEntries()).isZero();
+        assertQueryable(index);
+
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        awaitApplied(index);
+        refresh();
+        assertThat(count(index)).isEqualTo(1);
+        assertThat(stored(index, 1)).isEqualTo("document");
+    }
+
+    /**
+     * An index created on a table that holds rows is building, and is built once the table is truncated.
+     */
+    @Test
+    public void testIndexIsBuiltByATruncate() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        JsonIndex index = createJsonIndex("docs");
+        assertNotQueryable(index, null);
+
+        execute("TRUNCATE %s");
+        assertQueryable(index);
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"a\":2}");
+        awaitApplied(index);
+        refresh();
+        assertThat(count(index)).isEqualTo(1);
+        assertThat(stored(index, 2)).isEqualTo("document");
+    }
+
+    /**
+     * The index is reported as failed when a truncate that could not empty a shard returns, not at the next tick of
+     * the refreshes.
+     */
+    @Test
+    public void testTruncateOfAFailedShardIsReported() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        ShardQueue queue = live(index).queues().queues().get(0);
+        queue.fail(new IOException("Input/output error"));
+        assertQueryable(index);
+        execute("TRUNCATE %s");
+        assertNotQueryable(index, "The shard " + queue + " failed and takes no entry any more");
+    }
+
+    /**
+     * Writers against truncates: when a truncate has returned and the index is built, it holds the rows of the table;
+     * when it dropped a write whose row stays, it is building until a truncate that leaves no row.
+     */
+    @Test
+    public void testWritersAgainstTruncates() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        Random random = new Random(42);
+        int builtWithRows = 0;
+        long deadline = nanoTime() + TimeUnit.MINUTES.toNanos(2);
+        try
+        {
+            for (int round = 0; round < 100 && nanoTime() - deadline < 0; round++)
+            {
+                execute("TRUNCATE %s");
+                assertQueryable(index);
+                CyclicBarrier start = new CyclicBarrier(3);
+                List<Future<?>> writers = new ArrayList<>();
+                for (int writer = 0; writer < 2; writer++)
+                {
+                    int first = writer * 100;
+                    int writes = 1 + random.nextInt(6);
+                    // the truncate takes from a few to some tens of milliseconds
+                    long delay = TimeUnit.MICROSECONDS.toNanos(random.nextInt(writer == 0 ? 12_000 : 40_000));
+                    writers.add(executor.submit(() -> {
+                        start.await();
+                        LockSupport.parkNanos(delay);
+                        for (int key = first; key < first + writes; key++)
+                            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + '}');
+                        return null;
+                    }));
+                }
+                start.await();
+                execute("TRUNCATE %s");
+                for (Future<?> writer : writers)
+                    writer.get(1, TimeUnit.MINUTES);
+                awaitApplied(index);
+                refresh();
+                assertThat(index.status().failure()).isNull();
+                if (gossiped("docs") != Index.Status.BUILD_SUCCEEDED)
+                {
+                    assertNotQueryable(index, null);
+                    continue;
+                }
+                UntypedResultSet rows = execute("SELECT k FROM %s");
+                for (UntypedResultSet.Row row : rows)
+                    assertThat(stored(index, row.getInt("k"))).as("round %s", round).isEqualTo("document");
+                assertThat(count(index)).as("round %s", round).isEqualTo(rows.size());
+                if (!rows.isEmpty())
+                    builtWithRows++;
+            }
+        }
+        finally
+        {
+            executor.shutdownNow();
+        }
+        assertThat(builtWithRows).isPositive();
+    }
+
+    /**
+     * An index whose table keeps rows after a truncate, as those written after its flush, is building.
+     */
+    @Test
+    public void testIndexIsBuildingAfterATruncateThatKeepsRows() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("docs");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        awaitApplied(index);
+        assertQueryable(index);
+        index.getTruncateTask(0).call();
+        assertNotQueryable(index, null);
+        assertThat(count(index)).isZero();
+    }
+
     @Test
     public void testDropIndexClosesEverything() throws Throwable
     {
@@ -737,6 +898,7 @@ public class LiveShardsTest extends CQLTester
         Memtable memtable = getCurrentColumnFamilyStore().getCurrentMemtable();
 
         drop.run();
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
 
         assertThat(index.lifecycle().shards()).isNull();
         assertThat(index.writes().queues()).isNull();
@@ -771,6 +933,7 @@ public class LiveShardsTest extends CQLTester
         Path own = live(index).indexDirectories().get(0);
 
         dropIndex("DROP INDEX %s.docs");
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
         assertThat(own).doesNotExist();
         assertThat(other.resolve("file")).exists();
     }

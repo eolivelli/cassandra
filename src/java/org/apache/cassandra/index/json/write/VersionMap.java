@@ -296,6 +296,15 @@ final class VersionMap
         maps = new Maps(maps.current, new Keys());
     }
 
+    /**
+     * Forgets every key, as once a refresh shows the shard emptied: it counts as a refresh.
+     */
+    void clear()
+    {
+        maps = new Maps(new Keys(), new Keys());
+        refreshes.incrementAndGet();
+    }
+
     /** @return the heap of the keys put since the last refresh started */
     long currentBytes()
     {

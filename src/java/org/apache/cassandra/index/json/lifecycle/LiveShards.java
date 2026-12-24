@@ -24,15 +24,19 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.util.concurrent.Striped;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DiskBoundaries;
 import org.apache.cassandra.db.Directories;
@@ -62,7 +66,11 @@ import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.Throwables;
+import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.ImmediateFuture;
+import org.apache.cassandra.utils.concurrent.Semaphore;
 
+import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
@@ -76,7 +84,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * safe only as long as no journal names the shards; a startup that opens the shards a journal names must not delete
  * them.
  * <p>
- * Not thread-safe: the {@link IndexLifecycle} of the index opens and closes it. A read may find a shard closed.
+ * The {@link IndexLifecycle} of the index opens it once and closes it. A truncate and the close may come from two
+ * threads: each of them holds the shards from its first change of them to its last. A read may find a shard closed.
  */
 public final class LiveShards implements ReadShards
 {
@@ -94,6 +103,9 @@ public final class LiveShards implements ReadShards
     private static final int MIN_SPLIT_FACTOR = 150;
     private static final int MAX_SPLIT_FACTOR = 250;
 
+    /** By the directory of the JSON indexes of a table: see {@link #createShardUnderLock}. */
+    private static final Striped<Lock> JSON_INDEXES_LOCKS = Striped.lazyWeakLock(64);
+
     private final String table;
     private final List<IndexShard> shards;
     private final List<Path> shardDirectories;
@@ -105,6 +117,15 @@ public final class LiveShards implements ReadShards
     private final DocumentSettings documents;
     private final NodeShards node;
     private final IndexWrites writes;
+    /**
+     * Held by what empties, replaces or closes the shards, from its first step to its last: a truncate and the close
+     * exclude each other. Never taken on an indexer, refresh or commit thread.
+     */
+    private final Object changeLock = new Object();
+    /** Held by the thread that waits for a truncate, for the time of its wait at most. */
+    private final Object truncateLock = new Object();
+    /** The last truncate, which may still run after its caller has given it up. Guarded by {@link #truncateLock}. */
+    private Future<?> truncation = ImmediateFuture.success(null);
 
     private LiveShards(String table,
                        List<IndexShard> shards,
@@ -193,7 +214,9 @@ public final class LiveShards implements ReadShards
                 IndexShard created;
                 try
                 {
-                    created = createShard(factory, directory, first, partitioner, maxPaths);
+                    created = createShardUnderLock(factory,
+                                                   ShardPaths.indexDirectory(tableDirectory, nonce).getParent(),
+                                                   directory, first, partitioner, maxPaths);
                 }
                 catch (Throwable t)
                 {
@@ -231,6 +254,31 @@ public final class LiveShards implements ReadShards
                     indexDirectories);
         return new LiveShards(name, shards, shardDirectories, indexDirectories, queues, refreshes, flushes, settings,
                               documents, node, writes);
+    }
+
+    /**
+     * Creates one shard. The lock keeps the drop of another index of the table from deleting the directory of the JSON
+     * indexes as empty between its creation and that of the directory of this index.
+     *
+     * @param jsonIndexes the directory of the JSON indexes of the table
+     */
+    private static IndexShard createShardUnderLock(ShardEngine.Factory factory,
+                                                   Path jsonIndexes,
+                                                   Path directory,
+                                                   ShardCommitData first,
+                                                   IPartitioner partitioner,
+                                                   int maxPaths) throws IOException
+    {
+        Lock lock = JSON_INDEXES_LOCKS.get(jsonIndexes);
+        lock.lock();
+        try
+        {
+            return createShard(factory, directory, first, partitioner, maxPaths);
+        }
+        finally
+        {
+            lock.unlock();
+        }
     }
 
     /**
@@ -294,10 +342,23 @@ public final class LiveShards implements ReadShards
     void close(long timeout, TimeUnit unit, boolean deleteFiles)
     {
         long deadline = nanoTime() + unit.toNanos(timeout);
+        stop();
         boolean refreshesEnded = refreshes.close(timeout, unit);
-        writes.close();
-        queues.close();
         boolean commitsEnded = flushes.close(Math.max(0, deadline - nanoTime()), TimeUnit.NANOSECONDS);
+        // a truncate that runs ends soon, as the queues are closed
+        synchronized (changeLock)
+        {
+            closeStopped(timeout, unit, deadline, refreshesEnded, commitsEnded, deleteFiles);
+        }
+    }
+
+    private void closeStopped(long timeout,
+                              TimeUnit unit,
+                              long deadline,
+                              boolean refreshesEnded,
+                              boolean commitsEnded,
+                              boolean deleteFiles)
+    {
         List<ShardQueue> running = new ArrayList<>();
         for (ShardQueue queue : queues.queues())
         {
@@ -330,6 +391,159 @@ public final class LiveShards implements ReadShards
         }
         if (failure != null)
             logger.error("The shards of {} did not close cleanly", table, failure);
+    }
+
+    /**
+     * Starts no refresh, write, flush wait or commit from now on, and drops the queued entries; waits for nothing.
+     */
+    private void stop()
+    {
+        refreshes.close(0, TimeUnit.NANOSECONDS);
+        writes.close();
+        queues.close();
+        flushes.close(0, TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * For a drop: what stops the shards runs here, and what waits or touches a file on a thread that closes the shards
+     * of dropped indexes. Those threads are a few, so that a close held by a stuck disk does not hold those of the
+     * indexes dropped later. The order of the closes, and of the creation of another index of the table, does not
+     * matter, as no two indexes have the same nonce. A node that stops does not wait for them: the next opening of the
+     * table deletes the files left, unless the table was dropped too.
+     *
+     * @param open the shards to stop, null when none is open
+     * @param close closes them and deletes their files; what it throws is logged
+     * @return completed once the close has ended
+     */
+    static Future<?> closeLater(@Nullable LiveShards open, Close close)
+    {
+        if (open != null)
+            open.stop();
+        return Closer.EXECUTOR.submit(() -> {
+            try
+            {
+                close.run();
+            }
+            catch (Throwable t)
+            {
+                logger.error("The shards of a dropped JSON index were not closed, or their files not deleted", t);
+                throw t;
+            }
+            return null;
+        });
+    }
+
+    /** Closes the shards of an index and deletes their files. */
+    interface Close
+    {
+        void run() throws IOException;
+    }
+
+    /**
+     * Empties the shards for a truncate of the table, see {@link TableQueues#truncate}; nothing once the shards close.
+     * What touches a file runs on a thread of the node for truncates, and this returns after the timeout at the
+     * latest: the shards that are not emptied then fail. The thread left behind goes on until the disk lets it: it
+     * keeps the close of the shards waiting, and counts as work in the data directory. While it runs, the next
+     * truncates fail every shard at once and take no thread, and so does one that finds no thread free.
+     */
+    void truncate(long timeout, TimeUnit unit)
+    {
+        synchronized (truncateLock)
+        {
+            List<ShardQueue.Barrier> barriers = queues.truncating();
+            if (!truncation.isDone())
+            {
+                queues.failTruncate("an earlier truncate still runs");
+                return;
+            }
+            if (!Truncates.FREE.tryAcquire(1))
+            {
+                queues.failTruncate("the " + Truncates.THREADS + " threads for truncates are all taken");
+                return;
+            }
+            try
+            {
+                truncation = Truncates.submit(() -> {
+                    synchronized (changeLock)
+                    {
+                        queues.truncate(barriers, timeout, unit, BOOT_COUNTER, JOURNAL_SEQUENCE);
+                    }
+                    return null;
+                });
+                if (truncation.await(timeout, unit))
+                    queues.failTruncate("it failed");
+                else
+                    queues.failTruncate("it still ran after " + unit.toMillis(timeout) + " ms");
+            }
+            catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+                queues.failTruncate("it was interrupted");
+            }
+            catch (Throwable t)
+            {
+                // as when no thread can be created: the queues give no entry until their shards are emptied or fail
+                queues.failTruncate("it could not start: " + t);
+                throw t;
+            }
+        }
+    }
+
+    /** The threads that empty shards for truncates, shared by the tables of the node, created with the first one. */
+    static final class Truncates
+    {
+        /**
+         * At most this many truncates empty shards at a time, those left behind by a stuck disk included, of which each
+         * table has one at most.
+         */
+        static final int THREADS = 32;
+        static final Semaphore FREE = Semaphore.newSemaphore(THREADS);
+        private static final ExecutorPlus EXECUTOR = executorFactory().pooled("JsonIndexTruncate", THREADS);
+
+        /**
+         * Runs the task; the caller has taken a permit of {@link #FREE}, given back when the task ends.
+         */
+        static Future<?> submit(Callable<?> task)
+        {
+            boolean submitted = false;
+            try
+            {
+                Future<?> future = EXECUTOR.submit(() -> {
+                    try
+                    {
+                        return task.call();
+                    }
+                    catch (Throwable t)
+                    {
+                        logger.error("The shards of a JSON index were not emptied for a truncate", t);
+                        throw t;
+                    }
+                    finally
+                    {
+                        FREE.release(1);
+                    }
+                });
+                submitted = true;
+                return future;
+            }
+            finally
+            {
+                if (!submitted)
+                    FREE.release(1);
+            }
+        }
+    }
+
+    /** The threads that close the shards of dropped indexes, created with the first drop. */
+    private static final class Closer
+    {
+        static final ExecutorPlus EXECUTOR = executorFactory().pooled("JsonIndexCloser", threads());
+
+        /** A few closes held by a stuck disk do not hold the next ones; more than that do, until it answers. */
+        private static int threads()
+        {
+            return Directories.dataDirectories.getAllDirectories().size() + 1;
+        }
     }
 
     private static Throwable closeShards(List<IndexShard> shards,
@@ -375,8 +589,18 @@ public final class LiveShards implements ReadShards
                     logger.info("Deleting the files of the JSON index in {}", directory);
                     PathUtils.deleteRecursive(directory);
                 }
-                // an index created meanwhile has its files there
-                Files.delete(directory.getParent());
+                Path jsonIndexes = directory.getParent();
+                Lock lock = JSON_INDEXES_LOCKS.get(jsonIndexes);
+                lock.lock();
+                try
+                {
+                    // an index created meanwhile has its files there
+                    Files.delete(jsonIndexes);
+                }
+                finally
+                {
+                    lock.unlock();
+                }
             }
             catch (NoSuchFileException | DirectoryNotEmptyException e)
             {

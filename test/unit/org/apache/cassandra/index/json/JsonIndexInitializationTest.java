@@ -95,6 +95,7 @@ public class JsonIndexInitializationTest extends CQLTester
 
         // only an initialization that succeeds clears it: the shards open on the empty table, which they cover
         index.lifecycle().getInitializationTask().call();
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
         assertThat(status()).isEqualTo(Index.Status.BUILD_SUCCEEDED);
         assertThat(index.status().failure()).isNull();
     }

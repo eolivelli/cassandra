@@ -799,6 +799,7 @@ public class JsonQueryTest extends CQLTester
         for (IndexShard shard : live().shards())
             engines.add(shard.engineBehindTheQueue());
         dropIndex("DROP INDEX %s." + indexName);
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
         assertThatThrownBy(() -> query("{}")).isInstanceOf(InvalidRequestException.class);
         // no read kept a reader of a shard
         for (ShardEngine engine : engines)

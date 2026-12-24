@@ -21,7 +21,6 @@ import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -30,6 +29,7 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
@@ -50,8 +50,10 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaChangeListener;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.ViewMetadata;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
 import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -66,12 +68,14 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * {@link LiveShards}). The rows that the table holds already, and the writes whose indexer ran before, are not indexed:
  * a build or a scan of existing data starts only once the shards are open. A failure to open them leaves nothing open,
  * and the index reports it as the failure of its initialization. The flush task of each memtable commits the shards
- * (see {@link org.apache.cassandra.index.json.write.TableFlushes}). The shards are closed by the invalidate task, at
- * the drop of the index or of its table, which deletes their files, and by the unload task, which keeps them. Nothing
- * closes them when the node shuts down: the process ends with them.
+ * (see {@link org.apache.cassandra.index.json.write.TableFlushes}), and the truncate task empties them. The shards are
+ * closed by the invalidate task, at the drop of the index or of its table, which stops them and leaves the waits, the
+ * close and the deletion of their files to a thread of its own, and by the unload task, which closes them and keeps
+ * their files. Nothing closes them when the node shuts down: the process ends with them.
  * <p>
  * The index reports itself built, and so queryable, only when its shards cover the table: once they are open, the
- * writes that took no indexer before have ended, and the table then has no sstable and no memtable with a row. Without
+ * writes that took no indexer before have ended, which a scheduled poll checks, and the table then has no sstable and
+ * no memtable with a row; after a truncate, when the table holds no row. Without
  * a build, nothing covers a table that holds rows: the index stays building. An sstable that the table gets other than
  * by a flush, as streaming and imports give, makes it building again; a shard that fails or a write dropped without
  * being indexed makes it failed. A change of the schema of the table keeps what the index reports.
@@ -94,7 +98,10 @@ public final class IndexLifecycle
     static final String BECAME_DOCUMENT_INDEX = "The index became the document index of the table after it was " +
                                                 "initialized, so its shards are not open: drop and create it again";
 
-    private static final long WRITE_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
+
+    /** How often the opening looks at the writes that started before the shards opened. */
+    private static final long WRITE_POLL_MILLIS = 10;
 
     private final Index index;
     private final ColumnFamilyStore table;
@@ -116,6 +123,13 @@ public final class IndexLifecycle
     private volatile LiveShards shards;
     /** Set by the drop or the unload: nothing opens afterwards. */
     private volatile boolean shardsClosed;
+    /**
+     * Whether a check has found that the writes that started before the shards opened, which took no indexer, have
+     * ended. Guarded by this.
+     */
+    private boolean earlierWritesEnded;
+    /** Completed once the shards that the last drop closed are closed and their files deleted. */
+    private volatile Future<?> closing = ImmediateFuture.success(null);
     /** Whether the shards hold every row of the table. Guarded by this. */
     private boolean covered;
     /** The events that made the shards miss rows of the table so far. Guarded by this. */
@@ -206,10 +220,11 @@ public final class IndexLifecycle
         AsyncPromise<Void> done = new AsyncPromise<>();
         initialization = done;
         return () -> {
+            boolean checking;
             try
             {
                 checkTable();
-                openShards();
+                checking = openShards(done);
             }
             catch (Throwable t)
             {
@@ -218,13 +233,15 @@ public final class IndexLifecycle
                 throw t;
             }
             initialized(null);
-            done.trySuccess(null);
+            if (!checking)
+                done.trySuccess(null);
             return null;
         };
     }
 
     /**
-     * @return completed when the last initialization task has ended
+     * @return completed when the last initialization task has ended, and the check of the writes that started before
+     * the shards it opened has decided
      */
     @VisibleForTesting
     public Future<Void> initialization()
@@ -234,49 +251,122 @@ public final class IndexLifecycle
 
     /**
      * Opens the shards of the document index, once, also while the table breaks a rule, which a change of the table
-     * may fix, and decides whether they cover the table.
+     * may fix, and starts the check that decides whether they cover the table.
+     *
+     * @param checked completed once the check of the writes that started before the shards opened decides
+     * @return whether the shards opened, and that check started
      */
-    private void openShards() throws IOException
+    private boolean openShards(AsyncPromise<Void> checked) throws IOException
     {
         synchronized (shardsLock)
         {
             IndexView current = view;
             if (shardsClosed || shards != null)
-                return;
+                return false;
             initializedWith(current.role());
             if (!current.handlesDocuments())
-                return;
-            shards = LiveShards.open(table, current, writes.get(), this::shardsFailed);
-            // subscribed before the check, which an sstable added meanwhile then makes fail
-            table.getTracker().subscribe(sstables);
+                return false;
+            // before the writes are queued: a truncate that comes before the shards are published empties nothing
             long events = uncoveringEvents();
-            boolean ended = awaitWritesWithoutIndexer(DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.NANOSECONDS));
-            if (!ended)
-                logger.warn("JSON index {} on {} stays building: writes that started before its shards opened " +
-                            "still run", current.metadata().name, table.metadata());
-            covered(events, ended && holdsNoRow(table));
+            LiveShards opened = LiveShards.open(table, current, writes.get(), this::shardsFailed);
+            if (!publish(opened))
+            {
+                opened.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, false);
+                return false;
+            }
+            new WritesCheck(opened, events, checked).start();
+            return true;
         }
     }
 
     /**
-     * Waits for the writes of the node that started before: those that took no indexer, before the shards opened,
-     * have then put their rows in the memtables.
-     *
-     * @return false when one still runs after the timeout, or the thread is interrupted
+     * @return false when a drop or an unload came while the shards opened: they are not published
      */
-    private static boolean awaitWritesWithoutIndexer(long timeoutNanos)
+    private synchronized boolean publish(LiveShards opened)
     {
-        OpOrder.Barrier barrier = Keyspace.writeOrder.newBarrier();
-        barrier.issue();
-        long deadline = nanoTime() + timeoutNanos;
-        while (!barrier.allPriorOpsAreFinished())
-        {
-            if (nanoTime() - deadline >= 0 || Thread.currentThread().isInterrupted())
-                return false;
-            // the barrier can only be awaited without a bound; a write takes about a millisecond
-            LockSupport.parkNanos(WRITE_POLL_NANOS);
-        }
+        if (shardsClosed)
+            return false;
+        // subscribed before the check, which an sstable added meanwhile then makes fail
+        table.getTracker().subscribe(sstables);
+        shards = opened;
         return true;
+    }
+
+    /**
+     * Decides whether the shards cover the table once the writes of the node that started before they opened have
+     * ended: those took no indexer, and have then put their rows in the memtables. A scheduled poll looks at a barrier
+     * of the writes, so that the opening holds no thread meanwhile: a write held longer than
+     * {@code write_request_timeout} is logged, and only delays the decision.
+     */
+    private final class WritesCheck implements Runnable
+    {
+        private final LiveShards opened;
+        /** The events that made the shards miss rows before the check. */
+        private final long events;
+        private final AsyncPromise<Void> checked;
+        private final OpOrder.Barrier barrier = Keyspace.writeOrder.newBarrier();
+        private long deadline;
+
+        WritesCheck(LiveShards opened, long events, AsyncPromise<Void> checked)
+        {
+            this.opened = opened;
+            this.events = events;
+            this.checked = checked;
+        }
+
+        void start()
+        {
+            barrier.issue();
+            deadline = nanoTime() + DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.NANOSECONDS);
+            schedule();
+        }
+
+        private void schedule()
+        {
+            ScheduledExecutors.optionalTasks.schedule(this, WRITE_POLL_MILLIS, TimeUnit.MILLISECONDS);
+        }
+
+        @Override
+        public void run()
+        {
+            try
+            {
+                if (shards != opened)
+                {
+                    ended();
+                    return;
+                }
+                if (checkWritesWithoutIndexer(barrier))
+                {
+                    earlierWritesEnded(events, holdsNoRow(table));
+                    ended();
+                    return;
+                }
+                if (nanoTime() - deadline >= 0)
+                    noSpamLogger.warn("JSON index {} on {} stays building for now: writes that started before its " +
+                                      "shards opened still run", view.metadata().name, table.metadata());
+                schedule();
+            }
+            catch (Throwable t)
+            {
+                logger.error("The check of the writes that started before the shards of JSON index {} on {} opened " +
+                             "failed: the index stays building", view.metadata().name, table.metadata(), t);
+                ended();
+            }
+        }
+
+        private void ended()
+        {
+            checked.trySuccess(null);
+        }
+    }
+
+    /**
+     * @return whether the writes before the barrier have ended
+     */
+    private static boolean checkWritesWithoutIndexer(OpOrder.Barrier barrier)
+    {
+        return barrier.allPriorOpsAreFinished();
     }
 
     /**
@@ -306,12 +396,38 @@ public final class IndexLifecycle
     }
 
     /**
+     * What a check that runs now finds does not count: a truncate drops queued writes whose rows may stay in the table.
+     *
+     * @return the events that a check made after the truncate starts from
+     */
+    private synchronized long voidChecks()
+    {
+        return ++uncoveringEvents;
+    }
+
+    private synchronized void earlierWritesEnded(long events, boolean holdsEveryRow)
+    {
+        earlierWritesEnded = true;
+        covered(events, holdsEveryRow);
+    }
+
+    private synchronized boolean haveEarlierWritesEnded()
+    {
+        return earlierWritesEnded;
+    }
+
+    /**
+     * Reports what a check of the rows of the table found, unless an event made the shards miss rows since.
+     *
      * @param events the events that made the shards miss rows before the check
      * @param holdsEveryRow what the check found
      */
     private synchronized void covered(long events, boolean holdsEveryRow)
     {
-        covered = holdsEveryRow && events == uncoveringEvents;
+        if (events != uncoveringEvents)
+            return;
+        covered = holdsEveryRow;
+        reportStatus();
     }
 
     /**
@@ -365,36 +481,68 @@ public final class IndexLifecycle
 
     /**
      * Closes the shards, which no later initialization opens again, and deletes the files of a document index when
-     * asked. The waits for what the shards still do are bounded by {@code flush_wait_timeout}.
+     * asked. The waits for what the shards still do are bounded by {@code flush_wait_timeout}. When the files are
+     * deleted, as at a drop, only what stops the writes, the refreshes and the flushes runs here, which waits for
+     * nothing and touches no file; the wait for an opening that runs, the other waits, the close and the deletion run
+     * on a thread of their own (see {@link #closing}).
      */
     @VisibleForTesting
     public void closeShards(boolean deleteFiles) throws IOException
     {
         if (inert)
             return;
+        LiveShards open = unpublish();
+        IndexView current = view;
+        if (!deleteFiles)
+            closeUnpublished(open, current, false);
+        else if (open != null || (current.options() != null && current.options().isDocumentIndex()))
+            closing = LiveShards.closeLater(open, () -> closeUnpublished(open, current, true));
+    }
+
+    /**
+     * Takes the shards from the index.
+     *
+     * @return the shards that were open, null when none was
+     */
+    @Nullable
+    private synchronized LiveShards unpublish()
+    {
+        shardsClosed = true;
+        LiveShards open = shards;
+        if (open == null)
+            return null;
+        table.getTracker().unsubscribe(sstables);
+        uncovered("its shards are closed");
+        shards = null;
+        return open;
+    }
+
+    /**
+     * Waits for the opening that runs, if any, which closes the shards it cannot publish.
+     */
+    private void closeUnpublished(@Nullable LiveShards open, IndexView current, boolean deleteFiles) throws IOException
+    {
         synchronized (shardsLock)
         {
-            shardsClosed = true;
-            LiveShards open = shards;
-            try
-            {
-                if (open != null)
-                {
-                    table.getTracker().unsubscribe(sstables);
-                    uncovered("its shards are closed");
-                    long timeout = DatabaseDescriptor.getRawConfig().json_index.flush_wait_timeout.toMilliseconds();
-                    open.close(timeout, TimeUnit.MILLISECONDS, deleteFiles);
-                }
-                else if (deleteFiles && view.options() != null && view.options().isDocumentIndex())
-                {
-                    LiveShards.deleteFiles(table, view.nonce());
-                }
-            }
-            finally
-            {
-                shards = null;
-            }
+            if (open != null)
+                open.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, deleteFiles);
+            else if (deleteFiles)
+                LiveShards.deleteFiles(table, current.nonce());
         }
+    }
+
+    private static long closeTimeoutMillis()
+    {
+        return DatabaseDescriptor.getRawConfig().json_index.flush_wait_timeout.toMilliseconds();
+    }
+
+    /**
+     * @return completed once the shards that the last drop closed are closed and their files deleted
+     */
+    @VisibleForTesting
+    public Future<?> closing()
+    {
+        return closing;
     }
 
     /** @see Index#getMetadataReloadTask(IndexMetadata) */
@@ -543,15 +691,55 @@ public final class IndexLifecycle
     }
 
     /**
-     * Nothing yet: the documents of the truncated rows stay in the shards. A query reads the row of each match and
-     * checks it, so it returns no truncated row; only its estimates and the size of its pages see the documents.
+     * Empties the open shards after the table dropped its truncated sstables (see {@link LiveShards#truncate}); a shard
+     * that cannot be emptied fails. The shards then cover the table if it holds no row; while writes that started
+     * before the shards opened may still run, a new check of them decides. The task never throws: the table saves its
+     * truncation record after it.
      *
      * @see Index#getTruncateTask(long)
      */
     @Nullable
     public Callable<?> getTruncateTask(long truncatedAt)
     {
-        return null;
+        if (inert)
+            return null;
+        return () -> {
+            try
+            {
+                truncate();
+            }
+            catch (Throwable t)
+            {
+                logger.error("The truncate of JSON index {} on {} failed", view.metadata().name, table.metadata(), t);
+                uncovered("its truncate failed");
+            }
+            return null;
+        };
+    }
+
+    /**
+     * Without the lock of the shards, for which a drop would wait: the shards close only once their truncate has ended.
+     */
+    private void truncate()
+    {
+        // before the look at the shards: the check of those that are opening then does not report them as built
+        long events = voidChecks();
+        LiveShards open = shards;
+        if (open == null)
+            return;
+        long timeout = DatabaseDescriptor.getRawConfig().json_index.flush_wait_timeout.toMilliseconds();
+        open.truncate(timeout, TimeUnit.MILLISECONDS);
+        // dropped meanwhile
+        if (shards != open)
+            return;
+        // not left to the next tick of the refreshes, until which the index would be reported as built
+        String failure = open.queues().failure();
+        if (failure != null)
+            shardsFailed(failure);
+        else if (haveEarlierWritesEnded())
+            covered(events, holdsNoRow(table));
+        else
+            new WritesCheck(open, events, new AsyncPromise<>()).start();
     }
 
     /** @see Index#getPreJoinTask(boolean) */

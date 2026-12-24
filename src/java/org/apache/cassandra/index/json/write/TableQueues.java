@@ -16,9 +16,12 @@
 
 package org.apache.cassandra.index.json.write;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
+import javax.annotation.Nullable;
 
 import com.google.common.base.Preconditions;
 
@@ -31,6 +34,8 @@ import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.lifecycle.StatementRules;
 import org.apache.cassandra.index.json.shard.ShardRing;
 import org.apache.cassandra.schema.ColumnMetadata;
+
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
  * The queues of the open shards of the index of one table, with its shares of the spaces of the queues and the epochs
@@ -137,6 +142,86 @@ public final class TableQueues implements AutoCloseable
         }
         writes.close();
         refreshes.close();
+    }
+
+    /**
+     * Starts a truncate of the table: the entries queued now are dropped, without counting as dropped, and no thread
+     * takes an entry of a shard until {@link #truncate} has emptied it. The writes queued meanwhile wait, and are
+     * indexed afterwards. Touches no file.
+     *
+     * @return for each shard, in the order of {@link #queues}, what passes once the batches that run now have ended
+     */
+    public List<ShardQueue.Barrier> truncating()
+    {
+        List<ShardQueue.Barrier> barriers = new ArrayList<>();
+        for (ShardQueue queue : queues())
+            barriers.add(queue.truncating());
+        return barriers;
+    }
+
+    /**
+     * Empties the shards for the truncate that {@link #truncating} started, one after the other: waits for the batches
+     * that ran then, deletes the documents and commits. The disk can hold it for ever. A shard whose batch still runs
+     * after the timeout and one that fails to empty itself fail, as they keep documents of truncated rows; one that has
+     * failed, as those that {@link #failTruncate} gave up, and one whose queue is closed are left as they are.
+     *
+     * @param barriers what {@link #truncating} returned
+     * @param timeout for the batches, shared by the shards
+     * @param bootCounter written in the commits
+     * @param journalSequence written in the commits
+     */
+    public void truncate(List<ShardQueue.Barrier> barriers,
+                         long timeout,
+                         TimeUnit unit,
+                         long bootCounter,
+                         long journalSequence) throws InterruptedException
+    {
+        long deadline = nanoTime() + unit.toNanos(timeout);
+        List<ShardQueue> all = queues();
+        for (int i = 0; i < all.size(); i++)
+        {
+            ShardQueue queue = all.get(i);
+            if (queue.hasFailed() || queue.isClosed())
+                continue;
+            if (barriers.get(i).await(Math.max(0, deadline - nanoTime()), TimeUnit.NANOSECONDS))
+                queue.truncate(bootCounter, journalSequence);
+            else
+                queue.fail(new IllegalStateException("A truncate could not empty the shard: a batch still ran after " +
+                                                     unit.toMillis(timeout) + " ms"));
+        }
+    }
+
+    /**
+     * Fails the shards that the truncate which runs has not emptied. Touches no file.
+     */
+    public void failTruncate(String reason)
+    {
+        for (ShardQueue queue : queues())
+        {
+            if (queue.isTruncating() && !queue.isClosed())
+                queue.fail(new IllegalStateException("A truncate could not empty the shard: " + reason));
+        }
+    }
+
+    /**
+     * @return why the shards of the table miss documents, null when they miss none
+     */
+    @Nullable
+    public String failure()
+    {
+        for (ShardQueue queue : queues())
+        {
+            if (queue.hasFailed())
+                return "The shard " + queue + " failed and takes no entry any more";
+        }
+        long dropped = droppedEntries();
+        long byGaps = droppedByGaps();
+        if (dropped > 0 && byGaps > 0)
+            return dropped + " writes of the table were dropped without being indexed, " + byGaps + " of them " +
+                   "because a flush of the table could not wait for the index";
+        if (dropped > 0)
+            return dropped + " writes of the table were dropped without being indexed";
+        return null;
     }
 
     public boolean hasShards()

@@ -353,14 +353,14 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
     one thread. A directory where every thread reads more slowly than that for 10 seconds, with no write and no batch,
     is still taken for stalled: an overloaded hard disk or a throttled network volume.
   - *Which threads.* The indexer threads, from the permit of their batch to its end, and in a base read; the thread of a
-    commit; the thread of a refresh; and the threads that merge in the directory, whose CPU time counts although a merge
-    alone never stalls it, as it may wait for its turn to write. They are also those that hold a lock of a shard for
-    long: the lock of its refreshes (indexer threads, refreshes), of its commits (commits), and those of the
-    `IndexWriter` (all of them). The other holders of these locks, a search that opens a reader and the tick of the
-    scheduler, neither compute nor read under them. An operation that is added later and locks the writer for long (the
-    `deleteAll` of a truncate, a split) must be counted too (`IndexerPool.workStarted`): otherwise the threads that wait
-    for it look blocked. A forced merge must not: its caller looks again every 50 ms, without a lock, so it would hide a
-    dead disk, and its merges are counted already.
+    commit; the thread of a refresh; that of a truncate while it empties a shard; and the threads that merge in the
+    directory, whose CPU time counts although a merge alone never stalls it, as it may wait for its turn to write. They
+    are also those that hold a lock of a shard for long: the lock of its refreshes (indexer threads, refreshes), of its
+    commits (commits), and those of the `IndexWriter` (all of them). The other holders of these locks, a search that
+    opens a reader and the tick of the scheduler, neither compute nor read under them. An operation that is added later
+    and locks the writer for long (a split) must be counted too (`IndexerPool.workStarted`): otherwise the threads that
+    wait for it look blocked. A forced merge must not: its caller looks again every 50 ms, without a lock, so it would
+    hide a dead disk, and its merges are counted already.
   - *A merge can hide a stuck commit for a while.* As long as one merge of the directory computes, the directory is not
     stalled, though every write there is held. It ends by itself, since a merge has to write: the stall comes up to the
     longest time that a merge computes without a write later, measured at 0.23 s for 400,000 documents and 0.57 s for 2

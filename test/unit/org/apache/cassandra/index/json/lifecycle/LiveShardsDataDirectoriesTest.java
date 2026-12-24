@@ -157,6 +157,7 @@ public class LiveShardsDataDirectoriesTest extends CQLTester
         assertThat(directoriesWithDocuments).hasSize(2);
 
         dropIndex("DROP INDEX %s.docs");
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
         for (Path directory : used)
         {
             assertThat(directory).doesNotExist();

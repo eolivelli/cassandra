@@ -16,8 +16,10 @@
 
 package org.apache.cassandra.index.json.write;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
@@ -944,6 +946,223 @@ public class ShardQueueTest
         assertThat(queue.committedChanges()).isEqualTo(1);
         assertThat(queue.shard().lastCommit()).isNotSameAs(before);
         assertThat(queue.commit(1, 0)).isFalse();
+    }
+
+    /**
+     * A truncate drops what is queued, without counting it as dropped, and the gaps; a batch in flight is waited for,
+     * and dropped when given back; then the shard is empty, refreshed and committed, the versions of its keys are
+     * forgotten, and what was queued meanwhile is applied afterwards.
+     */
+    @Test
+    public void testTruncateEmptiesTheShard() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        TableQueues table = fixture.table;
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        // applied, not refreshed: its version is kept
+        write(table, 1, 5);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        queue.apply(batch);
+        queue.release(part, batch);
+        PreparedEntry inFlight = write(table, 2, 5);
+        write(table, 3, 6);
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 1, Long.MAX_VALUE);
+        assertThat(batch).containsExactly(inFlight.entry());
+        queue.gap(5);
+        assertThat(queue.hasGap(5)).isTrue();
+        long dropped = table.droppedEntries();
+        long committed = queue.committedChanges();
+
+        ShardQueue.Barrier barrier = queue.truncating();
+        assertThat(queue.hasGap(5)).isFalse();
+        assertThat(queue.queuedEntries()).isEmpty();
+        assertThat(table.droppedEntries()).isEqualTo(dropped);
+        assertThat(barrier.isPassed()).isFalse();
+        PreparedEntry later = write(table, 4, 5);
+        assertThat(queue.claim(1, NO_TARGET)).isEqualTo(-1);
+        queue.giveBack(part, batch);
+        assertThat(barrier.isPassed()).isTrue();
+        assertThat(queue.queuedEntries()).containsExactly(later.entry());
+        assertThat(inFlight.entry().charge).isNull();
+        // no thread took the part, yet none may
+        assertThat(queue.claim(1, NO_TARGET)).isEqualTo(-1);
+
+        queue.truncate(1, 0);
+        assertThat(shard.shard.engine().statistics().liveDocuments()).isZero();
+        assertThat(queue.committedChanges()).isGreaterThan(committed);
+        assertThat(queue.shard().lastCommit()).isNotNull();
+        write(table, 1, 6);
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).hasSize(2);
+        int before = shard.applied.size();
+        queue.apply(batch);
+        queue.release(part, batch);
+        // no version of the key is left: it is added, not replaced
+        assertThat(shard.applied.subList(before, shard.applied.size())).extracting(DocumentUpdate::kind)
+                                                                      .containsOnly(DocumentUpdate.Kind.ADD);
+        assertThat(queue.refresh()).isTrue();
+        assertThat(shard.shard.engine().statistics().liveDocuments()).isEqualTo(2);
+        assertThat(table.droppedEntries()).isEqualTo(dropped);
+        assertThat(queue.pending()).isZero();
+        assertThat(fixture.writes.used()).isZero();
+    }
+
+    /**
+     * A thread that took a part before a truncate started takes no entry of it meanwhile: what is queued then is for
+     * the emptied shard.
+     */
+    @Test
+    public void testNothingIsTakenDuringATruncate() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        write(fixture.table, 1, 5);
+        int part = queue.claim(1, NO_TARGET);
+        ShardQueue.Barrier barrier = queue.truncating();
+        assertThat(barrier.isPassed()).isTrue();
+        PreparedEntry later = write(fixture.table, 2, 5);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).isEmpty();
+        queue.release(part, batch);
+
+        queue.truncate(1, 0);
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).containsExactly(later.entry());
+        queue.release(part, batch);
+        assertThat(fixture.writes.used()).isZero();
+    }
+
+    /**
+     * The refresh entries that a batch leaves unread or does not start while a truncate runs are dropped, without
+     * counting as dropped: the truncate does not wait for them.
+     */
+    @Test
+    public void testTruncateDropsWhatABatchLeaves() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        TableQueues table = fixture.table;
+        table.enqueueRefresh(decorated(1), 5);
+        table.enqueueRefresh(decorated(2), 5);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).hasSize(2);
+        ShardQueue.Barrier barrier = queue.truncating();
+        assertThat(barrier.isPassed()).isFalse();
+
+        queue.release(part, batch, List.of(batch.get(0)), List.of(batch.get(1)));
+        assertThat(barrier.isPassed()).isTrue();
+        assertThat(queue.pending()).isZero();
+        assertThat(queue.waitingReads()).isZero();
+        assertThat(table.droppedEntries()).isZero();
+        assertThat(fixture.refreshes.used()).isZero();
+        queue.truncate(1, 0);
+        assertThat(queue.hasFailed()).isFalse();
+    }
+
+    /**
+     * A truncate after a refresh that failed forgets every version, those put after that refresh included, which the
+     * next refresh alone keeps.
+     */
+    @Test
+    public void testTruncateAfterAFailedRefresh() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        write(fixture.table, 1, 5);
+        applyAll(queue);
+        shard.beforeRefresh = () -> {
+            throw new IOException("Input/output error");
+        };
+        assertThatThrownBy(queue::refresh).hasMessageContaining("Input/output error");
+        shard.beforeRefresh = () -> {};
+        write(fixture.table, 2, 5);
+        applyAll(queue);
+
+        queue.truncating();
+        queue.truncate(1, 0);
+        int before = shard.applied.size();
+        write(fixture.table, 2, 5);
+        applyAll(queue);
+        assertThat(shard.applied).hasSize(before + 1);
+        assertThat(shard.applied.get(shard.applied.size() - 1).kind()).isEqualTo(DocumentUpdate.Kind.ADD);
+    }
+
+    /**
+     * A truncate fails the shard that it cannot empty and goes on with the others: also with one whose directory was
+     * found stalled, as the disk may work again, but not with one whose queue is closed.
+     */
+    @Test
+    public void testTruncateOfAShardThatFails() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, NO_TARGET, 4);
+        for (int i = 0; i < 4; i++)
+            fixture.addShard("data" + i, ShardRole.SERVING, 10);
+        fixture.open();
+        List<Integer> emptied = new ArrayList<>();
+        for (int i = 0; i < 4; i++)
+        {
+            int number = i;
+            fixture.shards.get(i).beforeDeleteAll = () -> {
+                emptied.add(number);
+                if (number == 0)
+                    throw new IOException("Input/output error");
+            };
+        }
+        fixture.shards.get(1).queue.close();
+        IndexerPool.DirectoryWork work = fixture.pool.workStarted(fixture.shards.get(2).dataDirectory);
+        for (int second = 1; second <= 12; second++)
+            fixture.pool.tick(TimeUnit.SECONDS.toNanos(second));
+        assertThat(fixture.pool.isStalled(fixture.shards.get(2).dataDirectory)).isTrue();
+
+        fixture.truncate(1, TimeUnit.MINUTES);
+        assertThat(emptied).containsExactly(0, 2, 3);
+        assertThat(fixture.shards.get(0).queue.hasFailed()).isTrue();
+        assertThat(fixture.shards.get(1).queue.hasFailed()).isFalse();
+        assertThat(fixture.shards.get(2).queue.hasFailed()).isFalse();
+        assertThat(fixture.shards.get(3).queue.hasFailed()).isFalse();
+        assertThat(fixture.shards.get(3).shard.lastCommit()).isNotNull();
+
+        // the shard that failed takes no entry any more, and is left alone
+        emptied.clear();
+        fixture.truncate(1, TimeUnit.MINUTES);
+        assertThat(emptied).containsExactly(2, 3);
+        work.ended(false);
+    }
+
+    /**
+     * A shard whose batch still runs after the time of the truncate fails, and is not emptied beside the batch, whose
+     * documents would stay.
+     */
+    @Test
+    public void testTruncateDoesNotWaitForABatchForEver() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        List<Integer> emptied = new ArrayList<>();
+        fixture.shards.get(0).beforeDeleteAll = () -> emptied.add(0);
+        write(fixture.table, 1, 5);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).hasSize(1);
+        assertThat(fixture.table.failure()).isNull();
+
+        fixture.truncate(1, TimeUnit.MILLISECONDS);
+        assertThat(queue.hasFailed()).isTrue();
+        assertThat(emptied).isEmpty();
+        assertThat(fixture.table.failure()).contains("failed and takes no entry any more");
+        queue.giveBack(part, batch);
+        assertThat(fixture.writes.used()).isZero();
+    }
+
+    /** Applies the entries queued, as one batch. */
+    private static void applyAll(ShardQueue queue) throws IOException
+    {
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        queue.apply(batch);
+        queue.release(part, batch);
     }
 
     /** Queues a write of the key in a memtable of the epoch, as the write path does when the put returns. */

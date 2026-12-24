@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.lifecycle;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -37,6 +38,7 @@ import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -86,10 +88,48 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                                     LiveShardsFailureTest.PUT + "\")"),
                    @BMRule(name = "wait for the writes without an indexer",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.IndexLifecycle",
-                           targetMethod = "awaitWritesWithoutIndexer",
+                           targetMethod = "checkWritesWithoutIndexer",
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.WRITE_BARRIER + "\")"),
+                   @BMRule(name = "a check that has looked at the rows of the table",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.IndexLifecycle$WritesCheck",
+                           targetMethod = "run",
+                           targetLocation = "AT INVOKE earlierWritesEnded" + FaultPointRule.COMPILE,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.CHECKED + "\")"),
+                   @BMRule(name = "deletion of the files of an index without shards",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.LiveShards",
+                           targetMethod = "deleteFiles(org.apache.cassandra.db.ColumnFamilyStore, java.lang.String)",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.DELETE_FILES + "\")"),
+                   @BMRule(name = "the publication of the shards that opened",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.IndexLifecycle",
+                           targetMethod = "openShards",
+                           targetLocation = "AT INVOKE publish" + FaultPointRule.COMPILE,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.PUBLISH + "\")"),
+                   @BMRule(name = "a truncate given to its thread",
+                           targetClass = "org.apache.cassandra.concurrent.ThreadPoolExecutorPlus",
+                           targetMethod = "submit(java.util.concurrent.Callable)",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "callerEquals(\"org.apache.cassandra.index.json.lifecycle." +
+                                       "LiveShards$Truncates.submit\", true, true)",
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.START_TRUNCATE + "\")"),
+                   @BMRule(name = "the documents of a shard deleted by a truncate",
+                           targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
+                           targetMethod = "truncate",
+                           targetLocation = "AT INVOKE deleteAll" + FaultPointRule.COMPILE,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.DELETE_ALL + "\")"),
+                   @BMRule(name = "the commit of a truncate",
+                           targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
+                           targetMethod = "truncate",
+                           targetLocation = "AT INVOKE commit" + FaultPointRule.COMPILE,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.TRUNCATE_COMMIT + "\")"),
                    @BMRule(name = "a batch applied to a shard",
                            targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
                            targetMethod = "apply",
@@ -108,6 +148,12 @@ public class LiveShardsFailureTest extends CQLTester
     static final String SECOND_SHARD = "creation of the second shard";
     static final String PUT = "put of a row";
     static final String WRITE_BARRIER = "wait for the writes without an indexer";
+    static final String CHECKED = "check that looked at the rows";
+    static final String DELETE_FILES = "deletion of the files";
+    static final String PUBLISH = "publication of the shards";
+    static final String START_TRUNCATE = "start of a truncate";
+    static final String DELETE_ALL = "deletion of every document";
+    static final String TRUNCATE_COMMIT = "commit of a truncate";
     static final String APPLY = "apply of a batch";
     static final String UNCHARGE = "charges given back";
 
@@ -185,7 +231,8 @@ public class LiveShardsFailureTest extends CQLTester
     }
 
     /**
-     * A drop of the index while its shards open waits for the opening, then closes and deletes everything.
+     * A drop of the index while its shards open returns at once, on the thread that applies the schema; what the
+     * opening creates is closed and deleted once it ends.
      */
     @Test
     public void testDropDuringTheOpening() throws Throwable
@@ -193,31 +240,21 @@ public class LiveShardsFailureTest extends CQLTester
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         int open = NodeShards.node().openShards();
         JsonIndex index;
-        Thread drop;
-        AtomicReference<Throwable> dropFailure = new AtomicReference<>();
         try (Fault fault = FaultPoints.stop(SECOND_SHARD))
         {
             createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
             index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
             fault.awaitHit();
-            drop = new Thread(() -> {
-                try
-                {
-                    dropIndex("DROP INDEX %s.docs");
-                }
-                catch (Throwable t)
-                {
-                    dropFailure.set(t);
-                }
-            });
-            drop.start();
-            // the drop waits for the opening to end
-            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> isClosingShards(drop));
+            assertReturns(fault, () -> dropIndex("DROP INDEX %s.docs"));
+            assertThat(index.lifecycle().initialization().isDone()).isFalse();
+            // what deletes the files waits for the opening, which would create some again behind it
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> isAnyClosingShards() || isAnyDeletingFiles());
+            assertThat(isAnyDeletingFiles()).isFalse();
+            assertThat(index.lifecycle().closing().isDone()).isFalse();
         }
-        drop.join(TimeUnit.MINUTES.toMillis(1));
-        assertThat(drop.isAlive()).isFalse();
-        assertThat(dropFailure.get()).isNull();
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
 
         assertThat(index.lifecycle().shards()).isNull();
         assertThat(index.writes().queues()).isNull();
@@ -227,18 +264,176 @@ public class LiveShardsFailureTest extends CQLTester
         assertNoFiles(index);
     }
 
-    /** @return whether the thread waits to close shards */
-    private static boolean isClosingShards(Thread thread)
+    /**
+     * A drop of an index whose opening failed returns while the deletion of its files is held by the disk.
+     */
+    @Test
+    public void testDropAfterAFailedOpening() throws Throwable
     {
-        if (thread.getState() != Thread.State.BLOCKED)
-            return false;
-        for (StackTraceElement frame : thread.getStackTrace())
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index;
+        try (Fault fault = FaultPoints.fail(SECOND_SHARD, () -> new IOException("broken disk")))
         {
-            if (frame.getClassName().equals(IndexLifecycle.class.getName())
-                && frame.getMethodName().equals("closeShards"))
-                return true;
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            assertThatThrownBy(() -> index.lifecycle().initialization().get(1, TimeUnit.MINUTES))
+            .isInstanceOf(ExecutionException.class);
+        }
+        try (Fault delete = FaultPoints.stop(DELETE_FILES))
+        {
+            assertReturns(delete, () -> dropIndex("DROP INDEX %s.docs"));
+            delete.awaitHit();
+            assertThat(index.lifecycle().closing().isDone()).isFalse();
+        }
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
+        assertNoFiles(index);
+    }
+
+    /**
+     * A drop held by the disk does not hold the close of an index of another table dropped later.
+     */
+    @Test
+    public void testCloseDoesNotWaitForAnotherOne() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX held ON %s (doc) USING 'JsonIndex'");
+        JsonIndex held = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("held");
+        held.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            apply.awaitHit();
+            dropIndex("DROP INDEX %s.held");
+
+            createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+            dropIndex("DROP INDEX %s.docs");
+            index.lifecycle().closing().get(1, TimeUnit.MINUTES);
+            assertThat(held.lifecycle().closing().isDone()).isFalse();
+            assertNoFiles(index);
+        }
+        held.lifecycle().closing().get(1, TimeUnit.MINUTES);
+    }
+
+    /**
+     * The close of a dropped index waits for the shard that another index of the table creates before it deletes the
+     * directory that they share, if it is empty.
+     */
+    @Test
+    public void testDeletionWaitsForACreation() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex first = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        first.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        JsonIndex second;
+        try (Fault apply = FaultPoints.stop(APPLY); Fault create = FaultPoints.stop(SECOND_SHARD))
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            apply.awaitHit();
+            dropIndex("DROP INDEX %s.docs");
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            second = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            create.awaitHit();
+            apply.close();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> first.lifecycle().closing().isDone() || isAnyDeletingFiles());
+            assertThat(first.lifecycle().closing().isDone()).isFalse();
+        }
+        first.lifecycle().closing().get(1, TimeUnit.MINUTES);
+        second.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertNoFiles(first);
+        for (Path directory : second.lifecycle().shards().indexDirectories())
+            assertThat(directory).isDirectory();
+    }
+
+    private interface Statement
+    {
+        void run() throws Throwable;
+    }
+
+    /**
+     * Runs a statement that must not wait for what the fault holds, which is released when it does.
+     */
+    private static void assertReturns(Fault held, Statement statement) throws Throwable
+    {
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread thread = new Thread(() -> {
+            try
+            {
+                statement.run();
+            }
+            catch (Throwable t)
+            {
+                failure.set(t);
+            }
+        }, "statement");
+        thread.start();
+        thread.join(TimeUnit.SECONDS.toMillis(30));
+        if (thread.isAlive())
+        {
+            held.close();
+            throw new AssertionError("The statement waits for the held step: " + held);
+        }
+        if (failure.get() != null)
+            throw failure.get();
+    }
+
+    /** @return whether a thread waits for a lock in the deletion of the files of an index */
+    private static boolean isAnyDeletingFiles()
+    {
+        return isAny(Thread.State.WAITING, LiveShards.class, "deleteFiles");
+    }
+
+    /** @return whether a thread waits for an opening to close the shards of an index */
+    private static boolean isAnyClosingShards()
+    {
+        return isAny(Thread.State.BLOCKED, IndexLifecycle.class, "closeUnpublished");
+    }
+
+    private static boolean isAny(Thread.State state, Class<?> in, String method)
+    {
+        for (Map.Entry<Thread, StackTraceElement[]> thread : Thread.getAllStackTraces().entrySet())
+        {
+            if (thread.getKey().getState() != state)
+                continue;
+            for (StackTraceElement frame : thread.getValue())
+            {
+                if (frame.getClassName().equals(in.getName()) && frame.getMethodName().equals(method))
+                    return true;
+            }
         }
         return false;
+    }
+
+    /**
+     * A check that looked at the rows before a truncate, which then drops a queued write whose row stays, does not
+     * report the index as built.
+     */
+    @Test
+    public void testTruncateDuringTheCheckOfTheOpening() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index;
+        try (Fault checked = FaultPoints.stop(CHECKED))
+        {
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            checked.awaitHit();
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            index.getTruncateTask(0).call();
+            // the check that the truncate started, which comes to the same end, is held
+            try (Fault next = FaultPoints.stop(WRITE_BARRIER))
+            {
+                checked.close();
+                next.awaitHit();
+                assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            }
+        }
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
     }
 
     private void assertNoFiles(JsonIndex index)
@@ -374,6 +569,7 @@ public class LiveShardsFailureTest extends CQLTester
             // below the least value of the setting, to keep the test short
             settings.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("10ms");
             dropIndex("DROP INDEX %s.docs");
+            index.lifecycle().closing().get(1, TimeUnit.MINUTES);
             assertThat(applying.hasFailed()).isTrue();
         }
         finally
@@ -440,5 +636,318 @@ public class LiveShardsFailureTest extends CQLTester
         assertThat(barrier.await(0, TimeUnit.NANOSECONDS)).isTrue();
         assertThat(QueueSpace.writes().used()).isZero();
         assertThat(index.lifecycle().shards()).isNull();
+    }
+
+    /**
+     * A write that started before the shards opened and runs past {@code write_request_timeout} only delays the
+     * decision: the check goes on, and once the write ends, on another table, the index is built.
+     */
+    @Test
+    public void testWriteHeldPastTheTimeout() throws Throwable
+    {
+        String other = createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        long writeTimeout = DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.MILLISECONDS);
+        AtomicReference<Throwable> writeFailure = new AtomicReference<>();
+        Thread write;
+        JsonIndex index;
+        try (Fault put = FaultPoints.stop(PUT))
+        {
+            write = new Thread(() -> {
+                try
+                {
+                    execute("INSERT INTO " + KEYSPACE + '.' + other + " (k, v) VALUES (1, 1)");
+                }
+                catch (Throwable t)
+                {
+                    writeFailure.set(t);
+                }
+            });
+            write.start();
+            put.awaitHit();
+            DatabaseDescriptor.setWriteRpcTimeout(100);
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            // each look comes 10 ms after the last one at least, so these take longer than the timeout
+            try (Fault looks = FaultPoints.delay(WRITE_BARRIER, 1))
+            {
+                looks.awaitHits(30);
+            }
+            assertThat(index.lifecycle().initialization().isDone()).isFalse();
+            assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        }
+        finally
+        {
+            DatabaseDescriptor.setWriteRpcTimeout(writeTimeout);
+        }
+        write.join(TimeUnit.MINUTES.toMillis(1));
+        assertThat(writeFailure.get()).isNull();
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+        assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isTrue();
+    }
+
+    /**
+     * A drop returns while a batch of the index runs: the shards are closed and their files deleted once it ends, and
+     * the index created again meanwhile opens without waiting for it.
+     */
+    @Test
+    public void testDropDoesNotWaitForABatch() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        int open = NodeShards.node().openShards();
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex first = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        first.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        LiveShards shards = first.lifecycle().shards();
+        JsonIndex second;
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            apply.awaitHit();
+            assertReturns(apply, () -> dropIndex("DROP INDEX %s.docs"));
+            assertThat(first.lifecycle().shards()).isNull();
+            assertThat(first.lifecycle().closing().isDone()).isFalse();
+            for (ShardQueue queue : shards.queues().queues())
+                assertThat(queue.hasFailed()).isFalse();
+            for (Path directory : shards.indexDirectories())
+                assertThat(directory).isDirectory();
+
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            second = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            second.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+            assertThat(second.lifecycle().shards()).isNotNull();
+            assertThat(first.lifecycle().closing().isDone()).isFalse();
+        }
+        first.lifecycle().closing().get(1, TimeUnit.MINUTES);
+        for (ShardQueue queue : shards.queues().queues())
+            assertThat(queue.hasFailed()).isFalse();
+        assertNoFiles(first);
+        assertThat(NodeShards.node().openShards()).isEqualTo(open + second.lifecycle().shards().shards().size());
+        assertThat(QueueSpace.writes().used()).isZero();
+    }
+
+    /**
+     * A drop returns while a truncate of the index waits for a batch: the shards are closed and their files deleted
+     * once the truncate has ended, which fails no shard.
+     */
+    @Test
+    public void testDropDuringATruncate() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        LiveShards shards = index.lifecycle().shards();
+        AtomicReference<Throwable> truncateFailure = new AtomicReference<>();
+        Thread truncate = new Thread(() -> {
+            try
+            {
+                index.getTruncateTask(0).call();
+            }
+            catch (Throwable t)
+            {
+                truncateFailure.set(t);
+            }
+        });
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            apply.awaitHit();
+            truncate.start();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> isTruncating(truncate));
+            assertReturns(apply, () -> dropIndex("DROP INDEX %s.docs"));
+            assertThat(truncate.isAlive()).isTrue();
+            assertThat(index.lifecycle().closing().isDone()).isFalse();
+        }
+        truncate.join(TimeUnit.MINUTES.toMillis(1));
+        assertThat(truncate.isAlive()).isFalse();
+        assertThat(truncateFailure.get()).isNull();
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
+        for (ShardQueue queue : shards.queues().queues())
+            assertThat(queue.hasFailed()).isFalse();
+        assertThat(QueueSpace.writes().used()).isZero();
+        assertNoFiles(index);
+    }
+
+    /**
+     * A second truncate of the index does not start before the first one, which waits for a batch, has ended.
+     */
+    @Test
+    public void testTruncatesExcludeEachOther() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        LiveShards shards = index.lifecycle().shards();
+        Thread first = new Thread(() -> shards.truncate(1, TimeUnit.MINUTES), "first truncate");
+        Thread second = new Thread(() -> shards.truncate(1, TimeUnit.MINUTES), "second truncate");
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            apply.awaitHit();
+            first.start();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> isTruncating(first));
+            second.start();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> second.getState() == Thread.State.BLOCKED || isTruncating(second));
+            assertThat(isTruncating(second)).isFalse();
+        }
+        first.join(TimeUnit.MINUTES.toMillis(1));
+        second.join(TimeUnit.MINUTES.toMillis(1));
+        assertThat(first.isAlive() || second.isAlive()).isFalse();
+        for (ShardQueue queue : shards.queues().queues())
+        {
+            assertThat(queue.hasFailed()).isFalse();
+            assertThat(queue.shard().engine().statistics().liveDocuments()).isZero();
+        }
+    }
+
+    @Test
+    public void testTruncateHeldAtTheDeletion() throws Throwable
+    {
+        assertHeldTruncateReturns(DELETE_ALL);
+    }
+
+    @Test
+    public void testTruncateHeldAtTheCommit() throws Throwable
+    {
+        assertHeldTruncateReturns(TRUNCATE_COMMIT);
+    }
+
+    /**
+     * A truncate held by the disk returns after {@code flush_wait_timeout}: the table saves its truncation record, and
+     * the index is failed. Those sent again meanwhile return at once and take no thread. The thread left behind ends
+     * with the disk, and the shards of the dropped index are closed then.
+     */
+    private void assertHeldTruncateReturns(String point) throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        // the flush of the truncate has nothing to wait for
+        table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        JsonIndexOptions options = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound timeout = options.flush_wait_timeout;
+        int free = LiveShards.Truncates.FREE.permits();
+        try (Fault held = FaultPoints.stop(point))
+        {
+            options.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("500ms");
+            assertReturns(held, () -> execute("TRUNCATE %s"));
+            assertThat(held.hits()).isEqualTo(1);
+            assertThat(SystemKeyspace.getTruncatedAt(table.metadata.id)).isPositive();
+            assertThat(status("docs")).isEqualTo(Index.Status.BUILD_FAILED);
+            assertThat(table.indexManager.isIndexQueryable(index)).isFalse();
+            assertThat(LiveShards.Truncates.FREE.permits()).isEqualTo(free - 1);
+
+            options.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("1h");
+            for (int i = 0; i < 3; i++)
+                assertReturns(held, () -> execute("TRUNCATE %s"));
+            assertThat(held.hits()).isEqualTo(1);
+            assertThat(LiveShards.Truncates.FREE.permits()).isEqualTo(free - 1);
+
+            options.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("500ms");
+            assertReturns(held, () -> dropIndex("DROP INDEX %s.docs"));
+            // the thread left behind keeps the shards from being closed under it
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> index.lifecycle().closing().isDone()
+                                   || isAny(Thread.State.BLOCKED, LiveShards.class, "close"));
+            assertThat(index.lifecycle().closing().isDone()).isFalse();
+        }
+        finally
+        {
+            options.flush_wait_timeout = timeout;
+        }
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> LiveShards.Truncates.FREE.permits() == free);
+        assertNoFiles(index);
+    }
+
+    /**
+     * A truncate that cannot start fails the shards, which would take no entry any more, and the table is truncated.
+     */
+    @Test
+    public void testTruncateThatCannotStart() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        int free = LiveShards.Truncates.FREE.permits();
+        try (Fault fault = FaultPoints.fail(START_TRUNCATE, () -> new IllegalStateException("no thread")))
+        {
+            index.getTruncateTask(0).call();
+            assertThat(fault.hits()).isEqualTo(1);
+        }
+        for (ShardQueue queue : index.lifecycle().shards().queues().queues())
+            assertThat(queue.hasFailed()).isTrue();
+        assertThat(LiveShards.Truncates.FREE.permits()).isEqualTo(free);
+        assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isFalse();
+    }
+
+    /**
+     * A truncate after the writes are queued and before the shards are published empties nothing: the index is not
+     * reported as built with the documents of the truncated rows, until a truncate that empties the shards.
+     */
+    @Test
+    public void testTruncateDuringTheOpening() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index;
+        try (Fault publish = FaultPoints.stop(PUBLISH))
+        {
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            publish.awaitHit();
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            assertReturns(publish, () -> execute("TRUNCATE %s"));
+        }
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertThat(index.lifecycle().shards()).isNotNull();
+        assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        execute("TRUNCATE %s");
+        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+    }
+
+    /**
+     * A truncate that finds every thread for truncates taken fails the shards at once, and queues nothing.
+     */
+    @Test
+    public void testTruncateWithoutAFreeThread() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertThat(LiveShards.Truncates.FREE.tryAcquire(LiveShards.Truncates.THREADS, 1, TimeUnit.MINUTES)).isTrue();
+        try
+        {
+            index.getTruncateTask(0).call();
+            assertThat(LiveShards.Truncates.FREE.permits()).isZero();
+        }
+        finally
+        {
+            LiveShards.Truncates.FREE.release(LiveShards.Truncates.THREADS);
+        }
+        for (ShardQueue queue : index.lifecycle().shards().queues().queues())
+            assertThat(queue.hasFailed()).isTrue();
+        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_FAILED);
+    }
+
+    /** @return whether the thread waits, for a time at most, for the shards to be emptied */
+    private static boolean isTruncating(Thread thread)
+    {
+        if (thread.getState() != Thread.State.TIMED_WAITING)
+            return false;
+        for (StackTraceElement frame : thread.getStackTrace())
+        {
+            if (frame.getClassName().equals(LiveShards.class.getName()) && frame.getMethodName().equals("truncate"))
+                return true;
+        }
+        return false;
     }
 }

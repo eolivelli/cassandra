@@ -161,10 +161,13 @@ public final class IndexShard implements AutoCloseable
      * {@link ShardEngine#addShards} of {@link #engine()} throw {@link UnsupportedOperationException}, as they would
      * make those versions wrong. They are for the queue to run. A shard that is opened again is a new one, with a new
      * queue.
+     *
+     * @return the engine itself, for the queue
      */
-    public void writtenByQueue()
+    public ShardEngine writtenByQueue()
     {
         exposed = new QueuedShardEngine(engine);
+        return engine;
     }
 
     public DedicatedPaths dedicatedPaths()
