@@ -53,6 +53,8 @@ import org.mockito.Mockito;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
@@ -72,6 +74,8 @@ import org.apache.cassandra.db.Slices;
 import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
+import org.apache.cassandra.db.filter.IndexHints;
+import org.apache.cassandra.db.filter.OptimizerOptions;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
@@ -1227,6 +1231,91 @@ public class IndexReadsTest extends CQLTester
         // the replicas never give the keys
         RowFilter.CustomExpression received = expressionOf(received(command("{\"filter\": {\"_id\": 7}}")));
         assertThatThrownBy(() -> index.partitionKeysFor(received)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    public void testExpressionsThatUsePartitionKey() throws IOException
+    {
+        // _id with any operator, wherever it is, also where it does not change the result
+        for (String filter : new String[]{ "{\"filter\": {\"_id\": 7}}",
+                                           "{\"filter\": {\"_id\": {\"$gt\": 1}}}",
+                                           "{\"filter\": {\"_id\": {\"$ne\": 1}}}",
+                                           "{\"filter\": {\"_id\": {\"$nin\": [1, 2]}}}",
+                                           "{\"filter\": {\"_id\": {\"$exists\": true}}}",
+                                           "{\"filter\": {\"$or\": [{\"name\": \"n3\"}, {\"_id\": 1}]}}",
+                                           "{\"filter\": {\"$not\": {\"_id\": 1}}}",
+                                           "{\"filter\": {\"$and\": [{\"name\": {\"$in\": []}}, {\"_id\": 1}]}}" })
+        {
+            RowFilter.CustomExpression expression = index.customExpressionFor(currentTableMetadata(), text(filter));
+            assertThat(index.expressionUsesPartitionKey(expression)).as(filter).isTrue();
+        }
+        for (String filter : new String[]{ "{}", "{\"filter\": {\"name\": \"n3\"}}", "{\"filter\": {\"a._id\": 1}}" })
+        {
+            RowFilter.CustomExpression expression = index.customExpressionFor(currentTableMetadata(), text(filter));
+            assertThat(index.expressionUsesPartitionKey(expression)).as(filter).isFalse();
+        }
+        // a sort is refused before it could use the key
+        assertThatThrownBy(() -> index.customExpressionFor(currentTableMetadata(),
+                                                           text("{\"filter\": {}, \"sort\": {\"_id\": 1}}")))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("sorted queries");
+        RowFilter.CustomExpression received = expressionOf(received(command("{\"filter\": {\"_id\": 7}}")));
+        assertThatThrownBy(() -> index.expressionUsesPartitionKey(received))
+        .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** A plan is made for an expression that every row of the result matches only. */
+    @Test
+    public void testPlanOfAnExpressionUnderAnOr() throws IOException
+    {
+        RowFilter.Expression expression = command("{}").rowFilter().root().expressions().get(0);
+        TableMetadata table = currentTableMetadata();
+        RowFilter.Builder others = RowFilter.builder(false);
+        others.add(table.getColumn(ColumnIdentifier.getInterned("doc", false)), Operator.EQ, text("{}"));
+        RowFilter.Expression other = others.build().root().expressions().get(0);
+        List<RowFilter.FilterElement> none = List.of();
+        RowFilter.FilterElement or = new RowFilter.FilterElement(true, List.of(expression, other), none);
+        RowFilter.FilterElement and = new RowFilter.FilterElement(false, List.of(expression, other), none);
+        RowFilter.FilterElement otherOr = new RowFilter.FilterElement(true, List.of(other, other), none);
+        RowFilter.FilterElement[] refused = { or,
+                                              new RowFilter.FilterElement(false, List.of(other), List.of(or)),
+                                              new RowFilter.FilterElement(false, List.of(expression), List.of(or)),
+                                              new RowFilter.FilterElement(true, List.of(other), List.of(and)) };
+        for (RowFilter.FilterElement root : refused)
+        {
+            RowFilter filter = filterOf(root);
+            assertThatThrownBy(() -> reads.queryPlanFor(filter, false))
+            .as(root.toString())
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("cannot be under an OR");
+        }
+        RowFilter.FilterElement beside = new RowFilter.FilterElement(false, List.of(expression), List.of(otherOr));
+        assertThat(reads.queryPlanFor(filterOf(and), false)).isNotNull();
+        assertThat(reads.queryPlanFor(filterOf(beside), false)).isNotNull();
+        assertThat(reads.queryPlanFor(filterOf(otherOr), false)).isNull();
+    }
+
+    private static RowFilter filterOf(RowFilter.FilterElement root)
+    {
+        return new RowFilter(root, false, IndexHints.NONE, OptimizerOptions.NONE)
+        {
+        };
+    }
+
+    @Test
+    public void testAggregateBound()
+    {
+        int maxRows = settings().count_max_rows;
+        try
+        {
+            settings().count_max_rows = 7;
+            assertThat(index.aggregateBound().maxRows).isEqualTo(7);
+            assertThat(index.aggregateBound().messageBeyond).contains("more than 7 rows");
+        }
+        finally
+        {
+            settings().count_max_rows = maxRows;
+        }
     }
 
     private List<ByteBuffer> partitionKeys(String filter)

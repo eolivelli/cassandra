@@ -53,7 +53,7 @@ final class JsonQueryPlan implements Index.QueryPlan
     private volatile long estimate = -1;
 
     /**
-     * @param expression of the index, at the first level of {@code filter}
+     * @param expression of the index, at the first level of {@code filter}, which is a conjunction
      */
     JsonQueryPlan(IndexReads reads, Index index, RowFilter filter, RowFilter.CustomExpression expression)
     {

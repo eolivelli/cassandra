@@ -314,11 +314,7 @@ public final class IndexReads
     @Nullable
     public List<ByteBuffer> partitionKeysFor(RowFilter.CustomExpression expression)
     {
-        if (!(expression instanceof JsonExpression))
-            throw new IllegalArgumentException("Not the expression of a statement on the JSON index " +
-                                               index.getIndexMetadata().name + ": " +
-                                               expression.getClass().getSimpleName());
-        Set<ByteBuffer> restriction = ((JsonExpression) expression).ids().restriction();
+        Set<ByteBuffer> restriction = statementExpression(expression).ids().restriction();
         if (restriction == null)
             return null;
         List<ByteBuffer> keys = new ArrayList<>(restriction.size());
@@ -326,6 +322,15 @@ public final class IndexReads
         for (ByteBuffer key : restriction)
             keys.add(key.duplicate());
         return keys;
+    }
+
+    private JsonExpression statementExpression(RowFilter.CustomExpression expression)
+    {
+        if (!(expression instanceof JsonExpression))
+            throw new IllegalArgumentException("Not the expression of a statement on the JSON index " +
+                                               index.getIndexMetadata().name + ": " +
+                                               expression.getClass().getSimpleName());
+        return (JsonExpression) expression;
     }
 
     /**
@@ -337,10 +342,27 @@ public final class IndexReads
         return DatabaseDescriptor.getRawConfig().json_index.fetch_window;
     }
 
-    /** @see Index#expressionUsesPartitionKey(RowFilter.CustomExpression) */
+    /**
+     * @return the bound of {@code count_max_rows}, read when the statement is executed
+     * @see Index#aggregateBound()
+     */
+    public Index.AggregateBound aggregateBound()
+    {
+        int maxRows = DatabaseDescriptor.getRawConfig().json_index.count_max_rows;
+        return new Index.AggregateBound(maxRows, "The aggregates read more than " + maxRows + " rows that match the " +
+                                                 "expression of the JSON index " + index.getIndexMetadata().name +
+                                                 " (count_max_rows). The bound holds for each page of a GROUP BY " +
+                                                 "without OFFSET: read smaller pages");
+    }
+
+    /**
+     * @param expression of a statement, made by {@link #customExpressionFor}
+     * @return whether its filter has an operator on {@code _id} as it is written, wherever it is
+     * @see Index#expressionUsesPartitionKey(RowFilter.CustomExpression)
+     */
     public boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
     {
-        return false;
+        return statementExpression(expression).ids().expression().usesId();
     }
 
     /** @see Index#isAnalyzed() */
@@ -390,6 +412,8 @@ public final class IndexReads
      *
      * @return the plan of a range read whose filter has a custom expression of this index at its first level, null
      * otherwise and for a single-partition read
+     * @throws InvalidRequestException for a range read with an expression of this index under an {@code OR}: the
+     * index would select the rows of one branch only
      * @see Index.Group#queryPlanFor(RowFilter, boolean)
      */
     @Nullable
@@ -397,17 +421,42 @@ public final class IndexReads
     {
         if (singlePartition)
             return null;
-        String name = index.getIndexMetadata().name;
+        if (hasExpressionUnderOr(filter.root(), false))
+            throw new InvalidRequestException("An expression of the JSON index " + index.getIndexMetadata().name +
+                                              " cannot be under an OR");
         for (RowFilter.Expression expression : filter.root().expressions())
         {
-            if (!expression.isCustom())
-                continue;
-            RowFilter.CustomExpression custom = (RowFilter.CustomExpression) expression;
-            IndexMetadata target = custom.getTargetIndex();
-            if (target != null && target.name.equals(name))
-                return new JsonQueryPlan(this, index, filter, custom);
+            if (isOfThisIndex(expression))
+                return new JsonQueryPlan(this, index, filter, (RowFilter.CustomExpression) expression);
         }
         return null;
+    }
+
+    private boolean hasExpressionUnderOr(RowFilter.FilterElement element, boolean parentUnderOr)
+    {
+        boolean underOr = parentUnderOr || element.isDisjunction();
+        if (underOr)
+        {
+            for (RowFilter.Expression expression : element.expressions())
+            {
+                if (isOfThisIndex(expression))
+                    return true;
+            }
+        }
+        for (RowFilter.FilterElement child : element.children())
+        {
+            if (hasExpressionUnderOr(child, underOr))
+                return true;
+        }
+        return false;
+    }
+
+    private boolean isOfThisIndex(RowFilter.Expression expression)
+    {
+        if (!expression.isCustom())
+            return false;
+        IndexMetadata target = ((RowFilter.CustomExpression) expression).getTargetIndex();
+        return target != null && target.name.equals(index.getIndexMetadata().name);
     }
 
     /** @see Index.Group#supportsMultipleContains() */

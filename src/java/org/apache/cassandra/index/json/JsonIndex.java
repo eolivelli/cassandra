@@ -527,6 +527,12 @@ public class JsonIndex implements Index
     }
 
     @Override
+    public AggregateBound aggregateBound()
+    {
+        return reads.aggregateBound();
+    }
+
+    @Override
     public boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
     {
         return reads.expressionUsesPartitionKey(expression);

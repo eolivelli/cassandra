@@ -45,9 +45,11 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryOptions;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -78,6 +80,7 @@ import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.transport.Dispatcher;
@@ -662,6 +665,115 @@ public class JsonQueryTest extends CQLTester
     private Statement serial(String query, Object... values)
     {
         return new SimpleStatement(formatQuery(query), values).setConsistencyLevel(ConsistencyLevel.SERIAL);
+    }
+
+    private Statement at(ConsistencyLevel level, String query, Object... values)
+    {
+        return new SimpleStatement(formatQuery(query), values).setConsistencyLevel(level);
+    }
+
+    /**
+     * The statements on the row path that an expression refuses, and the bound of the aggregates of its range reads.
+     */
+    @Test
+    public void testRulesOfStatements() throws Throwable
+    {
+        createTableAndIndex();
+        writeRows();
+        refresh();
+        String filter = "{\"filter\": {\"name\": \"n3\"}}";
+        String ids = "{\"filter\": {\"_id\": {\"$in\": [3, 8, 13]}}}";
+        int matching = expected(filter).size();
+        int maxRows = settings().count_max_rows;
+        try
+        {
+            settings().count_max_rows = matching;
+            assertRows(execute(select("count(*)"), filter), row((long) matching));
+            settings().count_max_rows = matching - 1;
+            assertThatThrownBy(() -> execute(select("count(*)"), filter))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessage("The aggregates read more than " + (matching - 1) + " rows that match the expression of the " +
+                        "JSON index " + indexName + " (count_max_rows). The bound holds for each page of a GROUP BY " +
+                        "without OFFSET: read smaller pages");
+            assertThat(keys(execute(select("k"), filter))).hasSize(matching);
+            // reads by key are not bounded
+            settings().count_max_rows = 2;
+            assertRows(execute(select("count(*)"), ids), row(3L));
+        }
+        finally
+        {
+            settings().count_max_rows = maxRows;
+        }
+
+        assertThatThrownBy(() -> execute(select("DISTINCT k"), filter))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("SELECT DISTINCT is not supported with an expression of the index " + indexName);
+
+        // another column at a level above one replica, a point read too
+        String other = "SELECT k FROM %s WHERE other = 1 AND expr(" + indexName + ", ?) ALLOW FILTERING";
+        List<Integer> expected = expected(filter, row -> row.getInt("other") == 1);
+        assertThat(keys(executeNet(at(ConsistencyLevel.ONE, other, filter)))).isEqualTo(expected);
+        assertThat(keys(executeNet(at(ConsistencyLevel.LOCAL_ONE, other, filter)))).isEqualTo(expected);
+        for (String values : new String[]{ filter, ids })
+        {
+            assertThatThrownBy(() -> executeNet(at(ConsistencyLevel.QUORUM, other, values)))
+            .hasMessageContaining("An expression of the index " + indexName + " beside a restriction on another " +
+                                  "column is supported at ONE and LOCAL_ONE only, not at QUORUM");
+        }
+        assertThat(keys(executeNet(at(ConsistencyLevel.QUORUM, select("k"), filter)))).isEqualTo(expected(filter));
+
+        // at NODE_LOCAL, the keys of _id only
+        SelectStatement statement = (SelectStatement) QueryProcessor.getStatement(formatQuery(select("k")),
+                                                                                 ClientState.forInternalCalls());
+        org.apache.cassandra.db.ConsistencyLevel nodeLocal = org.apache.cassandra.db.ConsistencyLevel.NODE_LOCAL;
+        assertThatThrownBy(() -> statement.getQuery(QueryOptions.forInternalCalls(nodeLocal, List.of(text(filter))),
+                                                    FBUtilities.nowInSeconds()))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("is supported at NODE_LOCAL only in a read of partitions by key");
+        assertThat(statement.getQuery(QueryOptions.forInternalCalls(nodeLocal, List.of(text(ids))),
+                                      FBUtilities.nowInSeconds()))
+        .isInstanceOf(SinglePartitionReadCommand.Group.class);
+    }
+
+    /** The index cannot select the rows of the other branch of an {@code OR}. */
+    @Test
+    public void testExpressionUnderAnOr() throws Throwable
+    {
+        createTableAndIndex();
+        writeRows();
+        refresh();
+        String filter = "{\"filter\": {\"name\": \"n1\"}}";
+        String ids = "{\"filter\": {\"_id\": {\"$in\": [3, 8, 13]}}}";
+        String expr = "expr(" + indexName + ", ?)";
+        String message = "An expression of the index " + indexName + " cannot be under an OR";
+        for (String where : new String[]{ expr + " OR other = 1",
+                                          "other = 1 OR " + expr,
+                                          "k = 1 AND (" + expr + " OR other = 1)",
+                                          "other = 1 AND (" + expr + " OR other = 0)",
+                                          "other = 0 OR (other = 1 AND " + expr + ")" })
+        {
+            String statement = "SELECT k FROM %s WHERE " + where + " ALLOW FILTERING";
+            for (String values : new String[]{ "{}", filter, ids })
+            {
+                for (ConsistencyLevel level : new ConsistencyLevel[]{ ConsistencyLevel.ONE, ConsistencyLevel.QUORUM })
+                {
+                    assertThatThrownBy(() -> executeNet(at(level, statement, values))).as(where).hasMessage(message);
+                    String literal = statement.replace("?", "'" + values + "'");
+                    assertThatThrownBy(() -> executeNet(at(level, literal))).as(where).hasMessage(message);
+                }
+            }
+        }
+        // the OR of the filter, and an OR beside the expression
+        String or = "{\"filter\": {\"$or\": [{\"name\": \"n1\"}, {\"name\": \"n2\"}]}}";
+        assertThat(keys(executeNet(at(ConsistencyLevel.QUORUM, select("k"), or)))).isEqualTo(expected(or));
+        String beside = "SELECT k FROM %s WHERE " + expr + " AND (other = 1 OR other = 0) ALLOW FILTERING";
+        assertThat(keys(executeNet(at(ConsistencyLevel.ONE, beside, filter))))
+        .isEqualTo(expected(filter, row -> row.getInt("other") == 1 || row.getInt("other") == 0));
+    }
+
+    private static ByteBuffer text(String filter)
+    {
+        return ByteBuffer.wrap(filter.getBytes(StandardCharsets.UTF_8));
     }
 
     @Test
