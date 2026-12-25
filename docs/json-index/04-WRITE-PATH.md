@@ -640,15 +640,34 @@ switched out, the shards start writing their indexing buffers on the indexer thr
    paused, disabled or opening;
 5. the flush transaction commits, the tracker receives the sstables, E is confirmed once the record is durable.
 
+Until the journal records the flushes, the hook writes nothing and waits for nothing: an epoch ends when its memtable
+is discarded after the flush, which forgets its budget and its gaps, and no build covers a gap, so an entry dropped by
+a gap makes the index fail, as any dropped write does; its reason says that a flush of the table could not wait for
+the index. That includes a healthy shard whose refresh entry of E waits for a stalled directory. Builds of gaps turn
+this failure into an index that builds and is not queryable. Until the indexer learns from the replayed writes that
+commit log replay runs, a parked write ends the wait of a flush during replay too.
+
+- **A task that fails** gives a gap for E to every shard that is not done, and fails every shard when it does not know
+  E yet, as nothing else covers their writes of the memtable. It may hand the failure to `JVMStabilityInspector`, and
+  so may a commit that fails, once its shard has failed: the task waits for the commits only by polling, until its
+  deadline, and the disk failure policies stop the transports or the process, they never flush.
+
 - **The index task never throws, and the hook never fails the flush.**
 - **It does not hold the flush threads for a stuck disk.**
-  - A shard that expired in the previous flush and has not committed since is not waited for, nor is any shard of a
-    stalled directory (section 6.3), whatever the table: it gets its gap at once. A flush that is already waiting stops
-    waiting for the shards of a directory when it stalls. Their commits stay submitted.
+  - A shard that expired in an earlier flush is not waited for until a commit that started after the expiry leaves
+    nothing it had applied uncommitted, nor is any shard of a stalled directory (section 6.3), whatever the table: it
+    gets its gap at once. The end of the wait asks for that commit, which runs after the commit that may be running,
+    so one slow commit costs one gap. A commit that has nothing to write is no progress of its directory. A flush
+    that is already waiting stops waiting for the shards of a directory when it stalls. Their commits stay submitted.
   - At most `memtable_flush_writers − 1` flush threads (at least one) wait for JSON indexes for the whole time. Any
     other waits a third of `flush_wait_timeout`, the work a queue may hold, plus 10 seconds for the commits: 20 seconds
     with the default, and never more than step 3 allows. Then it gives the unfinished shards a gap. Tables that flush
     together on healthy disks, with a pressure below `admission_high_mark`, thus get none.
+  - With the defaults (`flush_wait_timeout` 30 seconds, of which the record keeps 5): one data directory gives 2 flush
+    writers, one of which waits for the shards up to 25 seconds and the other up to 20; several data directories give
+    1 writer, which waits up to 25 seconds, with the startup warning. The short wait is shorter than the long one only
+    above a `flush_wait_timeout` of 22.5 seconds: at its least value, 15 seconds, both are 10 seconds. Either way a
+    flush thread waits for the index at most `flush_wait_timeout`, the record included.
 - **What it costs other tables.** Every flush of an indexed table holds its flush thread while the queues drain and the
   shards commit: an estimated 2 to 5 seconds for 8 to 26 shards on 8 commit threads. With `memtable_flush_writers` at
   1, **the default with more than one data directory**, every other table of the node waits behind it, about 10 seconds
