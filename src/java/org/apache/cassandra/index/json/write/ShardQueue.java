@@ -975,8 +975,9 @@ public final class ShardQueue
 
     /**
      * As {@link #release(int, List)}, but for the refresh entries that {@link #apply} did not start, which stay queued,
-     * out of their lanes until a stall ends, or are dropped when the shard has failed or the queue is closed. The
-     * barriers of {@link #barrier} wait for them, those of {@link #drained} do not (see {@link #park}).
+     * out of their lanes until a stall ends, or are dropped when the shard has failed, the queue is closed or their
+     * epoch got a gap since they were taken. The barriers of {@link #barrier} wait for them, those of {@link #drained}
+     * do not (see {@link #park}).
      *
      * @param notStarted what {@link #apply} returned for the batch
      */
@@ -987,8 +988,7 @@ public final class ShardQueue
 
     /**
      * As {@link #release(int, List, List)}, but also for the refresh entries that {@link #readBase} left out of the
-     * batch for its bound, which go back to their lanes at the place of their sequence, or are dropped when the shard
-     * has failed or the queue is closed.
+     * batch for its bound, which go back to their lanes at the place of their sequence, or are dropped as those.
      *
      * @param unread {@link BaseReads#unread} of the batch
      */
@@ -1014,17 +1014,26 @@ public final class ShardQueue
                     if (!kept.contains(entry))
                         left.add(entry);
                 }
-                if (!notStarted.isEmpty())
+                // a gap that came while they were taken drops them, or raises their epoch
+                List<QueueEntry> parked = new ArrayList<>(notStarted.size());
+                List<QueueEntry> gapped = new ArrayList<>();
+                for (QueueEntry entry : notStarted)
                 {
-                    long since = notStarted.get(0).notStartedAt;
+                    if (keptAfterGaps(entry, true))
+                        parked.add(entry);
+                    else
+                        gapped.add(entry);
+                }
+                if (!parked.isEmpty())
+                {
+                    long since = parked.get(0).notStartedAt;
                     waitingSince = waitingReads.isEmpty() ? since : Math.min(waitingSince, since);
-                    waitingReads.addAll(notStarted);
-                    queuedCount += notStarted.size();
-                    park(notStarted, dropped);
+                    waitingReads.addAll(parked);
+                    queuedCount += parked.size();
+                    park(parked, dropped);
                 }
                 // the row read for one of them was dropped: requests coalesce into it again, unless a gap drops it
                 List<QueueEntry> requeued = new ArrayList<>(unread.size());
-                List<QueueEntry> gapped = new ArrayList<>();
                 for (QueueEntry entry : unread)
                 {
                     if (keptAfterGaps(entry, true))

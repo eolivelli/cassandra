@@ -752,6 +752,42 @@ public class RefreshEntryTest
         await().atMost(1, TimeUnit.MINUTES).until(() -> queue.pending() == 0);
         assertThat(fixture.rows.reads()).isEqualTo(2);
         assertThat(fixture.refreshes.used()).isZero();
+        assertThat(queue.hasFailed()).isFalse();
+    }
+
+    /**
+     * An entry that waited for a stalled directory is counted in its epoch again once it goes back to its lane: a
+     * flush of that epoch waits for it, and it leaves the queue counted, without failing the shard.
+     */
+    @Test
+    public void testEntryBackFromAStallIsCountedAgain() throws Exception
+    {
+        open();
+        Path stuck = folder.getRoot().toPath().resolve("stuck");
+        Path other = folder.getRoot().toPath().resolve("other");
+        DecoratedKey key = decorated(shard.key(0));
+        fixture.rows.directories(key, Set.of(stuck));
+        assertThat(fixture.pool.startRead(Set.of(stuck), other)).isTrue();
+        stall();
+        fixture.table.enqueueRefresh(key, 4);
+        drain();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> queue.waitingReads() == 1);
+        // parked: a flush does not wait for it
+        assertThat(queue.drained(4).isPassed()).isTrue();
+
+        fixture.pool.endRead(Set.of(stuck), other, true);
+        int part = queue.claim(1, NO_TARGET);
+        assertThat(part).isZero();
+        assertThat(queue.waitingReads()).isZero();
+        ShardQueue.Barrier drained = queue.drained(4);
+        assertThat(drained.isPassed()).isFalse();
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).hasSize(1);
+        queue.release(part, batch, queue.apply(batch));
+        assertThat(drained.isPassed()).isTrue();
+        assertThat(queue.hasFailed()).isFalse();
+        assertThat(queue.pending()).isZero();
+        assertThat(fixture.refreshes.used()).isZero();
     }
 
     /** Ticks the detector of stalls until a directory where a thread works without progress is stalled. */

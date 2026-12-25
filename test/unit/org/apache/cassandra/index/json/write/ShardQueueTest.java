@@ -819,8 +819,9 @@ public class ShardQueueTest
     }
 
     /**
-     * Refresh entries left unread by their batch go back to their lanes, except those of an epoch that got a gap while
-     * they were taken, which are dropped by the gap and given back once.
+     * Refresh entries left unread by their batch go back to their lanes, and those whose read did not start wait for
+     * their directory, except those of an epoch that got a gap while they were taken, which are dropped by the gap and
+     * given back once.
      */
     @Test
     public void testUnreadEntryOfAGappedEpochIsDropped() throws Exception
@@ -841,6 +842,26 @@ public class ShardQueueTest
         assertThat(table.droppedByGaps()).isEqualTo(table.droppedEntries()).isEqualTo(1);
         assertThat(queue.pending()).isEqualTo(1);
         assertThat(fixture.refreshes.used()).isEqualTo(kept.bytes());
+        assertThat(queue.hasFailed()).isFalse();
+        part = queue.claim(1, NO_TARGET);
+        queue.release(part, queue.take(part, 100, Long.MAX_VALUE), List.of(), List.of());
+
+        // the same for entries whose read did not start, which would otherwise wait for a stalled directory
+        table.enqueueRefresh(decorated(3), 7);
+        table.enqueueRefresh(decorated(4), 8);
+        part = queue.claim(1, NO_TARGET);
+        batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).hasSize(2);
+        QueueEntry parked = batch.get(0).epoch() == 8 ? batch.get(0) : batch.get(1);
+        queue.gap(7);
+        ShardQueue.Barrier drained = queue.drained(7);
+
+        queue.release(part, batch, batch, List.of());
+        assertThat(table.droppedByGaps()).isEqualTo(table.droppedEntries()).isEqualTo(2);
+        assertThat(drained.isPassed()).isTrue();
+        assertThat(queue.waitingReads()).isEqualTo(1);
+        assertThat(queue.pending()).isEqualTo(1);
+        assertThat(fixture.refreshes.used()).isEqualTo(parked.bytes());
         assertThat(queue.hasFailed()).isFalse();
     }
 

@@ -657,8 +657,8 @@ commit log replay runs, a parked write ends the wait of a flush during replay to
   - A shard that expired in an earlier flush is not waited for until a commit that started after the expiry leaves
     nothing it had applied uncommitted, nor is any shard of a stalled directory (section 6.3), whatever the table: it
     gets its gap at once. The end of the wait asks for that commit, which runs after the commit that may be running,
-    so one slow commit costs one gap. A commit that has nothing to write is no progress of its directory. A flush that is already waiting stops
-    waiting for the shards of a directory when it stalls. Their commits stay submitted.
+    so one slow commit costs one gap. A commit that has nothing to write is no progress of its directory. A flush
+    that is already waiting stops waiting for the shards of a directory when it stalls. Their commits stay submitted.
   - At most `memtable_flush_writers − 1` flush threads (at least one) wait for JSON indexes for the whole time. Any
     other waits a third of `flush_wait_timeout`, the work a queue may hold, plus 10 seconds for the commits: 20 seconds
     with the default, and never more than step 3 allows. Then it gives the unfinished shards a gap. Tables that flush
