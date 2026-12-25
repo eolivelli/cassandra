@@ -17,6 +17,8 @@
 package org.apache.cassandra.index.json.read;
 
 import java.io.IOException;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -46,6 +48,7 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.mockito.Mockito;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
@@ -1445,6 +1448,38 @@ public class IndexReadsTest extends CQLTester
         {
             settings().search_max_moved = configured;
         }
+    }
+
+    /** The plan declares its own order, which has to stay that of the interface. */
+    @Test
+    public void testOrderOfPlansIsTheDefaultOfTheInterface() throws Throwable
+    {
+        writeRows();
+        Index.QueryPlan plan = reads.queryPlanFor(command("{}").rowFilter(), false);
+        long estimate = plan.getEstimatedResultRows();
+        assertThat(estimate).isPositive();
+        Method compareTo = Index.QueryPlan.class.getMethod("compareTo", Index.QueryPlan.class);
+        // calls the default on the plan, which overrides it
+        MethodHandle ofInterface = MethodHandles.privateLookupIn(Index.QueryPlan.class, MethodHandles.lookup())
+                                                .unreflectSpecial(compareTo, Index.QueryPlan.class);
+        Set<Integer> signs = new HashSet<>();
+        for (long rows : new long[]{ 0, estimate - 1, estimate, estimate + 1, Long.MAX_VALUE })
+        {
+            for (int indexes = 0; indexes <= 3; indexes++)
+            {
+                Set<Index> others = new HashSet<>();
+                for (int i = 0; i < indexes; i++)
+                    others.add(Mockito.mock(Index.class));
+                Index.QueryPlan other = Mockito.mock(Index.QueryPlan.class);
+                Mockito.when(other.getEstimatedResultRows()).thenReturn(rows);
+                Mockito.when(other.getIndexes()).thenReturn(others);
+                int expected = Integer.signum((int) ofInterface.invokeExact(plan, other));
+                assertThat(Integer.signum(plan.compareTo(other))).as("%s rows, %s indexes", rows, indexes)
+                                                                 .isEqualTo(expected);
+                signs.add(expected);
+            }
+        }
+        assertThat(signs).containsExactlyInAnyOrder(-1, 0, 1);
     }
 
     @Test

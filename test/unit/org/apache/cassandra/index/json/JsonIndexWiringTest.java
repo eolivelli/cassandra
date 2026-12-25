@@ -33,16 +33,18 @@ import org.apache.cassandra.service.ClientState;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The wiring classes forward every method of {@link Index} and {@link Index.Group}: none is left to a default of the
- * interface, which could change under them.
+ * The classes of the JSON index declare every method of {@link Index}, {@link Index.Group}, {@link Index.QueryPlan} and
+ * {@link Index.Searcher}: none is left to a default of the interface, which could change under them.
  */
 public class JsonIndexWiringTest
 {
     @Test
-    public void testEveryMethodIsDeclared()
+    public void testEveryMethodIsDeclared() throws ClassNotFoundException
     {
         assertThat(undeclared(Index.class, JsonIndex.class)).isEmpty();
         assertThat(undeclared(Index.Group.class, JsonIndexGroup.class)).isEmpty();
+        assertThat(undeclared(Index.QueryPlan.class, readClass("JsonQueryPlan"))).isEmpty();
+        assertThat(undeclared(Index.Searcher.class, readClass("JsonSearcher"))).isEmpty();
     }
 
     /**
@@ -66,6 +68,12 @@ public class JsonIndexWiringTest
         assertThat(Modifier.isStatic(method.getModifiers())).isTrue();
         assertThat(Modifier.isPublic(method.getModifiers())).isTrue();
         assertThat(method.getReturnType()).isEqualTo(returned);
+    }
+
+    /** The classes of the reads are visible only in their package. */
+    private static Class<?> readClass(String name) throws ClassNotFoundException
+    {
+        return Class.forName(JsonIndex.class.getPackageName() + ".read." + name);
     }
 
     private static List<String> undeclared(Class<?> api, Class<?> implementation)

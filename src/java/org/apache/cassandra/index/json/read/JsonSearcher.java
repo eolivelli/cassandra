@@ -24,6 +24,7 @@ import java.util.NoSuchElementException;
 import java.util.PriorityQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -44,6 +45,7 @@ import org.apache.cassandra.db.ReadExecutionController;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.Slices;
 import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
+import org.apache.cassandra.db.monitoring.Monitorable;
 import org.apache.cassandra.db.partitions.AbstractUnfilteredPartitionIterator;
 import org.apache.cassandra.db.partitions.ImmutableBTreePartition;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
@@ -139,6 +141,14 @@ final class JsonSearcher implements Index.Searcher
     public ReadCommand command()
     {
         return command;
+    }
+
+    @Override
+    @Nullable
+    public Supplier<Monitorable.ExecutionInfo> monitorableExecutionInfo()
+    {
+        // the generic execution info of the command is used
+        return null;
     }
 
     @Override

@@ -18,13 +18,24 @@ package org.apache.cassandra.index.json.read;
 
 import java.util.Collections;
 import java.util.Set;
+import java.util.function.Function;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.dht.AbstractBounds;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexReadRequest;
+import org.apache.cassandra.index.IndexReadResult;
+import org.apache.cassandra.locator.EndpointsForRange;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.utils.concurrent.Future;
 
 /**
  * The plan of a range read with the custom expression of a JSON index: the searcher of the shards of this node, which
@@ -58,6 +69,12 @@ final class JsonQueryPlan implements Index.QueryPlan
         return Collections.singleton(index);
     }
 
+    @Override
+    public Index getFirst()
+    {
+        return index;
+    }
+
     /**
      * @return the matches on this node, which only the coordinator of a statement knows: 0 on a replica
      */
@@ -76,6 +93,28 @@ final class JsonQueryPlan implements Index.QueryPlan
     }
 
     @Override
+    public boolean shouldEstimateInitialConcurrency()
+    {
+        return true;
+    }
+
+    /**
+     * Fewer estimated results first, then fewer indexes, in the order of the default.
+     */
+    @Override
+    public int compareTo(Index.QueryPlan other)
+    {
+        int results = Long.compare(getEstimatedResultRows(), other.getEstimatedResultRows());
+        return results != 0 ? results : Integer.compare(1, other.getIndexes().size());
+    }
+
+    @Override
+    public void validate(ReadCommand command)
+    {
+        index.validate(command);
+    }
+
+    @Override
     public Index.Searcher searcherFor(ReadCommand command)
     {
         return reads.searcherFor(command, expression, null);
@@ -88,9 +127,112 @@ final class JsonQueryPlan implements Index.QueryPlan
     }
 
     @Override
+    @Nullable
+    public RequestFailureReason onReadResult(InetAddressAndPort endpoint, IndexReadResult result)
+    {
+        return null;
+    }
+
+    @Override
+    public boolean usesStopPositions()
+    {
+        // off until the searcher stops at the limits of a request and reports where it stopped
+        return false;
+    }
+
+    @Override
+    @Nullable
+    public Index.RowSpace rowSpace()
+    {
+        // only a coordinator that uses stop positions reserves rows
+        return null;
+    }
+
+    @Override
+    public boolean runsInOneRound(ReadCommand command)
+    {
+        // off until the rows that a coordinator holds are bounded by a row space
+        return false;
+    }
+
+    @Override
+    public boolean retriesPerRange()
+    {
+        // only a coordinator that uses stop positions retries
+        return false;
+    }
+
+    @Override
+    public boolean batchesCompletionReads()
+    {
+        // off until the reads can be sent in batches
+        return false;
+    }
+
+    @Override
+    @Nullable
+    public Future<?> readiness(ReadCommand command)
+    {
+        // no read waits for the index yet
+        return null;
+    }
+
+    @Override
+    public long maxReadinessWaitNanos()
+    {
+        return 0;
+    }
+
+    @Override
+    public EndpointsForRange filterReplicas(Keyspace keyspace,
+                                            ConsistencyLevel consistencyLevel,
+                                            AbstractBounds<PartitionPosition> range,
+                                            EndpointsForRange endpoints)
+    {
+        // the ranges that replicas report as not indexed are not remembered yet
+        return endpoints;
+    }
+
+    @Override
+    public boolean allowsDegradedReads()
+    {
+        return false;
+    }
+
+    @Override
+    public Function<PartitionIterator, PartitionIterator> postProcessor(ReadCommand command)
+    {
+        return partitions -> partitions;
+    }
+
+    @Override
     public RowFilter postIndexQueryFilter()
     {
         return postIndexFilter;
+    }
+
+    @Override
+    public boolean supportsReplicaFilteringProtection(RowFilter rowFilter)
+    {
+        return reads.supportsReplicaFilteringProtection(rowFilter);
+    }
+
+    @Override
+    public boolean isTopK()
+    {
+        return false;
+    }
+
+    @Override
+    public boolean isBM25()
+    {
+        return false;
+    }
+
+    @Override
+    public boolean usesIndexFiltering()
+    {
+        return true;
     }
 
     @Override
