@@ -22,6 +22,8 @@ import java.util.NoSuchElementException;
 import java.util.StringJoiner;
 import java.util.concurrent.TimeUnit;
 
+import javax.annotation.Nullable;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -67,6 +69,12 @@ public final class AggregationQueryPager implements QueryPager
     // the timeout in nanoseconds, if more time has elapsed, a ReadTimeoutException will be raised
     private final long timeoutNanos;
 
+    // the rows that the aggregates may read, and the message of the failure beyond
+    private final int maxRows;
+    @Nullable
+    private final String beyondMaxRows;
+    private int rowsRead;
+
     public AggregationQueryPager(QueryPager subPager, PageSize subPageSize, DataLimits limits)
     {
         this(subPager, subPageSize, limits, DatabaseDescriptor.getAggregationRpcTimeout(TimeUnit.NANOSECONDS));
@@ -74,10 +82,26 @@ public final class AggregationQueryPager implements QueryPager
 
     public AggregationQueryPager(QueryPager subPager, PageSize subPageSize, DataLimits limits, long timeoutNanos)
     {
+        this(subPager, subPageSize, limits, timeoutNanos, DataLimits.NO_LIMIT, null);
+    }
+
+    /**
+     * @param maxRows the rows that the aggregates of this pager may read; one more fails the read
+     * @param beyondMaxRows the message of the {@link InvalidRequestException} of that failure
+     */
+    public AggregationQueryPager(QueryPager subPager,
+                                 PageSize subPageSize,
+                                 DataLimits limits,
+                                 long timeoutNanos,
+                                 int maxRows,
+                                 @Nullable String beyondMaxRows)
+    {
         this.subPager = subPager;
         this.limits = limits;
         this.subPageSize = subPageSize;
         this.timeoutNanos = timeoutNanos;
+        this.maxRows = maxRows;
+        this.beyondMaxRows = beyondMaxRows;
     }
 
     /**
@@ -477,6 +501,8 @@ public final class AggregationQueryPager implements QueryPager
                     throw new NoSuchElementException();
 
                 Row row = this.rowIterator.next();
+                if (++rowsRead > maxRows)
+                    throw new InvalidRequestException(beyondMaxRows);
                 lastClustering = row.clustering();
                 return row;
             }

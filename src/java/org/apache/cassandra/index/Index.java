@@ -763,6 +763,20 @@ public interface Index
     }
 
     /**
+     * The bound on the rows that the aggregates of a range read with a custom expression of this index may read: on
+     * each page of a paged {@code GROUP BY} without {@code OFFSET}, else in the whole statement. Called when the
+     * statement is executed, only if the index evaluates its expressions on rows
+     * ({@link #evaluatesCustomExpressions()}). Reads of partitions by key are not bounded.
+     *
+     * @return null when they are not bounded
+     */
+    @Nullable
+    default AggregateBound aggregateBound()
+    {
+        return null;
+    }
+
+    /**
      * Returns whether this index transforms the indexed column values.
      *
      * @return {@code true} if this index transforms the indexed column values, {@code false} otherwise
@@ -1675,6 +1689,28 @@ public interface Index
         {
             this.slice = slice;
             this.percent = percent;
+        }
+    }
+
+    /**
+     * How many rows the aggregates of a statement may read, and what the statement answers beyond.
+     */
+    final class AggregateBound
+    {
+        public final int maxRows;
+        public final String messageBeyond;
+
+        /**
+         * @param maxRows at least 1
+         * @param messageBeyond the message of the {@link InvalidRequestException} of a statement that reads more
+         */
+        public AggregateBound(int maxRows, String messageBeyond)
+        {
+            if (maxRows < 1)
+                throw new IllegalArgumentException("The aggregates of a statement must be able to read a row, not " +
+                                                   maxRows);
+            this.maxRows = maxRows;
+            this.messageBeyond = Objects.requireNonNull(messageBeyond);
         }
     }
 

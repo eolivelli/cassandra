@@ -25,6 +25,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.index.IndexPartitionKeysTest;
 import org.awaitility.core.ThrowingRunnable;
 
 import static java.lang.String.format;
@@ -344,6 +345,68 @@ public class SelectMaskedPermissionTest extends CQLTester
             assertAuthorizedQuery("SELECT * FROM %s WHERE s = 7 ALLOW FILTERING", CLEAR_ROW);
             assertAuthorizedQuery("SELECT * FROM %s WHERE v = 7 ALLOW FILTERING", CLEAR_ROW);
         });
+    }
+
+    /**
+     * A custom expression that uses a masked partition key is refused to a user without {@code UNMASK} nor
+     * {@code SELECT_MASKED}, also when it yields no keys; one that does not use the key is accepted.
+     */
+    @Test
+    public void testCustomExpressionOnPartitionKey() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, c int, s int, v int)");
+        String index = createIndex(format("CREATE CUSTOM INDEX ON %%s(c) USING '%s'",
+                                          IndexPartitionKeysTest.KeysIndex.class.getName()));
+        executeNet("INSERT INTO %s (k, c, s, v) VALUES (7, 7, 7, 7)");
+        alterTable("ALTER TABLE %s ALTER k MASKED WITH DEFAULT");
+        String select = "SELECT c FROM %s WHERE expr(" + index + ", ";
+        String[] usingKey = { select + "'7:7')", select + "'7#')", select + "'7:')" };
+        String withoutKey = select + "'7')";
+
+        assertWithUser(() -> {
+            for (String query : usingKey)
+                assertUnauthorizedQuery(query, "[k]");
+            assertAuthorizedQuery(withoutKey, row(7));
+        });
+
+        executeNet(format("GRANT SELECT_MASKED ON ALL KEYSPACES TO %s", USER));
+        assertWithUser(() -> {
+            assertAuthorizedQuery(usingKey[0], row(7));
+            assertAuthorizedQuery(usingKey[1], row(7));
+            assertAuthorizedQuery(usingKey[2]);
+        });
+
+        executeNet(format("REVOKE SELECT_MASKED ON ALL KEYSPACES FROM %s", USER));
+        executeNet(format("GRANT UNMASK ON ALL KEYSPACES TO %s", USER));
+        assertWithUser(() -> assertAuthorizedQuery(usingKey[1], row(7)));
+    }
+
+    /**
+     * Any masked column of the partition key counts, and an index dropped while the statement is executed cannot tell
+     * that its expression does not use the key.
+     */
+    @Test
+    public void testCustomExpressionOnCompositePartitionKey() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, k2 int, c int, s int, v int, PRIMARY KEY ((k, k2)))");
+        String index = createIndex(format("CREATE CUSTOM INDEX ON %%s(c) USING '%s'",
+                                          IndexPartitionKeysTest.KeysIndex.class.getName()));
+        executeNet("INSERT INTO %s (k, k2, c) VALUES (7, 7, 7)");
+        alterTable("ALTER TABLE %s ALTER k2 MASKED WITH DEFAULT");
+        String withoutKey = "SELECT c FROM %s WHERE expr(" + index + ", '7')";
+        assertWithUser(() -> {
+            assertUnauthorizedQuery("SELECT c FROM %s WHERE expr(" + index + ", '7#')", "[k2]");
+            assertAuthorizedQuery(withoutKey, row(7));
+        });
+        IndexPartitionKeysTest.KeysIndex.onExpression = () -> dropIndex("DROP INDEX IF EXISTS %s." + index);
+        try
+        {
+            assertWithUser(() -> assertUnauthorizedQuery(withoutKey, "[k2]"));
+        }
+        finally
+        {
+            IndexPartitionKeysTest.KeysIndex.onExpression = () -> {};
+        }
     }
 
     private void assertAuthorizedQuery(String query, Object[]... rows) throws Throwable

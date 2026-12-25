@@ -350,6 +350,13 @@ public class StubIndex implements Index
     }
 
     @Override
+    public AggregateBound aggregateBound()
+    {
+        calls.record("aggregateBound");
+        return Index.super.aggregateBound();
+    }
+
+    @Override
     public void onRebuildStarted()
     {
         calls.record("onRebuildStarted");

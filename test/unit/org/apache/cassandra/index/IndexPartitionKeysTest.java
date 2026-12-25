@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 
@@ -59,6 +60,7 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
@@ -82,7 +84,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>
  * The expression of the test index is {@code "<c>"} or {@code "<c>:<keys>"}: it matches the rows whose column
  * {@code c} is {@code <c>}, every row for {@code *}, and with a colon it yields the comma separated keys, none when the
- * list is empty.
+ * list is empty. With a colon, or with {@code #} at the end, it uses the partition key.
  */
 public class IndexPartitionKeysTest extends CQLTester
 {
@@ -123,6 +125,7 @@ public class IndexPartitionKeysTest extends CQLTester
         StorageProxy.instance.registerQueryTracker(QueryInfoTracker.NOOP);
         Guardrails.instance.setNonPartitionRestrictedQueryEnabled(nonPartitionRestrictedQueries);
         Guardrails.instance.setPartitionKeysInSelectThreshold(keysWarnThreshold, keysFailThreshold);
+        KeysIndex.maxRows = 0;
     }
 
     private String select(String where, String expression)
@@ -676,7 +679,6 @@ public class IndexPartitionKeysTest extends CQLTester
                                 "SELECT k, s FROM %s WHERE " + expr + " PER PARTITION LIMIT 1",
                                 "SELECT count(*) FROM %s WHERE " + expr,
                                 "SELECT k, count(*) FROM %s WHERE " + expr + " GROUP BY k",
-                                "SELECT DISTINCT k, s FROM %s WHERE " + expr,
                                 "SELECT k, b FROM %s WHERE expr(" + indexName + ", '1:" + keys + "')" };
         // an aggregate over the keys of an index is not an aggregate without a partition key
         assertThat(executeNetWithoutPaging(statements[2]).getExecutionInfo().getWarnings()).isEmpty();
@@ -742,6 +744,269 @@ public class IndexPartitionKeysTest extends CQLTester
                 others.append(k).append(',');
         }
         assertThat(rows(query("", others.toString()), state)).isEmpty();
+    }
+
+    /**
+     * {@code DISTINCT} is refused with the expression of an index that evaluates its expressions on rows.
+     */
+    @Test
+    public void testDistinct()
+    {
+        for (String expression : new String[]{ "1", "1:4,1" })
+        {
+            assertThatThrownBy(() -> query("SELECT DISTINCT k FROM %s WHERE expr(" + indexName + ", '" + expression +
+                                           "')"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("SELECT DISTINCT is not supported with an expression of the index " + indexName);
+        }
+        KeysIndex.evaluates = false;
+        assertThat(query("SELECT DISTINCT k FROM %s WHERE expr(" + indexName + ", '1')"))
+        .isInstanceOf(PartitionRangeReadCommand.class);
+    }
+
+    /**
+     * A partition key restricted in part is refused with the expression of an index that evaluates its expressions on
+     * rows; the whole key, its token only or nothing is accepted.
+     */
+    @Test
+    public void testPartialPartitionKey() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k1 int, k2 int, c int, PRIMARY KEY ((k1, k2)))");
+        indexName = createIndex(String.format("CREATE CUSTOM INDEX ON %%s(c) USING '%s'", KeysIndex.class.getName()));
+        execute("INSERT INTO %s (k1, k2, c) VALUES (1, 2, 1)");
+        String expr = "expr(" + indexName + ", '1')";
+        for (String where : new String[]{ "k1 = 1 AND ", "k2 = 2 AND ", "token(k1, k2) > 0 AND k1 = 1 AND " })
+        {
+            assertThatThrownBy(() -> execute("SELECT * FROM %s WHERE " + where + expr + " ALLOW FILTERING"))
+            .as(where)
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("An expression of the index " + indexName + " needs the whole partition key " +
+                                  "restricted, or none of it");
+        }
+        // IN on a part of the key is refused beside any index
+        assertThatThrownBy(() -> execute("SELECT * FROM %s WHERE k2 IN (1, 2) AND " + expr + " ALLOW FILTERING"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("with IN clause for the PRIMARY KEY are not supported");
+        for (String where : new String[]{ "k1 = 1 AND k2 = 2 AND ", "k1 = 1 AND k2 IN (2, 3) AND ",
+                                          "token(k1, k2) >= token(1, 2) AND ", "" })
+            assertRows(execute("SELECT k1, k2 FROM %s WHERE " + where + expr + " ALLOW FILTERING"), row(1, 2));
+        KeysIndex.evaluates = false;
+        assertThat(query("SELECT * FROM %s WHERE k1 = 1 AND " + expr + " ALLOW FILTERING"))
+        .isInstanceOf(PartitionRangeReadCommand.class);
+    }
+
+    /**
+     * A restriction on a column outside the primary key, beside the expression of an index that evaluates its
+     * expressions on rows, is accepted at {@code ONE} and {@code LOCAL_ONE} only, point reads and reads of the keys
+     * of the index included.
+     */
+    @Test
+    public void testOtherColumns() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, b int, c int, d int, e int, PRIMARY KEY (k, b))");
+        indexName = createIndex(String.format("CREATE CUSTOM INDEX ON %%s(c) USING '%s'", KeysIndex.class.getName()));
+        createIndex("CREATE INDEX ON %s(e) USING 'sai'");
+        String expr = "expr(" + indexName + ", '1')";
+        String[] others = { "SELECT * FROM %s WHERE d = 1 AND " + expr + " ALLOW FILTERING",
+                            "SELECT * FROM %s WHERE e = 1 AND " + expr,
+                            "SELECT * FROM %s WHERE k = 1 AND d = 1 AND " + expr + " ALLOW FILTERING",
+                            "SELECT * FROM %s WHERE k = 1 AND b = 1 AND d = 1 AND " + expr + " ALLOW FILTERING",
+                            "SELECT * FROM %s WHERE (d = 1 OR e = 1) AND " + expr + " ALLOW FILTERING",
+                            "SELECT * FROM %s WHERE d = 1 AND expr(" + indexName + ", '1:1,4') ALLOW FILTERING" };
+        String[] keysOnly = { "SELECT * FROM %s WHERE " + expr,
+                              "SELECT * FROM %s WHERE k = 1 AND " + expr,
+                              "SELECT * FROM %s WHERE k = 1 AND b = 1 AND " + expr,
+                              "SELECT * FROM %s WHERE b = 1 AND " + expr + " ALLOW FILTERING",
+                              "SELECT * FROM %s WHERE token(k) > 0 AND " + expr };
+        String indexedKeys = "SELECT * FROM %s WHERE expr(" + indexName + ", '1:1,4')";
+        for (org.apache.cassandra.db.ConsistencyLevel level : org.apache.cassandra.db.ConsistencyLevel.values())
+        {
+            boolean oneReplica = level == org.apache.cassandra.db.ConsistencyLevel.ONE
+                                 || level == org.apache.cassandra.db.ConsistencyLevel.LOCAL_ONE;
+            for (String statement : others)
+            {
+                if (oneReplica)
+                {
+                    query(statement, level);
+                    continue;
+                }
+                assertThatThrownBy(() -> query(statement, level))
+                .as(statement + " at " + level)
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("An expression of the index " + indexName + " beside a restriction on " +
+                                      "another column is supported at ONE and LOCAL_ONE only, not at " + level);
+            }
+            if (level == org.apache.cassandra.db.ConsistencyLevel.NODE_LOCAL)
+                continue;
+            for (String statement : keysOnly)
+                query(statement, level);
+            // a serial read takes one partition
+            if (!level.isSerialConsistency())
+                query(indexedKeys, level);
+        }
+        KeysIndex.evaluates = false;
+        query(others[0], org.apache.cassandra.db.ConsistencyLevel.QUORUM);
+    }
+
+    /**
+     * The expression of an index that evaluates its expressions on rows is refused under an {@code OR}, at every
+     * level and wherever the {@code OR} is, also when its other branch matches every row or none. In a conjunction,
+     * parentheses or not, it is accepted.
+     */
+    @Test
+    public void testDisjunctions() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, c int, d int, e int)");
+        indexName = createIndex(String.format("CREATE CUSTOM INDEX ON %%s(c) USING '%s'", KeysIndex.class.getName()));
+        createIndex("CREATE INDEX ON %s(e) USING 'sai'");
+        for (int k = 0; k < ROWS; k++)
+            execute("INSERT INTO %s (k, c, d, e) VALUES (?, ?, ?, ?)", k, k % 3, k % 2, k % 4);
+        String expr = "expr(" + indexName + ", '1')";
+        String keys = "expr(" + indexName + ", '1:1,4')";
+        String[] refused = { expr + " OR d = 1",
+                             "d = 1 OR " + expr,
+                             expr + " OR e = 1",
+                             keys + " OR d = 1",
+                             "d = 1 AND (" + expr + " OR e = 1)",
+                             "k = 1 AND (" + expr + " OR d = 1)",
+                             "token(k) > 0 AND (" + expr + " OR d = 1)",
+                             expr + " OR (d = 1 AND e = 1)",
+                             "(" + expr + " AND d = 1) OR e = 1",
+                             expr + " AND d = 1 OR e = 1",
+                             "d = 1 OR (e = 1 AND (" + expr + " OR d = 0))",
+                             expr + " AND (" + keys + " OR d = 1)",
+                             "(" + expr + " OR d = 1) AND (" + expr + " OR e = 1)",
+                             expr + " OR d IN ()",
+                             expr + " OR d NOT IN ()" };
+        for (String where : refused)
+        {
+            String statement = "SELECT k FROM %s WHERE " + where + " ALLOW FILTERING";
+            for (org.apache.cassandra.db.ConsistencyLevel level : org.apache.cassandra.db.ConsistencyLevel.values())
+            {
+                assertThatThrownBy(() -> query(statement, level))
+                .as(where + " at " + level)
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage("An expression of the index " + indexName + " cannot be under an OR");
+            }
+        }
+        String prepared = "SELECT k FROM %s WHERE expr(" + indexName + ", ?) OR d = ? ALLOW FILTERING";
+        assertThatThrownBy(() -> executeNet(prepared, "1", 1))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessageContaining("cannot be under an OR");
+        // two expressions side by side are refused whatever their index
+        assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE " + expr + " OR " + expr + " ALLOW FILTERING"))
+        .hasMessageContaining("Multiple custom index expressions");
+        assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE (" + expr + ") AND (" + expr + ") ALLOW FILTERING"))
+        .hasMessageContaining("Multiple custom index expressions");
+
+        // c = 1 in the partitions 1, 4 and 7
+        assertRows(execute("SELECT k FROM %s WHERE d = 0 AND (e = 0 AND (" + expr + ")) ALLOW FILTERING"), row(4));
+        assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE " + expr + " AND (d = 0 OR e = 3) ALLOW FILTERING"),
+                                row(4), row(7));
+        KeysIndex.evaluates = false;
+        query("SELECT k FROM %s WHERE " + refused[0] + " ALLOW FILTERING",
+              org.apache.cassandra.db.ConsistencyLevel.QUORUM);
+    }
+
+    /**
+     * At {@code NODE_LOCAL} the expression of an index that evaluates its expressions on rows is refused in a range
+     * read and accepted in a read of partitions by key.
+     */
+    @Test
+    public void testNodeLocal()
+    {
+        org.apache.cassandra.db.ConsistencyLevel nodeLocal = org.apache.cassandra.db.ConsistencyLevel.NODE_LOCAL;
+        for (String where : new String[]{ "", "token(k) > 0 AND " })
+        {
+            assertThatThrownBy(() -> query(select(where, "1"), nodeLocal))
+            .as(where)
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("An expression of the index " + indexName + " is supported at NODE_LOCAL only in " +
+                                  "a read of partitions by key");
+        }
+        for (String where : new String[]{ "k = 1 AND ", "k IN (1, 4) AND " })
+            assertThat(query(select(where, "1"), nodeLocal)).isInstanceOf(SinglePartitionReadCommand.Group.class);
+        assertThat(query(select("", "1:1,4"), nodeLocal)).isInstanceOf(SinglePartitionReadCommand.Group.class);
+        assertThat(query(select("", "1:"), nodeLocal).isEmpty()).isTrue();
+        KeysIndex.evaluates = false;
+        assertThat(query(select("", "1"), nodeLocal)).isInstanceOf(PartitionRangeReadCommand.class);
+    }
+
+    /**
+     * The aggregates of a range read with the expression of an index that evaluates its expressions on rows read at
+     * most the rows of the bound of the index, for each page of a {@code GROUP BY}, and fail beyond; those of reads
+     * by key are not bounded.
+     */
+    @Test
+    public void testAggregatesOfRanges() throws Throwable
+    {
+        // c = 1 in the partitions 1, 4 and 7, of 1, 3 and 1 rows
+        String count = "SELECT count(*) FROM %s WHERE expr(" + indexName + ", '1')";
+        String grouped = "SELECT k, count(*) FROM %s WHERE expr(" + indexName + ", '1') GROUP BY k";
+        String byKeys = "SELECT count(*) FROM %s WHERE expr(" + indexName + ", '1:1,4,7')";
+        String rows = select("", "1");
+        // not bounded
+        assertRows(execute(count), row(5L));
+        KeysIndex.maxRows = 5;
+        assertRows(execute(count), row(5L));
+        assertThat(executeNet(count).one().getLong(0)).isEqualTo(5L);
+        assertRowsIgnoringOrder(execute(grouped), row(1, 1L), row(4, 3L), row(7, 1L));
+        assertThat(all(executeNetWithPaging(grouped, 1))).hasSize(3);
+
+        KeysIndex.maxRows = 4;
+        String beyond = "more than 4 rows";
+        for (String statement : new String[]{ count, grouped })
+        {
+            assertThatThrownBy(() -> execute(statement)).as(statement)
+                                                         .isInstanceOf(InvalidRequestException.class)
+                                                         .hasMessage(beyond);
+            assertThatThrownBy(() -> executeNet(statement)).as(statement)
+                                                            .isInstanceOf(InvalidQueryException.class)
+                                                            .hasMessage(beyond);
+        }
+        // the bound holds for each page of groups
+        assertThat(all(executeNetWithPaging(grouped, 1))).hasSize(3);
+        // with an offset the groups are read at once
+        assertThatThrownBy(() -> executeNetWithPaging(grouped + " LIMIT 1 OFFSET 2", 1).all())
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessage(beyond);
+        assertRows(execute(byKeys), row(5L));
+        assertThat(execute(rows).size()).isEqualTo(5);
+
+        // the read stops at one row more than the bound, on a replica too
+        String countAll = "SELECT count(*) FROM %s WHERE expr(" + indexName + ", '*')";
+        String groupAll = "SELECT k, count(*) FROM %s WHERE expr(" + indexName + ", '*') GROUP BY k";
+        for (String statement : new String[]{ countAll, groupAll })
+        {
+            KeysExpression.evaluated.set(0);
+            assertThatThrownBy(() -> execute(statement)).isInstanceOf(InvalidRequestException.class);
+            assertThat(KeysExpression.evaluated.get()).as(statement).isEqualTo(5);
+            KeysExpression.evaluated.set(0);
+            assertThatThrownBy(() -> executeNet(statement)).isInstanceOf(InvalidQueryException.class);
+            // each row once on the replica and twice on the coordinator, which protects the read and filters it again
+            assertThat(KeysExpression.evaluated.get()).as(statement).isEqualTo(3 * 5);
+        }
+
+        // the bound does not change the limit of the groups
+        KeysIndex.maxRows = 2 * ROWS;
+        for (int limit = 1; limit <= ROWS + 1; limit++)
+        {
+            assertThat(all(executeNet(groupAll + " LIMIT " + limit))).hasSize(Math.min(limit, ROWS));
+            assertThat(all(executeNetWithPaging(groupAll + " LIMIT " + limit, 3))).hasSize(Math.min(limit, ROWS));
+        }
+        KeysIndex.maxRows = Integer.MAX_VALUE;
+        assertRows(execute(countAll), row(2L * ROWS));
+        assertThat(all(executeNet(groupAll))).hasSize(ROWS);
+        assertThat(executeNet(countAll).one().getLong(0)).isEqualTo(2L * ROWS);
+    }
+
+    private ReadQuery query(String statementText, org.apache.cassandra.db.ConsistencyLevel level)
+    {
+        String query = formatQuery(statementText);
+        SelectStatement statement = (SelectStatement) QueryProcessor.getStatement(query,
+                                                                                  ClientState.forInternalCalls());
+        return statement.getQuery(QueryOptions.forInternalCalls(level, Collections.emptyList()),
+                                  FBUtilities.nowInSeconds());
     }
 
     /**
@@ -936,10 +1201,17 @@ public class IndexPartitionKeysTest extends CQLTester
     {
         static volatile int window = 1;
         static volatile boolean evaluates = true;
+        /** The bound of the aggregates, none if 0. */
+        static volatile int maxRows = 0;
+        /** Runs once the expression of a statement is made. */
+        public static volatile Runnable onExpression = () -> {};
+
+        private final ColumnFamilyStore table;
 
         public KeysIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
         {
             super(baseCfs, metadata);
+            this.table = baseCfs;
         }
 
         @Override
@@ -955,8 +1227,16 @@ public class IndexPartitionKeysTest extends CQLTester
         }
 
         @Override
+        public Set<ColumnMetadata> customExpressionColumns()
+        {
+            super.customExpressionColumns();
+            return Collections.singleton(table.metadata().getColumn(ColumnIdentifier.getInterned("c", false)));
+        }
+
+        @Override
         public RowFilter.CustomExpression customExpressionFor(TableMetadata metadata, ByteBuffer value)
         {
+            onExpression.run();
             return new KeysExpression(metadata, getIndexMetadata(), value);
         }
 
@@ -989,6 +1269,21 @@ public class IndexPartitionKeysTest extends CQLTester
         {
             super.partitionKeysReadWindow();
             return window;
+        }
+
+        @Override
+        public boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
+        {
+            String text = UTF8Type.instance.compose(expression.getValue());
+            return text.indexOf(':') >= 0 || text.endsWith("#");
+        }
+
+        @Override
+        @Nullable
+        public AggregateBound aggregateBound()
+        {
+            super.aggregateBound();
+            return maxRows == 0 ? null : new AggregateBound(maxRows, "more than " + maxRows + " rows");
         }
     }
 
@@ -1024,8 +1319,7 @@ public class IndexPartitionKeysTest extends CQLTester
         {
             super(table, index, value);
             String text = UTF8Type.instance.compose(value);
-            int colon = text.indexOf(':');
-            String c = colon < 0 ? text : text.substring(0, colon);
+            String c = text.split("[:#]", 2)[0];
             wanted = c.equals("*") ? null : Integer.parseInt(c);
         }
 

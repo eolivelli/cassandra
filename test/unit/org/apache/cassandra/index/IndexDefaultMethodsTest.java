@@ -53,6 +53,7 @@ import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
@@ -192,6 +193,15 @@ public class IndexDefaultMethodsTest
     public void expressionUsesPartitionKey()
     {
         assertThat(index.expressionUsesPartitionKey(expression)).isFalse();
+    }
+
+    @Test
+    public void aggregateBound()
+    {
+        assertThat(index.aggregateBound()).isNull();
+        assertThatThrownBy(() -> new Index.AggregateBound(0, "beyond")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Index.AggregateBound(1, null)).isInstanceOf(NullPointerException.class);
+        assertThat(new Index.AggregateBound(1, "beyond").maxRows).isEqualTo(1);
     }
 
     @Test

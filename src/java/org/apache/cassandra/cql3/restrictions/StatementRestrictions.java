@@ -196,6 +196,12 @@ public class StatementRestrictions
     private final List<StatementRestrictions> children;
 
     /**
+     * <code>true</code> if these restrictions or their children have a custom index expression or another external
+     * restriction, <code>false</code> otherwise.
+     */
+    private final boolean hasExternalRestrictions;
+
+    /**
      * Creates a new empty <code>StatementRestrictions</code>.
      *
      * @param table the column family meta data
@@ -218,6 +224,7 @@ public class StatementRestrictions
         this.filterRestrictions = IndexRestrictions.of();
         this.customExpressionColumns = ImmutableSet.of();
         this.children = Collections.emptyList();
+        this.hasExternalRestrictions = false;
     }
 
     /**
@@ -303,6 +310,20 @@ public class StatementRestrictions
         this.hasRegularColumnsRestrictions = hasRegularColumnsRestrictions;
         this.customExpressionColumns = customExpressionColumns;
         this.children = children;
+        this.hasExternalRestrictions = hasExternalRestrictions(filterRestrictions, children);
+    }
+
+    private static boolean hasExternalRestrictions(IndexRestrictions filterRestrictions,
+                                                   List<StatementRestrictions> children)
+    {
+        if (!filterRestrictions.getExternalExpressions().isEmpty())
+            return true;
+        for (StatementRestrictions child : children)
+        {
+            if (child.hasExternalRestrictions)
+                return true;
+        }
+        return false;
     }
 
     public static StatementRestrictions create(ClientState state,
@@ -882,6 +903,14 @@ public class StatementRestrictions
         return children;
     }
 
+    /**
+     * @return whether there is a custom index expression or another external restriction, under a disjunction too
+     */
+    public boolean hasExternalRestrictions()
+    {
+        return hasExternalRestrictions;
+    }
+
     public static boolean requiresAllowFilteringIfNotSpecified(TableMetadata table)
     {
         if (!table.isVirtual())
@@ -1136,6 +1165,15 @@ public class StatementRestrictions
     public boolean hasNonPrimaryKeyRestrictions()
     {
         return !nonPrimaryKeyRestrictions.isEmpty();
+    }
+
+    /**
+     * @return whether some columns of the partition key are restricted, besides the token if any, and others are not
+     */
+    public boolean hasPartiallyRestrictedPartitionKey()
+    {
+        return !partitionKeyRestrictions.isEmpty()
+               && partitionKeyRestrictions.hasUnrestrictedPartitionKeyComponents(table);
     }
 
     /**

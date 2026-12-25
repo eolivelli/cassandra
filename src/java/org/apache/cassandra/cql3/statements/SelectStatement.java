@@ -71,6 +71,7 @@ import org.apache.cassandra.cql3.Term;
 import org.apache.cassandra.cql3.VariableSpecifications;
 import org.apache.cassandra.cql3.WhereClause;
 import org.apache.cassandra.cql3.functions.Function;
+import org.apache.cassandra.cql3.restrictions.CustomIndexExpression;
 import org.apache.cassandra.cql3.restrictions.ExternalRestriction;
 import org.apache.cassandra.cql3.restrictions.Restrictions;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
@@ -79,6 +80,7 @@ import org.apache.cassandra.cql3.selection.SortedRowsBuilder;
 import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.sensors.SensorsCustomParams;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
@@ -543,6 +545,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
      *       storage-level and result-level limits agree. Passing a query over a different table, or one whose
      *       shape disagrees with this statement's aggregation/selection, is undefined.</li>
      *   <li>Top-K queries are not supported through this entry point.</li>
+     *   <li>The checks of {@code getQuery} on a statement with a custom index expression are skipped: what its index
+     *       does not support beside the expression, and the permission of an expression that uses a masked partition
+     *       key. The caller makes them, or gets {@code query} from {@code getQuery}.</li>
      * </ul>
      * This method holds no state across calls and reads only immutable statement fields, so — like
      * {@link #execute(QueryState, QueryOptions, Dispatcher.RequestTime)} — it is safe to call concurrently on a
@@ -624,6 +629,13 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
             // We don't support aggregation for top-k queries because we don't support paging.
             checkFalse(aggregationSpec != null, TOPK_AGGREGATION_ERROR);
+        }
+
+        if (restrictions.hasExternalRestrictions())
+        {
+            validateEvaluatedExpressions(rowFilter, indexRegistry, options.getConsistency(),
+                                         indexedKeys == null && restrictions.isKeyRange());
+            validateMaskedPartitionKey(rowFilter, indexRegistry, state);
         }
 
         ReadQuery query;
@@ -934,12 +946,43 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     @VisibleForTesting
     public QueryPager getPager(ReadQuery query, QueryOptions options)
     {
-        QueryPager pager = query.getPager(options.getPagingState(), options.getProtocolVersion());
+        boolean aggregates = aggregationSpecFactory != null && !query.isEmpty();
+        Index.AggregateBound bound = aggregates && query instanceof PartitionRangeReadQuery
+                                     ? aggregateBound(query.rowFilter())
+                                     : null;
+        // the aggregates read up to one row more than the bound
+        if (bound != null)
+        {
+            DataLimits limits = query.limits();
+            int toRead = IntMath.saturatedAdd(bound.maxRows, 1);
+            query = ((PartitionRangeReadQuery) query).withUpdatedLimit(limits.isGroupByLimit()
+                                                                       ? limits.forPaging(PageSize.inRows(toRead))
+                                                                       : limits.withCountedLimit(toRead));
+        }
 
-        if (aggregationSpecFactory == null || query.isEmpty())
+        QueryPager pager = query.getPager(options.getPagingState(), options.getProtocolVersion());
+        if (!aggregates)
             return pager;
 
-        return new AggregationQueryPager(pager, DatabaseDescriptor.getAggregationSubPageSize(), query.limits(), DatabaseDescriptor.getAggregationRpcTimeout(TimeUnit.NANOSECONDS));
+        if (bound == null)
+            return new AggregationQueryPager(pager, DatabaseDescriptor.getAggregationSubPageSize(), query.limits(),
+                                             DatabaseDescriptor.getAggregationRpcTimeout(TimeUnit.NANOSECONDS));
+
+        return new AggregationQueryPager(pager, DatabaseDescriptor.getAggregationSubPageSize(), query.limits(),
+                                         DatabaseDescriptor.getAggregationRpcTimeout(TimeUnit.NANOSECONDS),
+                                         bound.maxRows, bound.messageBeyond);
+    }
+
+    /**
+     * @return the bound that the index of the custom expression of a range read puts on its aggregates, if any
+     */
+    @Nullable
+    private Index.AggregateBound aggregateBound(RowFilter rowFilter)
+    {
+        if (!restrictions.hasExternalRestrictions())
+            return null;
+        Index evaluating = evaluatingIndex(rowFilter, IndexRegistry.obtain(table));
+        return evaluating == null ? null : evaluating.aggregateBound();
     }
 
     public Map<DecoratedKey, List<Row>> executeRawInternal(QueryOptions options, ClientState state, long nowInSec) throws RequestExecutionException, RequestValidationException
@@ -1022,6 +1065,125 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     }
 
     /**
+     * @return the index of the first custom expression at the first level of the filter whose index evaluates its
+     * expressions on rows, or {@code null}
+     */
+    @Nullable
+    private static Index evaluatingIndex(RowFilter rowFilter, IndexRegistry indexRegistry)
+    {
+        for (RowFilter.Expression expression : rowFilter.root().expressions())
+        {
+            if (!expression.isCustom())
+                continue;
+            IndexMetadata target = ((RowFilter.CustomExpression) expression).getTargetIndex();
+            Index index = target == null ? null : indexRegistry.getIndex(target);
+            if (index != null && index.evaluatesCustomExpressions())
+                return index;
+        }
+        return null;
+    }
+
+    /**
+     * Refuses what the expression of an index that evaluates its expressions on rows does not support: an {@code OR},
+     * {@code DISTINCT}, a partition key restricted in part, a restriction on another column at a level above one
+     * replica, and a range read at {@code NODE_LOCAL}.
+     *
+     * @param range whether the statement reads a range of partitions rather than partitions by key
+     */
+    private void validateEvaluatedExpressions(RowFilter rowFilter, IndexRegistry indexRegistry,
+                                              ConsistencyLevel consistency, boolean range)
+    {
+        // the first level is a conjunction, into which the nested ones are merged: the children are under an OR
+        for (StatementRestrictions child : restrictions.children())
+            refuseEvaluatedExpressions(child, indexRegistry);
+        Index evaluating = evaluatingIndex(rowFilter, indexRegistry);
+        if (evaluating == null)
+            return;
+        String index = evaluating.getIndexMetadata().name;
+        checkFalse(parameters.isDistinct, "SELECT DISTINCT is not supported with an expression of the index %s", index);
+        checkFalse(restrictions.hasPartiallyRestrictedPartitionKey(),
+                   "An expression of the index %s needs the whole partition key restricted, or none of it", index);
+        // a replica would drop for the other column a row that the index of another replica does not select
+        checkFalse(consistency != ConsistencyLevel.ONE && consistency != ConsistencyLevel.LOCAL_ONE
+                   && restrictsOtherColumns(rowFilter),
+                   "An expression of the index %s beside a restriction on another column is supported at ONE and " +
+                   "LOCAL_ONE only, not at %s", index, consistency);
+        // no coordinator would continue the read
+        checkFalse(range && consistency == ConsistencyLevel.NODE_LOCAL,
+                   "An expression of the index %s is supported at NODE_LOCAL only in a read of partitions by key",
+                   index);
+    }
+
+    /**
+     * Refuses the expressions, in restrictions under an {@code OR}, of an index that evaluates its expressions on
+     * rows. The restrictions are checked rather than the filter, which loses branches that match all or nothing.
+     */
+    private void refuseEvaluatedExpressions(StatementRestrictions nested, IndexRegistry indexRegistry)
+    {
+        if (!nested.hasExternalRestrictions())
+            return;
+        for (ExternalRestriction restriction : nested.filterRestrictions().getExternalExpressions())
+        {
+            if (!(restriction instanceof CustomIndexExpression))
+                continue;
+            String name = ((CustomIndexExpression) restriction).targetIndex.getName();
+            IndexMetadata target = table.indexes.get(name).orElse(null);
+            Index index = target == null ? null : indexRegistry.getIndex(target);
+            checkFalse(index != null && index.evaluatesCustomExpressions(),
+                       "An expression of the index %s cannot be under an OR", name);
+        }
+        for (StatementRestrictions child : nested.children())
+            refuseEvaluatedExpressions(child, indexRegistry);
+    }
+
+    /**
+     * @return whether the statement restricts a column outside the primary key, besides its custom expressions; the
+     * replicas agree on the primary key of a row
+     */
+    private static boolean restrictsOtherColumns(RowFilter rowFilter)
+    {
+        for (RowFilter.Expression expression : rowFilter.expressions())
+        {
+            if (!expression.isCustom() && !expression.column().isPrimaryKeyColumn())
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * Refuses a custom expression that uses the partition key to a user who may not see the masked columns of the key
+     * unmasked, as a restriction on these columns is refused.
+     */
+    private void validateMaskedPartitionKey(RowFilter rowFilter, IndexRegistry indexRegistry, ClientState state)
+    {
+        List<ColumnMetadata> masked = null;
+        for (ColumnMetadata column : table.partitionKeyColumns())
+        {
+            if (!column.isMasked())
+                continue;
+            if (masked == null)
+                masked = new ArrayList<>();
+            masked.add(column);
+        }
+        if (masked == null
+            || state.hasTablePermission(table, Permission.UNMASK)
+            || state.hasTablePermission(table, Permission.SELECT_MASKED))
+            return;
+        for (RowFilter.Expression expression : rowFilter.expressions())
+        {
+            if (!expression.isCustom())
+                continue;
+            RowFilter.CustomExpression custom = (RowFilter.CustomExpression) expression;
+            Index index = custom.getTargetIndex() == null ? null : indexRegistry.getIndex(custom.getTargetIndex());
+            // an index that is gone cannot tell
+            if (index == null || index.expressionUsesPartitionKey(custom))
+                throw new UnauthorizedException(format("User %s has no UNMASK nor SELECT_MASKED permission on table " +
+                                                       "%s.%s, cannot query masked columns %s",
+                                                       state.getUser().getName(), keyspace(), table(), masked));
+        }
+    }
+
+    /**
      * The partition keys to which the index of the custom expression of a query restricts it.
      */
     private static final class IndexedKeys
@@ -1043,7 +1205,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     @Nullable
     private IndexedKeys indexedKeys(RowFilter rowFilter, IndexRegistry indexRegistry)
     {
-        if (rowFilter.root().isDisjunction() || restrictions.hasIndexBasedOrdering())
+        if (!restrictions.hasExternalRestrictions() || rowFilter.root().isDisjunction()
+            || restrictions.hasIndexBasedOrdering())
             return null;
         for (RowFilter.Expression expression : rowFilter.root().expressions())
         {
