@@ -1432,6 +1432,22 @@ public class IndexReadsTest extends CQLTester
     }
 
     @Test
+    public void testMaxMovedAttemptsIsTheOption() throws Throwable
+    {
+        Index.QueryPlan plan = reads.queryPlanFor(command("{}").rowFilter(), false);
+        int configured = settings().search_max_moved;
+        try
+        {
+            settings().search_max_moved = configured + 3;
+            assertThat(plan.maxMovedAttempts()).isEqualTo(configured + 3);
+        }
+        finally
+        {
+            settings().search_max_moved = configured;
+        }
+    }
+
+    @Test
     public void testEstimate() throws Exception
     {
         writeRows();

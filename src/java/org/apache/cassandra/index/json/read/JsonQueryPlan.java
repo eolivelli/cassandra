@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.Set;
 import javax.annotation.Nullable;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.index.Index;
@@ -96,5 +97,11 @@ final class JsonQueryPlan implements Index.QueryPlan
     public boolean supportsMultiRangeReadCommand()
     {
         return true;
+    }
+
+    @Override
+    public int maxMovedAttempts()
+    {
+        return DatabaseDescriptor.getRawConfig().json_index.search_max_moved;
     }
 }
