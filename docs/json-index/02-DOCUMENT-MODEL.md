@@ -33,12 +33,13 @@ No user input can produce the name of another field:
 - fields that belong to **one index declaration** carry the creation nonce `<n>` of that index, as 32 lower-case
   hexadecimal digits ([section 9.3](05-BUILDS-LIFECYCLE.md)): `x:<n>` and `xp:<n>` of an analyzer
   ([section 5.5](03-CQL.md)), `_vord:<n>` and `_vvh:<n>` of a vector index, and `o:<n>:<path>`, `an:<n>:<path>`,
-  `at:<n>:<path>`, `as:<n>:<path>` of a sort path, where `<n>` is the nonce of the index that declares it. The
-  documents write `o:p`, `an:p`, `at:p`, `as:p` for short.
+  `at:<n>:<path>`, `as:<n>:<path>` of a sort path, where `<n>` is the nonce of the index that declares it, and
+  `g:<n>:<path>` of a wildcard index ([section 5.6](03-CQL.md)). The documents write `o:p`, `an:p`, `at:p`, `as:p` for
+  short.
 
-**Dropping** an analyzer or a sort path therefore only stops the writing of its fields: no other field changes, no
-rebuild is needed, and an index created later on the same path, or with the same name, has other field names and
-never reads the old terms. The typed fields of a dropped sort path go on: its path stays dedicated (section 4.5).
+**Dropping** an analyzer, a sort path or a wildcard index therefore only stops the writing of its fields: no other field
+changes, no rebuild is needed, and an index created later on the same path, or with the same name, has other field names
+and never reads the old terms. The typed fields of a dropped sort path go on: its path stays dedicated (section 4.5).
 
 Each field name has one fixed Lucene schema (section 4.6). Lucene rejects a field whose schema changes between
 documents, so a path that holds a string in one row and a number in another uses two fields.
@@ -253,8 +254,9 @@ one, so that hash is never searched.
 
 Lucene handles thousands of distinct fields poorly. A path is **dedicated** (its own fields) or **catch-all**:
 
-- **declared paths**, which are the sort paths ([section 5.1](03-CQL.md)) and those listed in `dedicated_paths`, are
-  always dedicated: they are in the set of every shard from its creation;
+- **declared paths**, which are the sort paths ([section 5.1](03-CQL.md)), those listed in `dedicated_paths` and those
+  of the wildcard indexes ([section 5.6](03-CQL.md)), are always dedicated: they are in the set of every shard from its
+  creation;
 - other named paths become dedicated in order of arrival, up to `max_paths` (default 200) per shard. A path that
   arrives when the shard is **full** stays catch-all there. The order of arrival differs between replicas and shards:
   that changes the cost of a filter, never its result. A deterministic choice would need the same view of the data on
@@ -269,8 +271,8 @@ the names in a document are user data, and a path without a record is catch-all.
 commit ([section 9.3](05-BUILDS-LIFECYCLE.md)), so it covers the documents of that commit.
 
 - **"Declared"** is set only when the shard is created, on the declared paths of the definition of its **generation**
-  ([section 9.3](05-BUILDS-LIFECYCLE.md)). It is never taken from the schema again: not when a sort path is created,
-  which the next generation has, and not when one is dropped.
+  ([section 9.3](05-BUILDS-LIFECYCLE.md)). It is never taken from the schema again: not when a sort path or a
+  wildcard index is created, which the next generation has, and not when one is dropped.
 - A shard is **full** when it has `max_paths` paths or more without the mark "declared". The set never shrinks and that
   mark never changes, so a full shard stays full. Otherwise a new path would become dedicated in a shard that
   already holds it in the catch-all fields, and queries would miss those documents.
@@ -288,7 +290,8 @@ commit ([section 9.3](05-BUILDS-LIFECYCLE.md)), so it covers the documents of th
 - On a "both" path new documents use the dedicated fields, queries OR the two forms and negations subtract the two. A
   rebuild of the shard returns the path to one form.
 
-A dedicated path uses up to eight Lucene fields (`s d l b t c h n`), twelve on a sort path (`o an at as`). The number of
+A dedicated path uses up to eight Lucene fields (`s d l b t c h n`), twelve on a sort path (`o an at as`), and one more
+on the path of a wildcard index (`g`). The number of
 declared paths is limited too ([section 5.1](03-CQL.md)).
 
 **Catch-all fields:**
@@ -408,7 +411,7 @@ not `null`, an object, a `$binary` or an unrepresentable number.
 | Set | Terms | Used by |
 | :--- | :--- | :--- |
 | `Cut(p)` | cut at `p`; cut at, and cut below, every proper ancestor of `p`, the root included | every positive operator on `p` |
-| `Cut⁺(p)` | `Cut(p)` and cut below `p` | the operators that read **element terms**: `$eq` with a scalar, `$in`, `$all` |
+| `Cut⁺(p)` | `Cut(p)` and cut below `p` | the operators that read **element terms**: `$eq` with a scalar, `$in`, `$all`, `$wildcard` |
 | `CutX(n)` | analysis cut `n`; cut at the root | `$match` on index `n` |
 
 No mark names a path of more than `max_depth` segments, so `Cut(p)` has no term of a longer path.
@@ -449,7 +452,7 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 | `s:_id` `d:_id` `l:_id` `b:_id` `t:_id` `o:_id` | as `s d l b t o` | 0–1 | ranges and sort on `_id`, for the key types of [section 5.4](03-CQL.md) |
 | `x:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, norms | 0–many | `$match`, BM25 |
 | `xp:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, no norms; only for an index that lists two or more paths | 0–many | `$match` on one path of the list |
-| `g:p` | terms; only on a path of a wildcard index ([section 5.6](03-CQL.md)) | 0–many | `$wildcard` with a literal run of three or more characters |
+| `g:<n>:p` | terms; only on a path of a wildcard index ([section 5.6](03-CQL.md)) | 0–many | `$wildcard` with a run of three or more literal characters, or two at its end |
 
 - **The aggregation values** of a sort path are every scalar reachable at `p` with arrays traversed at any level.
 - **Every document with `_doc` has an `o:p`** for each sort path, a "missing" key included. A document that has the "cut
@@ -563,7 +566,7 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | `o:p` | the sort key, below |
 | `x:<n>` | the token |
 | `xp:<n>` | the position of the path in the `path` option, from 0, 2 bytes, ‖ the token. The position is fixed because the option is frozen, and unlike a path it cannot run into the token |
-| `g:p` | the UTF-8 bytes of three consecutive code points of `cap(s)`, of the value or of a direct string element; `FF` when that string was capped |
+| `g:<n>:p` | the UTF-8 bytes of three consecutive code points of the whole string, of the value or of a direct string element, its end counting as a last code point `FE`; `FF` when grams of one of these strings are missing. How many are written is not part of the format ([section 5.6](03-CQL.md)) |
 | `_vord:<n>`, `_vvh:<n>` | the vector id as a `long` (boot counter in the high 24 bits, sequence in the other 40), or -1 for "no vector"; `H8` of the 4-byte `float` bits of each component in order, as a `long` ([section 14.2](07-SEARCH.md)) |
 
 **Sort key**, in the order of [section 10.4](06-READ-PATH.md):
@@ -612,6 +615,9 @@ compare in the wrong order. Compared pairwise on 4,000 numbers, the byte order i
 | `xp`, position 0, token `cat` | `0000` `636174` |
 | `xp`, position 1, token `cat` | `0001` `636174` |
 | `_vvh` of `[1.0, -0.5]` | `83dd752cc4341589` |
+| `g`, string `Edson` | `456473` `64736f` `736f6e` `6f6efe` |
+| `g`, string `it` | `6974fe` |
+| `g`, string `a€` | `61e282acfe` |
 | `PT(p)`, `p` = 64 times `a` | `61` × 64 |
 | `PT(p)`, `p` = 65 times `a` | `ff635361c48bb9eab14198e76ea8ab7f1a` |
 | `PT(p)`, `p` = 22 times U+20AC (66 bytes) | `ff74a8bf7b466fc00cf247cc7331de32bb` |

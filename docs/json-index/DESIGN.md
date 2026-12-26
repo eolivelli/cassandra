@@ -89,7 +89,7 @@ has the document index without `sort_paths`, and filters; the rest comes with th
 ([section 16](10-PROJECT.md)).
 
 **A table and its indexes.** One row per partition, one JSON `text` column. The first index is the document
-index; the others bind an analyzer or a vector index to paths of the same column.
+index; the others bind an analyzer, a wildcard index or a vector index to paths of the same column.
 
 ```sql
 CREATE TABLE shop.products (id uuid PRIMARY KEY, doc text);
@@ -274,9 +274,9 @@ only durable state beside the Lucene commits and the vector stores: shards, epoc
 It carries the identity of the index, a nonce written at `CREATE INDEX` and a fingerprint of the definition, compared
 whenever the node opens the table, creates the index or reloads its schema: files of a dropped index are never taken for
 those of a new one. A lost journal is rebuilt from the shards. By design the whole index is rebuilt only when a
-path index is **added** that needs new Lucene fields (an analyzer or a sort path), or when a format change alters the
-fields: a new **generation**, built by one group of nodes at a time (a rack, in the recommended deployment) while the
-old one serves. Dropping a path index needs no build.
+path index is **added** that needs new Lucene fields (an analyzer, a sort path or a wildcard index), or when a format
+change alters the fields: a new **generation**, built by one group of nodes at a time (a rack, in the recommended
+deployment) while the old one serves. Dropping a path index needs no build.
 
 **A query** ([03](03-CQL.md), [06](06-READ-PATH.md)) is `WHERE expr(idx, '<JSON>')`, with Data API operators. It
 takes one of three paths:
@@ -364,7 +364,7 @@ A few mechanisms carry most of the design; each is defined once and used in seve
 | One stop position per replica, bound of an answer; the rules for discards, substitutes and double failures | [10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md) | memory limits and guardrails of every query that uses the index, without lost rows |
 | Search verb and whole-node routing | [10.4](06-READ-PATH.md) | sorts, `json_index_count`, aggregations ([11](06-READ-PATH.md)), BM25 and vectors ([14](07-SEARCH.md)) |
 | Live set of the vectors, by position in their segment | [14.2](07-SEARCH.md) | vector searches and their filters, graph compaction, relocation of a shard ([3.1](01-ARCHITECTURE.md)) |
-| Generations and the build record | [9.4](05-BUILDS-LIFECYCLE.md) | added analyzers and sort paths; format changes that alter the fields ([19](09-OPERATIONS.md)) |
+| Generations and the build record | [9.4](05-BUILDS-LIFECYCLE.md) | added analyzers, sort paths and wildcard indexes; format changes that alter the fields ([19](09-OPERATIONS.md)) |
 
 ## Open points
 

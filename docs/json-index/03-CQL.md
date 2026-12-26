@@ -41,28 +41,29 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - **Sort paths** are the only paths a query may sort or aggregate on, with `_id` for the key types of section 5.4
   (sort only). They are declared in `sort_paths`, or added later by a path index with `sortable`. The coordinator
   rejects a sort on any other path. A path is declared sortable once: a second declaration is rejected.
-- A path index binds an analyzer to paths (section 5.5), makes one path sortable, or is a vector index
-  ([section 14](07-SEARCH.md)). One index does one of the three.
+- A path index binds an analyzer to paths (section 5.5), makes one path sortable, speeds up patterns on its paths
+  (`wildcard`, section 5.6), or is a vector index ([section 14](07-SEARCH.md)). One index does one of the four.
 - **Vector index options**: `dimension`, which makes the index a vector index; `similarity_function`, `source_model`,
   `maximum_node_connections`, `construction_beam_width`; `pq_code_bytes`; `traversal_codes`, `memory` or `disk`.
   [Section 14.2](07-SEARCH.md) defines them, and the client warnings of its `CREATE INDEX`: racks different from the
   replication factor, `dot_product` for vectors that are not unit length.
 - **Which release accepts what.** The first release accepts the document index without `sort_paths`. A `path` (analyzer,
-  `sortable`, vector options) and `sort_paths` are rejected with an `InvalidRequestException` that names the feature.
-  Each feature is enabled when the minimum version of the cluster is a release that ships it; an unknown minimum is a
-  rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but cannot tell an HCD 2
-  build without the index from one with it: `json_index.allow_create` stays false until every node runs a release
-  with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A table indexed with the first release gets sort paths later through path indexes with `sortable`.
-  A path index already in the schema whose feature the release does not have (a node rolled back from a later release)
-  is registered as not queryable, with a log line; it never fails the table. When it has `dimension`, its path
-  stays a vector path for validation and for the walk ([section 14.2](07-SEARCH.md)).
+  `sortable`, `wildcard`, vector options) and `sort_paths` are rejected with an `InvalidRequestException` that names the
+  feature. Each feature is enabled when the minimum version of the cluster is a release that ships it; an unknown
+  minimum is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but cannot
+  tell an HCD 2 build without the index from one with it: `json_index.allow_create` stays false until every node runs a
+  release with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A table
+  indexed with the first release gets sort paths later through path indexes with `sortable`. A path index already in the
+  schema whose feature the release does not have (a node rolled back from a later release) is registered as not
+  queryable, with a log line; it never fails the table. When it has `dimension`, its path stays a vector path for
+  validation and for the walk ([section 14.2](07-SEARCH.md)).
 - **Table restrictions** are in [section 2](01-ARCHITECTURE.md). Among them: a table with materialized views or a masked
   JSON column is rejected, and so are a view or a mask added while a JSON index exists.
-- **Cost of changing it later.** Adding an analyzer or a sort path builds a new generation in groups of nodes, a rack
-  at a time in the recommended deployment ([section 9.4](05-BUILDS-LIFECYCLE.md)): days on a large cluster, and a second
-  copy of the index on the nodes that are building. **Dropping** a path index takes effect at once and needs no build;
-  its disk space returns at the next build. The `sort_paths` of the document index cannot be dropped one by one.
-  Declare sort paths and dedicated paths at creation. A vector index does not need a new generation.
+- **Cost of changing it later.** Adding an analyzer, a sort path or a wildcard index builds a new generation in groups
+  of nodes, a rack at a time in the recommended deployment ([section 9.4](05-BUILDS-LIFECYCLE.md)): days on a large
+  cluster, and a second copy of the index on the nodes that are building. **Dropping** a path index takes effect at once
+  and needs no build; its disk space returns at the next build. The `sort_paths` of the document index cannot be dropped
+  one by one. Declare sort paths and dedicated paths at creation. A vector index does not need a new generation.
 - `JsonIndex` is an alias registered next to `sai` in `IndexMetadata`. Its entry in `IndexGuardrails` has no threshold:
   the index class checks its own limits on the coordinator of the statement ([section 13](10-PROJECT.md), C1 and C2):
   `max_indexed_tables` (default 32, fewer on small heaps, [section 20](09-OPERATIONS.md)), `max_path_indexes_per_table`
@@ -89,10 +90,10 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - **Ranges**, checked at `CREATE INDEX` with those of [section 4.5](02-DOCUMENT-MODEL.md): `max_paths` 0 – 1,000,
   `max_exact_bytes` 64 – 8,192, `sort_key_bytes` 16 – 1,024. An unknown option or a malformed value is an error.
 - Two `CREATE INDEX` statements racing on two coordinators can both pass a check that depends on the other (same path,
-  two analyzers). Every node resolves the conflict the same way: the index with the lowest id wins; the other is never
-  built, reports `BUILD_FAILED`, and its reason is in `system_views.json_index_status` of every node. It stays failed
-  if the winner is dropped later: the operator drops and recreates it. Two document indexes: the lowest id wins too, and
-  the loser owns no directory and handles no write, but it is built when the winner is dropped
+  two analyzers or two wildcard indexes). Every node resolves the conflict the same way: the index with the lowest id
+  wins; the other is never built, reports `BUILD_FAILED`, and its reason is in `system_views.json_index_status` of every
+  node. It stays failed if the winner is dropped later: the operator drops and recreates it. Two document indexes: the
+  lowest id wins too, and the loser owns no directory and handles no write, but it is built when the winner is dropped
   ([section 2](01-ARCHITECTURE.md)). Two statements with the same index **name** leave one index: the options of the
   later statement win as a whole, nonce included, on every node ([section 9.3](05-BUILDS-LIFECYCLE.md)).
   A sort path and a vector index accepted at once on the same path follow the rule of the lowest id too, and the builder
@@ -112,7 +113,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - a segment `*` is allowed only in the `path` of an index with an analyzer (section 5.5); a `*` inside a longer
   segment must be written `&*`, unescaped it is an error;
 - `sort_paths` and `dedicated_paths` accept no all-digit segment, no `_id`, and no segment starting with `$`; `path`
-  accepts `$lexical` (analyzer) and `$vector` (vector index) besides;
+  accepts `$lexical` (analyzer) and `$vector` (vector index) besides. The `path` of a wildcard index follows the rule of
+  `dedicated_paths`;
 - lists are compared as **sets** of normalized entries: order and spaces do not matter. A duplicate is an error, and
   so is a path that is both in `sort_paths` and in `dedicated_paths`: a sort path is already dedicated. A path of
   `dedicated_paths` can become a sort path later, through a path index with `sortable`;
@@ -122,10 +124,11 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   ([section 4.5](02-DOCUMENT-MODEL.md)), is an error: no accepted document has a value there. A `*` counts as one
   segment and, like an array position, no character;
 - a table has at most **64 sort paths**, those added by path indexes included: a constant. `dedicated_paths` has at
-  most **256 entries** by default; the system property `cassandra.json_index.max_dedicated_paths` changes this ceiling.
-  Only the coordinator of `CREATE INDEX` reads it: an index never meets it again, so the value of one node cannot
-  refuse a later statement or the schema of another. Both bound the Lucene fields that `max_paths` does not count.
-  `max_paths` is another limit: the undeclared paths that become dedicated in each shard, an option of the index.
+  most **256 entries** by default; the system property `cassandra.json_index.max_dedicated_paths` changes this ceiling,
+  which counts the paths of the wildcard indexes too (section 5.6). Only the coordinator of `CREATE INDEX` reads it: an
+  index never meets it again, so the value of one node cannot refuse a later statement or the schema of another. Both
+  bound the Lucene fields that `max_paths` does not count. `max_paths` is another limit: the undeclared paths that
+  become dedicated in each shard, an option of the index.
 
 ### 5.2 Queries
 
@@ -197,13 +200,13 @@ condition   = ( "$and" | "$or" ) ":" "[" [ filter { "," filter } ] "]"
 operand     = literal                                          implicit $eq
             | "{" operator { "," operator } "}"                all the operators hold
             | "{" "$match" ":" string "}"                      alone in its operand
-            | "{" "$wildcard" ":" string "}"                   alone in its operand
 operator    = ( "$eq" | "$ne" ) ":" literal
             | ( "$gt" | "$gte" | "$lt" | "$lte" ) ":" ordered
             | ( "$in" | "$nin" ) ":" "[" [ literal { "," literal } ] "]"
             | "$all" ":" "[" literal { "," literal } "]"
             | "$exists" ":" boolean
             | "$size" ":" integer
+            | "$wildcard" ":" string                           a pattern, section 5.6
 ordered     = number | string | boolean | extended
 literal     = null | ordered | array | object
 extended    = { "$date": n } | { "$uuid": "s" } | { "$objectId": "s" }
@@ -266,11 +269,12 @@ segment. The path `""` is an error. A segment that starts with `$` is an error, 
 | `max_filter_properties` | 64, at most 100 | operators in the filter as written, each implicit `$eq` included |
 | `max_filter_objects` | 256, at most 1,000 | filter objects as written, empty ones included: the value of `filter`, each member of an `$and` or `$or`, the operand of each `$not` |
 | `max_filter_depth` | 16 | nested `$and`, `$or`, `$not`, as written; one directly in `filter` has depth 1 |
+| `max_wildcard_bytes`, `max_filter_wildcards` | 256, at most 1,000; 4, at most 16 | bytes of one pattern; `$wildcard` operators in the filter (section 5.6) |
 
-A replica applies the largest values that the settings allow, as constants: 1,000 values in a list, 100 operators and
-1,000 filter objects, which also bound the depth as written to 1,000. A parsed filter has therefore at most 100
-conditions on any node and, since a group has at least two members, at most 99 levels of groups: code that goes through
-it can be recursive.
+A replica applies the largest values that the settings allow, as constants: 1,000 values in a list, 100 operators, 16
+of them `$wildcard`, patterns of 1,000 bytes and 1,000 filter objects, which also bound the depth as written to 1,000. A
+parsed filter has therefore at most 100 conditions on any node and, since a group has at least two members, at most 99
+levels of groups: code that goes through it can be recursive.
 
 **Sort.** `{"age": -1, "name": 1}`, or `[{"age": -1}, {"name": 1}]` for clients that do not keep the order of members.
 Each object of the array has one member.
@@ -287,9 +291,10 @@ at most 1E17 in absolute value and, with `cosine`, not effectively zero (a compo
 A BM25 or vector key must be the only key. `{}` and `[]` mean no sort. Anything else is an error.
 
 **`$not` is not a logical complement.** As in the Data API it is pushed down to each operator: `$eq`↔`$ne`,
-`$in`↔`$nin`, `$gt`→`$lte`, `$gte`→`$lt`, `$lt`→`$gte`, `$lte`→`$gt`, `$and`↔`$or`; `$exists` and `$size` become their
-negation, and `$all` becomes "lacks at least one of the values". So `{"$not": {"a": {"$gt": 5}}}` does not match a row
-without `a`. A `$match` that is negated once every `$not` is pushed down is an error; under two `$not` it is accepted.
+`$in`↔`$nin`, `$gt`→`$lte`, `$gte`→`$lt`, `$lt`→`$gte`, `$lte`→`$gt`, `$and`↔`$or`; `$exists`, `$size` and `$wildcard`
+become their negation, and `$all` becomes "lacks at least one of the values". So `{"$not": {"a": {"$gt": 5}}}` does not
+match a row without `a`. A `$match` that is negated once every `$not` is pushed down is an error; under two `$not` it is
+accepted.
 
 A row whose document is null, invalid or deleted matches **nothing**, negations included.
 
@@ -366,6 +371,7 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | `R(p, op, v)`, date | the same, a date | range on `t:p` | one interval of `_anyn` |
 | `R(p, op, v)`, string | the same, a string | term range on `s:p` | term range on `_any` between the ends of (path, "value", tag `50`) |
 | `R(p, op, v)`, boolean | the same, a boolean; false before true | the set of the at most two terms inside it, in `b:p` | the set of the at most two terms inside it, of kind "value", in `_any` |
+| `RE(p, range)`, string | array at `p` has a string element in the range | term range on `c:p`, between `50 ‖` the bounds | term range on `_any` between `50 ‖` the bounds after (path, "element") |
 | `Cut(p)`, `Cut⁺(p)`, `CutX(n)` | content is incomplete | one set query on `_trunc` ([section 4.5](02-DOCUMENT-MODEL.md)) | the same |
 | `U` | JSON is valid, or was too long to be parsed | term in `_doc` | the same |
 
@@ -415,8 +421,8 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | `$exists: true` | | `X ∨ Cut` | none | the path exists; `null` exists |
 | `$size` | n | `N ∨ Cut` | none | the value is an array of `n` elements |
 | `$match` | string | section 5.5 | none | section 5.5 |
-| `$wildcard` | pattern | section 5.6 | capped string | a string at the path, or a direct string element of an array there, matches the whole pattern |
-| not `$wildcard` | pattern | `U −` the whole terms that match | capped string | not `$wildcard` |
+| `$wildcard` | pattern | section 5.6 | capped string; any row when the condition is left to the matcher (section 5.6) | a string at the path, or a direct string element of an array there, matches the whole pattern |
+| not `$wildcard` | pattern | `U −` the whole strings that match, section 5.6 | capped string; as above | not `$wildcard` |
 | `$ne` | as `$eq` | `U − (V ∨ E)`, or `U − V` as in `$eq` | a capped string literal: `U` | not `$eq` |
 | `$nin` | list | `U −` the OR of the `$in` row, capped strings left out | capped string | not `$in` |
 | not `$all` | list | `U −` the AND of the `$all` row | with a capped string in the list: `U` | not `$all` |
@@ -515,7 +521,7 @@ shard of the old generation is written, every operand type and every negation.
 | `$ne`, `$nin` | `U −` the set of terms |
 | `$gt`, `$gte`, `$lt`, `$lte` | `R` on the typed fields `s:_id`, `d:_id` with `l:_id`, `b:_id`, `t:_id`, for the types below that have an order |
 | `$exists` | constant: a row always has its key |
-| a null operand, also inside a list, `$size`, `$all`, `$match`, a path below `_id` | an error |
+| a null operand, also inside a list, `$size`, `$all`, `$match`, `$wildcard`, a path below `_id` | an error |
 
 **Literals.** Equality is byte equality of the serialized key, in the index and in the matcher. The literal is
 converted to the key type from its **text**, not from its canonical number. A literal of another kind than the table
@@ -652,8 +658,9 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"city": "Rome", "name": {"$w
 SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"code": {"$wildcard": "A?C\\*"}}}');
 ```
 
-`$wildcard` follows the conventions of the `wildcard` query of Lucene and OpenSearch on a keyword field. It works on
-**every path**, without a declaration; an index on the path (below) makes infix and suffix patterns cheap.
+`$wildcard` follows the conventions of the `wildcard` query of Lucene and OpenSearch on a keyword field, but for the
+errors on `\` below. It works on **every path**, without a declaration. A pattern without a literal start (`*son*`) can
+read every distinct string of its path, up to a budget per shard; an index on the path (below) makes it cheap.
 
 **The pattern** is a string:
 
@@ -661,14 +668,18 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"code": {"$wildcard": "A?C\\
 | :--- | :--- |
 | `*` | any sequence of characters, the empty one included |
 | `?` | exactly one character (one Unicode code point) |
-| `\*`, `\?`, `\\` | the character itself. A `\` before anything else, or at the end, is an error |
+| `\*`, `\?`, `\\` | the character itself. A `\` before anything else, or at the end, is an error; Lucene takes it for the next character, or for itself. In JSON every `\` is written twice, as in the last example |
 | any other character | itself |
 
-- **The whole value must match**: `"son"` matches only the string `son`; "contains" is `"*son*"`.
-- **Exact strings, not tokens**: case and accents count, no analyzer runs. Words are the business of `$match`
-  (section 5.5). There is no `case_insensitive` option and no regular expression.
+- **The whole value must match**: `"son"` matches only the string `son`; "contains" is `"*son*"`. The empty pattern
+  matches the empty string only.
+- **Runs of wildcards** are put in one form first: several `*` in a row count as one, and in a run of `*` and `?` the
+  `?` come first (`*?*?` is `??*`). `???` matches the strings of three characters.
+- **Exact strings, not tokens**: case and accents count, no analyzer runs. Words are the business of `$match` (section
+  5.5). Patterns that ignore case and regular expressions are not designed: whether they come is open.
 - **What it matches**, as `$eq` does: a string at the path, or an array at the path with a direct string element that
   matches. `$uuid` and `$objectId` values are strings. Numbers, booleans, dates, null, objects never match.
+- **Beside other operators**: `{"a": {"$wildcard": "x*", "$ne": "xy"}}` is a conjunction, as with any two operators.
 - **Negation**: `{"$not": {"a": {"$wildcard": "x*"}}}` matches every row that the pattern does not, a row without `a`
   included.
 - `_id` does not take it (section 5.4).
@@ -680,64 +691,261 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"code": {"$wildcard": "A?C\\
 | `max_wildcard_bytes` | 256, at most 1,000 | UTF-8 bytes of one pattern as written |
 | `max_filter_wildcards` | 4, at most 16 | `$wildcard` operators in one filter; each also counts in `max_filter_properties` |
 
-**The matcher** compares code points with the greedy two-pointer walk (on a mismatch it returns to the last `*`): at
-most pattern length × value length steps, 256 × the length of the value at the default. **No automaton is built**, by
-the matcher or by the index, so no pattern can explode: `*a????????????` costs what `*a*` costs.
+A third one, `max_wildcard_terms`, bounds the work on a replica (below).
 
-**Candidates.** `lit` is the literal start of the pattern, the bytes before its first `*` or `?`.
+**The walk** compares a pattern with a string, on code points in the matcher and on bytes in the index, with the same
+answer:
+
+- the *head*, what comes before the first `*`, is compared at the start of the value, then the piece after the last `*`
+  at its end; the pieces between two `*` are found from left to right, each at its first place before that end. A piece
+  without `?` is searched without ever going back in the value (Knuth-Morris-Pratt), so in linear time; one with a `?`
+  can cost its length times that of the value. The value must be at least as long as head and tail together: the tail
+  begins after the end of the head, so `ab*ba` does not match `aba`. A `?` of the tail is compared going back one code
+  point;
+- so one value costs at most **pattern × value** steps, whatever the pattern is, and no pattern explodes. The matcher
+  compares the whole string, not its indexed prefix: a pattern of 256 bytes on one string of 4 MB took 0.5 to 2.7 s in a
+  walk without these searches and without a check of the deadline (measured);
+- **the deadline**: the walk counts the bytes it compares and asks the stop signal every 65,536 of them, a fraction of a
+  millisecond, inside a value and from one value to the next; the enumeration of terms asks it every 16 terms, as every
+  enumeration of the index does ([section 10.3](06-READ-PATH.md)). On the coordinator the deadline is that of the
+  statement.
+
+**Candidates.** `lit` is the literal start of the pattern: the bytes before its first `*` or `?`, unescaped.
 
 | Pattern | Candidates |
 | :--- | :--- |
 | no `*` and no `?` | those of `$eq` with the unescaped string |
-| `*` alone | `X ∨ Cut⁺`: the matcher keeps the strings |
-| `lit*` and nothing more | the string range from `lit` to the end of its prefix, on the value and on the elements, `∨ Cut⁺` |
+| `*` alone, dedicated path | the documents with a value in `s:p`, from its doc values, `∨ RE` of all strings `∨ Cut⁺`: exact |
+| `*` alone, catch-all path | `X ∨ Cut⁺`: the matcher keeps the strings. In a search without a matcher, the string terms of the path (below) |
+| `lit*` and nothing more | the string range of `lit`, `R ∨ RE ∨ Cut⁺` |
 | anything else | `W ∨ Cut⁺` |
+
+- **The range of `lit`** starts at `lit`, included, and ends before `lit` with its last byte plus one, which is never
+  `FF` since UTF-8 has no such byte. For an empty `lit` it is every string: up to the tag `51` in `c:p` and `_any`,
+  without an end in `s:p`.
+- **`lit` is cut like a value.** When it has `max_exact_bytes` bytes or more it is replaced by `cap(lit)`, and the range
+  is the single term `cap(lit)`, on the value and on the elements. That term is a capped one: a candidate, and never
+  subtracted by a negation. The stored term of a longer string sorts before the whole `lit`, so a range that started
+  there would lose the row.
 
 `W(p, pattern)` is a third **query class of the index**, beside the range and the set of terms of section 5.3:
 
-- **It reads the terms of the range of `lit`** in `s:p` and in `c:p` (after the tag `50`), or in `_any` after
-  (path, kind "value" or "element", tag `50`), and keeps those that the matcher's walk accepts, on bytes. On a
-  catch-all path it reads the strings of that path only, never the field.
-- **A capped term** (one of exactly `max_exact_bytes` bytes, [section 4.7](02-DOCUMENT-MODEL.md)) is kept when it is
-  the *beginning* of a string that the pattern accepts: the walk ends alive at the end of the term. The cut may fall
-  inside a code point; the walk on bytes does not care. These are the only false candidates.
-- **Cost**: with a literal start, the strings of the path that begin with it; without one (`*son`, `?bc*`), every
-  distinct string of the path in the segment, about 0.1 µs each. The deadline of the read is checked every 1,024
-  terms ([section 10.3](06-READ-PATH.md)), and `system_views.json_index_queries` counts the terms read.
+- **It reads the terms of the range of `lit`** in `s:p` and in `c:p` (after the tag `50`), or in `_any` after (path,
+  kind "value" or "element", tag `50`), and keeps those that the walk accepts. On a catch-all path it reads the strings
+  of that path only, never the field.
+- **A capped term** (one whose string part has exactly `max_exact_bytes` bytes, [section 4.7](02-DOCUMENT-MODEL.md)) is
+  kept when it is the *beginning* of a string that the pattern accepts: once the head is matched and a `*` follows,
+  always, since the rest can be in the part that is not stored; otherwise when no byte of it contradicts the pattern.
+  The cut may fall inside a code point. These are the only false candidates of `W`.
+- **A head with a `?`** (`j?mes*`, `A?C`) can skip the blocks of the dictionary that cannot match. This is done when a
+  literal character is among the first **two** of the head and when the head, counting four bytes for each `?`, is at
+  most 256 bytes and shorter than `max_exact_bytes`, so that no capped term ends inside it. After more `?` hardly any
+  block can be skipped, and the plain enumeration is as fast.
+  - The automaton is that of the head, turned into bytes, followed by **any bytes** (`Automata.makeAnyBinary`), and
+    compiled as a binary one. "Any characters" would be wrong: a capped term can end inside a code point, which no
+    automaton of characters accepts, and its row would be lost. The prefix of the field (the tag in `c:p`; path, kind
+    and tag in `_any`) is put before it as bytes. The walk then decides on each term.
+  - It drives Lucene's `AutomatonTermsEnum` over the enumeration of the index, so **every term read and every seek** is
+    counted and asks the stop signal. `Terms.intersect` returns only the terms that the automaton accepts: one call can
+    read millions of others (0.15 to 0.43 s on 5 million terms, measured), which neither the budget nor the deadline
+    would see. `intersect` was 4 to 11 times faster than the plain enumeration on three of the four patterns tried
+    (measured); the gain of the counted one is still to be measured.
+  - The head has no `*`, so its automaton has no loop before its end and no choice to undo: at most a few states per
+    byte. **No automaton is built of anything after a `*`**, where the number of states can double with each `?`.
+- **Cost**: about 0.1 µs per term when the dictionary is in memory (measured: 56 to 214 ns on 5 million distinct strings
+  of 31 bytes). With a literal start it reads the strings of the path that begin with it. Without one (`*son`, `???`) it
+  reads every distinct string of the path in every segment searched: about **1 s per shard and request for 10 million
+  distinct strings, 10 s for 100 million** (scaled, not measured at that size; the second is beyond the default budget,
+  below), and a cold cache adds the read of the dictionary, about 16 bytes per term. The work is **repeated by each
+  request**: each page, each continuation and each round. A frequent pattern on a dedicated path avoids it (below); for
+  the others the answer is a selective condition beside the pattern, or a wildcard index.
+
+**The budget of terms.** `max_wildcard_terms` (default 10 million, from 1 million to 100 million, read by the replica at
+each request) is the number of terms that one request may read for its `$wildcard` operators, added up over the
+operators and the segments.
+
+- **It is a budget per shard.** When the next shard does not fit in what is left, and the request has finished at least
+  one, it ends there with its stop position, as at `max_docs_visited`, and the coordinator continues it: the next
+  request starts at that shard with a whole budget. Shards whose slices overlap count as one. So the read is in danger
+  only when the patterns read more than the budget **in one shard**, whatever the number of shards of the node.
+- The default is what about one second of a thread reads, a tenth of the default `range_request_timeout`, so a statement
+  that needs several requests can still end. The maximum is about the whole of that timeout.
+- On a dedicated path the doc values give the number of terms of a range before the first one is read. On a catch-all
+  path, and with the automaton of a head, the terms are counted while they are read, so a shard that does not fit can be
+  found only after a part of it was read; that part, at most one budget, is read again by the next request. The two
+  rewrites into a range (`*`, `lit*`) are not counted: they read what `$gte` reads.
+- **When the terms do not fit in one shard**, the request takes the other way, if the path has one: the doc values on a
+  dedicated path, also after a wrong sample; on a catch-all path, leaving the member out where that is allowed (below).
+  Each request then ends with a stop position after `max_wildcard_terms` ÷ 23 values looked up in doc values, or after
+  `max_rejected_candidates` candidates rejected, about 1 s of work, and is continued.
+- **The read fails**, with `INDEX_RESULT_TOO_LARGE`, when there is no other way, or when such a request ends **without
+  one accepted row** and its lead still has more than ten times that number to go in the shard: with the defaults, more
+  than 100,000 candidates or about 4.3 million values, at least 10 s, the default timeout. So a page with matches always
+  advances, and a hopeless read fails after a second or two in place of holding its thread until the timeout.
+- **What the client sees** is a `READ_FAILURE` with the reason 506 for the replica. The coordinator does not try another
+  replica, whose shards have about the same strings, and the first such failure fails the statement at any consistency
+  level. The code carries no data, so the coordinator writes the message: the paths of the `$wildcard` operators, each
+  cut at 100 characters, the settings that can cause it, `max_wildcard_terms` and `filter_read_space` (below), and the
+  advice of a literal start, a selective condition beside the pattern, or a wildcard index on the path.
+
+**How `W` is answered in a segment:**
+
+| Path | `W` reads |
+| :--- | :--- |
+| dedicated | the doc values of `s:p` and `c:p`, document by document, when 23 × the values to look up is below the terms of the range of `lit`, or when those terms do not fit in the budget; otherwise those terms |
+| catch-all | the terms of the range of `lit`: there are no doc values |
+
+- **The values to look up** are the documents to look at × the average number of values per document in the field: 1 for
+  `s:p`, `getSumDocFreq` ÷ `getDocCount` for `c:p`, since an array has up to 1,000 elements by default. The documents to
+  look at are the rows that the request still wants divided by the share of values that pass (for a negation, that do
+  not match), and at most the documents of the clause that leads: those with a string in the range when `W` leads
+  itself. They are counted inside the token intervals that the request still has to search.
+- **The share** comes from a sample of 256 values of the range, spread by ordinal; it costs 0.5 ms (measured), so a
+  range of fewer than 5,000 terms is read without one, and none is taken when the documents of the lead alone decide.
+  The factor is 2.3 µs per value looked up against 0.1 µs per term, both with a warm cache: with a cold one a lookup is
+  a random read, and the terms are read in order.
+- **Reading doc values repeats nothing**: it advances with the token windows and the stop position. The first 100
+  matches of `*son*` took 2.6 ms and 1,030 documents this way, and 492 ms through 5 million terms (measured). It counts
+  in `max_docs_visited`, and not in `max_wildcard_terms`. When a segment has looked up as many values as its terms
+  divided by 23 and the rows are not found, it reads the terms from the next window on, if they fit in the budget, so
+  with a warm cache a wrong sample costs at most the double.
+- **The answers for the last ordinals are remembered** in one table of fixed size per operator and request, 65,536
+  entries, 512 KiB. The key is the **field** (`s:p` or `c:p`), the segment, by a number that the request gives to each
+  segment it opens in **any** of its shards, and the ordinal. An entry holds the whole key beside the answer, 8 bytes in
+  all, and the whole key is compared; segments are numbered from 1, so an empty entry is no key. Two keys that share a
+  place replace each other, and one that is not there is walked again. A hash alone, or an ordinal alone, would give the
+  answer of another value and lose rows. A search on several threads has one table per thread.
+  - `{"city": "Rome", "name": {"$wildcard": "*son*"}}` costs one walk for a frequent name of a row in Rome, whatever the
+    number of names in the shard. A bit per distinct value would take 12.5 MB for 50 million values, per segment and
+    field.
+  - A table is created at the first lookup in doc values, and only when it takes at most 1/32 of `filter_read_space`;
+    otherwise it is smaller, by powers of two, or absent.
+- **The set of documents built from the terms is kept as long as the request searches the shard**, also when the segment
+  releases its plan and in reduced mode ([section 10.3](06-READ-PATH.md)): reading the terms again costs far more than
+  the set, at most one bit per document of the segment.
+- **With it the request keeps, per segment and operator, the choice**: the set, the doc values with the values looked up
+  so far, or left out. A segment planned again, and a member opened again for a candidate, make no new choice and read
+  no term, so the terms of a segment are read, and count in the budget, once per request. The next request chooses
+  again.
+- Set and tables count in `filter_read_space`, as what a request always holds. When the set does not fit, the request
+  takes the other way, as when the terms do not fit in the budget.
 - **What it reports as cost** is the cost of the term range of `lit`, an upper bound, so another selective clause of a
   conjunction leads.
-- **When it does not lead**:
-  - on `s:p` and `c:p` its other side reads the values of each candidate in the doc values and runs the walk on
-    them, remembering the answer per ordinal for the segment and request: `{"city": "Rome", "name": {"$wildcard":
-    "*son*"}}` costs one walk per distinct name of a row in Rome, whatever the number of names in the shard;
-  - on a catch-all path there are no doc values. When the lead clause of the conjunction reports fewer documents than
-    the range of `lit` has terms, the class is **left out of that segment**: every candidate of the lead is read, and
-    the matcher decides. That is allowed in a conjunction only; under an `$or` the terms are read.
-- **Negated**: `U −` the documents of the **whole** terms that match (shorter than `max_exact_bytes`), value and
-  element. A capped term subtracts nothing.
+- **As the row estimate** of the plan ([section 10.1](06-READ-PATH.md)) it gives the share of the sample that passes
+  times the documents of the range, zero when no value does. The upper bound would start a pattern without a match on a
+  few ranges and read the dictionary again in each round. On a catch-all path the values cannot be sampled: the filter
+  has no estimate, so the read is one round.
 
-**With a wildcard index on the path** (phase 3) an infix or suffix pattern reads a few terms in place of every string
-of the path:
+**What may be left to the matcher.** On a catch-all path, when another member of a conjunction leads, reading its
+candidates can be cheaper than reading the terms. Only a **whole member of a conjunction** may be left out of a segment,
+at any level of the filter; that only adds candidates.
+
+| Place of the operator | What may be left out |
+| :--- | :--- |
+| a member of a conjunction | all of `W ∨ Cut⁺`, both forms on a "both" path |
+| inside an `$or` that is a member of a conjunction | the whole `$or`, never one of its members |
+| negated, a member of a conjunction | the whole `U − …`, never something inside its subtracted side |
+| no other member of a conjunction leads | nothing: the terms are read, but for the small token interval below |
+
+- `W` alone is never taken out of a disjunction, not even out of `W ∨ Cut⁺`: every match without a mark in `_trunc`
+  would be lost. Nor does it become "every document" in a subtracted side: that would subtract every row.
+- **When**: a member reads its terms until it has read 1,000 × the documents that the lead reports in the segment,
+  inside the token intervals that the request still has to search, or until the budget is spent. If its ranges end
+  first, its set verifies the candidates; otherwise the member is left out of that segment. A candidate read from the
+  base table and parsed costs about as much as 1,000 terms (0.1 ms, assumed; to be measured), so the terms read for
+  nothing cost at most what reading the candidates does. With the default budget the first limit comes first behind
+  leads of up to 10,000 documents in all, the default of `max_rejected_candidates`. Behind a larger one the matcher goes
+  on in requests of bounded work, as above: with 1 million rows in Rome, 2% of them with a match, a page of 100 rows
+  reads about 5,000.
+- **A small token interval.** Without another member that leads, every valid document of the intervals (`U`) leads when
+  1,000 × their number is below the terms read so far, and the operator is left to the matcher. A client that splits the
+  ring in many `token()` ranges, and the last pages of a range, then do not read whole dictionaries for few rows.
+- **For range reads only**, where the matcher reads every candidate. `json_index_count`, `json_index_aggs` and every
+  other search of the search verb ([section 10.4](06-READ-PATH.md)) never leave a member out, since nothing would reject
+  what it lets through, and they answer `*` alone on a catch-all path with the string terms of the path, value and
+  element, not with `X`. They have the same budget per shard, though a count has 60 s and several threads: it bounds
+  what one search takes from the node. When the terms of a shard do not fit, a dedicated path is read in doc values to
+  its end, without steps, since a count cannot stop in the middle, if at most ten steps of values are to be looked up;
+  otherwise, and on a catch-all path, the search fails.
+
+**Negated**, for every row of the table of candidates: `U −` the documents of the **whole** string terms that match,
+value and element. The rewrites follow the same rule:
+
+| Pattern | Subtracted |
+| :--- | :--- |
+| no `*` and no `?` | what `$ne` subtracts |
+| `*` alone | every string term of the path, value and element. Never `X`, which also holds the numbers, booleans, dates, nulls, arrays and objects, whose rows match the negation |
+| `lit*` and nothing more | the string range, capped terms included: a term that begins with the whole `lit` is certain. Nothing when `lit` was cut |
+| anything else | the whole terms that match; a capped term subtracts nothing |
+
+**What an operator sees**: the terms read so far of each running query in `system_views.json_index_queries` ([section
+8.2](04-WRITE-PATH.md)), the metric `WildcardTermsRead` ([section 21.1](09-OPERATIONS.md)), the number in the trace of a
+traced request, and a line of the index in the log for a request that lasts longer than `slow_query_log_timeout`: the
+name of the index and the terms read, never the expression.
+
+**With a wildcard index on the path** (phase 3) an infix or suffix pattern reads a few terms in place of every string of
+the path:
 
 ```sql
 CREATE CUSTOM INDEX doc_names_idx ON ks.t (doc) USING 'JsonIndex'
   WITH OPTIONS = { 'path': 'name, tags, address.street', 'wildcard': 'true' };
 ```
 
-- **Options.** `path` is a list of plain paths, without `*` segments. `wildcard` excludes `index_analyzer`,
-  `sortable` and the vector options: one index, one purpose. A path may also have an analyzer, a sort declaration or
-  both, in other indexes. Listed paths are dedicated ([section 4.5](02-DOCUMENT-MODEL.md)), and count in the
-  limit on declared paths.
-- **Field `g:p`**: for the string at the path and each direct string element, the distinct **3-grams** of code points
-  of `cap(s)`, without positions, frequencies or norms. A string of fewer than three code points adds none. A value
-  that was capped also adds the term `FF`, which no gram can be.
-- **Queries.** Each run of three or more literal code points between wildcards gives its grams; with at least one
-  gram, `W` becomes `(AND of the grams ∨ FF) ∧ verified`: the grams lead, sorted by document frequency, at most the
-  8 rarest are read, and each candidate is verified in the doc values of `s:p` and `c:p` as above. A pattern without
-  such a run (`*a*`, `?b*`) and a segment without `g:p` use the terms as above.
-- **Cost** on disk: about the size of the strings of the path again (measured with the phase, as every number here).
-  Writes pay the grams of each new value.
-- It is built and dropped as every path index ([section 9.4](05-BUILDS-LIFECYCLE.md)).
+- **Options.** `path` is a list of plain paths: a `*` segment, an all-digit segment, `_id` and a segment that starts
+  with `$` are refused. `wildcard` excludes `index_analyzer`, `sortable` and the vector options: one index, one purpose.
+  A path may also have an analyzer, a sort declaration or both, in other indexes, and may be in `sort_paths` or
+  `dedicated_paths` too; two wildcard indexes on one path are refused.
+- **Its paths are declared paths** ([section 4.5](02-DOCUMENT-MODEL.md)) from the generation that contains the index on.
+  With those of `dedicated_paths` they are at most as many as the ceiling of `dedicated_paths`, 256 by default (section
+  5.1).
+- **Field `g:<n>:p`**, `<n>` being the nonce of the index: for the string at the path and each direct string element,
+  the **3-grams** of code points of the **whole string**, not of `cap(s)`, without positions, frequencies or norms. The
+  end of the string counts as one more code point, the byte `FE`, which UTF-8 never has: `Edson` gives `Eds`, `dso`,
+  `son`, `on‖FE`. A string of fewer than two code points gives none.
+- **Its bounds.** A string of more than 32,768 bytes gives the grams of its first 32,768 bytes, cut back to a whole code
+  point, without the end mark, and the term `FF`, which no gram can be and which says that grams of a string are
+  missing. So one string gives at most **32,767 terms** of at most 12 bytes. A document gives at most **262,144 grams**
+  per wildcard index, counted before repeated ones are removed, in the order in which its values are visited: the
+  strings that no longer fit give only `FF`.
+  - Without the second bound one document of 4 MB gave 2 million distinct grams, 84 MB of heap in the writer and 2.8 s;
+    with it, 9 to 11 MB and about 0.13 s (measured). `max_indexed_values` does not help: it counts strings, not their
+    length.
+  - Both are constants of the writer, not settings: no table needs another value, and a new one would act only on
+    documents written after it. They are not part of the format either: a reader needs only `FF`, so a release can
+    change them.
+  - The grams are made while Lucene reads the string, never held as a list, and a repeated one is written once per
+    document. A string counts once in `max_indexed_values`, and its grams follow it: a value that the document walk does
+    not visit has none and is marked in `_trunc`, which `Cut⁺` covers. `max_exact_bytes` plays no part, so a path of
+    long texts keeps a useful index.
+- **Queries.** Each run of literal code points between wildcards, taken **after** unescaping, gives its 3-grams; the run
+  at the end of the pattern has the end mark as its last code point, so `*son` reads `son` and `on‖FE`, and `*it` reads
+  `it‖FE`. With at least one gram, `W` becomes `(AND of the grams ∨ FF) ∧ verified`: each candidate is verified in the
+  doc values of `s:p` and `c:p` as above, so no term of the budget is spent. A pattern without a gram (`*a*`, `?b*`)
+  uses the terms.
+  - At most 32 grams, spread over the runs, are looked up in a segment (1.2 µs each, measured), and the 8 rarest are
+    read. A gram that is absent ends the segment, but for its documents with `FF`.
+  - With both a literal start and a gram the cheaper leads: the range of `lit` at 0.1 µs per term, or the rarest gram at
+    2.3 µs per document. `mary.wood*@posteo.de` reads 5,582 terms in 1.2 ms from its literal start.
+- **A shard's grams are used only when the path indexes in its commit data ([section 9.3](05-BUILDS-LIFECYCLE.md))
+  contain, by nonce, a wildcard index of the schema on the path.** Then a segment without the field has no string of two
+  characters or more there. In every other shard, those of the serving generation while the new one is built included,
+  the terms are read. That a segment has the field proves nothing: a merge joins documents written with and without it.
+  - The test is made **after** the reader is taken, against the nonces that the shard's writer maintains, and the writer
+    drops a nonce before it writes the first document without its grams, as for the set of dedicated paths ([section
+    10.3](06-READ-PATH.md)). A query that looked at the schema before a drop and took its reader after it would
+    otherwise miss the documents written in between.
+  - A release that does not support wildcard indexes writes documents without grams, and its commits do not name the
+    index. After such a rollback the shard uses the terms until it is built again ([section
+    9.3](05-BUILDS-LIFECYCLE.md)).
+  - The index changes the cost of a query, never its result, so it is **not** one of the indexes that an expression uses
+    ([section 10.1](06-READ-PATH.md)): its nonce is not in the fingerprint and no replica is excluded for its status.
+    Each replica decides by its shards.
+- **Cost** on disk: about the size of the strings of the path again (measured: 132 MB for 149 MB of distinct e-mails,
+  beside 143 MB of `s:p`). Writes pay the grams of each new value: for a string of n code points, n − 1 terms beside the
+  one of `s:p`.
+- It is built and dropped as every path index ([section 9.4](05-BUILDS-LIFECYCLE.md)). `g:<n>:p` is part of format 1.0,
+  as `x:<n>` is: the first release refuses the option and writes no such field, and the release that has wildcard
+  indexes adds them without a change of format.
 
 ## 15. Data API coverage
 
@@ -771,7 +979,10 @@ Differences from the Data API:
   - `{"a": [1, 2]}`, an array as an implicit `$eq`, is accepted; the Data API asks for `$eq`;
   - `$match` works on any path that has an analyzer and in any position that is not negated; the Data API has it on
     `$lexical` only;
-  - `$wildcard` (section 5.6) is an addition: the Data API has no pattern operator;
+  - `$wildcard` (section 5.6) is an addition: the Data API has no pattern operator. Against DSE Search three things are
+    missing: patterns that ignore case, patterns on the words of an analyzed text, and regular expressions
+    ([COMPARISON-DSE-SEARCH.md](COMPARISON-DSE-SEARCH.md)). None is designed, and the first and the last wait for a
+    decision of the owner;
   - `_id` is accepted under `$or` and several times;
   - an empty `$in` under `$or` matches nothing; the Data API drops the clause;
   - `$uuid` elements of an array are typed strings; the Data API hashes them as objects.
