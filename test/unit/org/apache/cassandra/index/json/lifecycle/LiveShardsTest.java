@@ -29,6 +29,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -786,7 +787,8 @@ public class LiveShardsTest extends CQLTester
 
     /**
      * Writers against truncates: when a truncate has returned and the index is built, it holds the rows of the table;
-     * when it dropped a write whose row stays, it is building until a truncate that leaves no row.
+     * when it dropped a write whose row stays, it is building until a truncate that leaves no row. In every tenth round
+     * the writers wait for the end of the truncate, so that some rounds have a built index with rows on any machine.
      */
     @Test
     public void testWritersAgainstTruncates() throws Throwable
@@ -804,6 +806,7 @@ public class LiveShardsTest extends CQLTester
                 execute("TRUNCATE %s");
                 assertQueryable(index);
                 CyclicBarrier start = new CyclicBarrier(3);
+                CountDownLatch truncated = new CountDownLatch(round % 10 == 0 ? 1 : 0);
                 List<Future<?>> writers = new ArrayList<>();
                 for (int writer = 0; writer < 2; writer++)
                 {
@@ -813,6 +816,7 @@ public class LiveShardsTest extends CQLTester
                     long delay = TimeUnit.MICROSECONDS.toNanos(random.nextInt(writer == 0 ? 12_000 : 40_000));
                     writers.add(executor.submit(() -> {
                         start.await();
+                        truncated.await();
                         LockSupport.parkNanos(delay);
                         for (int key = first; key < first + writes; key++)
                             execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + '}');
@@ -821,6 +825,7 @@ public class LiveShardsTest extends CQLTester
                 }
                 start.await();
                 execute("TRUNCATE %s");
+                truncated.countDown();
                 for (Future<?> writer : writers)
                     writer.get(1, TimeUnit.MINUTES);
                 awaitApplied(index);
