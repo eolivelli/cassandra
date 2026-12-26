@@ -704,7 +704,7 @@ next sort path and leaves out those of other groups. A first key with few distin
 **Across segments.** The segments of a node share the bound of the best `n` entries found so far: a walk stops at the
 first term after it. The segments of a shard are read one after the other, so all but the first stop early.
 
-Measured on 1 million documents in 11 segments, one sort path, descending, medians on a loaded machine, in documents
+Measured on 1 million documents in 11 segments, one sort path, descending, medians on a loaded laptop, in documents
 examined and time:
 
 | Values of the sort path | Filter | K | Sort of the matches only | As chosen |
@@ -724,6 +724,17 @@ of the time finds the documents of the range, which both ways do once:
 | any | 10,000 | 500,168 (186 ms) | 61,065 (146 ms) |
 | all last | 1,000 | 500,311 (105 ms) | 524,695 (104 ms) |
 | all last | 10,000 | 500,311 (156 ms) | 745,879 (192 ms) |
+
+Several sort paths and a deep page: 1 million documents in 11 segments, no filter, descending, medians on a loaded
+laptop, in documents examined and time. "After half" starts after the entry in the middle of the order. A sort of the
+matches examines the 1,000,000 documents in each case, and took 50 to 100 ms in another run, on a less loaded machine.
+
+| Values of the sort paths | K = 20, first page | K = 20, after half | K = 1,000, first page | K = 1,000, after half |
+| :--- | :--- | :--- | :--- | :--- |
+| unique | 117 (2.7 ms) | 108 (1.0 ms) | 5,732 (31 ms) | 5,829 (21 ms) |
+| 5 distinct | 352 (0.4 ms) | 352 (0.4 ms) | 7,464 (9 ms) | 6,824 (10 ms) |
+| 5 distinct, unique | 715 (2.8 ms) | 659 (2.3 ms) | 200,763 (45 ms) | 201,268 (37 ms) |
+| 5 distinct, 5 distinct, unique | 2,700 (8.8 ms) | 1,964 (6.1 ms) | 200,763 (61 ms) | 201,268 (61 ms) |
 
 There is no limit on the documents a search may visit: the deadline interrupts it, as in section 10.3.
 
