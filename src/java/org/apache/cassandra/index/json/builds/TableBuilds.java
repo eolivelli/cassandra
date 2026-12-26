@@ -1,0 +1,727 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.builds;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
+import javax.annotation.Nullable;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.concurrent.ExecutorPlus;
+import org.apache.cassandra.concurrent.ScheduledExecutors;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.Directories;
+import org.apache.cassandra.db.RegularAndStaticColumns;
+import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.db.filter.ColumnFilter;
+import org.apache.cassandra.db.lifecycle.SSTableSet;
+import org.apache.cassandra.db.lifecycle.View;
+import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
+import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.shard.ShardPaths;
+import org.apache.cassandra.index.json.write.QueueEntry;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableQueues;
+import org.apache.cassandra.io.sstable.ISSTableScanner;
+import org.apache.cassandra.io.sstable.ScannerList;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.NonThrowingCloseable;
+import org.apache.cassandra.utils.Throwables;
+import org.apache.cassandra.utils.concurrent.AsyncPromise;
+import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.ImmediateFuture;
+import org.apache.cassandra.utils.concurrent.Refs;
+
+import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+
+/**
+ * The builds of the open shards of a table: they read rows from its sstables and queue them in the build lane of the
+ * shards, beside the live writes. The version rules of the queues keep the winner of each key, so a row may be read
+ * twice, or before or after a live write of its key.
+ * <p>
+ * A build is of the whole table, or of sstables added to it, and one runs at a time: what is asked for meanwhile is
+ * built by the next one. It has one scan for each shard, on the threads for builds of the node. The build of the whole
+ * table flushes it first, so that the rows of its memtables are in sstables. An sstable added is referenced until it is
+ * read, so that a deletion that a compaction purges meanwhile is seen; when the references take too much disk, the
+ * whole table is built instead. The scans share the throughput of the compactions of the node.
+ * <p>
+ * A build ends when its rows, and the base rows read again for them, are visible to the readers of the shards. One that
+ * fails is tried again after {@code shard_rebuild_backoff}, doubled at each failure in a row up to an hour. One stopped
+ * by the user, or by the shutdown of the node, is not: the shards miss rows until {@link #rebuild}, a truncate or the
+ * next start. A truncate ends the build and forgets what was asked for.
+ * <p>
+ * Thread-safe. The listener is called without the lock.
+ */
+public final class TableBuilds implements AutoCloseable
+{
+    private static final Logger logger = LoggerFactory.getLogger(TableBuilds.class);
+
+    /** How often a scan that waits looks whether it is stopped. */
+    private static final long STOP_POLL_MILLIS = 100;
+
+    private static final long MAX_BACKOFF_MILLIS = TimeUnit.HOURS.toMillis(1);
+
+    /** How much a scan reads between two requests to the rate limiter of the compactions. */
+    private static final long THROTTLE_BYTES = 128 * 1024;
+
+    private final ColumnFamilyStore table;
+    private final TableQueues queues;
+    private final ColumnMetadata column;
+    private final ColumnFilter filter;
+    private final Runnable listener;
+    /** Whether the whole table is to be built. Guarded by this. */
+    private boolean whole;
+    /** Whether the next build reads rows that the index refuses its queries without. Guarded by this. */
+    private boolean awaited;
+    /** The sstables added that no build has taken. Guarded by this. */
+    private List<Refs<SSTableReader>> added = new ArrayList<>();
+    /** The keys of the sstables added that no build has taken and that are not awaited. Guarded by this. */
+    private long keysNotAwaited;
+    /** The requests of a rebuild that no build has taken. Guarded by this. */
+    private List<AsyncPromise<Void>> rebuilds = new ArrayList<>();
+    /** The last build started, until it ends. Guarded by this. */
+    @Nullable
+    private Build running;
+    /** Whether a failed build waits for its next try. Guarded by this. */
+    private boolean waitsToRetry;
+    /** The waits of failed builds so far, which tell the last one from those that were cancelled. Guarded by this. */
+    private long waits;
+    /** Guarded by this. */
+    @Nullable
+    private ScheduledFuture<?> retry;
+    /** The builds that failed since the last one that did not. Guarded by this. */
+    private int failuresInARow;
+    /** Written with this held. */
+    private volatile long failures;
+    /** Whether the shards miss rows that no build will read before a rebuild or a truncate. Guarded by this. */
+    private boolean stopped;
+    /** Guarded by this. */
+    private boolean closed;
+
+    /**
+     * @param queues of the open shards
+     * @param column of the documents
+     * @param listener told when a build ends, after which {@link #isDone} may have changed
+     */
+    public TableBuilds(ColumnFamilyStore table, TableQueues queues, ColumnMetadata column, Runnable listener)
+    {
+        this.table = table;
+        this.queues = queues;
+        this.column = column;
+        this.filter = ColumnFilter.selection(RegularAndStaticColumns.of(column));
+        this.listener = listener;
+    }
+
+    /**
+     * @return whether the shards hold every row that a build was asked for, but for those of sstables that are not
+     * awaited
+     */
+    public synchronized boolean isDone()
+    {
+        return !closed && !stopped && !awaited && (running == null || running.cancelled || !running.awaited);
+    }
+
+    /**
+     * Builds every row that the table holds now.
+     */
+    public synchronized void buildTable()
+    {
+        whole = true;
+        awaited = true;
+        startNext();
+    }
+
+    /**
+     * Builds every row that the table holds now, as asked by the user, also when a build was stopped or waits to be
+     * tried again. {@link #isDone} waits for it only if the shards miss rows that it waits for already.
+     *
+     * @return completed when that build ends, or with the failure or the stop of a build that ends first; one that
+     * failed is tried again
+     */
+    public synchronized Future<?> rebuild()
+    {
+        if (closed)
+            return ImmediateFuture.failure(new IllegalStateException("The index of " + table.metadata() +
+                                                                     " is closed"));
+        AsyncPromise<Void> rebuild = new AsyncPromise<>();
+        rebuilds.add(rebuild);
+        awaited |= stopped;
+        stopped = false;
+        cancelRetry();
+        whole = true;
+        startNext();
+        return rebuild;
+    }
+
+    /**
+     * @return the builds that failed
+     */
+    public long failures()
+    {
+        return failures;
+    }
+
+    /**
+     * @return whether the sstables of a repair, with those of the repairs before it that are not built, hold more than
+     * {@code large_repair_percent} of the keys in the sstables of the table
+     */
+    public synchronized boolean isLargeRepair(Collection<SSTableReader> sstables)
+    {
+        long keys = keysNotAwaited + keysOf(sstables);
+        if (running != null)
+            keys += running.keysNotAwaited;
+        // the table may not have these yet
+        Set<SSTableReader> all = new HashSet<>(table.getLiveSSTables());
+        all.addAll(sstables);
+        double percent = DatabaseDescriptor.getRawConfig().json_index.large_repair_percent;
+        return keys > keysOf(all) * percent / 100;
+    }
+
+    private static long keysOf(Collection<SSTableReader> sstables)
+    {
+        long keys = 0;
+        for (SSTableReader sstable : sstables)
+            keys += sstable.estimatedKeys();
+        return keys;
+    }
+
+    /**
+     * Builds the rows of sstables that the table has just got.
+     *
+     * @param awaited whether {@link #isDone} waits for them
+     */
+    public synchronized void buildSSTables(Collection<SSTableReader> sstables, boolean awaited)
+    {
+        if (closed || stopped)
+            return;
+        this.awaited |= awaited;
+        if (!awaited)
+            keysNotAwaited += keysOf(sstables);
+        Refs<SSTableReader> references = Refs.tryRef(sstables);
+        if (references != null)
+            added.add(references);
+        if (references == null || referencedBytes() > maxReferencedBytes())
+        {
+            releaseAdded();
+            whole = true;
+        }
+        startNext();
+    }
+
+    private static long maxReferencedBytes()
+    {
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        return settings.build_threads * settings.build_window_bytes;
+    }
+
+    /** Guarded by this. */
+    private long referencedBytes()
+    {
+        long bytes = 0;
+        for (Refs<SSTableReader> references : added)
+        {
+            for (SSTableReader sstable : references)
+                bytes += sstable.onDiskLength();
+        }
+        return bytes;
+    }
+
+    /** Guarded by this. */
+    private void releaseAdded()
+    {
+        for (Refs<SSTableReader> references : added)
+            references.close();
+        added = new ArrayList<>();
+    }
+
+    /** Guarded by this. */
+    private void startNext()
+    {
+        if (closed || stopped || waitsToRetry || running != null || (!whole && added.isEmpty()))
+            return;
+        running = new Build(whole, awaited, added, keysNotAwaited, rebuilds);
+        whole = false;
+        awaited = false;
+        added = new ArrayList<>();
+        keysNotAwaited = 0;
+        rebuilds = new ArrayList<>();
+        Threads.EXECUTOR.execute(running::start);
+    }
+
+    /**
+     * For a truncate, once the truncated sstables have left the table and before its shards are emptied: ends the build
+     * that runs and forgets what was asked for. Waits for nothing: the shards refuse what a scan still reads.
+     */
+    public synchronized void truncate()
+    {
+        forget();
+        stopped = false;
+    }
+
+    /** Starts nothing more, and ends the build that runs. Waits for nothing. */
+    @Override
+    public synchronized void close()
+    {
+        closed = true;
+        forget();
+    }
+
+    /** Guarded by this. */
+    private void forget()
+    {
+        whole = false;
+        awaited = false;
+        releaseAdded();
+        keysNotAwaited = 0;
+        end(rebuilds, new IllegalStateException("A truncate or the close of the index ended the rebuild"));
+        rebuilds = new ArrayList<>();
+        cancelRetry();
+        failuresInARow = 0;
+        if (running != null)
+            running.cancelled = true;
+    }
+
+    private static void end(List<AsyncPromise<Void>> rebuilds, @Nullable Throwable failure)
+    {
+        for (AsyncPromise<Void> rebuild : rebuilds)
+        {
+            if (failure == null)
+                rebuild.trySuccess(null);
+            else
+                rebuild.tryFailure(failure);
+        }
+    }
+
+    private void ended(Build build)
+    {
+        Throwable outcome = null;
+        List<AsyncPromise<Void>> asked = build.rebuilds;
+        synchronized (this)
+        {
+            running = null;
+            Throwable failure = build.failure();
+            if (build.cancelled)
+            {
+                build.release();
+                outcome = new IllegalStateException("A truncate or the close of the index ended the rebuild");
+            }
+            else if (build.stopped)
+            {
+                logger.warn("The build of the JSON index of {} stopped after {} rows: the index stays building until " +
+                            "nodetool rebuild_index, a truncate or a restart", table.metadata(), build.rows, failure);
+                build.release();
+                releaseAdded();
+                stopped = true;
+                asked = withThoseThatWait(asked);
+                outcome = new IllegalStateException("The build was stopped", failure);
+            }
+            else if (failure != null)
+            {
+                // what it did not build is asked for again, and awaited: it may never be built
+                whole |= build.whole;
+                awaited = true;
+                added.addAll(build.added);
+                retryLater(failure);
+                asked = withThoseThatWait(asked);
+                outcome = failure;
+            }
+            else
+            {
+                build.release();
+                failuresInARow = 0;
+                logger.info("Built the JSON index of {}: {} rows of {} in {} ms", table.metadata(), build.rows,
+                            build.source(), TimeUnit.NANOSECONDS.toMillis(nanoTime() - build.started));
+            }
+            startNext();
+        }
+        listener.run();
+        // whoever asked for it finds the status that the listener reported
+        end(asked, outcome);
+    }
+
+    /**
+     * Guarded by this.
+     *
+     * @return the requests of a rebuild, with those that no build has taken, which none will take soon
+     */
+    private List<AsyncPromise<Void>> withThoseThatWait(List<AsyncPromise<Void>> asked)
+    {
+        List<AsyncPromise<Void>> all = new ArrayList<>(asked);
+        all.addAll(rebuilds);
+        rebuilds = new ArrayList<>();
+        return all;
+    }
+
+    /** Guarded by this. */
+    private void retryLater(Throwable failure)
+    {
+        failures++;
+        long backoff = DatabaseDescriptor.getRawConfig().json_index.shard_rebuild_backoff.toMilliseconds();
+        long millis = backoff;
+        for (int i = 0; i < failuresInARow && millis < MAX_BACKOFF_MILLIS; i++)
+            millis = Math.min(2 * millis, MAX_BACKOFF_MILLIS);
+        failuresInARow++;
+        logger.error("The build of the JSON index of {} failed, and is tried again in {} ms", table.metadata(), millis,
+                     failure);
+        waitsToRetry = true;
+        long wait = ++waits;
+        retry = ScheduledExecutors.optionalTasks.schedule(() -> retry(wait), millis, TimeUnit.MILLISECONDS);
+    }
+
+    private synchronized void retry(long wait)
+    {
+        // one that was cancelled too late to not run
+        if (!waitsToRetry || wait != waits)
+            return;
+        waitsToRetry = false;
+        startNext();
+    }
+
+    /** Guarded by this. */
+    private void cancelRetry()
+    {
+        if (!waitsToRetry)
+            return;
+        waitsToRetry = false;
+        retry.cancel(false);
+    }
+
+    /** The threads that read the tables for the builds of the node, created with the first one. */
+    private static final class Threads
+    {
+        static final ExecutorPlus EXECUTOR =
+            executorFactory().pooled("JsonIndexBuild", DatabaseDescriptor.getRawConfig().json_index.build_threads);
+    }
+
+    /**
+     * One build: a flush when it is of the whole table, then one scan for each shard.
+     */
+    private final class Build
+    {
+        private final boolean whole;
+        private final boolean awaited;
+        private final List<Refs<SSTableReader>> added;
+        private final long keysNotAwaited;
+        private final List<AsyncPromise<Void>> rebuilds;
+        private final long started = nanoTime();
+        /** The rows queued by the scans. */
+        private final LongAdder rows = new LongAdder();
+        private volatile boolean cancelled;
+        /** Whether a scan was stopped, or its shard takes no entry any more. */
+        private volatile boolean stopped;
+        /** Guarded by this. */
+        @Nullable
+        private Throwable failure;
+        /** The scans that have not ended. Guarded by this. */
+        private int scans;
+
+        Build(boolean whole,
+              boolean awaited,
+              List<Refs<SSTableReader>> added,
+              long keysNotAwaited,
+              List<AsyncPromise<Void>> rebuilds)
+        {
+            this.whole = whole;
+            this.awaited = awaited;
+            this.added = added;
+            this.keysNotAwaited = keysNotAwaited;
+            this.rebuilds = rebuilds;
+        }
+
+        /** What the build reads, for the log. */
+        private String source()
+        {
+            if (whole)
+                return "the whole table";
+            int sstables = 0;
+            for (Refs<SSTableReader> references : added)
+                sstables += references.size();
+            return sstables + " sstables added";
+        }
+
+        void release()
+        {
+            for (Refs<SSTableReader> references : added)
+                references.close();
+        }
+
+        void start()
+        {
+            List<ShardQueue> shards = queues.queues();
+            logger.info("Building the JSON index of {}, {} shards, from {}", table.metadata(), shards.size(), source());
+            synchronized (this)
+            {
+                scans = shards.size();
+            }
+            try
+            {
+                if (whole && !cancelled)
+                    flush();
+            }
+            catch (Throwable t)
+            {
+                failed(t);
+                ended(this);
+                return;
+            }
+            for (ShardQueue shard : shards)
+                Threads.EXECUTOR.execute(() -> scan(shard));
+        }
+
+        @Nullable
+        private synchronized Throwable failure()
+        {
+            return failure;
+        }
+
+        private void failed(Throwable t)
+        {
+            JVMStabilityInspector.inspectThrowable(t);
+            if (cancelled)
+                return;
+            synchronized (this)
+            {
+                failure = Throwables.merge(failure, t);
+            }
+        }
+
+        private void scan(ShardQueue shard)
+        {
+            try
+            {
+                if (!cancelled && !stopped)
+                    scanShard(shard);
+            }
+            catch (Throwable t)
+            {
+                failed(t);
+            }
+            boolean last;
+            synchronized (this)
+            {
+                last = --scans == 0;
+            }
+            if (last)
+                ended(this);
+        }
+
+        private void scanShard(ShardQueue shard) throws IOException, InterruptedException
+        {
+            // before the sstables are chosen: a truncate that starts later refuses the rows read from them
+            long truncates = shard.startedTruncates();
+            Set<SSTableReader> sstables = new HashSet<>();
+            for (Refs<SSTableReader> references : added)
+                sstables.addAll(references);
+            if (!whole)
+            {
+                scanShard(shard, sstables, truncates);
+                return;
+            }
+            // an sstable that is compacted meanwhile stays on disk until the end of the scan
+            Range<Token> slice = shard.slice();
+            try (ColumnFamilyStore.RefViewFragment live =
+                     table.selectAndReference(View.select(SSTableSet.CANONICAL,
+                                                          sstable -> slice.intersects(sstable.getBounds()))))
+            {
+                sstables.addAll(live.sstables);
+                scanShard(shard, sstables, truncates);
+            }
+        }
+
+        /**
+         * The rows of memtables that are not in sstables afterwards would be missed: the build fails then.
+         */
+        private void flush()
+        {
+            List<Memtable> before = memtablesWithRows();
+            table.forceBlockingFlush(ColumnFamilyStore.FlushReason.INDEX_BUILD_STARTED);
+            before.retainAll(memtablesWithRows());
+            if (!before.isEmpty())
+                throw new IllegalStateException("The flush of " + table.metadata() + " left rows in its memtables");
+        }
+
+        private List<Memtable> memtablesWithRows()
+        {
+            List<Memtable> memtables = new ArrayList<>();
+            for (Memtable memtable : table.getTracker().getView().getAllMemtables())
+            {
+                if (!memtable.isClean())
+                    memtables.add(memtable);
+            }
+            return memtables;
+        }
+
+        private void scanShard(ShardQueue shard, Collection<SSTableReader> sstables, long truncates)
+        throws IOException, InterruptedException
+        {
+            List<ISSTableScanner> scanners = new ArrayList<>(sstables.size());
+            try (ScannerList opened = new ScannerList(scanners))
+            {
+                long bytes = 0;
+                for (SSTableReader sstable : sstables)
+                {
+                    ISSTableScanner scanner = sstable.getScanner(shard.slice());
+                    scanners.add(scanner);
+                    bytes += scanner.getLengthInBytes();
+                }
+                Scan scan = new Scan(shard, scanners, bytes, truncates);
+                try (NonThrowingCloseable tracked = CompactionManager.instance.active.onOperationStart(scan))
+                {
+                    if (!scan.run() && !cancelled)
+                    {
+                        if (!scan.isStopRequested() && !shard.hasFailed() && !shard.isClosed())
+                            throw new IllegalStateException("A truncate of " + shard + " started during its build");
+                        stopped = true;
+                    }
+                }
+            }
+        }
+
+        /** The scan of one shard. */
+        private final class Scan extends IndexOperation
+        {
+            private final ShardQueue shard;
+            private final List<ISSTableScanner> scanners;
+            private final long totalBytes;
+            private final long truncates;
+            /** The bytes on disk of a byte read. */
+            private final double compressionRatio;
+            /** The bytes read that the rate limiter has counted. */
+            private long throttledBytes;
+
+            Scan(ShardQueue shard, List<ISSTableScanner> scanners, long totalBytes, long truncates)
+            {
+                super(table.metadata, tableDirectory(shard), new File(shard.shardDirectory()), totalBytes);
+                this.shard = shard;
+                this.scanners = scanners;
+                this.totalBytes = totalBytes;
+                this.truncates = truncates;
+                long compressedBytes = 0;
+                for (ISSTableScanner scanner : scanners)
+                    compressedBytes += scanner.getCompressedLengthInBytes();
+                this.compressionRatio = totalBytes == 0 ? 1 : (double) compressedBytes / totalBytes;
+            }
+
+            private boolean ends()
+            {
+                return cancelled || stopped || isStopRequested();
+            }
+
+            /**
+             * @return whether every row read was applied and is visible to the readers of the shard
+             */
+            private boolean run() throws IOException, InterruptedException
+            {
+                if (!scanners.isEmpty() && !queueRows())
+                    return false;
+                // the first one waits for the rows, the second one for the base rows that they asked to read again
+                if (!awaitApplied() || !awaitApplied() || shard.hasFailed() || shard.startedTruncates() != truncates)
+                    return false;
+                shard.refresh();
+                return true;
+            }
+
+            private boolean queueRows() throws InterruptedException
+            {
+                try (UnfilteredPartitionIterator partitions = UnfilteredPartitionIterators.merge(scanners, null))
+                {
+                    while (partitions.hasNext())
+                    {
+                        if (ends())
+                            return false;
+                        QueueEntry entry;
+                        try (UnfilteredRowIterator partition = partitions.next())
+                        {
+                            entry = QueueEntry.of(PartitionUpdate.fromIterator(partition, filter), column);
+                        }
+                        long bytes = scannedBytes();
+                        progress(bytes, totalBytes);
+                        throttle(bytes);
+                        if (entry == null)
+                            continue;
+                        if (!queues.enqueueBuild(shard, entry, truncates, this::ends))
+                            return false;
+                        rows.increment();
+                    }
+                }
+                return true;
+            }
+
+            /**
+             * Takes the bytes read from the limit of the compactions, {@code compaction_throughput}.
+             */
+            private void throttle(long bytes)
+            {
+                if (bytes - throttledBytes < THROTTLE_BYTES)
+                    return;
+                double onDisk = (bytes - throttledBytes) * compressionRatio;
+                throttledBytes = bytes;
+                CompactionManager.instance.getRateLimiter()
+                                          .acquire((int) Math.max(1, Math.min(Integer.MAX_VALUE, onDisk)));
+            }
+
+            private long scannedBytes()
+            {
+                long bytes = 0;
+                for (ISSTableScanner scanner : scanners)
+                    bytes += scanner.getBytesScanned();
+                return bytes;
+            }
+
+            private boolean awaitApplied() throws InterruptedException
+            {
+                ShardQueue.Barrier barrier = shard.barrier();
+                while (!barrier.await(STOP_POLL_MILLIS, TimeUnit.MILLISECONDS))
+                {
+                    if (ends())
+                        return false;
+                }
+                return true;
+            }
+        }
+    }
+
+    private File tableDirectory(ShardQueue shard)
+    {
+        for (Directories.DataDirectory data : Directories.dataDirectories.getDataDirectoriesFor(table.metadata()))
+        {
+            if (data.location.toPath().equals(shard.dataDirectory()))
+                return new File(ShardPaths.tableDirectory(table.getDirectories(), data));
+        }
+        throw new IllegalStateException("No data directory of " + table.metadata() + " is " + shard.dataDirectory());
+    }
+}

@@ -39,7 +39,8 @@ import org.apache.cassandra.config.JsonIndexOptions;
  * A table that holds nothing gets an entry of any size, also beyond the space left: an entry larger than the space
  * is taken alone.
  * <p>
- * Thread-safe. A reservation is granted at once or refused, but for the commit log replay, which waits for room.
+ * Thread-safe. A reservation is granted at once or refused, but for the commit log replay and the builds, which wait
+ * for room.
  * Locks are taken in the order load (which one thread at a time holds to measure the pool), {@link IndexerPool},
  * {@link ShardQueue}, space: a queue gives charges back under its own lock, so the lock of a space is the last one; a
  * reservation that waits asks whether to stop without it.
@@ -51,6 +52,7 @@ public final class QueueSpace
 
     private static volatile QueueSpace writes;
     private static volatile QueueSpace refreshes;
+    private static volatile QueueSpace builds;
 
     private final long capacity;
     /** Guarded by this. */
@@ -92,12 +94,23 @@ public final class QueueSpace
         return refreshes;
     }
 
+    /**
+     * @return the space of the entries of the builds of the node, of {@code build_queue_space} bytes
+     */
+    public static QueueSpace builds()
+    {
+        if (builds == null)
+            createSpaces();
+        return builds;
+    }
+
     private static synchronized void createSpaces()
     {
         if (writes != null)
             return;
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
         refreshes = new QueueSpace(settings.refresh_queue_space.toBytes());
+        builds = new QueueSpace(settings.build_queue_space.toBytes());
         writes = new QueueSpace(settings.queue_space.toBytes());
     }
 

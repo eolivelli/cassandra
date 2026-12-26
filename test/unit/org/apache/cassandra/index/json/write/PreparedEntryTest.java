@@ -70,6 +70,7 @@ public class PreparedEntryTest
         writes = new QueueSpace(2 * entry);
         refreshes = new QueueSpace(2 * QueueEntry.refresh(decorated(1), 0).bytes());
         table = new TableQueues("ks.docs", fixture.pool, writes.register("docs", 0), refreshes.register("docs", 0),
+                                new QueueSpace(1).register("docs", 0),
                                 new MemtableEpochs(3, () -> List.of(memtable)), COLUMN, fixture.rows,
                                 fixture.metrics);
         table.open(List.of(queue), QueueFixture.PARTITIONER);

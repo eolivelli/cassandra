@@ -21,6 +21,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -56,10 +57,14 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  */
 public final class TableQueues implements AutoCloseable
 {
+    /** The pressure of a shard, in percent, from which a build waits: under the one that closes admission. */
+    private static final int MAX_BUILD_PRESSURE = 50;
+
     private final String table;
     private final IndexerPool pool;
     private final QueueSpace.Share writes;
     private final QueueSpace.Share refreshes;
+    private final QueueSpace.Share builds;
     private final MemtableEpochs epochs;
     private final ColumnMetadata column;
     private final BaseRows rows;
@@ -76,6 +81,7 @@ public final class TableQueues implements AutoCloseable
     /**
      * @param writes the share of the table in the space of the write entries
      * @param refreshes the share of the table in the space of the refresh entries
+     * @param builds the share of the table in the space of the entries of builds
      * @param column the column of the documents
      * @param rows the rows of the table, which refresh entries read
      * @param metrics what the threads that apply and commit measure
@@ -84,6 +90,7 @@ public final class TableQueues implements AutoCloseable
                 IndexerPool pool,
                 QueueSpace.Share writes,
                 QueueSpace.Share refreshes,
+                QueueSpace.Share builds,
                 MemtableEpochs epochs,
                 ColumnMetadata column,
                 BaseRows rows,
@@ -93,6 +100,7 @@ public final class TableQueues implements AutoCloseable
         this.pool = pool;
         this.writes = writes;
         this.refreshes = refreshes;
+        this.builds = builds;
         this.epochs = epochs;
         this.column = column;
         this.rows = rows;
@@ -114,7 +122,8 @@ public final class TableQueues implements AutoCloseable
         long minimum = view.limits().maxDocumentBytes + StatementRules.QUEUE_SHARE_MARGIN;
         MemtableEpochs epochs = new MemtableEpochs(bootCounter, () -> table.getTracker().getView().getAllMemtables());
         return new TableQueues(name, pool, QueueSpace.writes().register(name, minimum),
-                               QueueSpace.refreshes().register(name, 0), epochs, view.column(),
+                               QueueSpace.refreshes().register(name, 0), QueueSpace.builds().register(name, 0),
+                               epochs, view.column(),
                                new TableRows(table, view.column(), epochs), metrics);
     }
 
@@ -154,6 +163,7 @@ public final class TableQueues implements AutoCloseable
         }
         writes.close();
         refreshes.close();
+        builds.close();
     }
 
     /**
@@ -371,6 +381,31 @@ public final class TableQueues implements AutoCloseable
     WriteMetrics metrics()
     {
         return metrics;
+    }
+
+    /**
+     * Queues what a build read from an sstable in the build lane of the shard. Waits for room in the space of the
+     * builds, and until the shard may take entries of a build and is under {@link #MAX_BUILD_PRESSURE}, so that a
+     * build alone makes the shard drop no write.
+     *
+     * @param queue of the shard of the key
+     * @param entry a write entry without an epoch
+     * @param truncates {@link ShardQueue#startedTruncates} of the shard before the sstables were chosen
+     * @param stop whether to stop waiting, asked from time to time
+     * @return false when the entry is not queued: the wait was stopped, a truncate has started since, or the shard
+     * takes no entry
+     */
+    public boolean enqueueBuild(ShardQueue queue, QueueEntry entry, long truncates, BooleanSupplier stop)
+    throws InterruptedException
+    {
+        if (!builds.reserve(entry.bytes(),
+                            () -> queue.mayBuild() && queue.pressure().percent() < MAX_BUILD_PRESSURE, stop))
+            return false;
+        entry.charge = builds;
+        if (queue.placeBuild(entry, truncates))
+            return true;
+        release(entry);
+        return false;
     }
 
     BaseRows rows()

@@ -28,12 +28,10 @@ import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTableFlushObserver;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.schema.TableMetadata;
-import org.apache.cassandra.utils.concurrent.Future;
-import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 
 /**
- * The builds of a JSON index. Nothing is built yet. The index is not attached to sstables: it adds no component to
- * them and observes no flush.
+ * What the index manager asks about the builds of a JSON index, which it does not run: {@link TableBuilds} does. The
+ * index is not attached to sstables: it adds no component to them and observes no flush.
  */
 public final class IndexBuilds
 {
@@ -65,12 +63,6 @@ public final class IndexBuilds
     public boolean shouldBuildBlocking()
     {
         return false;
-    }
-
-    /** @see Index#rebuild() */
-    public Future<?> rebuild()
-    {
-        return ImmediateFuture.success(null);
     }
 
     /** @see Index#onRebuildStarted() */

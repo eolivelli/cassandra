@@ -46,6 +46,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DiskBoundaries;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.index.json.builds.TableBuilds;
 import org.apache.cassandra.index.json.document.DedicatedPath;
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.SortPath;
@@ -86,11 +87,11 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * refreshes and their flushes: the writes that reach the node from {@link #open} on are indexed, visible to the readers
  * of the shards after the next refresh, and committed by the flush of their memtable (see {@link TableFlushes}).
  * <p>
- * Nothing is built: the rows that the table holds before the queues open are not indexed, and neither are the writes
- * whose indexer ran before. No journal names the shards or records their gaps, so what they commit is not enough for
- * a restart: the next opening deletes the files of the index and starts again from empty shards. That deletion is
- * safe only as long as no journal names the shards; a startup that opens the shards a journal names must not delete
- * them.
+ * The rows that the table holds before the queues open, and the writes whose indexer ran before, are left to the
+ * {@linkplain #builds builds}, which the {@link IndexLifecycle} asks for. No journal names the shards or records their
+ * gaps, so what they commit is not enough for a restart: the next opening deletes the files of the index and starts
+ * again from empty shards. That deletion is safe only as long as no journal names the shards; a startup that opens the
+ * shards a journal names must not delete them.
  * <p>
  * The {@link IndexLifecycle} of the index opens it once and closes it. A truncate and the close may come from two
  * threads: each of them holds the shards from its first change of them to its last. A read may find a shard closed.
@@ -126,6 +127,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private final TableQueues queues;
     private final RefreshScheduler.Refreshes refreshes;
     private final TableFlushes flushes;
+    private final TableBuilds builds;
     private final TableEngineSettings settings;
     private final DocumentSettings documents;
     private final NodeShards node;
@@ -148,6 +150,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                        TableQueues queues,
                        RefreshScheduler.Refreshes refreshes,
                        TableFlushes flushes,
+                       TableBuilds builds,
                        TableEngineSettings settings,
                        DocumentSettings documents,
                        NodeShards node,
@@ -162,6 +165,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         this.queues = queues;
         this.refreshes = refreshes;
         this.flushes = flushes;
+        this.builds = builds;
         this.settings = settings;
         this.documents = documents;
         this.node = node;
@@ -178,8 +182,13 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      * @param view of a document index, whose options can be read
      * @param writes of the index, which queue nothing yet
      * @param failed told once, with the reason, when a shard fails or a write is dropped without being indexed
+     * @param buildEnded told when a build ends
      */
-    static LiveShards open(ColumnFamilyStore table, IndexView view, IndexWrites writes, Consumer<String> failed)
+    static LiveShards open(ColumnFamilyStore table,
+                           IndexView view,
+                           IndexWrites writes,
+                           Consumer<String> failed,
+                           Runnable buildEnded)
     throws IOException
     {
         NodeShards node = NodeShards.node();
@@ -275,7 +284,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         logger.info("JSON index {} on {} opened {} shards in {}", view.metadata().name, name, shards.size(),
                     indexDirectories);
         return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, queues, refreshes, flushes,
-                              settings, documents, node, writes);
+                              new TableBuilds(table, queues, view.column(), buildEnded), settings, documents, node,
+                              writes);
     }
 
     /**
@@ -348,11 +358,11 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     /**
-     * Stops the refreshes, the writes and the flushes, waits for the batches that the indexer threads apply and for
-     * the commits that run, and closes the shards; their files are deleted when asked. The waits share one time. A
-     * shard whose batch still runs after it is failed first, so that what its batch meets on the closed shard is not
-     * reported as a new failure, and then closed with the others; an interrupt ends the waits the same way, and stays
-     * set. A waiting flush stops waiting.
+     * Stops the builds, the refreshes, the writes and the flushes, waits for the batches that the indexer threads apply
+     * and for the commits that run, and closes the shards; their files are deleted when asked. The waits share one
+     * time. A shard whose batch still runs after it is failed first, so that what its batch meets on the closed shard
+     * is not reported as a new failure, and then closed with the others; an interrupt ends the waits the same way, and
+     * stays set. A waiting flush stops waiting.
      *
      * @param timeout for the waits
      * @param deleteFiles whether the files of the index go, as for a dropped index or table
@@ -412,10 +422,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     /**
-     * Starts no refresh, write, flush wait or commit from now on, and drops the queued entries; waits for nothing.
+     * Starts no build, refresh, write, flush wait or commit from now on, and drops the queued entries; waits for
+     * nothing.
      */
     private void stop()
     {
+        builds.close();
         refreshes.close(0, TimeUnit.NANOSECONDS);
         writes.close();
         queues.close();
@@ -512,6 +524,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     {
         synchronized (truncateLock)
         {
+            // before the queues: what a build that runs reads from now on is refused
+            builds.truncate();
             List<ShardQueue.Barrier> barriers = queues.truncating();
             if (!truncation.isDone())
             {
@@ -694,6 +708,11 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         return queues;
     }
 
+    public TableBuilds builds()
+    {
+        return builds;
+    }
+
     public TableFlushes flushes()
     {
         return flushes;
@@ -775,6 +794,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     public int failedShards()
     {
         return (int) sum(queue -> queue.hasFailed() ? 1 : 0);
+    }
+
+    @Override
+    public long failedBuilds()
+    {
+        return builds.failures();
     }
 
     @Override

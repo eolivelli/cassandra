@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.write;
 
 import java.nio.ByteBuffer;
 import java.util.function.LongPredicate;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -57,13 +58,13 @@ final class VersionRules
         SKIP,
         /** A placeholder without a version takes the place of the stored document, and the row is read again. */
         PLACEHOLDER,
-        /** The stored placeholder stays, and the row is read again. */
-        KEEP_PLACEHOLDER;
+        /** The stored document stays, and the row is read again. */
+        KEEP_AND_READ;
 
         /** @return whether the base row has to be read again */
         boolean needsRefresh()
         {
-            return this == PLACEHOLDER || this == KEEP_PLACEHOLDER;
+            return this == PLACEHOLDER || this == KEEP_AND_READ;
         }
     }
 
@@ -154,6 +155,16 @@ final class VersionRules
         return entry.hasSameValue(stored) ? Comparison.SAME : Comparison.TIE;
     }
 
+    /**
+     * @param gcBefore the time in seconds before which the table purges its deletions
+     * @return whether the version is a deletion or an expired value that a compaction may have removed from the table:
+     * an expired value becomes a deletion made when it was written
+     */
+    static boolean mayBePurged(DocumentVersion version, long nowInSeconds, long gcBefore)
+    {
+        return version.localDeletionTime() <= nowInSeconds && version.localDeletionTime() - version.ttl() < gcBefore;
+    }
+
     private static boolean isLegacyExpiring(DocumentVersion version)
     {
         return version.ttl() > 0 && version.localDeletionTime() == Long.MAX_VALUE;
@@ -173,11 +184,13 @@ final class VersionRules
      * @param epoch of the entry
      * @param stored the document of the key, null when it has none
      * @param hasEnded whether an epoch other than 0 has ended: an sstable holds its versions
+     * @param mayBePurged see {@link #mayBePurged}
      */
     static Outcome decide(DocumentVersion version,
                           long epoch,
                           @Nullable VersionMap.Entry stored,
-                          LongPredicate hasEnded)
+                          LongPredicate hasEnded,
+                          Predicate<DocumentVersion> mayBePurged)
     {
         if (stored == null)
             return Outcome.WRITE;
@@ -186,19 +199,22 @@ final class VersionRules
         {
             // a placeholder that may stand for a write the index did not see keeps no version
             if (storedVersion == null)
-                return Outcome.KEEP_PLACEHOLDER;
+                return Outcome.KEEP_AND_READ;
             Comparison comparison = compare(version, storedVersion);
             if (comparison == Comparison.WINS)
                 return Outcome.WRITE;
             // the version that the placeholder keeps keeps its late mark
-            return comparison == Comparison.SAME ? Outcome.WRITE_AGAIN : Outcome.KEEP_PLACEHOLDER;
+            return comparison == Comparison.SAME ? Outcome.WRITE_AGAIN : Outcome.KEEP_AND_READ;
         }
         switch (compare(version, storedVersion))
         {
             case WINS:
-                return Outcome.WRITE;
+                // a build may read a deletion that the table has purged since, and then accepted the stored version
+                return mayBePurged.test(version) && !mayBePurged.test(storedVersion) ? Outcome.KEEP_AND_READ
+                                                                                      : Outcome.WRITE;
             case LOSES:
-                return Outcome.SKIP;
+                // a table that has purged the stored version accepts the entry
+                return mayBePurged.test(storedVersion) ? Outcome.KEEP_AND_READ : Outcome.SKIP;
             case TIE:
                 return Outcome.PLACEHOLDER;
             case SAME:

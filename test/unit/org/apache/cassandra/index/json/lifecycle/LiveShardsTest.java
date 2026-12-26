@@ -89,6 +89,7 @@ import org.apache.cassandra.index.json.engine.SearchRequest;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.StoredDocument;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.JsonValue.NumberValue;
@@ -121,6 +122,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.concurrent.OpOrder;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -296,6 +298,14 @@ public class LiveShardsTest extends CQLTester
         assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isTrue();
     }
 
+    /** Waits until the index is built, and checks that it is queryable. */
+    private void awaitQueryable(JsonIndex index)
+    {
+        String name = index.getIndexMetadata().name;
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> gossiped(name) == Index.Status.BUILD_SUCCEEDED);
+        assertQueryable(index);
+    }
+
     /** Checks that the index is building, or failed with this reason, and not queryable on this node. */
     private void assertNotQueryable(JsonIndex index, @Nullable String failure)
     {
@@ -317,10 +327,17 @@ public class LiveShardsTest extends CQLTester
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
-        JsonIndex building = createJsonIndex("building");
-        assertNotQueryable(building, null);
-        assertThat(building.isQueryable(Index.Status.BUILD_SUCCEEDED)).isTrue();
-        assertThat(building.isQueryable(Index.Status.UNKNOWN)).isTrue();
+        JsonIndex building;
+        // a write that does not end holds the check of the rows, and so the build
+        try (OpOrder.Group ignored = Keyspace.writeOrder.start())
+        {
+            createIndexAsync(String.format(CREATE, "building"));
+            building = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("building");
+            assertNotQueryable(building, null);
+            assertThat(building.isQueryable(Index.Status.BUILD_SUCCEEDED)).isTrue();
+            assertThat(building.isQueryable(Index.Status.UNKNOWN)).isTrue();
+        }
+        awaitQueryable(building);
 
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         JsonIndex built = createJsonIndex("built");
@@ -378,39 +395,177 @@ public class LiveShardsTest extends CQLTester
     }
 
     @Test
-    public void testIndexOfATableWithAnSSTableStaysBuilding() throws Throwable
+    public void testIndexOfATableWithAnSSTableIsBuilt() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
         getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
         assertThat(getCurrentColumnFamilyStore().getLiveSSTables()).hasSize(1);
         JsonIndex index = createJsonIndex("docs");
-        assertNotQueryable(index, null);
+        awaitQueryable(index);
+        // without a refresh by the timer
+        assertThat(stored(index, 0)).isEqualTo("document");
         alterTable("ALTER TABLE %s WITH comment = 'documents'");
-        assertNotQueryable(index, null);
+        assertQueryable(index);
     }
 
     /**
-     * An sstable that the table gets by an import holds rows that the shards miss: the index is building again.
+     * Writes that come at any time after the statement that creates the index, before its shards open, while they do or
+     * right after, never leave it building, and it holds their rows.
      */
     @Test
-    public void testImportedSSTableMakesTheIndexBuilding() throws Throwable
+    public void testWritesRightAfterTheCreation() throws Throwable
+    {
+        for (int round = 0; round < 50; round++)
+        {
+            createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+            createIndexAsync(String.format(CREATE, "docs_" + round));
+            long created = nanoTime();
+            JsonIndex index =
+                (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs_" + round);
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
+            // the second write comes later in each round, up to 60 ms after the statement
+            LockSupport.parkNanos(created + TimeUnit.MICROSECONDS.toNanos(1200L * (round + 1)) - nanoTime());
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            awaitQueryable(index);
+            awaitApplied(index);
+            refresh();
+            assertThat(stored(index, 0)).as("round %s", round).isEqualTo("document");
+            assertThat(stored(index, 1)).as("round %s", round).isEqualTo("document");
+            dropTable("DROP TABLE %s");
+        }
+    }
+
+    /**
+     * The build of a table reads each key once from all its sstables, and the rows of its memtable: updates, deletions
+     * of cells and rows and expired cells end as in the base table, also beside live writes of the same keys.
+     */
+    @Test
+    public void testBuildBesideLiveWrites() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text, other int)");
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        table.disableAutoCompaction();
+        int keys = 2000;
+        String insert = "INSERT INTO %s (k, doc) VALUES (?, ?) USING TIMESTAMP ?";
+        for (int key = 0; key < keys; key++)
+            execute(insert, key, "{\"v\":0}", 10L);
+        table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        for (int key = 0; key < keys; key += 5)
+            execute("DELETE FROM %s USING TIMESTAMP 20 WHERE k = ?", key);
+        for (int key = 1; key < keys; key += 5)
+            execute(insert, key, "{\"v\":1}", 20L);
+        table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        for (int key = 2; key < keys; key += 5)
+            execute("DELETE doc FROM %s USING TIMESTAMP 20 WHERE k = ?", key);
+        // a row without a document
+        execute("INSERT INTO %s (k, other) VALUES (?, 1)", keys);
+        assertThat(table.getLiveSSTables()).hasSize(2);
+
+        JsonIndex index = createJsonIndex("docs");
+        for (int key = 0; key < keys; key += 3)
+            execute(insert, key, "{\"v\":2}", key % 2 == 0 ? 30L : 5L);
+        awaitQueryable(index);
+        awaitApplied(index);
+        refresh();
+
+        long documents = 0;
+        for (UntypedResultSet.Row row : execute("SELECT k, doc, writetime(doc) AS t FROM %s"))
+        {
+            int key = row.getInt("k");
+            if (!row.has("doc"))
+            {
+                assertThat(stored(index, key)).as("key %s", key).isEqualTo(key == keys ? "none" : "tombstone");
+                continue;
+            }
+            documents++;
+            DocumentVersion expected = DocumentVersion.of(row.getLong("t"), Long.MAX_VALUE, 0, Long.MAX_VALUE,
+                                                          row.getBytes("doc"));
+            assertThat(version(index, key)).as("key %s", key).isEqualTo(Bytes.wrap(expected.encode()));
+        }
+        assertThat(documents).isGreaterThan(keys / 2);
+        assertThat(count(index)).isEqualTo(documents);
+        assertThat(QueueSpace.builds().used()).isZero();
+    }
+
+    /**
+     * An sstable that the table gets by an import holds rows that the shards miss: they are built, and the versions
+     * that the shards hold already win or lose as in the base table.
+     */
+    @Test
+    public void testImportedSSTableIsBuilt() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         String source = currentTable();
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?) USING TIMESTAMP 10", 1, "{\"a\":0}");
+        execute("DELETE FROM %s USING TIMESTAMP 30 WHERE k = ?", 2);
         ColumnFamilyStore sourceTable = getCurrentColumnFamilyStore();
         sourceTable.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
 
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         JsonIndex index = createJsonIndex("docs");
         assertQueryable(index);
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?) USING TIMESTAMP 20", 1, "{\"a\":1}");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?) USING TIMESTAMP 20", 2, "{\"a\":1}");
+        awaitApplied(index);
+        refresh();
+        Bytes live = version(index, 1);
 
+        assertThat(source).isNotEqualTo(currentTable());
+        importSSTables(copySSTables(sourceTable));
+        assertThat(execute("SELECT k FROM %s").size()).isEqualTo(2);
+        awaitQueryable(index);
+        assertThat(count(index)).isEqualTo(2);
+        assertThat(stored(index, 0)).isEqualTo("document");
+        assertThat(version(index, 1)).isEqualTo(live);
+        assertThat(stored(index, 2)).isEqualTo("tombstone");
+    }
+
+    /**
+     * An import brings back rows whose deletion the table has purged: the index, which still holds the deletion, has
+     * them too.
+     */
+    @Test
+    public void testImportOfRowsWhoseDeletionIsPurged() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text) WITH gc_grace_seconds = 0");
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        table.disableAutoCompaction();
+        JsonIndex index = createJsonIndex("docs");
+        assertQueryable(index);
+        for (int key = 0; key < 10; key++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":1}");
+        table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        Path copy = copySSTables(table);
+        for (int key = 0; key < 5; key++)
+            execute("DELETE FROM %s WHERE k = ?", key);
+        long deleted = FBUtilities.nowInSeconds();
+        table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> FBUtilities.nowInSeconds() > deleted);
+        // the history of the compactions has the columns of the mode that the node started with
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        table.forceMajorCompaction();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        assertThat(execute("SELECT k FROM %s").size()).isEqualTo(5);
+        refresh();
+        assertThat(stored(index, 0)).isEqualTo("tombstone");
+
+        importSSTables(copy);
+        assertThat(execute("SELECT k FROM %s").size()).isEqualTo(10);
+        awaitQueryable(index);
+        for (int key = 0; key < 10; key++)
+            assertThat(stored(index, key)).as("key %s", key).isEqualTo("document");
+    }
+
+    /** @return the directory of a copy of the sstables of the table, to import in the current table */
+    private Path copySSTables(ColumnFamilyStore table) throws IOException
+    {
         // the importer takes the keyspace and the table from the two last directories of the path
         Path temp = Files.createTempDirectory("json-index-import");
         PathUtils.deleteRecursiveOnExit(temp);
         Path copy = Files.createDirectories(temp.resolve(KEYSPACE).resolve(currentTable()));
-        for (SSTableReader sstable : sourceTable.getLiveSSTables())
+        for (SSTableReader sstable : table.getLiveSSTables())
         {
             for (Component component : sstable.components())
             {
@@ -418,11 +573,13 @@ public class LiveShardsTest extends CQLTester
                 Files.copy(file, copy.resolve(file.getFileName()));
             }
         }
-        assertThat(source).isNotEqualTo(currentTable());
-        assertThat(getCurrentColumnFamilyStore().importNewSSTables(Set.of(copy.toString()), false, false, false,
+        return copy;
+    }
+
+    private void importSSTables(Path directory)
+    {
+        assertThat(getCurrentColumnFamilyStore().importNewSSTables(Set.of(directory.toString()), false, false, false,
                                                                    false, false, false, false)).isEmpty();
-        assertThat(execute("SELECT k FROM %s").size()).isEqualTo(1);
-        assertNotQueryable(index, null);
     }
 
     /** A shard that fails makes the index failed, with the reason, before a refresh shows what it misses. */
@@ -576,8 +733,6 @@ public class LiveShardsTest extends CQLTester
     public void testWritesAreVisibleAfterARefresh() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
-        // a row written before the index: nothing builds it
-        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
         JsonIndex index = createJsonIndex("docs");
         LiveShards shards = live(index);
         String nonce = index.lifecycle().view().nonce();
@@ -604,7 +759,6 @@ public class LiveShardsTest extends CQLTester
         refresh();
         assertThat(count(index)).isEqualTo(1);
         assertThat(stored(index, 1)).isEqualTo("document");
-        assertThat(stored(index, 0)).isEqualTo("none");
         Bytes inserted = version(index, 1);
 
         execute("UPDATE %s USING TIMESTAMP 20 SET doc = ? WHERE k = ?", "{\"a\":2}", 1);
@@ -622,9 +776,7 @@ public class LiveShardsTest extends CQLTester
         assertThat(count(index)).isZero();
         assertThat(stored(index, 1)).isEqualTo("tombstone");
         assertThat(version(index, 1)).isNotEqualTo(updated);
-
-        // building, never queryable: the row written before the index is missing
-        assertNotQueryable(index, null);
+        assertQueryable(index);
     }
 
     /**
@@ -910,7 +1062,7 @@ public class LiveShardsTest extends CQLTester
     }
 
     /**
-     * An index created on a table that holds rows is building, and is built once the table is truncated.
+     * An index created on a table that holds rows is built once the table is truncated, whatever its build does.
      */
     @Test
     public void testIndexIsBuiltByATruncate() throws Throwable
@@ -918,8 +1070,6 @@ public class LiveShardsTest extends CQLTester
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
         JsonIndex index = createJsonIndex("docs");
-        assertNotQueryable(index, null);
-
         execute("TRUNCATE %s");
         assertQueryable(index);
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"a\":2}");
@@ -946,9 +1096,9 @@ public class LiveShardsTest extends CQLTester
     }
 
     /**
-     * Writers against truncates: when a truncate has returned and the index is built, it holds the rows of the table;
-     * when it dropped a write whose row stays, it is building until a truncate that leaves no row. In every tenth round
-     * the writers wait for the end of the truncate, so that some rounds have a built index with rows on any machine.
+     * Writers against truncates: once the index is built after a truncate, it holds the rows of the table, also those
+     * whose writes the truncate dropped. In every tenth round the writers wait for the end of the truncate, so that
+     * some rounds have rows on any machine.
      */
     @Test
     public void testWritersAgainstTruncates() throws Throwable
@@ -988,14 +1138,9 @@ public class LiveShardsTest extends CQLTester
                 truncated.countDown();
                 for (Future<?> writer : writers)
                     writer.get(1, TimeUnit.MINUTES);
+                awaitQueryable(index);
                 awaitApplied(index);
                 refresh();
-                assertThat(index.status().failure()).isNull();
-                if (gossiped("docs") != Index.Status.BUILD_SUCCEEDED)
-                {
-                    assertNotQueryable(index, null);
-                    continue;
-                }
                 UntypedResultSet rows = execute("SELECT k FROM %s");
                 for (UntypedResultSet.Row row : rows)
                     assertThat(stored(index, row.getInt("k"))).as("round %s", round).isEqualTo("document");
@@ -1012,10 +1157,10 @@ public class LiveShardsTest extends CQLTester
     }
 
     /**
-     * An index whose table keeps rows after a truncate, as those written after its flush, is building.
+     * An index whose table keeps rows after a truncate, as those written after its flush, is built again.
      */
     @Test
-    public void testIndexIsBuildingAfterATruncateThatKeepsRows() throws Throwable
+    public void testIndexIsBuiltAgainAfterATruncateThatKeepsRows() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         JsonIndex index = createJsonIndex("docs");
@@ -1023,8 +1168,8 @@ public class LiveShardsTest extends CQLTester
         awaitApplied(index);
         assertQueryable(index);
         index.getTruncateTask(0).call();
-        assertNotQueryable(index, null);
-        assertThat(count(index)).isZero();
+        awaitQueryable(index);
+        assertThat(count(index)).isEqualTo(1);
     }
 
     @Test
@@ -1121,7 +1266,7 @@ public class LiveShardsTest extends CQLTester
         Files.write(stale, new byte[]{ 1 });
 
         LiveShards reopened = LiveShards.open(getCurrentColumnFamilyStore(), index.lifecycle().view(), index.writes(),
-                                              reason -> {});
+                                              reason -> {}, () -> {});
         try
         {
             assertThat(stale).doesNotExist();
@@ -1143,8 +1288,7 @@ public class LiveShardsTest extends CQLTester
 
     /**
      * The index is dropped and created again while writes go on: no write fails, the dropped index gives its space
-     * back, and the new one indexes the writes that start after its shards are open. Those that started before are
-     * not indexed, so it stays building.
+     * back, and the new one indexes the writes that start after its shards are open and builds the others.
      */
     @Test
     public void testCreateDropCreateWhileWriting() throws Throwable
@@ -1192,14 +1336,13 @@ public class LiveShardsTest extends CQLTester
         }
         assertThat(failure.get()).isNull();
 
+        awaitQueryable(second);
         awaitApplied(second);
         refresh();
-        // the keys from the one after the count at the opening on were written after the shards opened
-        int last = written.get() - 1;
-        for (int key = opened + 1; key < last; key++)
+        int count = written.get();
+        for (int key = 0; key < count; key++)
             assertThat(stored(second, key)).as("key %s", key).isEqualTo("document");
-        assertThat(count(second)).isBetween((long) last - opened - 1, (long) last + 1);
-        assertNotQueryable(second, null);
+        assertThat(count(second)).isEqualTo(count);
         assertThat(firstDirectory).doesNotExist();
         assertThat(first.lifecycle().shards()).isNull();
         assertThat(QueueSpace.writes().used()).isZero();

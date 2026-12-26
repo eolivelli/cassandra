@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.write;
 
 import java.nio.ByteBuffer;
+import java.util.function.LongPredicate;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -37,7 +38,7 @@ import static org.apache.cassandra.index.json.write.VersionRules.Comparison.LOSE
 import static org.apache.cassandra.index.json.write.VersionRules.Comparison.SAME;
 import static org.apache.cassandra.index.json.write.VersionRules.Comparison.TIE;
 import static org.apache.cassandra.index.json.write.VersionRules.Comparison.WINS;
-import static org.apache.cassandra.index.json.write.VersionRules.Outcome.KEEP_PLACEHOLDER;
+import static org.apache.cassandra.index.json.write.VersionRules.Outcome.KEEP_AND_READ;
 import static org.apache.cassandra.index.json.write.VersionRules.Outcome.PLACEHOLDER;
 import static org.apache.cassandra.index.json.write.VersionRules.Outcome.SKIP;
 import static org.apache.cassandra.index.json.write.VersionRules.Outcome.WRITE;
@@ -154,24 +155,63 @@ public class VersionRulesTest
         assertThat(VersionRules.compare(legacy(1, 10, "a"), legacy(1, 10, "a"))).isEqualTo(SAME);
     }
 
+    /** The decision on a table that has purged nothing. */
+    private static VersionRules.Outcome decide(DocumentVersion version,
+                                               long epoch,
+                                               VersionMap.Entry stored,
+                                               LongPredicate hasEnded)
+    {
+        return VersionRules.decide(version, epoch, stored, hasEnded, purged -> false);
+    }
+
+    @Test
+    public void testDecisionOnAVersionThatTheTableMayHavePurged()
+    {
+        VersionMap.Entry stored = new VersionMap.Entry(deletion(10, 100), 0, false, false, null);
+        assertThat(VersionRules.decide(value(9, "a"), 0, stored, epoch -> false, version -> true))
+        .isEqualTo(KEEP_AND_READ);
+        assertThat(VersionRules.decide(value(9, "a"), 0, stored, epoch -> false, version -> false)).isEqualTo(SKIP);
+        assertThat(VersionRules.decide(value(11, "a"), 0, stored, epoch -> false, version -> true)).isEqualTo(WRITE);
+
+        // the entry is the deletion that may be purged
+        VersionMap.Entry live = new VersionMap.Entry(value(9, "a"), 0, false, false, null);
+        assertThat(VersionRules.decide(deletion(10, 100), 0, live, epoch -> false, DocumentVersion::isDeletion))
+        .isEqualTo(KEEP_AND_READ);
+        assertThat(VersionRules.decide(deletion(10, 100), 0, live, epoch -> false, version -> false)).isEqualTo(WRITE);
+        assertThat(VersionRules.decide(deletion(11, 100), 0, stored, epoch -> false, version -> true)).isEqualTo(WRITE);
+    }
+
+    @Test
+    public void testMayBePurged()
+    {
+        assertThat(VersionRules.mayBePurged(deletion(1, 99), 200, 100)).isTrue();
+        assertThat(VersionRules.mayBePurged(deletion(1, 100), 200, 100)).isFalse();
+        assertThat(VersionRules.mayBePurged(value(1, "a"), 200, 100)).isFalse();
+        assertThat(VersionRules.mayBePurged(legacy(1, 10, "a"), 200, 100)).isFalse();
+        // written at 99 and expired at 200: purged from then on, not when the grace period after its end passes
+        assertThat(VersionRules.mayBePurged(expiring(1, 200, 101, "a"), 200, 100)).isTrue();
+        assertThat(VersionRules.mayBePurged(expiring(1, 200, 101, "a"), 199, 100)).isFalse();
+        assertThat(VersionRules.mayBePurged(expiring(1, 200, 100, "a"), 200, 100)).isFalse();
+    }
+
     @Test
     public void testDecisionOnADocument()
     {
         VersionMap.Entry stored = new VersionMap.Entry(value(10, "a"), 5, false, true, null);
-        assertThat(VersionRules.decide(value(10, "a"), 6, null, epoch -> false)).isEqualTo(WRITE);
-        assertThat(VersionRules.decide(value(11, "a"), 6, stored, epoch -> false)).isEqualTo(WRITE);
-        assertThat(VersionRules.decide(value(9, "a"), 6, stored, epoch -> false)).isEqualTo(SKIP);
-        assertThat(VersionRules.decide(value(10, "b"), 6, stored, epoch -> false)).isEqualTo(PLACEHOLDER);
+        assertThat(decide(value(10, "a"), 6, null, epoch -> false)).isEqualTo(WRITE);
+        assertThat(decide(value(11, "a"), 6, stored, epoch -> false)).isEqualTo(WRITE);
+        assertThat(decide(value(9, "a"), 6, stored, epoch -> false)).isEqualTo(SKIP);
+        assertThat(decide(value(10, "b"), 6, stored, epoch -> false)).isEqualTo(PLACEHOLDER);
         assertThat(PLACEHOLDER.needsRefresh()).isTrue();
 
         // the same write again: written again only to replace an open epoch older than its own
-        assertThat(VersionRules.decide(value(10, "a"), 6, stored, epoch -> false)).isEqualTo(WRITE_AGAIN);
-        assertThat(VersionRules.decide(value(10, "a"), 6, stored, epoch -> epoch == 5)).isEqualTo(SKIP);
-        assertThat(VersionRules.decide(value(10, "a"), 5, stored, epoch -> false)).isEqualTo(SKIP);
-        assertThat(VersionRules.decide(value(10, "a"), 4, stored, epoch -> false)).isEqualTo(SKIP);
-        assertThat(VersionRules.decide(value(10, "a"), 0, stored, epoch -> false)).isEqualTo(SKIP);
+        assertThat(decide(value(10, "a"), 6, stored, epoch -> false)).isEqualTo(WRITE_AGAIN);
+        assertThat(decide(value(10, "a"), 6, stored, epoch -> epoch == 5)).isEqualTo(SKIP);
+        assertThat(decide(value(10, "a"), 5, stored, epoch -> false)).isEqualTo(SKIP);
+        assertThat(decide(value(10, "a"), 4, stored, epoch -> false)).isEqualTo(SKIP);
+        assertThat(decide(value(10, "a"), 0, stored, epoch -> false)).isEqualTo(SKIP);
         VersionMap.Entry fromAnSSTable = new VersionMap.Entry(value(10, "a"), 0, false, false, null);
-        assertThat(VersionRules.decide(value(10, "a"), 6, fromAnSSTable, epoch -> false)).isEqualTo(SKIP);
+        assertThat(decide(value(10, "a"), 6, fromAnSSTable, epoch -> false)).isEqualTo(SKIP);
         assertThat(WRITE_AGAIN.needsRefresh()).isFalse();
     }
 
@@ -179,15 +219,15 @@ public class VersionRulesTest
     public void testDecisionOnAPlaceholder()
     {
         VersionMap.Entry withoutVersion = new VersionMap.Entry(null, 0, true, false, null);
-        assertThat(VersionRules.decide(value(100, "a"), 6, withoutVersion, epoch -> false))
-        .isEqualTo(KEEP_PLACEHOLDER);
-        assertThat(KEEP_PLACEHOLDER.needsRefresh()).isTrue();
+        assertThat(decide(value(100, "a"), 6, withoutVersion, epoch -> false))
+        .isEqualTo(KEEP_AND_READ);
+        assertThat(KEEP_AND_READ.needsRefresh()).isTrue();
 
         VersionMap.Entry withVersion = new VersionMap.Entry(value(10, "a"), 0, true, false, null);
         // the same version keeps the marks of the placeholder
-        assertThat(VersionRules.decide(value(10, "a"), 6, withVersion, epoch -> false)).isEqualTo(WRITE_AGAIN);
-        assertThat(VersionRules.decide(value(11, "a"), 6, withVersion, epoch -> false)).isEqualTo(WRITE);
-        assertThat(VersionRules.decide(value(9, "a"), 6, withVersion, epoch -> false)).isEqualTo(KEEP_PLACEHOLDER);
-        assertThat(VersionRules.decide(value(10, "b"), 6, withVersion, epoch -> false)).isEqualTo(KEEP_PLACEHOLDER);
+        assertThat(decide(value(10, "a"), 6, withVersion, epoch -> false)).isEqualTo(WRITE_AGAIN);
+        assertThat(decide(value(11, "a"), 6, withVersion, epoch -> false)).isEqualTo(WRITE);
+        assertThat(decide(value(9, "a"), 6, withVersion, epoch -> false)).isEqualTo(KEEP_AND_READ);
+        assertThat(decide(value(10, "b"), 6, withVersion, epoch -> false)).isEqualTo(KEEP_AND_READ);
     }
 }

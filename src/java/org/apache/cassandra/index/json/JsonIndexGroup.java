@@ -235,12 +235,18 @@ public class JsonIndexGroup implements Index.Group
                                      @Nullable Memtable memtable)
     {
         events.onSSTablesCommitting(transactionId, operation, stream, inputs, outputs, memtable);
+        JsonIndex index = documentIndex();
+        if (index != null)
+            index.lifecycle().onSSTablesCommitting(transactionId, operation, stream, inputs, outputs, memtable);
     }
 
     @Override
     public void onTransactionAborted(TimeUUID transactionId)
     {
         events.onTransactionAborted(transactionId);
+        JsonIndex index = documentIndex();
+        if (index != null)
+            index.lifecycle().onTransactionAborted(transactionId);
     }
 
     @Override

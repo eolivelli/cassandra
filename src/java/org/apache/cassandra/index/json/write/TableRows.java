@@ -81,6 +81,12 @@ class TableRows implements BaseRows
     }
 
     @Override
+    public long gcBefore(long nowInSeconds)
+    {
+        return table.gcBefore(nowInSeconds);
+    }
+
+    @Override
     @Nullable
     public QueueEntry read(DecoratedKey key)
     {

@@ -386,7 +386,7 @@ public class JsonIndex implements Index
     @Override
     public Future<?> rebuild()
     {
-        return builds.rebuild();
+        return lifecycle.rebuild();
     }
 
     @Override

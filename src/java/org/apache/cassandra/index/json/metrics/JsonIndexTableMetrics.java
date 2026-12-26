@@ -53,6 +53,8 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
 
         int failedShards();
 
+        long failedBuilds();
+
         long readsInReducedMode();
     }
 
@@ -76,6 +78,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         gauge("RejectedDocuments", open, Shards::rejectedDocuments);
         gauge("RefreshReadFailures", open, Shards::failedReads);
         gauge("FailedShards", open, Shards::failedShards);
+        gauge("BuildFailures", open, Shards::failedBuilds);
         gauge("ReadsInReducedMode", open, Shards::readsInReducedMode);
     }
 

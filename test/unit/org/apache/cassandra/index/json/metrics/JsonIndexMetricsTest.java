@@ -77,7 +77,8 @@ public class JsonIndexMetricsTest extends CQLTester
      * Every metric of a table that is delivered. A new one is added here and to the table of the metrics in the
      * operations document, with its type and its unit, and leaves {@link #NOT_IN_THIS_RELEASE}.
      */
-    private static final Set<String> TABLE_METRICS = Set.of("EntriesDropped",
+    private static final Set<String> TABLE_METRICS = Set.of("BuildFailures",
+                                                            "EntriesDropped",
                                                             "FailedShards",
                                                             "FlushWaitsExpired",
                                                             "Gaps",
@@ -386,16 +387,17 @@ public class JsonIndexMetricsTest extends CQLTester
         JsonIndexTableMetrics metrics = new JsonIndexTableMetrics(KEYSPACE, "values", new WriteMetrics(), open::get);
         try
         {
-            Map<String, Long> values = Map.of("QueueUsedPercent", 1L,
-                                              "Pressure", 2L,
-                                              "RefreshLag", 3L,
-                                              "EntriesDropped", 4L,
-                                              "Gaps", 5L,
-                                              "FlushWaitsExpired", 6L,
-                                              "RejectedDocuments", 7L,
-                                              "RefreshReadFailures", 8L,
-                                              "FailedShards", 9L,
-                                              "ReadsInReducedMode", 10L);
+            Map<String, Long> values = Map.ofEntries(Map.entry("QueueUsedPercent", 1L),
+                                                     Map.entry("Pressure", 2L),
+                                                     Map.entry("RefreshLag", 3L),
+                                                     Map.entry("EntriesDropped", 4L),
+                                                     Map.entry("Gaps", 5L),
+                                                     Map.entry("FlushWaitsExpired", 6L),
+                                                     Map.entry("RejectedDocuments", 7L),
+                                                     Map.entry("RefreshReadFailures", 8L),
+                                                     Map.entry("FailedShards", 9L),
+                                                     Map.entry("ReadsInReducedMode", 10L),
+                                                     Map.entry("BuildFailures", 11L));
             for (String name : values.keySet())
                 assertThat(gauge(name, "values")).as(name).isZero();
             open.set(new FixedValues());
@@ -528,6 +530,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public int failedShards()
         {
             return 9;
+        }
+
+        @Override
+        public long failedBuilds()
+        {
+            return 11;
         }
 
         @Override

@@ -97,6 +97,7 @@ import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.concurrent.OpOrder;
 import org.awaitility.Awaitility;
 
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
@@ -562,8 +563,8 @@ public class JsonIndexTest extends CQLTester
     public void testQueryArrivingAtAReplica() throws Throwable
     {
         createDocumentTable();
-        // a row that the index does not cover, so that it stays building
-        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
+        // a write that does not end, so that the index stays building
+        OpOrder.Group write = Keyspace.writeOrder.start();
         createDocumentIndex("i", "");
         assertServing("i");
         assertThat(status("i")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
@@ -598,6 +599,10 @@ public class JsonIndexTest extends CQLTester
         {
             assertThatThrownBy(() -> received.executeLocally(controller))
             .isInstanceOf(IndexBuildInProgressException.class);
+        }
+        finally
+        {
+            write.close();
         }
 
         // a built index reaches the searcher, which cannot read the value
@@ -637,35 +642,41 @@ public class JsonIndexTest extends CQLTester
         // an index that is building, on the coordinator too
         createDocumentTable();
         execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
-        createDocumentIndex("j", "");
-        assertServing("j");
-        // the check after the opening reports building again, which would put back the entry removed below
-        index("j").lifecycle().initialization().get(1, TimeUnit.MINUTES);
-        assertThat(filterForQuery(replicas, "j")).containsExactly(peer);
+        // a write that does not end, so that the index stays building
+        try (OpOrder.Group write = Keyspace.writeOrder.start())
+        {
+            createDocumentIndex("j", "");
+            assertServing("j");
+            // the end of the opening reports building again, which would put back the entry removed below; the manager
+            // runs these tasks in order, and this one finds the shards open
+            getCurrentColumnFamilyStore().indexManager.buildIndex(index("j")).get(1, TimeUnit.MINUTES);
+            assertThat(filterForQuery(replicas, "j")).containsExactly(peer);
 
-        // the same while its status is not known: the read reaches the replica, which has the row and refuses. The two
-        // are one node here, so the replica does not find the reason in its own status
-        Map<String, Index.Status> statuses = IndexStatusManager.instance.peerIndexStatus.get(node);
-        Index.Status status = statuses.remove(KEYSPACE + ".j");
-        assertThat(status).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
-        try
-        {
-            assertThat(filterForQuery(replicas, "j")).containsExactly(peer, local);
-            assertThatThrownBy(() -> executeNet(String.format(query, "j")))
-            .isInstanceOf(ReadFailureException.class)
-            .satisfies(e -> assertThat(((ReadFailureException) e).getFailuresMap().values())
-                            .containsExactly(RequestFailureReason.INDEX_NOT_AVAILABLE.code));
-        }
-        finally
-        {
-            statuses.put(KEYSPACE + ".j", status);
-        }
+            // the same while its status is not known: the read reaches the replica, which has the row and refuses. The
+            // two are one node here, so the replica does not find the reason in its own status
+            Map<String, Index.Status> statuses = IndexStatusManager.instance.peerIndexStatus.get(node);
+            Index.Status status = statuses.remove(KEYSPACE + ".j");
+            assertThat(status).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            try
+            {
+                assertThat(filterForQuery(replicas, "j")).containsExactly(peer, local);
+                assertThatThrownBy(() -> executeNet(String.format(query, "j")))
+                .isInstanceOf(ReadFailureException.class)
+                .satisfies(e -> assertThat(((ReadFailureException) e).getFailuresMap().values())
+                                .containsExactly(RequestFailureReason.INDEX_NOT_AVAILABLE.code));
+            }
+            finally
+            {
+                statuses.put(KEYSPACE + ".j", status);
+            }
 
-        // a replica that knows its own status gives the reason
-        ReadCommand read = received(currentTableMetadata(), "j", UTF8Type.instance.decompose("{}"));
-        try (ReadExecutionController controller = read.executionController())
-        {
-            assertThatThrownBy(() -> read.executeLocally(controller)).isInstanceOf(IndexBuildInProgressException.class);
+            // a replica that knows its own status gives the reason
+            ReadCommand read = received(currentTableMetadata(), "j", UTF8Type.instance.decompose("{}"));
+            try (ReadExecutionController controller = read.executionController())
+            {
+                assertThatThrownBy(() -> read.executeLocally(controller))
+                .isInstanceOf(IndexBuildInProgressException.class);
+            }
         }
     }
 

@@ -41,4 +41,9 @@ interface BaseRows
      */
     @Nullable
     QueueEntry read(DecoratedKey key);
+
+    /**
+     * @return the time in seconds before which the table may have purged its deletions
+     */
+    long gcBefore(long nowInSeconds);
 }

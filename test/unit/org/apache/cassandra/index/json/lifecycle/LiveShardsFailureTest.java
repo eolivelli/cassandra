@@ -19,12 +19,17 @@ package org.apache.cassandra.index.json.lifecycle;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.google.common.collect.Sets;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -41,6 +46,8 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.WriteOptions;
+import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
@@ -59,14 +66,17 @@ import org.apache.cassandra.index.json.shard.ShardPaths;
 import org.apache.cassandra.index.json.write.QueueSpace;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMRules;
@@ -140,6 +150,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = "AT INVOKE commit" + FaultPointRule.COMPILE,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.TRUNCATE_COMMIT + "\")"),
+                   @BMRule(name = "a row read by a build",
+                           targetClass = "org.apache.cassandra.index.json.write.TableQueues",
+                           targetMethod = "enqueueBuild",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.BUILD_ROW + "\")"),
                    @BMRule(name = "a batch applied to a shard",
                            targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
                            targetMethod = "apply",
@@ -176,6 +192,7 @@ public class LiveShardsFailureTest extends CQLTester
     static final String START_TRUNCATE = "start of a truncate";
     static final String DELETE_ALL = "deletion of every document";
     static final String TRUNCATE_COMMIT = "commit of a truncate";
+    static final String BUILD_ROW = "row read by a build";
     static final String APPLY = "apply of a batch";
     static final String UNCHARGE = "charges given back";
     static final String BASE_READ = "read of a row for a refresh entry";
@@ -241,12 +258,34 @@ public class LiveShardsFailureTest extends CQLTester
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
         assertThat(execute("SELECT doc FROM %s WHERE k = 1").size()).isEqualTo(1);
 
-        // an initialization that succeeds opens the shards; the row is not indexed, so the index is building
+        // an initialization that succeeds opens the shards, and the row is built
         index.lifecycle().getInitializationTask().call();
         assertThat(index.lifecycle().shards()).isNotNull();
         assertThat(index.status().failure()).isNull();
         assertThat(index.writes().queues()).isNotNull();
-        assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        assertThat(isStored(index, 1)).isTrue();
+    }
+
+    private static void awaitStatus(String index, Index.Status status)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> status(index) == status);
+    }
+
+    /** @return whether the readers of the shards see a document of the key */
+    private static boolean isStored(JsonIndex index, int key) throws IOException
+    {
+        ByteBuffer partitionKey = Int32Type.instance.decompose(key);
+        long token = DatabaseDescriptor.getPartitioner().getToken(partitionKey).getLongValue();
+        for (IndexShard shard : index.lifecycle().shards().shards())
+        {
+            try (ShardReader reader = shard.engine().acquireReader())
+            {
+                if (reader.lookup(DocumentBuilder.key(partitionKey, token)) != null)
+                    return true;
+            }
+        }
+        return false;
     }
 
     private static Index.Status status(String index)
@@ -457,7 +496,8 @@ public class LiveShardsFailureTest extends CQLTester
             }
         }
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
-        assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        assertThat(isStored(index, 1)).isTrue();
     }
 
     private void assertNoFiles(JsonIndex index)
@@ -472,7 +512,7 @@ public class LiveShardsFailureTest extends CQLTester
 
     /**
      * A write that took no indexer before the shards opened, and puts its row while they open, is waited for: the
-     * index then finds the row in the memtable and stays building, so it never claims a row that it misses.
+     * index then finds the row in the memtable and builds it before it claims it.
      */
     @Test
     public void testWriteRacingTheOpening() throws Throwable
@@ -506,25 +546,357 @@ public class LiveShardsFailureTest extends CQLTester
         assertThat(writeFailure.get()).isNull();
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
 
-        assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
-        assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isFalse();
-        assertThat(execute("SELECT doc FROM %s WHERE k = 1").size()).isEqualTo(1);
-        // the row is not in the shards
-        for (ShardQueue queue : index.lifecycle().shards().queues().queues())
-            assertThat(queue.barrier().await(1, TimeUnit.MINUTES)).isTrue();
-        long due = nanoTime() + TimeUnit.MILLISECONDS.toNanos(DatabaseDescriptor.getRawConfig().json_index
-                                                                                .refresh_interval_ms);
-        RefreshScheduler.node().tick(due).get(1, TimeUnit.MINUTES);
-        ByteBuffer partitionKey = Int32Type.instance.decompose(1);
-        long token = DatabaseDescriptor.getPartitioner().getToken(partitionKey).getLongValue();
-        DocumentKey key = DocumentBuilder.key(partitionKey, token);
-        for (IndexShard shard : index.lifecycle().shards().shards())
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isTrue();
+        assertThat(isStored(index, 1)).isTrue();
+    }
+
+    /** Creates a table with rows of the keys from 1 on in an sstable, and its index. */
+    private JsonIndex createIndexOfRows(int rows) throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        for (int key = 1; key <= rows; key++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":1}");
+        getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        return (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+    }
+
+    /**
+     * A truncate while a build has read a row does not wait for the build, whose row is refused: the index is built at
+     * once, without the row, and with those written afterwards.
+     */
+    @Test
+    public void testTruncateDuringABuild() throws Throwable
+    {
+        JsonIndex index;
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
         {
-            try (ShardReader reader = shard.engine().acquireReader())
+            index = createIndexOfRows(1);
+            read.awaitHit();
+            assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            assertReturns(read, () -> execute("TRUNCATE %s"));
+            assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+        }
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"a\":2}");
+        // the next build waits for the end of the one that was held
+        index.getTruncateTask(0).call();
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        assertThat(isStored(index, 1)).isFalse();
+        assertThat(isStored(index, 2)).isTrue();
+        assertThat(QueueSpace.builds().used()).isZero();
+    }
+
+    /** Creates a table with an sstable of 1000 rows and others of 200 rows, and its index, which is built. */
+    private JsonIndex createIndexOfSSTables(int others) throws Throwable
+    {
+        JsonIndex index = createIndexOfRows(1000);
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        // one sstable is added again and again, and can be backed up once
+        alterTable("ALTER TABLE %s WITH incremental_backups = false");
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        table.disableAutoCompaction();
+        for (int i = 0; i < others; i++)
+        {
+            for (int key = 1; key <= 200; key++)
+                execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 10_000 * (i + 1) + key, "{\"a\":1}");
+            table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        }
+        return index;
+    }
+
+    /** @return the sstables of 200 rows, one in each set */
+    private List<Set<SSTableReader>> smallSSTables()
+    {
+        List<Set<SSTableReader>> small = new ArrayList<>();
+        for (SSTableReader sstable : getCurrentColumnFamilyStore().getLiveSSTables())
+        {
+            if (sstable.getTotalRows() == 200)
+                small.add(Set.of(sstable));
+        }
+        return small;
+    }
+
+    /** The table gets sstables that it had, as from a stream, or as from an import when that is null. */
+    private void add(StreamOperation stream, Set<SSTableReader> sstables)
+    {
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        if (stream != null)
+            committing(stream, sstables);
+        table.addSSTables(sstables, stream == null ? OperationType.UNKNOWN : OperationType.STREAM);
+    }
+
+    private TimeUUID committing(StreamOperation stream, Set<SSTableReader> sstables)
+    {
+        TimeUUID transaction = TimeUUID.Generator.nextTimeUUID();
+        getCurrentColumnFamilyStore().indexManager.onSSTablesCommitting(transaction, OperationType.STREAM, stream,
+                                                                        List.of(), sstables, null);
+        return transaction;
+    }
+
+    private static void awaitEndOfBuilds()
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> CompactionManager.instance.active.getTableOperations().isEmpty());
+    }
+
+    /**
+     * The index refuses its queries from the commit of a stream or an import until it has built its sstables, except
+     * those of a small repair.
+     */
+    @Test
+    public void testStatusWhileStreamedSSTablesAreBuilt() throws Throwable
+    {
+        JsonIndex index = createIndexOfSSTables(1);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> sstables = smallSSTables().get(0);
+        int percent = DatabaseDescriptor.getRawConfig().json_index.large_repair_percent;
+        DatabaseDescriptor.getRawConfig().json_index.large_repair_percent = 25;
+        List<StreamOperation> streams = new ArrayList<>(List.of(StreamOperation.values()));
+        // an import
+        streams.add(null);
+        try
+        {
+            for (StreamOperation stream : streams)
             {
-                assertThat(reader.lookup(key)).isNull();
+                boolean isRepair = stream == StreamOperation.REPAIR || stream == StreamOperation.REGION_REPAIR;
+                Index.Status expected = isRepair ? Index.Status.BUILD_SUCCEEDED : Index.Status.FULL_REBUILD_STARTED;
+                table.getTracker().removeUnsafe(sstables);
+                if (stream != null)
+                {
+                    TimeUUID aborted = committing(stream, sstables);
+                    assertThat(status("docs")).as("%s", stream).isEqualTo(expected);
+                    table.indexManager.onTransactionAborted(aborted);
+                    assertThat(status("docs")).as("%s", stream).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+                }
+                try (Fault read = FaultPoints.stop(BUILD_ROW))
+                {
+                    add(stream, sstables);
+                    read.awaitHit();
+                    assertThat(status("docs")).as("%s", stream).isEqualTo(expected);
+                }
+                awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+                // the end of a build that the index does not wait for
+                awaitEndOfBuilds();
             }
         }
+        finally
+        {
+            DatabaseDescriptor.getRawConfig().json_index.large_repair_percent = percent;
+        }
+        assertThat(isStored(index, 10_001)).isTrue();
+        assertThat(QueueSpace.builds().used()).isZero();
+    }
+
+    /** The index refuses its queries when repairs bring many rows, together or in one stream. */
+    @Test
+    public void testLargeRepairs() throws Throwable
+    {
+        createIndexOfSSTables(2);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        List<Set<SSTableReader>> small = smallSSTables();
+        Set<SSTableReader> both = Sets.union(small.get(0), small.get(1)).immutableCopy();
+        int percent = DatabaseDescriptor.getRawConfig().json_index.large_repair_percent;
+        DatabaseDescriptor.getRawConfig().json_index.large_repair_percent = 25;
+        try
+        {
+            table.getTracker().removeUnsafe(both);
+            try (Fault read = FaultPoints.stop(BUILD_ROW))
+            {
+                add(StreamOperation.REPAIR, small.get(0));
+                read.awaitHit();
+                assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+                add(StreamOperation.REPAIR, small.get(1));
+                assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            }
+            awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+
+            table.getTracker().removeUnsafe(both);
+            committing(StreamOperation.REPAIR, both);
+            assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            table.addSSTables(both, OperationType.STREAM);
+            awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        }
+        finally
+        {
+            DatabaseDescriptor.getRawConfig().json_index.large_repair_percent = percent;
+        }
+    }
+
+    /** The index answers while it builds the rows of a small repair, until that build fails once. */
+    @Test
+    public void testFailedBuildOfARepair() throws Throwable
+    {
+        JsonIndex index = createIndexOfSSTables(1);
+        Set<SSTableReader> sstables = smallSSTables().get(0);
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        int percent = settings.large_repair_percent;
+        DurationSpec.LongMillisecondsBound backoff = settings.shard_rebuild_backoff;
+        settings.large_repair_percent = 25;
+        settings.shard_rebuild_backoff = new DurationSpec.LongMillisecondsBound("10ms");
+        try
+        {
+            getCurrentColumnFamilyStore().getTracker().removeUnsafe(sstables);
+            try (Fault read = FaultPoints.fail(BUILD_ROW, () -> new IllegalStateException("broken sstable")))
+            {
+                add(StreamOperation.REPAIR, sstables);
+                read.awaitHit();
+                awaitStatus("docs", Index.Status.FULL_REBUILD_STARTED);
+            }
+            awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+            assertThat(index.lifecycle().shards().failedBuilds()).isPositive();
+        }
+        finally
+        {
+            settings.large_repair_percent = percent;
+            settings.shard_rebuild_backoff = backoff;
+        }
+    }
+
+    /** A build that fails leaves the index building, and is tried again. */
+    @Test
+    public void testFailedBuildIsTriedAgain() throws Throwable
+    {
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound backoff = settings.shard_rebuild_backoff;
+        settings.shard_rebuild_backoff = new DurationSpec.LongMillisecondsBound("10ms");
+        try
+        {
+            JsonIndex index;
+            try (Fault read = FaultPoints.fail(BUILD_ROW, () -> new IllegalStateException("broken sstable")))
+            {
+                index = createIndexOfRows(1);
+                read.awaitHits(3);
+                assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            }
+            awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+            assertThat(isStored(index, 1)).isTrue();
+            assertThat(index.status().failure()).isNull();
+        }
+        finally
+        {
+            settings.shard_rebuild_backoff = backoff;
+        }
+    }
+
+    /** A build that the user stops is not tried again: the index stays building, until a truncate. */
+    @Test
+    public void testStoppedBuild() throws Throwable
+    {
+        JsonIndex index;
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
+        {
+            index = createIndexOfRows(200);
+            read.awaitHit();
+            CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
+        }
+        awaitEndOfBuilds();
+        assertThat(index.lifecycle().shards().builds().isDone()).isFalse();
+        assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        execute("TRUNCATE %s");
+        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+    }
+
+    /** The user asks for the build of what a stopped one left, and waits for it. */
+    @Test
+    public void testRebuildAfterAStoppedBuild() throws Throwable
+    {
+        JsonIndex index;
+        Future<?> waiting;
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
+        {
+            index = createIndexOfRows(200);
+            read.awaitHit();
+            // it waits for the build that is stopped
+            waiting = index.rebuild();
+            CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
+        }
+        assertThatThrownBy(() -> waiting.get(1, TimeUnit.MINUTES)).hasMessageContaining("The build was stopped");
+        assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        ColumnFamilyStore.rebuildSecondaryIndex(KEYSPACE, currentTable(), "docs");
+        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+        for (int key = 1; key <= 200; key++)
+            assertThat(isStored(index, key)).isTrue();
+
+        // an index that misses nothing goes on answering
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
+        {
+            Future<?> rebuild = index.rebuild();
+            read.awaitHit();
+            assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+            assertThat(rebuild.isDone()).isFalse();
+            read.close();
+            rebuild.get(1, TimeUnit.MINUTES);
+        }
+        dropIndex("DROP INDEX %s.docs");
+        assertThatThrownBy(() -> index.rebuild().get(1, TimeUnit.MINUTES)).hasMessageContaining("no open shard");
+    }
+
+    /** A truncate, and a request of the user, do not wait for the next try of a build that failed. */
+    @Test
+    public void testBuildThatDoesNotWaitForTheBackoff() throws Throwable
+    {
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound backoff = settings.shard_rebuild_backoff;
+        settings.shard_rebuild_backoff = new DurationSpec.LongMillisecondsBound("1h");
+        try
+        {
+            JsonIndex index;
+            try (Fault read = FaultPoints.fail(BUILD_ROW, () -> new IllegalStateException("broken sstable")))
+            {
+                index = createIndexOfRows(1);
+                LiveShards shards = Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                                              .until(() -> index.lifecycle().shards(), Objects::nonNull);
+                Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.failedBuilds() == 1);
+                assertThatThrownBy(() -> index.rebuild().get(1, TimeUnit.MINUTES))
+                .hasRootCauseMessage("broken sstable");
+                assertThat(shards.failedBuilds()).isEqualTo(2);
+            }
+            assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            // the row stays in the table
+            index.getTruncateTask(0).call();
+            awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+            assertThat(isStored(index, 1)).isTrue();
+        }
+        finally
+        {
+            settings.shard_rebuild_backoff = backoff;
+        }
+    }
+
+    /** A check of the rows that the shards miss is made again when it fails. */
+    @Test
+    public void testFailedCheckOfTheOpening() throws Throwable
+    {
+        JsonIndex index;
+        try (Fault check = FaultPoints.fail(WRITE_BARRIER, () -> new IllegalStateException("cannot check")))
+        {
+            index = createIndexOfRows(1);
+            check.awaitHits(2);
+            assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        }
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        assertThat(isStored(index, 1)).isTrue();
+    }
+
+    /** A drop during a build waits for nothing, and gives back what the build holds. */
+    @Test
+    public void testDropDuringABuild() throws Throwable
+    {
+        ColumnFamilyStore table;
+        JsonIndex index;
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
+        {
+            index = createIndexOfRows(200);
+            table = getCurrentColumnFamilyStore();
+            read.awaitHit();
+            assertReturns(read, () -> dropIndex("DROP INDEX %s.docs"));
+        }
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
+        assertNoFiles(index);
+        assertThat(QueueSpace.builds().used()).isZero();
+        SSTableReader sstable = table.getLiveSSTables().iterator().next();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> sstable.selfRef().globalCount() == 1);
     }
 
     /**
@@ -838,7 +1210,9 @@ public class LiveShardsFailureTest extends CQLTester
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"a\":2}");
         getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
         assertThat(second.lifecycle().shards().queues().failure()).isNull();
-        assertThat(liveDocuments(second)).isEqualTo(1);
+        // the row that the first index had is built
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        assertThat(liveDocuments(second)).isEqualTo(2);
         for (Path directory : second.lifecycle().shards().indexDirectories())
             assertThat(directory).isDirectory();
     }
@@ -969,7 +1343,7 @@ public class LiveShardsFailureTest extends CQLTester
         JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
         assertThatThrownBy(() -> LiveShards.open(getCurrentColumnFamilyStore(), index.lifecycle().view(),
-                                                 index.writes(), reason -> {}))
+                                                 index.writes(), reason -> {}, () -> {}))
         .isInstanceOf(IOException.class)
         .hasMessageContaining("is still open in");
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");

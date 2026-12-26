@@ -27,14 +27,14 @@ import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.TimeUUID;
 
 /**
- * The changes of the sstables of a table, which the journal records. None is observed yet.
+ * The changes of the sstables of a table, which the journal records. None is recorded yet.
  */
 public final class SSTableEvents
 {
     /** @see Index.Group#observesSSTableTransactions() */
     public boolean observesSSTableTransactions()
     {
-        return false;
+        return true;
     }
 
     /** @see Index.Group#onSSTablesCommitting */

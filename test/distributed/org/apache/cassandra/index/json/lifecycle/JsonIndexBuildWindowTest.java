@@ -1,0 +1,253 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.lifecycle;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
+
+import com.google.common.base.Throwables;
+import org.junit.Test;
+
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.distributed.Cluster;
+import org.apache.cassandra.distributed.api.ConsistencyLevel;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.shared.ClusterUtils;
+import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.awaitility.Awaitility;
+
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.LOCAL_QUORUM;
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
+import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
+import static org.apache.cassandra.distributed.api.Feature.NETWORK;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * What queries answer while the builds of some nodes are held before their first row.
+ */
+public class JsonIndexBuildWindowTest extends TestBaseImpl
+{
+    private static final String TABLE = KEYSPACE + ".docs";
+    private static final String QUERY = "SELECT k FROM " + TABLE +
+                                        " WHERE expr(docs_index, '{\"filter\": {\"a\": 1}}')";
+
+    private static Cluster cluster(int nodes, int replicas) throws Exception
+    {
+        Cluster cluster =
+            Cluster.build(nodes)
+                   .withConfig(config -> config.with(NETWORK, GOSSIP)
+                                               .set("hinted_handoff_enabled", false)
+                                               .set("storage_compatibility_mode", "NONE")
+                                               // a repair of any size, so that the tables can be small
+                                               .set("json_index", Map.of("allow_create", true,
+                                                                         "large_repair_percent", 100)))
+                   .start();
+        cluster.schemaChange("CREATE KEYSPACE " + KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', " +
+                             "'replication_factor': " + replicas + '}');
+        cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, doc text) WITH read_repair = 'NONE'");
+        cluster.schemaChange("CREATE CUSTOM INDEX docs_index ON " + TABLE + " (doc) USING 'JsonIndex'");
+        for (IInvokableInstance node : cluster)
+            awaitLocalRows(node, 0);
+        return cluster;
+    }
+
+    private static String insert(int key, int value, long timestamp)
+    {
+        return "INSERT INTO " + TABLE + " (k, doc) VALUES (" + key + ", '{\"a\": " + value + "}') USING TIMESTAMP " +
+               timestamp;
+    }
+
+    /**
+     * A repaired replica whose index lacks most rows goes on answering. The levels that ask another replica too find
+     * every row.
+     */
+    @Test
+    public void testQueriesDuringTheBuildOfARepair() throws Throwable
+    {
+        try (Cluster cluster = cluster(3, 3))
+        {
+            IInvokableInstance stale = cluster.get(2);
+            Set<Integer> expected = new TreeSet<>();
+            for (int key = 0; key < 300; key++)
+            {
+                cluster.get(1).executeInternal(insert(key, 1, 10));
+                cluster.get(3).executeInternal(insert(key, 1, 10));
+                if (key < 5)
+                    stale.executeInternal(insert(key, 1, 10));
+                expected.add(key);
+            }
+            // rows that match on the stale replica only, and rows that do not match on it only
+            for (int key = 300; key < 320; key++)
+            {
+                stale.executeInternal(insert(key, 1 + key % 2, 10));
+                cluster.get(1).executeInternal(insert(key, 2 - key % 2, 20));
+                cluster.get(3).executeInternal(insert(key, 2 - key % 2, 20));
+                if (key % 2 == 1)
+                    expected.add(key);
+            }
+            awaitLocalRows(cluster.get(1), expected.size());
+            awaitLocalRows(cluster.get(3), expected.size());
+            awaitLocalRows(stale, 15);
+
+            holdBuilds(stale, true);
+            cluster.get(1).nodetoolResult("repair", "--full", KEYSPACE, "docs").asserts().success();
+            assertThat(stale.executeInternal("SELECT k FROM " + TABLE).length).isEqualTo(320);
+            assertThat(stale.executeInternal(QUERY).length).isLessThan(expected.size());
+
+            for (int coordinator = 1; coordinator <= 3; coordinator++)
+            {
+                for (ConsistencyLevel level : List.of(QUORUM, LOCAL_QUORUM, ALL))
+                {
+                    assertThat(keys(cluster.coordinator(coordinator).execute(QUERY, level)))
+                    .as("coordinator %s, %s", coordinator, level).isEqualTo(expected);
+                    assertThat(keys(cluster.coordinator(coordinator).execute(QUERY + " LIMIT 100", level)))
+                    .as("coordinator %s, %s", coordinator, level).hasSize(100);
+                    Set<Integer> paged = new TreeSet<>();
+                    cluster.coordinator(coordinator).executeWithPaging(QUERY, level, 7)
+                           .forEachRemaining(row -> paged.add((Integer) row[0]));
+                    assertThat(paged).as("coordinator %s, %s", coordinator, level).isEqualTo(expected);
+                }
+            }
+            holdBuilds(stale, false);
+            awaitLocalRows(stale, expected.size());
+        }
+    }
+
+    /**
+     * Every node that takes ranges of one that leaves refuses the queries, whatever their ranges, until it has built
+     * them. A build that is stopped goes on when the user asks for it.
+     */
+    @Test
+    public void testQueriesDuringTheBuildsOfADecommission() throws Throwable
+    {
+        try (Cluster cluster = cluster(3, 2))
+        {
+            Set<Integer> expected = new TreeSet<>();
+            for (int key = 0; key < 300; key++)
+            {
+                cluster.coordinator(1).execute(insert(key, 1, 10), ALL);
+                expected.add(key);
+            }
+            List<IInvokableInstance> survivors = List.of(cluster.get(1), cluster.get(2));
+            for (IInvokableInstance node : survivors)
+                holdBuilds(node, true);
+            cluster.get(3).nodetoolResult("decommission", "--force").asserts().success();
+            assertRefused(cluster);
+
+            for (IInvokableInstance node : survivors)
+            {
+                awaitBuild(node, true);
+                node.nodetoolResult("stop", "INDEX_MAINTENANCE").asserts().success();
+                awaitBuild(node, false);
+                holdBuilds(node, false);
+            }
+            assertRefused(cluster);
+            for (IInvokableInstance node : survivors)
+                node.nodetoolResult("rebuild_index", KEYSPACE, "docs", "docs_index").asserts().success();
+            // the coordinator learns the status of the other node by gossip
+            Awaitility.await().atMost(3, TimeUnit.MINUTES).ignoreExceptions()
+                      .until(() -> keys(cluster.coordinator(1).execute(QUERY, ALL)).equals(expected));
+        }
+    }
+
+    /** A node that crashes before the end of a build has every row in its index once it has started again. */
+    @Test
+    public void testCrashBeforeTheEndOfABuild() throws Throwable
+    {
+        try (Cluster cluster = cluster(1, 1))
+        {
+            IInvokableInstance node = cluster.get(1);
+            for (int key = 0; key < 300; key++)
+                cluster.coordinator(1).execute(insert(key, 1, 10), ONE);
+            holdBuilds(node, true);
+            node.runOnInstance(() -> index().rebuild());
+            awaitBuild(node, true);
+            // the stop of the instance waits for the operations that run
+            node.nodetoolResult("stop", "INDEX_MAINTENANCE").asserts().success();
+            awaitBuild(node, false);
+            ClusterUtils.stopAbrupt(cluster, node);
+            node.startup();
+            awaitLocalRows(node, 300);
+        }
+    }
+
+    private static void assertRefused(Cluster cluster)
+    {
+        for (int coordinator = 1; coordinator <= 2; coordinator++)
+        {
+            int from = coordinator;
+            assertThatThrownBy(() -> cluster.coordinator(from).execute(QUERY, ONE))
+            .satisfies(e -> assertThat(Throwables.getStackTraceAsString(e)).containsAnyOf("INDEX_BUILD_IN_PROGRESS",
+                                                                                         "INDEX_NOT_AVAILABLE"));
+        }
+    }
+
+    private static JsonIndex index()
+    {
+        return (JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager
+                                   .getIndexByName("docs_index");
+    }
+
+    /** The builds of a node wait while its shards are under pressure. */
+    private static void holdBuilds(IInvokableInstance node, boolean hold)
+    {
+        node.runOnInstance(() -> {
+            for (ShardQueue queue : index().lifecycle().shards().queues().queues())
+                queue.setPressureFloor(hold ? 100 : 0);
+        });
+    }
+
+    private static void awaitBuild(IInvokableInstance node, boolean runs)
+    {
+        Awaitility.await().atMost(3, TimeUnit.MINUTES)
+                  .until(() -> node.callOnInstance(() -> !CompactionManager.instance.active.getTableOperations()
+                                                                                           .isEmpty()) == runs);
+    }
+
+    private static Set<Integer> keys(Object[][] rows)
+    {
+        Set<Integer> keys = new TreeSet<>();
+        for (Object[] row : rows)
+            keys.add((Integer) row[0]);
+        return keys;
+    }
+
+    /** Waits until the index of the node is built and finds that many rows in its own data. */
+    private static void awaitLocalRows(IInvokableInstance node, int count)
+    {
+        Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> {
+            try
+            {
+                return node.executeInternal(QUERY).length == count;
+            }
+            catch (Throwable t)
+            {
+                assertThat(Throwables.getStackTraceAsString(t)).contains("IndexBuildInProgressException");
+                return false;
+            }
+        });
+    }
+}

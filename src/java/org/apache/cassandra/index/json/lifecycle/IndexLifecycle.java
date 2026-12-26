@@ -17,8 +17,14 @@
 package org.apache.cassandra.index.json.lifecycle;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,13 +41,17 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.json.builds.TableBuilds;
 import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
 import org.apache.cassandra.index.json.status.IndexStatus;
 import org.apache.cassandra.index.json.write.IndexWrites;
+import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.notifications.INotification;
 import org.apache.cassandra.notifications.INotificationConsumer;
 import org.apache.cassandra.notifications.MemtableDiscardedNotification;
@@ -52,7 +62,9 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaChangeListener;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.ViewMetadata;
+import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
@@ -66,9 +78,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * or dropped. While the table breaks a rule the index reports a failure with the reason, and handles no write.
  * <p>
  * The document index opens its shards in its initialization task, which the index manager runs on a thread of its own,
- * after the schema is applied: from then on the writes that reach the node are queued for them (see
- * {@link LiveShards}). The rows that the table holds already, and the writes whose indexer ran before, are not indexed:
- * a build or a scan of existing data starts only once the shards are open. A failure to open them leaves nothing open,
+ * after the schema is applied and at each start of the node: from then on the writes that reach the node are queued for
+ * them (see {@link LiveShards}). The rows that the table holds already, and the writes whose indexer ran before, are
+ * built once the shards are open (see {@link TableBuilds}). A failure to open them leaves nothing open,
  * and the index reports it as the failure of its initialization. The flush task of each memtable commits the shards
  * (see {@link org.apache.cassandra.index.json.write.TableFlushes}), and the truncate task empties them. The shards are
  * closed by the invalidate task, at the drop of the index or of its table, which stops them and leaves the waits, the
@@ -77,10 +89,10 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <p>
  * The index reports itself built, and so queryable, only when its shards cover the table: once they are open, the
  * writes that took no indexer before have ended, which a scheduled poll checks, and the table then has no sstable and
- * no memtable with a row; after a truncate, when the table holds no row. Without
- * a build, nothing covers a table that holds rows: the index stays building. An sstable that the table gets other than
- * by a flush, as streaming and imports give, makes it building again; a shard that fails or a write dropped without
- * being indexed makes it failed. A change of the schema of the table keeps what the index reports.
+ * no memtable with a row, or a build has read its rows; after a truncate, the same. An sstable that the table gets
+ * other than by a flush, as streaming and imports give, makes it building again until its rows are built, unless a
+ * small repair streams it; a shard that fails or a write dropped without being indexed makes it failed. A change of the
+ * schema of the table keeps what the index reports.
  * <p>
  * An inert index, outside a running node, registers and does nothing else: it opens nothing, starts nothing, listens
  * to nothing, reports nothing and deletes nothing.
@@ -138,10 +150,15 @@ public final class IndexLifecycle
     private boolean earlierWritesEnded;
     /** Completed once the shards that the last drop closed are closed and their files deleted. */
     private volatile Future<?> closing = ImmediateFuture.success(null);
+    /**
+     * Whether a check has looked for the rows that the shards miss, and asked for their build, since the shards opened
+     * and since the last truncate. Guarded by this.
+     */
+    private boolean checked;
+    /** The truncates and failures so far, each of which voids the checks that started before. Guarded by this. */
+    private long voids;
     /** Whether the shards hold every row of the table. Guarded by this. */
     private boolean covered;
-    /** The events that made the shards miss rows of the table so far. Guarded by this. */
-    private long uncoveringEvents;
     /** Why the shards miss documents for good; nothing clears it. Guarded by this. */
     @Nullable
     private String shardsFailure;
@@ -149,6 +166,17 @@ public final class IndexLifecycle
     @Nullable
     private IndexView.Role initializedRole;
     private final INotificationConsumer sstables = this::handleNotification;
+    /**
+     * The sstables of small repairs whose transactions commit, until the table has them, by transaction. Guarded by
+     * this.
+     */
+    private final Map<TimeUUID, Set<Descriptor>> repaired = new HashMap<>();
+    /**
+     * The same for the other streams and the imports, which the index waits for from then on: a read may find them
+     * before the notification that the table has them. An import that fails in between tells nothing, so it leaves the
+     * index building until a rebuild or a truncate. Guarded by this.
+     */
+    private final Map<TimeUUID, Set<Descriptor>> awaited = new HashMap<>();
     /** Completed when the last initialization task ends. */
     private volatile AsyncPromise<Void> initialization = new AsyncPromise<>();
 
@@ -280,14 +308,14 @@ public final class IndexLifecycle
             if (!current.handlesDocuments() || !awaitEarlierCloses(current.nonce()))
                 return false;
             // before the writes are queued: a truncate that comes before the shards are published empties nothing
-            long events = uncoveringEvents();
-            LiveShards opened = LiveShards.open(table, current, writes.get(), this::shardsFailed);
+            long voids = voids();
+            LiveShards opened = LiveShards.open(table, current, writes.get(), this::shardsFailed, this::reportCoverage);
             if (!publish(opened))
             {
                 opened.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, false);
                 return false;
             }
-            new WritesCheck(opened, events, checked).start();
+            new WritesCheck(opened, voids, checked).start();
             return true;
         }
     }
@@ -334,9 +362,9 @@ public final class IndexLifecycle
     {
         if (shardsClosed)
             return false;
-        // subscribed before the check, which an sstable added meanwhile then makes fail
-        table.getTracker().subscribe(sstables);
+        // subscribed before the check, so that an sstable is seen by one of them
         shards = opened;
+        table.getTracker().subscribe(sstables);
         return true;
     }
 
@@ -349,16 +377,16 @@ public final class IndexLifecycle
     private final class WritesCheck implements Runnable
     {
         private final LiveShards opened;
-        /** The events that made the shards miss rows before the check. */
-        private final long events;
+        /** The truncates and failures before the check. */
+        private final long voids;
         private final AsyncPromise<Void> checked;
         private final OpOrder.Barrier barrier = Keyspace.writeOrder.newBarrier();
         private long deadline;
 
-        WritesCheck(LiveShards opened, long events, AsyncPromise<Void> checked)
+        WritesCheck(LiveShards opened, long voids, AsyncPromise<Void> checked)
         {
             this.opened = opened;
-            this.events = events;
+            this.voids = voids;
             this.checked = checked;
         }
 
@@ -386,7 +414,7 @@ public final class IndexLifecycle
                 }
                 if (checkWritesWithoutIndexer(barrier))
                 {
-                    earlierWritesEnded(events, holdsNoRow(table));
+                    earlierWritesEnded(opened, voids, holdsNoRow(table));
                     ended();
                     return;
                 }
@@ -397,9 +425,10 @@ public final class IndexLifecycle
             }
             catch (Throwable t)
             {
-                logger.error("The check of the writes that started before the shards of JSON index {} on {} opened " +
-                             "failed: the index stays building", view.metadata().name, table.metadata(), t);
-                ended();
+                noSpamLogger.error("The check of the writes that started before the shards of JSON index {} on {} " +
+                                   "opened failed, and is tried again: the index stays building until then",
+                                   view.metadata().name, table.metadata(), t);
+                schedule();
             }
         }
 
@@ -438,25 +467,27 @@ public final class IndexLifecycle
         initializedRole = role;
     }
 
-    private synchronized long uncoveringEvents()
+    private synchronized long voids()
     {
-        return uncoveringEvents;
+        return voids;
     }
 
     /**
      * What a check that runs now finds does not count: a truncate drops queued writes whose rows may stay in the table.
      *
-     * @return the events that a check made after the truncate starts from
+     * @return what a check made after the truncate starts from
      */
     private synchronized long voidChecks()
     {
-        return ++uncoveringEvents;
+        checked = false;
+        awaited.clear();
+        return ++voids;
     }
 
-    private synchronized void earlierWritesEnded(long events, boolean holdsEveryRow)
+    private synchronized void earlierWritesEnded(LiveShards open, long voids, boolean holdsNoRow)
     {
         earlierWritesEnded = true;
-        covered(events, holdsEveryRow);
+        checked(open, voids, holdsNoRow);
     }
 
     private synchronized boolean haveEarlierWritesEnded()
@@ -465,30 +496,123 @@ public final class IndexLifecycle
     }
 
     /**
-     * Reports what a check of the rows of the table found, unless an event made the shards miss rows since.
+     * Reports what a check of the rows of the table found, unless something voided it since: the shards cover a table
+     * without a row, and a build of the table is asked for otherwise.
      *
-     * @param events the events that made the shards miss rows before the check
-     * @param holdsEveryRow what the check found
+     * @param open the shards when the check started
+     * @param voids before the check
      */
-    private synchronized void covered(long events, boolean holdsEveryRow)
+    private synchronized void checked(LiveShards open, long voids, boolean holdsNoRow)
     {
-        if (events != uncoveringEvents)
+        if (voids != this.voids || shards != open)
             return;
-        covered = holdsEveryRow;
+        if (!holdsNoRow)
+            open.builds().buildTable();
+        checked = true;
+        reportCoverage();
+    }
+
+    /**
+     * Reports whether the shards hold every row of the table, after a check, an sstable added or the end of a build.
+     */
+    private synchronized void reportCoverage()
+    {
+        LiveShards open = shards;
+        boolean covers = open != null && checked && shardsFailure == null && awaited.isEmpty()
+                         && open.builds().isDone();
+        if (covers == covered)
+            return;
+        covered = covers;
+        logger.info("JSON index {} on {} is {}", view.metadata().name, table.metadata(),
+                    covers ? "built" : "building again: rows of the table are not indexed");
         reportStatus();
     }
 
     /**
-     * The shards miss rows of the table from now on, until a build covers them again.
+     * Keeps which sstables a repair streams, which the notification that the table has them does not say, and refuses
+     * the queries that would need those of another stream or of an import.
+     *
+     * @see Index.Group#onSSTablesCommitting
      */
-    private synchronized void uncovered(String reason)
+    public synchronized void onSSTablesCommitting(TimeUUID transactionId,
+                                                  OperationType operation,
+                                                  @Nullable StreamOperation stream,
+                                                  Collection<SSTableReader> inputs,
+                                                  Collection<SSTableReader> outputs,
+                                                  @Nullable Memtable memtable)
     {
-        uncoveringEvents++;
-        if (!covered)
+        LiveShards open = shards;
+        // without shards nothing listens to the notification
+        if (open == null || outputs.isEmpty())
             return;
-        covered = false;
-        logger.info("JSON index {} on {} is building again: {}", view.metadata().name, table.metadata(), reason);
-        reportStatus();
+        if (stream == StreamOperation.REPAIR || stream == StreamOperation.REGION_REPAIR)
+        {
+            (open.builds().isLargeRepair(outputs) ? awaited : repaired).put(transactionId, descriptors(outputs));
+        }
+        // an import has no type of its own, and removes nothing
+        else if (stream != null || (operation == OperationType.UNKNOWN && inputs.isEmpty() && memtable == null))
+        {
+            awaited.put(transactionId, descriptors(outputs));
+        }
+        reportCoverage();
+    }
+
+    /** @see Index.Group#onTransactionAborted(TimeUUID) */
+    public synchronized void onTransactionAborted(TimeUUID transactionId)
+    {
+        repaired.remove(transactionId);
+        awaited.remove(transactionId);
+        reportCoverage();
+    }
+
+    private static Set<Descriptor> descriptors(Iterable<SSTableReader> sstables)
+    {
+        Set<Descriptor> descriptors = new HashSet<>();
+        for (SSTableReader sstable : sstables)
+            descriptors.add(sstable.descriptor);
+        return descriptors;
+    }
+
+    /**
+     * Asks for the build of the rows of sstables that the table got other than by a flush. The index refuses its
+     * queries until then, except for a repair that brings few rows (see {@link TableBuilds#isLargeRepair}): this
+     * replica lacked those rows, or had older versions of them, before the repair too, and the index of every replica
+     * that a repair writes to would refuse at once. A failed build ends the exception.
+     */
+    private synchronized void sstablesAdded(SSTableAddedNotification notification)
+    {
+        Set<Descriptor> added = descriptors(notification.added);
+        boolean smallRepair = repaired.values().remove(added);
+        awaited.values().remove(added);
+        LiveShards open = shards;
+        if (open == null)
+            return;
+        List<SSTableReader> sstables = new ArrayList<>();
+        for (SSTableReader sstable : notification.added)
+            sstables.add(sstable);
+        // other repairs may have come since its transaction
+        open.builds().buildSSTables(sstables, !smallRepair || open.builds().isLargeRepair(sstables));
+        reportCoverage();
+    }
+
+    /**
+     * Builds the rows of the table again, and goes on after a build that was stopped.
+     *
+     * @return completed when they are built, or with the reason why they are not
+     * @see Index#rebuild()
+     */
+    public synchronized Future<?> rebuild()
+    {
+        LiveShards open = shards;
+        if (open == null || shardsFailure != null)
+            return ImmediateFuture.failure(new IllegalStateException(
+                "JSON index " + view.metadata().name + " on " + table.metadata() + " cannot be rebuilt: " +
+                (shardsFailure == null ? "it has no open shard" : shardsFailure)));
+        // left by imports that failed
+        awaited.clear();
+        Future<?> rebuild = open.builds().rebuild();
+        reportCoverage();
+        return rebuild;
     }
 
     /**
@@ -496,7 +620,7 @@ public final class IndexLifecycle
      */
     private synchronized void shardsFailed(String reason)
     {
-        uncoveringEvents++;
+        voids++;
         covered = false;
         if (shardsFailure == null)
             shardsFailure = reason;
@@ -508,7 +632,7 @@ public final class IndexLifecycle
         if (notification instanceof SSTableAddedNotification
             && !((SSTableAddedNotification) notification).memtable().isPresent())
         {
-            uncovered("the table got sstables whose rows are not indexed");
+            sstablesAdded((SSTableAddedNotification) notification);
         }
         else if (notification instanceof MemtableDiscardedNotification)
         {
@@ -564,8 +688,11 @@ public final class IndexLifecycle
         if (open == null)
             return null;
         table.getTracker().unsubscribe(sstables);
-        uncovered("its shards are closed");
+        repaired.clear();
+        awaited.clear();
+        voids++;
         shards = null;
+        reportCoverage();
         return open;
     }
 
@@ -631,7 +758,7 @@ public final class IndexLifecycle
         view = IndexView.of(table.metadata(), metadata);
         if (shards != null && !view.handlesDocuments() && shardsFailure == null)
         {
-            uncoveringEvents++;
+            voids++;
             covered = false;
             shardsFailure = LOST_DOCUMENT_ROLE;
         }
@@ -750,9 +877,9 @@ public final class IndexLifecycle
 
     /**
      * Empties the open shards after the table dropped its truncated sstables (see {@link LiveShards#truncate}); a shard
-     * that cannot be emptied fails. The shards then cover the table if it holds no row; while writes that started
-     * before the shards opened may still run, a new check of them decides. The task never throws: the table saves its
-     * truncation record after it.
+     * that cannot be emptied fails. The shards then cover the table if it holds no row, and a build reads the rows
+     * that it holds; while writes that started before the shards opened may still run, a new check of them decides. The
+     * task never throws: the table saves its truncation record after it.
      *
      * @see Index#getTruncateTask(long)
      */
@@ -769,7 +896,8 @@ public final class IndexLifecycle
             catch (Throwable t)
             {
                 logger.error("The truncate of JSON index {} on {} failed", view.metadata().name, table.metadata(), t);
-                uncovered("its truncate failed");
+                voidChecks();
+                reportCoverage();
             }
             return null;
         };
@@ -781,7 +909,7 @@ public final class IndexLifecycle
     private void truncate()
     {
         // before the look at the shards: the check of those that are opening then does not report them as built
-        long events = voidChecks();
+        long voids = voidChecks();
         LiveShards open = shards;
         if (open == null)
             return;
@@ -795,9 +923,9 @@ public final class IndexLifecycle
         if (failure != null)
             shardsFailed(failure);
         else if (haveEarlierWritesEnded())
-            covered(events, holdsNoRow(table));
+            checked(open, voids, holdsNoRow(table));
         else
-            new WritesCheck(open, events, new AsyncPromise<>()).start();
+            new WritesCheck(open, voids, new AsyncPromise<>()).start();
     }
 
     /** @see Index#getPreJoinTask(boolean) */

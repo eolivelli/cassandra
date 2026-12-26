@@ -177,6 +177,7 @@ final class QueueFixture implements AutoCloseable
     QueueSpace writes;
     private final ThreadFactory threads = IndexerPool.threadFactory();
     final QueueSpace refreshes;
+    final QueueSpace builds;
     final List<Shard> shards = new ArrayList<>();
     final int shardCount;
     final ShardEngine.Factory factory;
@@ -231,6 +232,7 @@ final class QueueFixture implements AutoCloseable
                                     thread -> cpuTime.applyAsLong(thread), this::newThread);
         this.writes = new QueueSpace(64L << 20);
         this.refreshes = new QueueSpace(1L << 20);
+        this.builds = new QueueSpace(1L << 20);
         this.factory = engines.apply(pool);
     }
 
@@ -499,8 +501,8 @@ final class QueueFixture implements AutoCloseable
     TableQueues open()
     {
         table = new TableQueues(TABLE.toString(), pool, writes.register("docs", tableMinimum),
-                                refreshes.register("docs", 0), new MemtableEpochs(0, memtables), COLUMN, rows,
-                                metrics);
+                                refreshes.register("docs", 0), builds.register("docs", 0),
+                                new MemtableEpochs(0, memtables), COLUMN, rows, metrics);
         List<ShardQueue> queues = new ArrayList<>();
         for (Shard shard : shards)
             queues.add(shard.queue);
@@ -512,8 +514,8 @@ final class QueueFixture implements AutoCloseable
     TableQueues openTable(String name, Shard shard)
     {
         TableQueues queues = new TableQueues(name, pool, writes.register(name, tableMinimum),
-                                             refreshes.register(name, 0), new MemtableEpochs(0, memtables), COLUMN,
-                                             rows, metrics);
+                                             refreshes.register(name, 0), builds.register(name, 0),
+                                             new MemtableEpochs(0, memtables), COLUMN, rows, metrics);
         queues.open(List.of(shard.queue), PARTITIONER);
         return queues;
     }

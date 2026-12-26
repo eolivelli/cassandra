@@ -62,6 +62,7 @@ import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.space.ParseBounds;
 import org.apache.cassandra.io.FSReadError;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.CountDownLatch;
@@ -201,6 +202,8 @@ public final class ShardQueue
     private volatile ShardStatistics statistics;
     /** How many truncates have emptied the shard: what was measured before the last one is out of date. */
     private volatile long truncates;
+    /** How many truncates of the shard have started. Guarded by this. */
+    private long startedTruncates;
     /** The least pressure of the shard, for tests. */
     private volatile int pressureFloor;
     /** By part, the bucket that the next batch starts with. Guarded by this. */
@@ -298,12 +301,12 @@ public final class ShardQueue
         return shard.lastCommit().slice();
     }
 
-    Path shardDirectory()
+    public Path shardDirectory()
     {
         return shardDirectory;
     }
 
-    Path dataDirectory()
+    public Path dataDirectory()
     {
         return dataDirectory;
     }
@@ -367,6 +370,33 @@ public final class ShardQueue
         if (signal)
             pool.signal();
         return Placement.QUEUED;
+    }
+
+    /** @return how many truncates of the shard have started: what a build read before the last one is not queued */
+    public synchronized long startedTruncates()
+    {
+        return startedTruncates;
+    }
+
+    /**
+     * Queues a write entry of a build, which must be charged already and have no epoch.
+     *
+     * @param truncates {@link #startedTruncates} before the row was read
+     * @return false when the entry is not queued: the shard has failed, the queue is closed or a truncate has started
+     */
+    boolean placeBuild(QueueEntry entry, long truncates)
+    {
+        boolean signal;
+        synchronized (this)
+        {
+            if (failed || closed || startedTruncates != truncates)
+                return false;
+            signal = enqueue(entry, Lane.BUILD);
+        }
+        failIfInconsistent();
+        if (signal)
+            pool.signal();
+        return true;
     }
 
     /**
@@ -878,7 +908,7 @@ public final class ShardQueue
         return truncating;
     }
 
-    synchronized boolean isClosed()
+    public synchronized boolean isClosed()
     {
         return closed;
     }
@@ -1515,6 +1545,8 @@ public final class ShardQueue
         Map<DocumentKey, Change> changes = new LinkedHashMap<>();
         List<QueueEntry> refreshes = new ArrayList<>();
         long written = 0;
+        long nowInSeconds = FBUtilities.nowInSeconds();
+        long gcBefore = table.rows().gcBefore(nowInSeconds);
         try (Lookup lookup = new Lookup())
         {
             for (QueueEntry entry : batch)
@@ -1541,7 +1573,9 @@ public final class ShardQueue
                     continue;
                 }
                 DocumentVersion version = VersionRules.versionOf(entry);
-                VersionRules.Outcome outcome = VersionRules.decide(version, entry.epoch(), stored, NO_EPOCH_ENDED);
+                VersionRules.Outcome outcome = VersionRules.decide(version, entry.epoch(), stored, NO_EPOCH_ENDED,
+                                                                    v -> VersionRules.mayBePurged(v, nowInSeconds,
+                                                                                                  gcBefore));
                 if (outcome.needsRefresh())
                     refreshes.add(entry);
                 if (outcome == VersionRules.Outcome.PLACEHOLDER)
@@ -1561,7 +1595,7 @@ public final class ShardQueue
         long now = nanoTime();
         for (QueueEntry entry : batch)
         {
-            if (entry.kind() == QueueEntry.Kind.WRITE)
+            if (servedOf(entry) == Served.LIVE)
                 table.metrics().queueDelay.update(now - entry.enqueuedNanos, TimeUnit.NANOSECONDS);
         }
         // the placeholder is durable: these refresh entries belong to no write, and no flush waits for them
@@ -2404,6 +2438,7 @@ public final class ShardQueue
     public synchronized Barrier truncating()
     {
         truncating = true;
+        startedTruncates++;
         dropQueued();
         // the rows of the epochs that a flush did not wait for are truncated
         gaps.clear();

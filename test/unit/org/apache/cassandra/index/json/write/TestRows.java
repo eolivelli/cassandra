@@ -39,6 +39,8 @@ final class TestRows implements BaseRows
     private final AtomicInteger reads = new AtomicInteger();
     /** Runs at the start of each read, given its key. */
     volatile Consumer<DecoratedKey> onRead = key -> {};
+    /** The time in seconds before which the table may have purged its deletions. */
+    volatile long gcBefore = Long.MIN_VALUE;
 
     /** The table holds this version of the key, with the epoch of its source. */
     void put(QueueEntry row, long epoch)
@@ -89,6 +91,12 @@ final class TestRows implements BaseRows
         if (failure != null)
             throw failure;
         return directories.getOrDefault(key, Set.of());
+    }
+
+    @Override
+    public long gcBefore(long nowInSeconds)
+    {
+        return gcBefore;
     }
 
     @Override

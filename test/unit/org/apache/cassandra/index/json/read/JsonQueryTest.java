@@ -50,6 +50,7 @@ import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.guardrails.Guardrails;
@@ -91,6 +92,7 @@ import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.concurrent.OpOrder;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
@@ -1026,12 +1028,26 @@ public class JsonQueryTest extends CQLTester
     public void testTableWithRowsBeforeTheIndex() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text, other int)");
-        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
-        indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
-        index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
-        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
-        awaitStatus(Index.Status.FULL_REBUILD_STARTED);
-        assertThatThrownBy(() -> query("{}")).isInstanceOf(IndexBuildInProgressException.class);
+        List<Integer> expected = new ArrayList<>();
+        for (int key = 0; key < 1000; key++)
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\": " + key % 2 + '}');
+            if (key % 2 == 1)
+                expected.add(key);
+            // two sstables, and rows of the memtable
+            if (key == 400 || key == 800)
+                flush();
+        }
+        // a write that does not end holds the build
+        try (OpOrder.Group ignored = Keyspace.writeOrder.start())
+        {
+            indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
+            index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
+            awaitStatus(Index.Status.FULL_REBUILD_STARTED);
+            assertThatThrownBy(() -> query("{}")).isInstanceOf(IndexBuildInProgressException.class);
+        }
+        awaitStatus(Index.Status.BUILD_SUCCEEDED);
+        assertThat(query("{\"filter\": {\"a\": 1}}")).containsExactlyInAnyOrderElementsOf(expected);
     }
 
     @Test
