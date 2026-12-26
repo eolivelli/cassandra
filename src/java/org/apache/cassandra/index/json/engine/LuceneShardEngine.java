@@ -136,7 +136,7 @@ final class LuceneShardEngine implements ShardEngine
         this.shards = shards;
         this.directory = directory;
         this.role = role;
-        this.merges = new ShardMerges(this, shards.merges, shards.settings);
+        this.merges = new ShardMerges(this, shards.merges, shards.settings, shards.listener);
         this.writer = new IndexWriter(directory, writerConfig(mode));
         try
         {

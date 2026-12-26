@@ -1623,14 +1623,26 @@ public final class ShardQueue
      * <p>
      * A shard behind a queue is refreshed only through its queue: a refresh of its engine alone is safe, but leaves the
      * version map holding keys that the reader shows already.
+     * <p>
+     * It counts as work in the data directory of the shard, which stalls when nothing progresses there meanwhile.
      *
      * @return as {@link org.apache.cassandra.index.json.engine.ShardEngine#refresh}
      */
     public boolean refresh() throws IOException
     {
-        synchronized (refreshLock)
+        IndexerPool.DirectoryWork work = pool.workStarted(dataDirectory);
+        boolean written = false;
+        try
         {
-            return refreshLocked();
+            synchronized (refreshLock)
+            {
+                written = refreshLocked();
+            }
+            return written;
+        }
+        finally
+        {
+            work.ended(written);
         }
     }
 

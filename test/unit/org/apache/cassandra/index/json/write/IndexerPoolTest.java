@@ -17,6 +17,9 @@
 package org.apache.cassandra.index.json.write;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.nio.ByteBuffer;
 import java.nio.file.FileSystems;
 import java.nio.file.Path;
@@ -43,6 +46,7 @@ import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.mockito.Mockito;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
@@ -54,6 +58,7 @@ import org.apache.cassandra.index.json.engine.EngineFailedException;
 import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.index.json.engine.SteppedLuceneShards;
+import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultyFileSystem;
 import org.apache.cassandra.index.json.fault.FileFaults;
 import org.apache.cassandra.index.json.model.DocumentVersion;
@@ -63,6 +68,7 @@ import org.apache.cassandra.io.filesystem.ListenableFileSystem;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.concurrent.CountDownLatch;
 
+import static org.apache.cassandra.index.json.write.IndexerPool.MIN_CPU_NANOS;
 import static org.apache.cassandra.index.json.write.IndexerPool.STALL_NANOS;
 import static org.apache.cassandra.index.json.write.QueueFixture.COLUMN;
 import static org.apache.cassandra.index.json.write.IndexerPool.TICK_NANOS;
@@ -814,5 +820,360 @@ public class IndexerPoolTest
         gate.decrement();
         await().atMost(1, TimeUnit.MINUTES).until(() -> shard.applied.size() == 1);
         assertThat(fixture.pool.isStalled(shard.dataDirectory)).isFalse();
+    }
+
+    /** The CPU time that the test gives to each thread, 0 for the others. */
+    private final Map<Thread, AtomicLong> cpuTimes = new ConcurrentHashMap<>();
+    private long poolTime;
+
+    /** One shard, whose pool takes the CPU time of the threads from the test. */
+    private QueueFixture.Shard shardWithCpuTimes() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, NO_TARGET, 1);
+        QueueFixture.Shard shard = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        fixture.cpuTime = thread -> cpuTimes.computeIfAbsent(thread, ignored -> new AtomicLong()).get();
+        tickPool(1);
+        return shard;
+    }
+
+    private void tickPool(int seconds)
+    {
+        for (int i = 0; i < seconds; i++)
+            fixture.pool.tick(poolTime = Math.max(1, poolTime + TICK_NANOS));
+    }
+
+    /** Ticks after a thread has used some CPU time. */
+    private void tickAfter(Thread thread, long cpuNanos)
+    {
+        cpuTimes.computeIfAbsent(thread, ignored -> new AtomicLong()).addAndGet(cpuNanos);
+        tickPool(1);
+    }
+
+    /**
+     * A thread that computes without an I/O call does not stall its directory, however long; one that uses less CPU
+     * time than {@link IndexerPool#MIN_CPU_NANOS} between two ticks, as when it only wakes up to look again, does.
+     */
+    @Test
+    public void testThreadThatComputesDoesNotStallItsDirectory() throws Exception
+    {
+        Path directory = shardWithCpuTimes().dataDirectory;
+        Thread thread = Thread.currentThread();
+        IndexerPool.DirectoryWork work = fixture.pool.workStarted(directory);
+        for (int second = 0; second < 15; second++)
+        {
+            tickAfter(thread, MIN_CPU_NANOS);
+            assertThat(fixture.pool.isStalled(directory)).isFalse();
+        }
+        for (int second = 1; second < 10; second++)
+        {
+            tickAfter(thread, MIN_CPU_NANOS - 1);
+            assertThat(fixture.pool.isStalled(directory)).isFalse();
+        }
+        tickAfter(thread, MIN_CPU_NANOS - 1);
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+        work.ended(false);
+    }
+
+    /**
+     * What a thread used before it came in, or before the last I/O call that completed, is no progress.
+     */
+    @Test
+    public void testEarlierCpuTimeIsNoProgress() throws Exception
+    {
+        QueueFixture.Shard shard = shardWithCpuTimes();
+        Path directory = shard.dataDirectory;
+        Thread thread = Thread.currentThread();
+        cpuTimes.computeIfAbsent(thread, ignored -> new AtomicLong()).set(TimeUnit.HOURS.toNanos(1));
+        IndexerPool.DirectoryWork work = fixture.pool.workStarted(directory);
+        tickPool(9);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+        tickPool(1);
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+
+        fixture.pool.onCompletedIo(shard.directory);
+        tickAfter(thread, MIN_CPU_NANOS);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+        tickPool(9);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+        tickPool(1);
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+        work.ended(false);
+    }
+
+    /**
+     * One thread that computes is progress, whichever it is, while the others are blocked.
+     */
+    @Test
+    public void testAnyThreadThatComputesIsProgress() throws Exception
+    {
+        QueueFixture.Shard shard = shardWithCpuTimes();
+        List<Thread> threads = new ArrayList<>();
+        for (int i = 0; i < 3; i++)
+        {
+            Thread thread = new Thread(() -> fixture.pool.workStarted(shard.dataDirectory));
+            thread.start();
+            thread.join();
+            threads.add(thread);
+        }
+        tickPool(1);
+        for (Thread thread : threads)
+        {
+            for (int second = 0; second < 15; second++)
+                tickAfter(thread, MIN_CPU_NANOS);
+            assertThat(fixture.pool.isStalled(shard.dataDirectory)).isFalse();
+        }
+    }
+
+    /**
+     * The threads are measured one by one: several that only wake up to look again are no progress together.
+     */
+    @Test
+    public void testThreadsThatHardlyComputeAreNoProgress() throws Exception
+    {
+        Path directory = shardWithCpuTimes().dataDirectory;
+        List<Thread> threads = new ArrayList<>();
+        for (int i = 0; i < 3; i++)
+        {
+            Thread thread = new Thread(() -> fixture.pool.workStarted(directory));
+            thread.start();
+            thread.join();
+            threads.add(thread);
+        }
+        for (int second = 0; second < 10; second++)
+        {
+            assertThat(fixture.pool.isStalled(directory)).isFalse();
+            for (Thread thread : threads)
+                cpuTimes.computeIfAbsent(thread, ignored -> new AtomicLong()).addAndGet(MIN_CPU_NANOS - 1);
+            tickPool(1);
+        }
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+    }
+
+    /**
+     * What a merge used while nothing else ran in the directory is no progress for the commit that comes in.
+     */
+    @Test
+    public void testCpuTimeWithoutWorkIsNoProgress() throws Exception
+    {
+        QueueFixture.Shard shard = shardWithCpuTimes();
+        Path directory = shard.dataDirectory;
+        Thread merge = new Thread(() -> fixture.pool.mergeStarted(shard.directory));
+        merge.start();
+        merge.join();
+        IndexerPool.DirectoryWork first = fixture.pool.workStarted(directory);
+        tickPool(1);
+        first.ended(false);
+        tickAfter(merge, MIN_CPU_NANOS);
+        cpuTimes.get(merge).addAndGet(TimeUnit.HOURS.toNanos(1));
+
+        IndexerPool.DirectoryWork second = fixture.pool.workStarted(directory);
+        tickPool(9);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+        tickPool(1);
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+        second.ended(false);
+    }
+
+    /**
+     * A refresh that has nothing to show writes nothing: it does not end the stall that something else causes.
+     */
+    @Test
+    public void testRefreshThatChangesNothingDoesNotEndAStall() throws Exception
+    {
+        QueueFixture.Shard shard = shardWithCpuTimes();
+        IndexerPool.DirectoryWork work = fixture.pool.workStarted(shard.dataDirectory);
+        tickPool(10);
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isTrue();
+        assertThat(shard.queue.refresh()).isFalse();
+        tickPool(1);
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isTrue();
+        work.ended(false);
+    }
+
+    /**
+     * The CPU time does not end a stall: a thread computes before it finds that the disk is still stuck.
+     */
+    @Test
+    public void testComputingDoesNotEndAStall() throws Exception
+    {
+        Path directory = shardWithCpuTimes().dataDirectory;
+        IndexerPool.DirectoryWork work = fixture.pool.workStarted(directory);
+        tickPool(10);
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+        for (int second = 0; second < 3; second++)
+            tickAfter(Thread.currentThread(), MIN_CPU_NANOS);
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+        work.ended(true);
+        tickPool(1);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+    }
+
+    /**
+     * A commit that waits for a merge that computes does not stall the directory, but does when the merge is blocked
+     * too. A merge alone does not stall it, as it may wait for its turn to write.
+     */
+    @Test
+    public void testMergeThatComputesIsProgress() throws Exception
+    {
+        QueueFixture.Shard shard = shardWithCpuTimes();
+        Path directory = shard.dataDirectory;
+        AtomicReference<Runnable> started = new AtomicReference<>();
+        Thread mergeThread = new Thread(() -> started.set(fixture.pool.mergeStarted(shard.directory)));
+        mergeThread.start();
+        mergeThread.join();
+        Runnable merge = started.get();
+        tickPool(20);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+
+        IndexerPool.DirectoryWork commit = fixture.pool.workStarted(directory);
+        for (int second = 0; second < 15; second++)
+            tickAfter(mergeThread, MIN_CPU_NANOS);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+        tickPool(10);
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+        fixture.pool.onCompletedIo(shard.directory);
+        tickPool(1);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+
+        // ended: what its thread does later is no progress there
+        merge.run();
+        for (int second = 0; second < 10; second++)
+            tickAfter(mergeThread, MIN_CPU_NANOS);
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+        commit.ended(true);
+    }
+
+    /**
+     * A pause of the process, during which no thread runs and no tick is made, adds at most two seconds to the time
+     * without progress: it does not stall a directory by itself.
+     */
+    @Test
+    public void testPauseDoesNotStallADirectory() throws Exception
+    {
+        Path directory = shardWithCpuTimes().dataDirectory;
+        IndexerPool.DirectoryWork work = fixture.pool.workStarted(directory);
+        tickPool(1);
+        poolTime += TimeUnit.SECONDS.toNanos(12);
+        tickPool(1);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+        // a second before the pause, two for it, and six more
+        tickPool(6);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+        tickPool(1);
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+        work.ended(false);
+    }
+
+    /**
+     * Without the CPU time of the threads, a directory where nothing is applied and no I/O call completes is stalled.
+     */
+    @Test
+    public void testCpuTimeNotSupported() throws Exception
+    {
+        ThreadMXBean threads = Mockito.mock(ThreadMXBean.class);
+        assertThat(IndexerPool.cpuTime(threads).applyAsLong(Thread.currentThread())).isNegative();
+        Mockito.when(threads.isThreadCpuTimeSupported()).thenReturn(true);
+        assertThat(IndexerPool.cpuTime(threads).applyAsLong(Thread.currentThread())).isNegative();
+        Mockito.verify(threads, Mockito.never()).getThreadCpuTime(Mockito.anyLong());
+
+        Path directory = shardWithCpuTimes().dataDirectory;
+        fixture.cpuTime = IndexerPool.cpuTime(threads);
+        IndexerPool.DirectoryWork work = fixture.pool.workStarted(directory);
+        tickPool(9);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+        tickPool(1);
+        assertThat(fixture.pool.isStalled(directory)).isTrue();
+        work.ended(false);
+    }
+
+    /**
+     * With the CPU time that the JVM tells: a refresh that computes does not stall its directory, and one whose write
+     * is held by the disk does.
+     */
+    @Test
+    public void testRefreshHeldInAWriteStallsItsDirectory() throws Exception
+    {
+        FileFaults faults = new FileFaults();
+        ListenableFileSystem disk = FaultyFileSystem.create(FileSystems.getDefault(), faults);
+        fixture = new QueueFixture(disk.getPath(folder.getRoot().getAbsolutePath()), 1, 1L << 30, NO_TARGET, 1,
+                                   listener -> new SteppedLuceneShards(QueueFixture.settings(), listener,
+                                                                       QueueFixture.mergeExecutor()));
+        QueueFixture.Shard shard = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        fixture.write(shard.key(0), SMALL);
+        int part = shard.queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = shard.queue.take(part, 10, Long.MAX_VALUE);
+        shard.queue.apply(batch);
+        shard.queue.release(part, batch);
+        ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+        fixture.cpuTime = IndexerPool.cpuTime(threads);
+        Path directory = shard.dataDirectory;
+        tickPool(1);
+
+        AtomicBoolean computing = new AtomicBoolean(true);
+        Thread refresh = new Thread(() -> {
+            IndexerPool.DirectoryWork work = fixture.pool.workStarted(directory);
+            while (computing.get())
+                Thread.onSpinWait();
+            work.ended(false);
+            try
+            {
+                shard.queue.refresh();
+            }
+            catch (IOException e)
+            {
+                throw new UncheckedIOException(e);
+            }
+        }, "refresh");
+        try (Fault fault = faults.blockDisk(file -> true))
+        {
+            refresh.start();
+            for (int second = 0; second < 15; second++)
+            {
+                long before = threads.getThreadCpuTime(refresh.getId());
+                await().atMost(1, TimeUnit.MINUTES)
+                       .until(() -> threads.getThreadCpuTime(refresh.getId()) - before > 2 * MIN_CPU_NANOS);
+                tickPool(1);
+                assertThat(fixture.pool.isStalled(directory)).isFalse();
+            }
+            computing.set(false);
+            fault.awaitHit();
+            await().atMost(1, TimeUnit.MINUTES).until(() -> refresh.getState() == Thread.State.WAITING);
+            // the first tick sees what it computed before
+            tickPool(11);
+            assertThat(fixture.pool.isStalled(directory)).isTrue();
+        }
+        refresh.join();
+        tickPool(1);
+        assertThat(fixture.pool.isStalled(directory)).isFalse();
+    }
+
+    /**
+     * An indexer thread held in a read of the index, which is not reported as an I/O call, stalls its directory.
+     */
+    @Test
+    public void testThreadHeldInAReadStallsItsDirectory() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, NO_TARGET, 1);
+        QueueFixture.Shard shard = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        fixture.cpuTime = IndexerPool.cpuTime(ManagementFactory.getThreadMXBean());
+        CountDownLatch gate = CountDownLatch.newCountDownLatch(1);
+        gates.add(gate);
+        AtomicReference<Thread> reading = new AtomicReference<>();
+        shard.beforeLookup = key -> {
+            reading.set(Thread.currentThread());
+            gate.awaitUninterruptibly();
+        };
+        fixture.pool.start();
+        fixture.write(shard.key(0), SMALL);
+        await().atMost(1, TimeUnit.MINUTES)
+               .until(() -> reading.get() != null && reading.get().getState() == Thread.State.WAITING);
+        tickPool(12);
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isTrue();
+        gate.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> shard.applied.size() == 1);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> !fixture.pool.isStalled(shard.dataDirectory));
     }
 }

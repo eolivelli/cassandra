@@ -322,15 +322,62 @@ The threads of a shard share its set of dedicated paths: looking a path up, test
 the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
 
 - **A stuck disk must not take every thread.** With several data directories, the shards of one directory never occupy
-  the last indexer thread. A directory is **stalled** when a thread or a commit working in it has done nothing for 10
-  seconds: no entry applied, no I/O call completed, measured by the detector below. No call is large: every big file is
-  synced in steps (section 6.5), so it is not taken for a stuck disk. A thread that took a shard of the directory
-  before the stall gives its batch back to the head of its lanes instead of applying it there. A stalled directory
-  takes **one thread at a time, a probe**, once no thread is left in it, and the stall ends only when that work moves
-  again: an entry applied or an I/O call completed there. A thread that leaves after a call that failed does not end
-  it, so a dead disk never holds more than one thread. A probe that does not move for 10 seconds gives its permit
-  back too. With a single directory nothing can be spared: a stuck disk stops the indexing of every table of the
-  node, and gaps open.
+  the last indexer thread. A directory is **stalled** when a batch, a base read, a commit or a refresh runs in it and
+  nothing has progressed there for 10 seconds, measured by the detector below. Progress is one of: a batch applied; an
+  I/O call completed (a write, a sync or a link; no call is large: every big file is synced in steps, section 6.5); at
+  least 1 ms of CPU time used between two ticks of the detector by one of the threads that work there.
+  - *Why the CPU time.* Reads are not reported, since most go through a mapped file, and a refresh or a commit resolves
+    the documents replaced against every segment without a write. Measured on 2 million small documents in 40 segments,
+    on a file system in memory, with the machine busy:
+
+    | Keys replaced | Refresh | Longest time without an I/O call completed |
+    | :--- | :--- | :--- |
+    | 5,000 | 0.25 s | 0.16 s |
+    | 50,000 | 1.7 s | 0.7 s |
+    | 200,000 | 4.9 s | 1.6 s |
+    | 500,000 | 14.6 s | 4.2 s |
+
+    A shard can hold more keys than that, and a cold cache makes it longer. A false stall is costly: a flush that waits
+    stops waiting, and the shard gets a gap. A thread blocked in a read or a write uses no CPU time at all, so a dead
+    disk is still found, also when every thread is held in a read, which is why the rule is not "held inside a reported
+    call".
+  - *Why 1 ms.* A thread that only wakes up to look again is not progress. Measured per second: 0.02 to 0.1 ms when it
+    wakes every second; 0.4 to 1.25 ms every 50 ms, where one of three threads reached 1 ms in 6 of 40 seconds; 2.1 to
+    2.6 ms every 10 ms; 5 to 6 ms for a thread that reads 4 KiB 100 times. So **a counted thread never waits for less
+    than a second at a time**: one that did would look alive for ever, and a flush would stop only after
+    `flush_wait_timeout`. The waits on the paths of a batch, a refresh and a commit keep to it: Lucene waits a second
+    while it holds back the writers of a full buffer, and once, for a bounded time, for the merges of a commit, which
+    the merge policy never asks for. A merge that pauses for its rate looks again every 50 ms, but it then writes, and
+    is blocked like the others when the disk is dead. A higher minimum would not allow shorter waits, and would take
+    more slow disks for dead: a cold read of a mapped page costs about 50 us, so 1 ms is about 20 reads per second of
+    one thread. A directory where every thread reads more slowly than that for 10 seconds, with no write and no batch,
+    is still taken for stalled: an overloaded hard disk or a throttled network volume.
+  - *Which threads.* The indexer threads, from the permit of their batch to its end, and in a base read; the thread of a
+    commit; the thread of a refresh; and the threads that merge in the directory, whose CPU time counts although a merge
+    alone never stalls it, as it may wait for its turn to write. They are also those that hold a lock of a shard for
+    long: the lock of its refreshes (indexer threads, refreshes), of its commits (commits), and those of the
+    `IndexWriter` (all of them). The other holders of these locks, a search that opens a reader and the tick of the
+    scheduler, neither compute nor read under them. An operation that is added later and locks the writer for long (the
+    `deleteAll` of a truncate, a split) must be counted too (`IndexerPool.workStarted`): otherwise the threads that wait
+    for it look blocked. A forced merge must not: its caller looks again every 50 ms, without a lock, so it would hide a
+    dead disk, and its merges are counted already.
+  - *A merge can hide a stuck commit for a while.* As long as one merge of the directory computes, the directory is not
+    stalled, though every write there is held. It ends by itself, since a merge has to write: the stall comes up to the
+    longest time that a merge computes without a write later, measured at 0.23 s for 400,000 documents and 0.57 s for 2
+    million, in memory. Meanwhile each flush waits for its own limit instead of about 10 seconds, and then leaves the
+    gap that it would have left anyway; with several data directories, the threads held there keep their permits of
+    `parse_space`, so documents above the share of a thread can hold most of that space from the healthy directories.
+  - *Without the CPU time* of the threads, when the JVM does not tell it or it is disabled, only the first two count; a
+    warning says so at the start. The detector asks for it only for a directory where nothing else progressed, at each
+    tick of a second: 0.4 ms for 64 threads.
+
+  A thread that took a shard of the directory before the stall gives its batch back to the head of its lanes instead of
+  applying it there. A stalled directory takes **one thread at a time, a probe**, once no thread is left in it, and the
+  stall ends only with a batch applied or an I/O call completed there: a thread computes before it finds that the disk
+  is still stuck, so its CPU time does not end it, and neither does a thread that leaves after a call that failed. So a
+  dead disk never holds more than one thread. A probe that does not progress for 10 seconds gives its permit back too.
+  With a single directory nothing can be spared: a stuck disk stops the indexing of every table of the node, and gaps
+  open.
 - **A refresh entry may read another disk**: shards do not move when the disk boundaries change. The base reads of a
   batch are done before its permit is taken, so the permit counts the documents they read and no permit is held in a
   read. The batch is cut to its bound with the rows read: once one more would pass it, the read stops, and the refresh

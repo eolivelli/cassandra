@@ -17,6 +17,8 @@
 package org.apache.cassandra.index.json.write;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -30,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -61,14 +64,18 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * is parsed alone. A thread waits once for its permit, so it keeps its place among the requests, and asks for no other
  * while it holds one.
  * <p>
- * <b>A stuck disk does not take every thread.</b> A data directory is stalled when a thread works in it and nothing
- * moved there for {@link #STALL_NANOS}: no batch applied and no I/O call of its shards completed, merges included. The
- * time is the sum of the intervals between the ticks of the detector, each counted at most twice its period, so that a
- * pause of the process does not stall a directory. The permits held in a stalled directory are given back to the space,
- * so that the other directories can parse, and a thread that took a part of one of its shards before the stall gives
- * its batch back instead of applying it. A stalled directory takes one thread at a time, a probe, once no thread is in
- * it any more; the stall ends only when something moves there, so a thread that leaves after a call that failed does
- * not end it. With several data directories, the shards of one never occupy the last thread.
+ * <b>A stuck disk does not take every thread.</b> A data directory is stalled when a thread works in it, in a batch, a
+ * base read, a commit or a refresh, and nothing progressed there for {@link #STALL_NANOS}: no batch applied, no I/O
+ * call of its shards completed, merges included, and no thread that works or merges there used {@link #MIN_CPU_NANOS}
+ * of CPU time between two ticks of the detector. The reads are not reported as I/O calls, and a thread can compute for
+ * long without one, as when a commit resolves the documents replaced: the CPU time tells it from a thread blocked in a
+ * read or a write, which uses none. The time is the sum of the intervals between the ticks, each counted at most twice
+ * its period, so that a pause of the process does not stall a directory. The permits held in a stalled directory are
+ * given back to the space, so that the other directories can parse, and a thread that took a part of one of its shards
+ * before the stall gives its batch back instead of applying it. A stalled directory takes one thread at a time, a
+ * probe, once no thread is in it any more; the stall ends only with a batch applied or an I/O call completed there, so
+ * neither a thread that computes before it reaches the disk nor one that leaves after a call that failed ends it. With
+ * several data directories, the shards of one never occupy the last thread.
  * <p>
  * The base reads of refresh entries follow the same rules in the directories of the sstables they read: a thread reads
  * before it takes its permit, and counts as a thread of each directory it reads; a stalled directory takes one read at
@@ -95,6 +102,13 @@ public final class IndexerPool implements IoListener
     /** The period of the detector of stalls. */
     static final long TICK_NANOS = TimeUnit.SECONDS.toNanos(1);
 
+    /**
+     * The least CPU time between two ticks that counts as progress of a thread. One that is blocked in a call uses
+     * none, and one that only wakes up every second to look again at most a tenth of this. One that wakes up every 50
+     * ms can reach it: a thread that is counted never waits for less than a second at a time.
+     */
+    static final long MIN_CPU_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
+
     /** The entries of a batch, at most. */
     static final int MAX_BATCH = 64;
     /** The defaults of {@code refresh_share} and {@code build_share}. */
@@ -106,7 +120,8 @@ public final class IndexerPool implements IoListener
     private final int threads;
     private final ParseSpace space;
     private final Settings settings;
-    /** The claim of the thread that applies a batch, for the base reads of its refresh entries. */
+    /** The CPU time used by a thread, in nanoseconds, negative when it is not known. */
+    private final ToLongFunction<Thread> cpuTime;
 
     /** Guarded by this. */
     private final List<TableQueues> tables = new ArrayList<>();
@@ -196,10 +211,34 @@ public final class IndexerPool implements IoListener
     @VisibleForTesting
     public IndexerPool(int threads, ParseSpace space, Settings settings)
     {
+        this(threads, space, settings, cpuTime(ManagementFactory.getThreadMXBean()));
+    }
+
+    /**
+     * @param cpuTime the CPU time used by a thread, in nanoseconds, negative when it is not known
+     */
+    @VisibleForTesting
+    IndexerPool(int threads, ParseSpace space, Settings settings, ToLongFunction<Thread> cpuTime)
+    {
         Preconditions.checkArgument(threads > 0, "%s threads", threads);
         this.threads = threads;
         this.space = space;
         this.settings = settings;
+        this.cpuTime = cpuTime;
+    }
+
+    /**
+     * @return the CPU time of a thread as the JVM tells it, or a function that knows none, which is logged
+     */
+    @VisibleForTesting
+    static ToLongFunction<Thread> cpuTime(ThreadMXBean threads)
+    {
+        if (threads.isThreadCpuTimeSupported() && threads.isThreadCpuTimeEnabled())
+            return thread -> threads.getThreadCpuTime(thread.getId());
+        logger.warn("The JVM does not tell the CPU time of its threads: a data directory of the JSON indexes where a " +
+                    "commit or a refresh computes for {} seconds without an I/O call is taken for a stalled one",
+                    TimeUnit.NANOSECONDS.toSeconds(STALL_NANOS));
+        return thread -> -1;
     }
 
     /**
@@ -378,9 +417,7 @@ public final class IndexerPool implements IoListener
         for (Path path : dataDirectories)
         {
             Directory directory = directories.computeIfAbsent(path, Directory::new);
-            if (directory.active == 0)
-                directory.idleNanos = 0;
-            directory.active++;
+            directory.enter(Thread.currentThread());
             if (!path.equals(ownDirectory))
                 directory.threads++;
         }
@@ -399,7 +436,7 @@ public final class IndexerPool implements IoListener
         for (Path path : dataDirectories)
         {
             Directory directory = directories.get(path);
-            directory.active--;
+            directory.leave(Thread.currentThread());
             boolean own = path.equals(ownDirectory);
             // a read refused here may start now: a probe of a stalled directory, or a thread under the limit
             if (!own)
@@ -497,6 +534,28 @@ public final class IndexerPool implements IoListener
     }
 
     /**
+     * A merge alone does not stall a directory, as it may wait for its turn at the rate of the merges.
+     */
+    @Override
+    public Runnable mergeStarted(Path shardDirectory)
+    {
+        Directory directory = byShardDirectory.get(shardDirectory);
+        if (directory == null)
+            return () -> {};
+        Thread thread = Thread.currentThread();
+        synchronized (this)
+        {
+            directory.watch(thread);
+        }
+        return () -> {
+            synchronized (this)
+            {
+                directory.unwatch(thread);
+            }
+        };
+    }
+
+    /**
      * A tick of the detector of stalls.
      *
      * @param now the time of the tick, in nanoseconds
@@ -515,7 +574,7 @@ public final class IndexerPool implements IoListener
             }
             else if (directory.active > 0)
             {
-                directory.idleNanos += counted;
+                directory.idleNanos = directory.sawComputing(cpuTime) ? 0 : directory.idleNanos + counted;
                 // also a probe that has not moved since it came in gives its permit back
                 if (directory.idleNanos >= STALL_NANOS)
                 {
@@ -526,6 +585,8 @@ public final class IndexerPool implements IoListener
             else
             {
                 directory.idleNanos = 0;
+                // what the threads that merge use from here on does not count for the next work
+                directory.forgetCpuTimes();
             }
         }
         if (moved)
@@ -542,24 +603,23 @@ public final class IndexerPool implements IoListener
     }
 
     /**
-     * A commit of a shard works in the data directory from now on, until the returned work ends: the directory stalls
-     * when nothing moves there meanwhile, as when a thread works there.
+     * This thread commits or refreshes a shard of the data directory from now on, until the returned work ends: the
+     * directory stalls when nothing progresses there meanwhile. Whatever holds a lock of a shard for long is to be
+     * counted so: the threads that wait for it use no CPU time.
      */
-    public synchronized DirectoryWork commitStarted(Path dataDirectory)
+    public synchronized DirectoryWork workStarted(Path dataDirectory)
     {
         Directory directory = directories.get(dataDirectory);
         if (directory == null)
             return moved -> {};
-        directory.active++;
-        // a stall measured before the commit came in does not count against it
-        if (directory.active == 1)
-            directory.idleNanos = 0;
-        return moved -> commitEnded(directory, moved);
+        Thread thread = Thread.currentThread();
+        directory.enter(thread);
+        return moved -> workEnded(directory, thread, moved);
     }
 
-    private synchronized void commitEnded(Directory directory, boolean moved)
+    private synchronized void workEnded(Directory directory, Thread thread, boolean moved)
     {
-        directory.active--;
+        directory.leave(thread);
         if (moved)
             directory.progress.incrementAndGet();
     }
@@ -794,17 +854,14 @@ public final class IndexerPool implements IoListener
         if (directory.stalled && !claim.probe)
             return false;
         claim.permit = permit;
-        directory.active++;
+        directory.enter(Thread.currentThread());
         directory.permits.add(permit);
-        // a stall measured before this thread came in does not count against it
-        if (directory.active == 1)
-            directory.idleNanos = 0;
         return true;
     }
 
     private synchronized void leave(Directory directory, ParseSpace.Permit permit)
     {
-        directory.active--;
+        directory.leave(Thread.currentThread());
         directory.permits.remove(permit);
     }
 
@@ -930,6 +987,17 @@ public final class IndexerPool implements IoListener
     }
 
     /**
+     * A thread that works in a data directory. Guarded by the pool.
+     */
+    private static final class Worker
+    {
+        /** What it does there: a refresh or a commit may include a merge that runs on its thread. */
+        int works;
+        /** Its CPU time at the last tick, negative when something else progressed then, or nothing was measured. */
+        long cpuNanos = -1;
+    }
+
+    /**
      * A data directory. Guarded by the pool, but for its progress.
      */
     private static final class Directory
@@ -946,8 +1014,10 @@ public final class IndexerPool implements IoListener
         int shards;
         /** The threads that took a part of one of its shards. */
         int threads;
-        /** The threads that parse or apply in it. */
+        /** The batches, base reads, commits and refreshes that run in it. */
         int active;
+        /** The threads of {@link #active} and those that merge in it. */
+        final Map<Thread, Worker> workers = new HashMap<>();
 
         Directory(Path path)
         {
@@ -970,7 +1040,56 @@ public final class IndexerPool implements IoListener
                 return false;
             seenProgress = now;
             idleNanos = 0;
+            forgetCpuTimes();
             return true;
+        }
+
+        void forgetCpuTimes()
+        {
+            for (Worker worker : workers.values())
+                worker.cpuNanos = -1;
+        }
+
+        /**
+         * @return whether a thread has used {@link #MIN_CPU_NANOS} since this was last asked, without other progress
+         * in between
+         */
+        boolean sawComputing(ToLongFunction<Thread> cpuTime)
+        {
+            boolean computing = false;
+            for (Map.Entry<Thread, Worker> entry : workers.entrySet())
+            {
+                Worker worker = entry.getValue();
+                long now = cpuTime.applyAsLong(entry.getKey());
+                computing |= worker.cpuNanos >= 0 && now - worker.cpuNanos >= MIN_CPU_NANOS;
+                worker.cpuNanos = now;
+            }
+            return computing;
+        }
+
+        void enter(Thread thread)
+        {
+            // what was measured before the first one came in does not count against it
+            if (active++ == 0)
+                idleNanos = 0;
+            watch(thread);
+        }
+
+        void leave(Thread thread)
+        {
+            active--;
+            unwatch(thread);
+        }
+
+        void watch(Thread thread)
+        {
+            workers.computeIfAbsent(thread, ignored -> new Worker()).works++;
+        }
+
+        void unwatch(Thread thread)
+        {
+            if (--workers.get(thread).works == 0)
+                workers.remove(thread);
         }
 
         /**

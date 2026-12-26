@@ -31,6 +31,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -166,6 +167,8 @@ final class QueueFixture implements AutoCloseable
     TableQueues table;
     /** The heap of the version maps of the shards of the pool. */
     final AtomicLong versionMapSpace = new AtomicLong(Long.MAX_VALUE);
+    /** The CPU time of the threads as the detector of stalls sees it: they use none, as if they were blocked. */
+    volatile ToLongFunction<Thread> cpuTime = thread -> 0;
     /** The shares of the refresh and the build lanes, in percent. */
     final AtomicInteger refreshShare = new AtomicInteger(10);
     final AtomicInteger buildShare = new AtomicInteger(20);
@@ -199,7 +202,8 @@ final class QueueFixture implements AutoCloseable
         this.root = root;
         this.shardCount = shardCount;
         this.parseSpace = new ParseSpace(parseSpaceBytes);
-        this.pool = new IndexerPool(threads, parseSpace, settings(targetShardBytes));
+        this.pool = new IndexerPool(threads, parseSpace, settings(targetShardBytes),
+                                    thread -> cpuTime.applyAsLong(thread));
         this.writes = new QueueSpace(64L << 20);
         this.refreshes = new QueueSpace(1L << 20);
         this.factory = engines.apply(pool);

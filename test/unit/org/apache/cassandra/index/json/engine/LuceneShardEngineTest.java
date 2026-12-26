@@ -37,6 +37,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.stream.Stream;
@@ -904,6 +905,59 @@ public class LuceneShardEngineTest extends ShardEngineTester
             apply(engine, replace(token));
             engine.refresh();
         }
+    }
+
+    /**
+     * The listener is told of each merge while it runs, on its thread, whether it ends or fails.
+     */
+    @Test(timeout = 60_000)
+    public void testListenerIsToldOfTheMergesThatRun() throws Exception
+    {
+        List<String> told = new ArrayList<>();
+        AtomicBoolean merging = new AtomicBoolean();
+        AtomicInteger callsOfMerges = new AtomicInteger();
+        IoListener listener = new IoListener()
+        {
+            @Override
+            public void onCompletedIo(Path shardDirectory)
+            {
+                if (merging.get())
+                    callsOfMerges.incrementAndGet();
+            }
+
+            @Override
+            public Runnable mergeStarted(Path shardDirectory)
+            {
+                told.add("started " + shardDirectory.getFileName());
+                merging.set(true);
+                return () -> {
+                    told.add("ended");
+                    merging.set(false);
+                };
+            }
+        };
+        WaitingMerges waiting = new WaitingMerges();
+        LuceneShards shards = new LuceneShards(settings, listener, waiting);
+        try (ShardEngine engine = shards.create(directory("told"), data("created"), ShardRole.SERVING))
+        {
+            writeUntilAMergeWaits(engine, waiting);
+            assertThat(told).isEmpty();
+            waiting.submitted.remove(0).run(bytes -> {});
+            assertThat(told).containsExactly("started told", "ended");
+            assertThat(callsOfMerges.get()).isPositive();
+
+            told.clear();
+            waiting.submitted.clear();
+            writeUntilAMergeWaits(engine, waiting);
+            assertThatThrownBy(() -> waiting.submitted.remove(0).run(bytes -> {
+                throw new AssertionError("test");
+            }));
+        }
+        catch (EngineFailedException e)
+        {
+            // the engine fails with its merge
+        }
+        assertThat(told).containsExactly("started told", "ended");
     }
 
     @Test(timeout = 60_000)

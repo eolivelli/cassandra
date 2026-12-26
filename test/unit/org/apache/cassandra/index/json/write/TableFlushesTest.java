@@ -459,6 +459,37 @@ public class TableFlushesTest
         assertThat(fixture.pool.isStalled(data)).isFalse();
     }
 
+    /**
+     * A commit that computes without an I/O call, as when it resolves the documents replaced, does not stall its data
+     * directory, however long it takes: the flush waits for it, and the shard has no gap.
+     */
+    @Test
+    public void testFlushWaitsForACommitThatComputes() throws Exception
+    {
+        TableFlushes flushes = flushes(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch committing = new CountDownLatch(1);
+        fixture.shards.get(0).commitHook = () -> {
+            committing.countDown();
+            release.await();
+        };
+        AtomicLong used = new AtomicLong();
+        fixture.cpuTime = thread -> used.addAndGet(IndexerPool.MIN_CPU_NANOS);
+        Memtable memtable = memtable();
+        write(memtable, first);
+        applyAll(first);
+        Future<?> flush = flush(flushes, memtable);
+        committing.await();
+        tickPool(15);
+        assertThat(fixture.pool.isStalled(fixture.shards.get(0).dataDirectory)).isFalse();
+        assertThat(flush.isDone()).isFalse();
+
+        release.countDown();
+        await(flush);
+        assertThat(first.hasGap(fixture.table.epochOf(memtable))).isFalse();
+        assertThat(flushes.gaps()).isZero();
+    }
+
     private void stall(Path dataDirectory)
     {
         tickPool(10);

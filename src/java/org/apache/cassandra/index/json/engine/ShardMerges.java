@@ -73,6 +73,7 @@ final class ShardMerges
     private final LuceneShardEngine engine;
     private final MergeExecutor executor;
     private final EngineSettings settings;
+    private final IoListener listener;
     private final ShardMergePolicy choice;
     private final Policy policy;
     private final Scheduler scheduler = new Scheduler();
@@ -111,8 +112,9 @@ final class ShardMerges
         }
     }
 
-    ShardMerges(LuceneShardEngine engine, MergeExecutor executor, EngineSettings settings)
+    ShardMerges(LuceneShardEngine engine, MergeExecutor executor, EngineSettings settings, IoListener listener)
     {
+        this.listener = listener;
         this.engine = engine;
         this.executor = executor;
         this.settings = settings;
@@ -631,6 +633,7 @@ final class ShardMerges
             if (!state.compareAndSet(State.WAITING, State.RUNNING))
                 return;
             throttle = mergeThrottle;
+            Runnable mergeEnded = listener.mergeStarted(engine.path());
             try
             {
                 MergeScheduler.MergeSource from = ask(this::start);
@@ -651,6 +654,7 @@ final class ShardMerges
             }
             finally
             {
+                mergeEnded.run();
                 state.compareAndSet(State.RUNNING, State.STOPPED);
                 end();
             }

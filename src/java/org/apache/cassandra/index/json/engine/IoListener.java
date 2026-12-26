@@ -33,4 +33,15 @@ public interface IoListener
      * @param shardDirectory the directory that the file is in, as it was given to the engine
      */
     void onCompletedIo(Path shardDirectory);
+
+    /**
+     * This thread merges segments of the shard from now on: a write, a refresh or a commit may wait for it.
+     *
+     * @param shardDirectory as in {@link #onCompletedIo}
+     * @return called when the merge has ended, on any thread; it must not block or throw, no more than this method
+     */
+    default Runnable mergeStarted(Path shardDirectory)
+    {
+        return () -> {};
+    }
 }

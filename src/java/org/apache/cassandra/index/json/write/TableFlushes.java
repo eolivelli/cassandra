@@ -554,7 +554,7 @@ public final class TableFlushes
                     // a commit that has nothing to write is no work in the directory, which a stall would not end
                     if (queue.appliedChanges() != queue.committedChanges())
                     {
-                        work = node.pool().commitStarted(queue.dataDirectory());
+                        work = node.pool().workStarted(queue.dataDirectory());
                         committed = queue.commit(bootCounter, journalSequence);
                     }
                     caughtUp = true;
