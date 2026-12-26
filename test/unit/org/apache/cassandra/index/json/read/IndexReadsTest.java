@@ -1211,6 +1211,7 @@ public class IndexReadsTest extends CQLTester
         Index.QueryPlan plan = reads.queryPlanFor(command.rowFilter(), false);
         assertThat(plan.usesStopPositions()).isTrue();
         assertThat(plan.retriesPerRange()).isTrue();
+        assertThat(plan.batchesCompletionReads()).isTrue();
         assertThat(plan.rowSpace()).isSameAs(SearchSpace.node());
         plan.validate(command);
         StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();

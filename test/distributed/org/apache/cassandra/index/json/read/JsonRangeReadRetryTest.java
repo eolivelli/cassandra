@@ -17,10 +17,16 @@
 
 package org.apache.cassandra.index.json.read;
 
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
+import com.google.common.collect.Iterators;
 import com.google.common.net.InetAddresses;
 import org.awaitility.Awaitility;
 import org.junit.Test;
@@ -38,12 +44,14 @@ import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Range reads of the JSON index in which a replica refuses, fails or stops answering: the coordinator continues them on
@@ -158,6 +166,192 @@ public class JsonRangeReadRetryTest extends TestBaseImpl
         }
     }
 
+    /**
+     * At any coordinator, rows of a stale replica that were updated, deleted or have expired on the others are not
+     * returned, and those that a replica missed are, with limits, pages, more stale rows than a window, several ranges
+     * for each replica, and a coordinator that is itself the replica to complete. A replica that then stops answering
+     * the completion reads is replaced.
+     */
+    @Test
+    public void testRowsCompletedFromSilentReplicas() throws Throwable
+    {
+        Cluster.Builder builder = Cluster.build(3).withTokenCount(4);
+        try (Cluster cluster = start(builder, Map.of("allow_create", true, "fetch_window", 8,
+                                                     "search_space", "2MiB", "search_merge_space", "256KiB")))
+        {
+            // large newer versions on the silent replicas: first, so that no read of the statement was large before
+            int large = 200 << 10;
+            String filler = "x".repeat(large);
+            for (int k = 0; k < 40; k++)
+            {
+                cluster.get(1).executeInternal(insert(k, 1, 1));
+                for (int node = 2; node <= 3; node++)
+                    cluster.get(node).executeInternal("INSERT INTO " + KEYSPACE + '.' + TABLE +
+                                                      " (k, doc, v) VALUES (" + k + ", '{\"a\": 2, \"filler\": \"" + filler +
+                                                      "\"}', 2) USING TIMESTAMP 2");
+            }
+            awaitRows(cluster.get(1), 40);
+            awaitIndexed(cluster.get(2), "{\"filter\": {\"a\": 2}}", 40);
+            awaitIndexed(cluster.get(3), "{\"filter\": {\"a\": 2}}", 40);
+            AtomicLong reserved = new AtomicLong();
+            IMessageFilters.Filter sampling = cluster.filters().inbound().verbs(Verb.READ_RSP.id)
+                                                     .messagesMatching((from, to, message) -> {
+                                                         long now = cluster.get(to).callOnInstance(
+                                                             () -> SearchSpace.node().reserved());
+                                                         reserved.accumulateAndGet(now, Math::max);
+                                                         return false;
+                                                     }).drop();
+            assertThat(cluster.coordinator(1).execute(SELECT, QUORUM)).isEmpty();
+            // a first window of 4 partitions passes the space of the statement, not one of 8
+            assertThat(reserved).hasValueGreaterThan(large);
+            assertThat(reserved).hasValueLessThan((256 << 10) + 5L * large);
+            sampling.off();
+            assertNothingReserved(cluster);
+
+            for (int k = 100; k < 160; k++)
+            {
+                cluster.get(1).executeInternal(insert(k, 1, 1));
+                for (int node = 2; node <= 3; node++)
+                    cluster.get(node).executeInternal(newer(k));
+            }
+            // rows that node 1 missed
+            for (int k = 160; k < 170; k++)
+            {
+                for (int node = 2; node <= 3; node++)
+                    cluster.get(node).executeInternal(insert(k, 1, 2));
+            }
+            awaitRows(cluster.get(1), 100);
+            awaitRows(cluster.get(2), 25);
+            awaitRows(cluster.get(3), 25);
+
+            List<Object[]> expected = new ArrayList<>();
+            for (Object[] row : cluster.coordinator(1).execute("SELECT k, v, doc FROM " + KEYSPACE + '.' + TABLE,
+                                                               ConsistencyLevel.ALL))
+            {
+                if (row[2].equals("{\"a\": 1}"))
+                    expected.add(new Object[]{ row[0], row[1] });
+            }
+            assertThat(expected).hasSize(25);
+            AtomicInteger toItself = new AtomicInteger();
+            IMessageFilters.Filter counting = cluster.filters().inbound().verbs(Verb.READ_REQ.id)
+                                                     .messagesMatching((from, to, message) -> {
+                                                         if (from == to)
+                                                             toItself.incrementAndGet();
+                                                         return false;
+                                                     }).drop();
+            for (int coordinator = 1; coordinator <= 3; coordinator++)
+            {
+                for (ConsistencyLevel level : new ConsistencyLevel[]{ QUORUM, ConsistencyLevel.ALL })
+                {
+                    assertRows(cluster.coordinator(coordinator).execute(SELECT, level), expected);
+                    assertRows(cluster.coordinator(coordinator).execute(SELECT + " LIMIT 7", level),
+                               expected.subList(0, 7));
+                    Iterator<Object[]> paged = cluster.coordinator(coordinator).executeWithPaging(SELECT, level, 3);
+                    assertRows(Iterators.toArray(paged, Object[].class), expected);
+                }
+            }
+            // node 1 is the coordinator and the replica that misses rows
+            assertThat(toItself).hasPositiveValue();
+            counting.off();
+
+            long before = completionReads(cluster.get(1));
+            UUID session = TimeUUID.Generator.nextTimeUUID().asUUID();
+            assertRows(cluster.coordinator(1).executeWithTracing(session, SELECT, QUORUM), expected);
+            assertThat(completionReads(cluster.get(1))).isGreaterThan(before);
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> {
+                for (Object[] event : cluster.coordinator(1).execute("SELECT activity FROM system_traces.events " +
+                                                                     "WHERE session_id = ?", QUORUM, session))
+                {
+                    if (((String) event[0]).contains("for replica filtering protection"))
+                        return true;
+                }
+                return false;
+            });
+
+            // a replica that is up and answers its range read, and then no completion read
+            cluster.get(1).runOnInstance(() -> DatabaseDescriptor.setReadRpcTimeout(1000));
+            AtomicInteger silent = new AtomicInteger();
+            IMessageFilters.Filter one = cluster.filters().inbound().verbs(Verb.READ_REQ.id)
+                                                .messagesMatching((from, to, message) -> {
+                                                    if (to != 1)
+                                                        silent.compareAndSet(0, to);
+                                                    return silent.get() == to;
+                                                }).drop();
+            assertRows(cluster.coordinator(1).execute(SELECT, QUORUM), expected);
+            assertThat(silent).hasPositiveValue();
+            one.off();
+
+            // no replica is left
+            cluster.filters().inbound().verbs(Verb.READ_REQ.id).messagesMatching((from, to, message) -> to != 1).drop();
+            assertThatThrownBy(() -> cluster.coordinator(1).execute(SELECT, QUORUM))
+            .satisfies(e -> assertThat(e.getClass().getSimpleName()).isEqualTo("ReadTimeoutException"));
+            assertNothingReserved(cluster);
+        }
+    }
+
+    /**
+     * At {@code LOCAL_QUORUM} the completion reads stay in the datacenter of the coordinator.
+     */
+    @Test
+    public void testCompletionReadsStayInTheLocalDatacenter() throws Throwable
+    {
+        try (Cluster cluster = startNodes(Cluster.build().withRacks(2, 1, 2), Map.of("allow_create", true)))
+        {
+            cluster.schemaChange("ALTER KEYSPACE " + KEYSPACE + " WITH replication = {'class': " +
+                                 "'NetworkTopologyStrategy', 'datacenter1': 2, 'datacenter2': 2}");
+            createIndexedTable(cluster);
+            for (int k = 0; k < 20; k++)
+            {
+                cluster.get(1).executeInternal(insert(k, 1, 1));
+                cluster.get(2).executeInternal(insert(k, k % 2 + 1, 2));
+            }
+            awaitRows(cluster.get(1), 20);
+            awaitRows(cluster.get(2), 10);
+            AtomicInteger local = new AtomicInteger();
+            AtomicInteger remote = new AtomicInteger();
+            cluster.filters().inbound().verbs(Verb.READ_REQ.id, Verb.MULTI_RANGE_REQ.id)
+                   .messagesMatching((from, to, message) -> {
+                       if (to > 2)
+                           remote.incrementAndGet();
+                       else if (message.verb() == Verb.READ_REQ.id)
+                           local.incrementAndGet();
+                       return false;
+                   }).drop();
+            assertThat(cluster.coordinator(1).execute(SELECT, ConsistencyLevel.LOCAL_QUORUM)).hasNumberOfRows(10);
+            assertThat(local).hasPositiveValue();
+            assertThat(remote).hasValue(0);
+        }
+    }
+
+    /**
+     * @return a newer version of a row that matched: it still does, or was updated or deleted, or expires in a second
+     */
+    private static String newer(int k)
+    {
+        switch (k % 4)
+        {
+            case 0:
+                return insert(k, 1, 2);
+            case 1:
+                return insert(k, 2, 2);
+            case 2:
+                return "DELETE FROM " + KEYSPACE + '.' + TABLE + " USING TIMESTAMP 2 WHERE k = " + k;
+            default:
+                return insert(k, 1, 2) + " AND TTL 1";
+        }
+    }
+
+    private static void assertRows(Object[][] rows, List<Object[]> expected)
+    {
+        assertThat(rows).isDeepEqualTo(expected.toArray(new Object[0][]));
+    }
+
+    private static long completionReads(IInvokableInstance node)
+    {
+        return node.callOnInstance(() -> Keyspace.open(KEYSPACE).getColumnFamilyStore(TABLE)
+                                                 .metric.replicaFilteringProtectionRequests.getCount());
+    }
+
     private static void assertNothingReserved(Cluster cluster)
     {
         for (IInvokableInstance node : cluster)
@@ -188,22 +382,36 @@ public class JsonRangeReadRetryTest extends TestBaseImpl
 
     private static Cluster start(int nodes) throws Throwable
     {
-        Cluster cluster = init(Cluster.build(nodes)
-                                      .withConfig(config -> config.with(NETWORK, GOSSIP)
-                                                                  .set("hinted_handoff_enabled", false)
-                                                                  // each coordinator asks itself first
-                                                                  .set("dynamic_snitch", false)
-                                                                  .set("storage_compatibility_mode", "NONE")
-                                                                  .set("json_index", Map.of("allow_create", true,
-                                                                                            "max_docs_visited", 10)))
-                                      .start());
+        return start(Cluster.build(nodes), Map.of("allow_create", true, "max_docs_visited", 10));
+    }
+
+    private static Cluster start(Cluster.Builder builder, Map<String, Object> settings) throws Throwable
+    {
+        Cluster cluster = startNodes(builder, settings);
+        createIndexedTable(cluster);
+        return cluster;
+    }
+
+    private static Cluster startNodes(Cluster.Builder builder, Map<String, Object> settings) throws Throwable
+    {
+        return init(builder.withConfig(config -> config.with(NETWORK, GOSSIP)
+                                                       .set("hinted_handoff_enabled", false)
+                                                       // each coordinator asks itself first
+                                                       .set("dynamic_snitch", false)
+                                                       .set("storage_compatibility_mode", "NONE")
+                                                       .set("json_index", settings))
+                           .start());
+
+    }
+
+    private static void createIndexedTable(Cluster cluster)
+    {
         cluster.schemaChange("CREATE TABLE " + KEYSPACE + '.' + TABLE + " (k int PRIMARY KEY, doc text, v int) " +
                              "WITH read_repair = 'NONE'");
         cluster.schemaChange("CREATE CUSTOM INDEX " + INDEX + " ON " + KEYSPACE + '.' + TABLE +
                              " (doc) USING 'JsonIndex'");
         // the index of an empty table is built once its shards are open
         awaitRows(cluster, 0);
-        return cluster;
     }
 
     private static String insert(int k, int a, int timestamp)
@@ -216,6 +424,13 @@ public class JsonRangeReadRetryTest extends TestBaseImpl
     {
         for (IInvokableInstance node : cluster)
             awaitRows(node, rows);
+    }
+
+    private static void awaitIndexed(IInvokableInstance node, String expression, int rows)
+    {
+        String query = "SELECT k FROM " + KEYSPACE + '.' + TABLE + " WHERE expr(" + INDEX + ", '" + expression + "')";
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
+                  .until(() -> node.executeInternal(query).length == rows);
     }
 
     private static void awaitRows(IInvokableInstance node, int rows)

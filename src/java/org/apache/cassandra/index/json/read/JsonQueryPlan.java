@@ -184,8 +184,7 @@ final class JsonQueryPlan implements Index.QueryPlan
     @Override
     public boolean batchesCompletionReads()
     {
-        // off until the reads can be sent in batches
-        return false;
+        return true;
     }
 
     @Override
