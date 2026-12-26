@@ -107,6 +107,19 @@ public final class NodeShards implements MergeSettings
     }
 
     /**
+     * @return whether a shard is open under the directory
+     */
+    public boolean hasOpenShardIn(Path directory)
+    {
+        for (Path shardDirectory : dataDirectories.keySet())
+        {
+            if (shardDirectory.startsWith(directory))
+                return true;
+        }
+        return false;
+    }
+
+    /**
      * @return the shards open on the node
      */
     public int openShards()

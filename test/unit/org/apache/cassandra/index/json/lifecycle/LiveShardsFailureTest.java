@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.lifecycle;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -56,8 +57,15 @@ import org.apache.cassandra.index.json.shard.ShardPaths;
 import org.apache.cassandra.index.json.write.QueueSpace;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.Indexes;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.concurrent.Future;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
@@ -725,6 +733,224 @@ public class LiveShardsFailureTest extends CQLTester
         assertNoFiles(first);
         assertThat(NodeShards.node().openShards()).isEqualTo(open + second.lifecycle().shards().shards().size());
         assertThat(QueueSpace.writes().used()).isZero();
+    }
+
+    /**
+     * An index that comes back with the schema of another node, with the nonce of an index that this node still
+     * closes, opens its shards in the same directories: only once the files of the other are deleted.
+     */
+    @Test
+    public void testIndexBackDuringItsClose() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex first = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        first.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        TableMetadata withIndex = currentTableMetadata();
+        JsonIndex second;
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            apply.awaitHit();
+            dropIndex("DROP INDEX %s.docs");
+            assertReturns(apply, () -> replaceTable(withIndex));
+            second = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            assertThat(second).isNotSameAs(first);
+            assertThat(second.lifecycle().view().nonce()).isEqualTo(first.lifecycle().view().nonce());
+            awaitOpeningThatWaits(second);
+            assertThat(second.lifecycle().initialization().isDone()).isFalse();
+            assertThat(first.lifecycle().closing().isDone()).isFalse();
+        }
+        second.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertThat(first.lifecycle().closing().isDone()).isTrue();
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"a\":2}");
+        getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        assertThat(second.lifecycle().shards().queues().failure()).isNull();
+        assertThat(liveDocuments(second)).isEqualTo(1);
+        for (Path directory : second.lifecycle().shards().indexDirectories())
+            assertThat(directory).isDirectory();
+    }
+
+    /**
+     * An index that comes back while the disk holds the deletion of its files fails after a time and touches no file;
+     * an initialization after the deletion opens the shards.
+     */
+    @Test
+    public void testIndexBackDuringACloseThatIsHeld() throws Throwable
+    {
+        JsonIndexOptions options = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound timeout = options.flush_wait_timeout;
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        try (Fault fault = FaultPoints.fail(SECOND_SHARD, () -> new IOException("broken disk")))
+        {
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            JsonIndex first = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            assertThatThrownBy(() -> first.lifecycle().initialization().get(1, TimeUnit.MINUTES))
+            .isInstanceOf(ExecutionException.class);
+        }
+        TableMetadata withIndex = currentTableMetadata();
+        JsonIndex second;
+        try (Fault delete = FaultPoints.stop(DELETE_FILES))
+        {
+            dropIndex("DROP INDEX %s.docs");
+            delete.awaitHit();
+            options.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("100ms");
+            replaceTable(withIndex);
+            second = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            assertThatThrownBy(() -> second.lifecycle().initialization().get(1, TimeUnit.MINUTES))
+            .isInstanceOf(ExecutionException.class)
+            .hasMessageContaining("this node still closes the index docs");
+            assertThat(status("docs")).isEqualTo(Index.Status.BUILD_FAILED);
+            assertThat(second.lifecycle().shards()).isNull();
+            assertThat(delete.hits()).isEqualTo(1);
+        }
+        finally
+        {
+            options.flush_wait_timeout = timeout;
+        }
+        // waits for the deletion, if it still runs
+        second.lifecycle().getInitializationTask().call();
+        for (Path directory : second.lifecycle().shards().indexDirectories())
+            assertThat(directory).isDirectory();
+        assertThat(second.status().failure()).isNull();
+    }
+
+    /**
+     * A drop and a creation that come in one schema change give the open index the nonce of the new one: a later drop
+     * still closes the files of the first, and an index that comes back with its nonce waits for them.
+     */
+    @Test
+    public void testIndexBackDuringTheCloseOfAReplacedOne() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex first = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        first.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        LiveShards shards = first.lifecycle().shards();
+        TableMetadata withIndex = currentTableMetadata();
+        IndexMetadata index = withIndex.indexes.get("docs").get();
+        Map<String, String> options = new HashMap<>(index.options);
+        options.put(IndexOptions.NONCE, "0123456789abcdef0123456789abcdef");
+        IndexMetadata replacement = IndexMetadata.fromSchemaMetadata(index.name, index.kind, options);
+        JsonIndex second;
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            apply.awaitHit();
+            replaceTable(withIndex.unbuild().indexes(Indexes.of(replacement)).build());
+            assertThat(first.lifecycle().view().nonce()).isNotEqualTo(shards.nonce());
+            dropIndex("DROP INDEX %s.docs");
+            replaceTable(withIndex);
+            second = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            awaitOpeningThatWaits(second);
+            assertThat(second.lifecycle().initialization().isDone()).isFalse();
+            for (Path directory : shards.indexDirectories())
+                assertThat(directory).isDirectory();
+        }
+        second.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertThat(second.lifecycle().shards()).isNotNull();
+    }
+
+    /**
+     * The drop of an index that waits for a close ends its wait, which holds the initialization of other indexes.
+     */
+    @Test
+    public void testDropEndsTheWaitForAClose() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex first = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        first.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        TableMetadata withIndex = currentTableMetadata();
+        JsonIndexOptions options = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound timeout = options.flush_wait_timeout;
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            apply.awaitHit();
+            options.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("1h");
+            dropIndex("DROP INDEX %s.docs");
+            replaceTable(withIndex);
+            JsonIndex second = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            awaitOpeningThatWaits(second);
+            assertThat(second.lifecycle().initialization().isDone()).isFalse();
+            assertReturns(apply, () -> dropIndex("DROP INDEX %s.docs"));
+            second.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+            assertThat(second.lifecycle().shards()).isNull();
+            assertThat(first.lifecycle().closing().isDone()).isFalse();
+        }
+        finally
+        {
+            options.flush_wait_timeout = timeout;
+        }
+        first.lifecycle().closing().get(1, TimeUnit.MINUTES);
+    }
+
+    /**
+     * An opening deletes nothing where a shard is still open.
+     */
+    @Test
+    public void testOpeningOverOpenShards() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertThatThrownBy(() -> LiveShards.open(getCurrentColumnFamilyStore(), index.lifecycle().view(),
+                                                 index.writes(), reason -> {}))
+        .isInstanceOf(IOException.class)
+        .hasMessageContaining("is still open in");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        assertThat(index.lifecycle().shards().queues().failure()).isNull();
+        assertThat(liveDocuments(index)).isEqualTo(1);
+    }
+
+    /**
+     * What a close throws goes to the handler of the uncaught exceptions, which follows the policies of the node.
+     */
+    @Test
+    public void testFailureOfACloseReachesTheHandler() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        long before = StorageMetrics.uncaughtExceptions.getCount();
+        Future<?> closing = LiveShards.closeLater(table, "nonce", null, () -> {
+            throw new IllegalStateException("test");
+        });
+        assertThatThrownBy(() -> closing.get(1, TimeUnit.MINUTES)).hasRootCauseMessage("test");
+        assertThat(LiveShards.closes(table, "nonce")).isEmpty();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> StorageMetrics.uncaughtExceptions.getCount() == before + 1);
+    }
+
+    /** @return the documents of the open shards of the index after a refresh */
+    private static long liveDocuments(JsonIndex index) throws IOException
+    {
+        long documents = 0;
+        for (ShardQueue queue : index.lifecycle().shards().queues().queues())
+        {
+            queue.refresh();
+            documents += queue.shard().engine().statistics().liveDocuments();
+        }
+        return documents;
+    }
+
+    /** Replaces a table in the schema, as one that comes from another node. */
+    private static void replaceTable(TableMetadata table)
+    {
+        Schema.instance.transform(schema -> {
+            KeyspaceMetadata keyspace = schema.getNullable(table.keyspace);
+            return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(table)));
+        }, false);
+    }
+
+    /** Waits until the opening of the index waits for an earlier close, or has ended. */
+    private static void awaitOpeningThatWaits(JsonIndex index)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> index.lifecycle().initialization().isDone()
+                               || isAny(Thread.State.TIMED_WAITING, IndexLifecycle.class, "awaitEarlierCloses"));
     }
 
     /**

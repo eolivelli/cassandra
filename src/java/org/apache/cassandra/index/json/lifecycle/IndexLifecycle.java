@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.lifecycle;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
@@ -102,6 +103,9 @@ public final class IndexLifecycle
 
     /** How often the opening looks at the writes that started before the shards opened. */
     private static final long WRITE_POLL_MILLIS = 10;
+
+    /** How often an opening that waits for a close looks whether its index is dropped. */
+    private static final long CLOSE_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
 
     private final Index index;
     private final ColumnFamilyStore table;
@@ -256,7 +260,7 @@ public final class IndexLifecycle
      * @param checked completed once the check of the writes that started before the shards opened decides
      * @return whether the shards opened, and that check started
      */
-    private boolean openShards(AsyncPromise<Void> checked) throws IOException
+    private boolean openShards(AsyncPromise<Void> checked) throws IOException, InterruptedException
     {
         synchronized (shardsLock)
         {
@@ -264,7 +268,7 @@ public final class IndexLifecycle
             if (shardsClosed || shards != null)
                 return false;
             initializedWith(current.role());
-            if (!current.handlesDocuments())
+            if (!current.handlesDocuments() || !awaitEarlierCloses(current.nonce()))
                 return false;
             // before the writes are queued: a truncate that comes before the shards are published empties nothing
             long events = uncoveringEvents();
@@ -277,6 +281,41 @@ public final class IndexLifecycle
             new WritesCheck(opened, events, checked).start();
             return true;
         }
+    }
+
+    /**
+     * Waits for the closes of dropped indexes with the same nonce, which delete the files where the shards open, for
+     * twice {@code flush_wait_timeout}: a close waits once that long for what its shards do.
+     *
+     * @return false when a drop or an unload came before the end of the wait, which it ends
+     * @throws IOException when a close still runs after that time, as when the disk holds it
+     */
+    private boolean awaitEarlierCloses(String nonce) throws IOException, InterruptedException
+    {
+        List<Future<?>> closes;
+        synchronized (this)
+        {
+            // the close of this index waits for its opening, and starts only after this is set
+            if (shardsClosed)
+                return false;
+            closes = LiveShards.closes(table, nonce);
+        }
+        long timeout = 2 * closeTimeoutMillis();
+        long deadline = nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+        for (Future<?> close : closes)
+        {
+            while (!close.await(Math.min(CLOSE_POLL_NANOS, Math.max(0, deadline - nanoTime())), TimeUnit.NANOSECONDS))
+            {
+                if (shardsClosed)
+                    return false;
+                if (deadline - nanoTime() <= 0)
+                    throw new IOException("After " + timeout + " ms this node still closes the index " +
+                                          view.metadata().name + " that was dropped before, with the same files: " +
+                                          "restart this node once its disks answer, or drop the index and create it " +
+                                          "again");
+            }
+        }
+        return !shardsClosed;
     }
 
     /**
@@ -496,7 +535,11 @@ public final class IndexLifecycle
         if (!deleteFiles)
             closeUnpublished(open, current, false);
         else if (open != null || (current.options() != null && current.options().isDocumentIndex()))
-            closing = LiveShards.closeLater(open, () -> closeUnpublished(open, current, true));
+        {
+            // the schema may have replaced the index by another one of the same name since the shards opened
+            String nonce = open == null ? current.nonce() : open.nonce();
+            closing = LiveShards.closeLater(table, nonce, open, () -> closeUnpublished(open, current, true));
+        }
     }
 
     /**

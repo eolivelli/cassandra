@@ -32,6 +32,9 @@ import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.HashMultimap;
+import com.google.common.collect.Multimaps;
+import com.google.common.collect.SetMultimap;
 import com.google.common.util.concurrent.Striped;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -64,8 +67,11 @@ import org.apache.cassandra.index.json.write.TableFlushes;
 import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.Throwables;
+import org.apache.cassandra.utils.concurrent.AsyncPromise;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 import org.apache.cassandra.utils.concurrent.Semaphore;
@@ -106,7 +112,12 @@ public final class LiveShards implements ReadShards
     /** By the directory of the JSON indexes of a table: see {@link #createShardUnderLock}. */
     private static final Striped<Lock> JSON_INDEXES_LOCKS = Striped.lazyWeakLock(64);
 
+    /** The closes of dropped indexes that have not ended, by table and nonce, which name the directories deleted. */
+    private static final SetMultimap<Pair<TableId, String>, Future<?>> CLOSES =
+        Multimaps.synchronizedSetMultimap(HashMultimap.create());
+
     private final String table;
+    private final String nonce;
     private final List<IndexShard> shards;
     private final List<Path> shardDirectories;
     private final List<Path> indexDirectories;
@@ -128,6 +139,7 @@ public final class LiveShards implements ReadShards
     private Future<?> truncation = ImmediateFuture.success(null);
 
     private LiveShards(String table,
+                       String nonce,
                        List<IndexShard> shards,
                        List<Path> shardDirectories,
                        List<Path> indexDirectories,
@@ -140,6 +152,7 @@ public final class LiveShards implements ReadShards
                        IndexWrites writes)
     {
         this.table = table;
+        this.nonce = nonce;
         // read by the threads of the reads
         this.shards = List.copyOf(shards);
         this.shardDirectories = shardDirectories;
@@ -176,6 +189,11 @@ public final class LiveShards implements ReadShards
 
         DiskBoundaries boundaries = table.getDiskBoundaries();
         List<Directories.DataDirectory> dataDirectories = boundaries.directories;
+        for (Path directory : indexDirectories(table, nonce))
+        {
+            if (node.hasOpenShardIn(directory))
+                throw new IOException("A shard of an index of the table is still open in " + directory);
+        }
         // safe while no journal names the shards and nothing but their empty first commit is written: see above
         List<Path> indexDirectories = deleteFiles(table, nonce);
         int perDirectory = ShardSlices.initialCountPerDirectory(pool.threads(), dataDirectories.size());
@@ -252,8 +270,8 @@ public final class LiveShards implements ReadShards
         }
         logger.info("JSON index {} on {} opened {} shards in {}", view.metadata().name, name, shards.size(),
                     indexDirectories);
-        return new LiveShards(name, shards, shardDirectories, indexDirectories, queues, refreshes, flushes, settings,
-                              documents, node, writes);
+        return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, queues, refreshes, flushes,
+                              settings, documents, node, writes);
     }
 
     /**
@@ -407,30 +425,67 @@ public final class LiveShards implements ReadShards
     /**
      * For a drop: what stops the shards runs here, and what waits or touches a file on a thread that closes the shards
      * of dropped indexes. Those threads are a few, so that a close held by a stuck disk does not hold those of the
-     * indexes dropped later. The order of the closes, and of the creation of another index of the table, does not
-     * matter, as no two indexes have the same nonce. A node that stops does not wait for them: the next opening of the
-     * table deletes the files left, unless the table was dropped too.
+     * indexes dropped later. Two indexes that are created never share a nonce, but the schema of another node can bring
+     * back an index that this one dropped, with its nonce: its opening waits for the {@link #closes} of the same files.
+     * A node that stops does not wait for them: the next opening of the table deletes the files left, unless the table
+     * was dropped too.
      *
+     * @param nonce that names the directories of the index
      * @param open the shards to stop, null when none is open
      * @param close closes them and deletes their files; what it throws is logged
      * @return completed once the close has ended
      */
-    static Future<?> closeLater(@Nullable LiveShards open, Close close)
+    static Future<?> closeLater(ColumnFamilyStore table, String nonce, @Nullable LiveShards open, Close close)
     {
         if (open != null)
             open.stop();
-        return Closer.EXECUTOR.submit(() -> {
-            try
-            {
-                close.run();
-            }
-            catch (Throwable t)
-            {
-                logger.error("The shards of a dropped JSON index were not closed, or their files not deleted", t);
-                throw t;
-            }
-            return null;
-        });
+        Pair<TableId, String> files = Pair.create(table.metadata().id, nonce);
+        AsyncPromise<Void> closed = new AsyncPromise<>();
+        CLOSES.put(files, closed);
+        try
+        {
+            Closer.EXECUTOR.submit(() -> {
+                try
+                {
+                    close.run();
+                }
+                catch (Throwable t)
+                {
+                    logger.error("The shards of a dropped JSON index were not closed, or their files not deleted", t);
+                    closeEnded(files, closed, t);
+                    // for the handler of the uncaught exceptions, which follows the failure policies of the node
+                    throw t;
+                }
+                closeEnded(files, closed, null);
+                return null;
+            });
+        }
+        catch (Throwable t)
+        {
+            closeEnded(files, closed, t);
+            throw t;
+        }
+        return closed;
+    }
+
+    private static void closeEnded(Pair<TableId, String> files, AsyncPromise<Void> closed, @Nullable Throwable failure)
+    {
+        CLOSES.remove(files, closed);
+        if (failure == null)
+            closed.trySuccess(null);
+        else
+            closed.tryFailure(failure);
+    }
+
+    /**
+     * @return the closes given to {@link #closeLater} that may still delete the files of an index with this nonce
+     */
+    static List<Future<?>> closes(ColumnFamilyStore table, String nonce)
+    {
+        synchronized (CLOSES)
+        {
+            return new ArrayList<>(CLOSES.get(Pair.create(table.metadata().id, nonce)));
+        }
     }
 
     /** Closes the shards of an index and deletes their files. */
@@ -567,6 +622,13 @@ public final class LiveShards implements ReadShards
      */
     static List<Path> deleteFiles(ColumnFamilyStore table, String nonce) throws IOException
     {
+        List<Path> indexDirectories = indexDirectories(table, nonce);
+        Throwables.maybeFail(deleteFiles(indexDirectories, null), IOException.class);
+        return indexDirectories;
+    }
+
+    private static List<Path> indexDirectories(ColumnFamilyStore table, String nonce)
+    {
         List<Path> indexDirectories = new ArrayList<>();
         Directories.DataDirectory[] all = Directories.dataDirectories.getDataDirectoriesFor(table.metadata());
         for (Directories.DataDirectory dataDirectory : all)
@@ -574,7 +636,6 @@ public final class LiveShards implements ReadShards
             Path tableDirectory = ShardPaths.tableDirectory(table.getDirectories(), dataDirectory);
             indexDirectories.add(ShardPaths.indexDirectory(tableDirectory, nonce));
         }
-        Throwables.maybeFail(deleteFiles(indexDirectories, null), IOException.class);
         return indexDirectories;
     }
 
@@ -629,6 +690,12 @@ public final class LiveShards implements ReadShards
     public TableFlushes flushes()
     {
         return flushes;
+    }
+
+    /** @return the nonce that names the directories of the shards; the schema may say another one since */
+    public String nonce()
+    {
+        return nonce;
     }
 
     @VisibleForTesting

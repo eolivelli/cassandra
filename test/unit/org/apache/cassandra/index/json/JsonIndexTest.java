@@ -517,6 +517,10 @@ public class JsonIndexTest extends CQLTester
         awaitStatus("i", Index.Status.BUILD_SUCCEEDED);
         assertThat(indexDirectories()).isNotEmpty();
         assertThat(execute("SELECT k FROM %s WHERE expr(i, '{\"filter\": {\"a\": 2}}')")).isEmpty();
+        execute("INSERT INTO %s (k, doc) VALUES (2, '{\"a\": 2}')");
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> !execute("SELECT k FROM %s WHERE expr(i, '{\"filter\": {\"a\": 2}}')").isEmpty());
+        assertRows(execute("SELECT k FROM %s WHERE expr(i, '{\"filter\": {\"a\": 2}}')"), row(2));
     }
 
     /** The directories of the generations of the document index of the current table. */
