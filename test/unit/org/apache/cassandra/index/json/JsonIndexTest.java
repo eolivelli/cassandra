@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +41,7 @@ import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.DataRange;
+import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
@@ -67,13 +69,16 @@ import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.StatementRules;
 import org.apache.cassandra.index.json.lifecycle.TableIndexes;
 import org.apache.cassandra.index.json.space.ParseSpace;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.io.compress.EncryptorTest;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.MemtableParams;
 import org.apache.cassandra.schema.Schema;
@@ -477,6 +482,53 @@ public class JsonIndexTest extends CQLTester
         .hasMessageContaining("ALLOW FILTERING");
         assertRows(execute("SELECT k FROM %s WHERE doc = '{\"a\": 1}' ALLOW FILTERING"), row(1));
         assertRows(execute("SELECT k FROM %s WHERE doc > '{' ALLOW FILTERING"), row(1));
+    }
+
+    /**
+     * The drop of an index and the creation of another one with its name that arrive as one schema change, as in a
+     * schema pulled after a partition.
+     */
+    @Test
+    public void testClassReplacedUnderTheSameName() throws Throwable
+    {
+        createDocumentTable();
+        createDocumentIndex("i", "");
+        awaitStatus("i", Index.Status.BUILD_SUCCEEDED);
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
+        JsonIndex first = index("i");
+        TableMetadata withJson = currentTableMetadata();
+        assertThat(indexDirectories()).isNotEmpty();
+
+        IndexMetadata sai = IndexMetadata.fromSchemaMetadata("i",
+                                                             IndexMetadata.Kind.CUSTOM,
+                                                             Map.of("class_name", "StorageAttachedIndex",
+                                                                    "target", "doc"));
+        injectTable(withJson.unbuild().indexes(Indexes.of(sai)).build());
+        assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("i"))
+        .isInstanceOf(StorageAttachedIndex.class);
+        assertThat(indexDirectories()).isEmpty();
+        waitForIndexQueryable("i");
+        assertRows(execute("SELECT k FROM %s WHERE doc = '{\"a\": 1}'"), row(1));
+
+        execute("TRUNCATE %s");
+        injectTable(withJson);
+        assertThat(index("i")).isNotSameAs(first);
+        awaitStatus("i", Index.Status.BUILD_SUCCEEDED);
+        assertThat(indexDirectories()).isNotEmpty();
+        assertThat(execute("SELECT k FROM %s WHERE expr(i, '{\"filter\": {\"a\": 2}}')")).isEmpty();
+    }
+
+    /** The directories of the generations of the document index of the current table. */
+    private List<File> indexDirectories()
+    {
+        List<File> directories = new ArrayList<>();
+        for (File directory : getCurrentColumnFamilyStore().getDirectories().getCFDirectories())
+        {
+            File parent = new File(directory, Directories.JSON_INDEX_SUBDIR);
+            if (parent.exists())
+                directories.addAll(List.of(parent.tryList()));
+        }
+        return directories;
     }
 
     @Test
