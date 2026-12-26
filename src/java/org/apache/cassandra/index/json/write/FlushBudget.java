@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class FlushBudget
 {
-    /** The part of the total kept for the record. */
+    /** How long the flush waits for its record: the part of the total kept for it, also when the shards left more. */
     public static final long RECORD_NANOS = TimeUnit.SECONDS.toNanos(5);
 
     /** The time beyond a third of the total that a short wait gives the commits of the shards. */
@@ -66,14 +66,18 @@ public final class FlushBudget
     }
 
     /**
+     * The record does not get what the shards left of the total: when the journal is stuck, every flush of the tables
+     * with an index waits for it, and together they would hold all the flush threads of the node.
+     *
+     * @param recordStart when the wait for the record started
      * @param parkedAt when the wait for the record first saw a write parked for memtable space, {@link Long#MAX_VALUE}
      * while it saw none
-     * @return when the wait for the record ends at the latest: at the end of the total, and no later than
-     * {@link #PARKED_RECORD_NANOS} after it saw a parked write
+     * @return when the wait for the record ends at the latest: {@link #RECORD_NANOS} after its start, and no later
+     * than {@link #PARKED_RECORD_NANOS} after it saw a parked write
      */
-    public long recordDeadline(long parkedAt)
+    static long recordDeadline(long recordStart, long parkedAt)
     {
-        long end = start + totalNanos;
+        long end = recordStart + RECORD_NANOS;
         if (parkedAt == Long.MAX_VALUE)
             return end;
         long parked = parkedAt + PARKED_RECORD_NANOS;

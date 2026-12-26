@@ -63,7 +63,9 @@ import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
+import org.apache.cassandra.index.json.journal.Checkpoint;
 import org.apache.cassandra.index.json.journal.Journal;
+import org.apache.cassandra.index.json.journal.JournalState;
 import org.apache.cassandra.index.json.journal.NodeJournals;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
@@ -71,6 +73,7 @@ import org.apache.cassandra.index.json.shard.ShardPaths;
 import org.apache.cassandra.index.json.write.QueueSpace;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.metrics.StorageMetrics;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -1581,7 +1584,7 @@ public class LiveShardsFailureTest extends CQLTester
         JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
         assertThatThrownBy(() -> LiveShards.open(getCurrentColumnFamilyStore(), index.lifecycle().view(),
-                                                 index.writes(), reason -> {}, () -> {}))
+                                                 index.writes(), reason -> {}, () -> {}, () -> {}))
         .isInstanceOf(IOException.class)
         .hasMessageContaining("is still open in");
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
@@ -1824,6 +1827,36 @@ public class LiveShardsFailureTest extends CQLTester
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"a\":2}");
         getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
         assertThat(liveDocuments(index)).isEqualTo(1);
+    }
+
+    /**
+     * A flush between the opening of the queues and the publication of the shards tells the index nothing: it is
+     * recorded once the shards are published, with a gap for every shard, as none has committed for it.
+     */
+    @Test
+    public void testFlushDuringTheOpening() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index;
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        long epoch;
+        try (Fault publish = FaultPoints.stop(PUBLISH))
+        {
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            index = (JsonIndex) table.indexManager.getIndexByName("docs");
+            publish.awaitHit();
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+            epoch = index.writes().queues().epochOf(table.getCurrentMemtable());
+            assertReturns(publish, () -> table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS));
+        }
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        LiveShards shards = index.lifecycle().shards();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.queues().epochs().hasEnded(epoch));
+        SSTableId flushed = table.getLiveSSTables().iterator().next().descriptor.id;
+        Checkpoint state = shards.journal().journal().read(JournalState::checkpoint);
+        assertThat(state.lowWaterMark()).isEqualTo(epoch);
+        assertThat(state.known()).anySatisfy(known -> assertThat(known.id()).isEqualTo(flushed));
+        assertThat(state.pending()).anySatisfy(entry -> assertThat(entry.entry().source()).isEqualTo(flushed));
     }
 
     /**

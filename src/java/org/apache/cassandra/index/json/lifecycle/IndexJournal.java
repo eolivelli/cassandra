@@ -22,8 +22,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 
-import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -51,6 +51,7 @@ import org.apache.cassandra.index.json.journal.Settings;
 import org.apache.cassandra.index.json.journal.Shard;
 import org.apache.cassandra.index.json.journal.Target;
 import org.apache.cassandra.index.json.shard.ShardPaths;
+import org.apache.cassandra.index.json.write.MemtableEpochs;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.schema.IndexMetadata;
 
@@ -98,10 +99,11 @@ public final class IndexJournal
      *
      * @param view of the document index
      * @param shards of the first generation, which cover the ring, created and empty
+     * @param availability called when {@link #failure} changes, see {@link Journal#listenToAvailability}
      * @throws IOException when no data directory can be written, with the reason; the journal is closed
      */
     static IndexJournal create(ColumnFamilyStore table, IndexView view, List<Directories.DataDirectory> dataDirectories,
-                               List<Shard> shards) throws IOException
+                               List<Shard> shards, Runnable availability) throws IOException
     {
         JsonIndexOptions options = DatabaseDescriptor.getRawConfig().json_index;
         List<Path> directories = directories(table, view.nonce(), dataDirectories);
@@ -113,6 +115,7 @@ public final class IndexJournal
         Journal journal = new Journal(identity, new JournalState(firstCheckpoint(table, view, shards), FIRST_SEQUENCE),
                                       1, locations, NodeJournals.disks(), options.journal_file_size.toBytes(),
                                       () -> TimeUnit.MILLISECONDS.toNanos(options.flush_wait_timeout.toMilliseconds()));
+        journal.listenToAvailability(availability);
         IndexJournal created = new IndexJournal(table.metadata().toString(), journal, FIRST_BOOT);
         try
         {
@@ -141,7 +144,8 @@ public final class IndexJournal
                                                   CodedValue.of(PendingEntry.Cause.FIRST_BUILD),
                                                   CodedValue.of(PendingEntry.Report.NOT_INDEXED), now);
         Settings settings = new Settings(false, false, false, Map.of(), FormatVersion.V1_0);
-        return new Checkpoint(now, FIRST_GENERATION + 1, shards.size(), List.of(generation), shards, 0, List.of(),
+        return new Checkpoint(now, FIRST_GENERATION + 1, shards.size(), List.of(generation), shards,
+                              MemtableEpochs.lastBefore(FIRST_BOOT), List.of(),
                               known(table), List.of(new CheckpointEntry(wholeRing, List.of(FIRST_SEQUENCE))), null,
                               settings, List.of(), List.of());
     }
@@ -189,7 +193,15 @@ public final class IndexJournal
         return journal.durableSequence();
     }
 
-    @VisibleForTesting
+    /**
+     * @return why its records cannot become durable, {@code null} when they can: the index is not queryable otherwise
+     */
+    @Nullable
+    String failure()
+    {
+        return journal.failure();
+    }
+
     public Journal journal()
     {
         return journal;

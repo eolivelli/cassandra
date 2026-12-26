@@ -75,6 +75,8 @@ public final class TableQueues implements AutoCloseable
     private volatile ShardRing<ShardQueue> ring;
     /** Guarded by this. */
     private boolean closed;
+    /** Told of each gap, with the lock of its queue held. Set before the first entry. */
+    private volatile GapListener gapListener = (queue, epoch) -> {};
     /** The shard that a thread looks at first. Guarded by the pool. */
     int nextShard;
 
@@ -276,6 +278,43 @@ public final class TableQueues implements AutoCloseable
     public long epochOf(Memtable memtable)
     {
         return epochs.epochOf(memtable);
+    }
+
+    /** @return the epochs of the memtables of the table, and which have ended */
+    public MemtableEpochs epochs()
+    {
+        return epochs;
+    }
+
+    /**
+     * The epoch has ended: the shards forget their gaps for it, and skip a write that they hold with this epoch.
+     */
+    public void endEpoch(long epoch)
+    {
+        epochs.end(epoch);
+        for (ShardQueue queue : queues())
+            queue.endEpoch(epoch);
+    }
+
+    /** What keeps the gaps of the shards until the flush of their epoch. */
+    public interface GapListener
+    {
+        /**
+         * A shard misses writes of an epoch, told once for the two. The lock of the queue is held: takes no lock of a
+         * queue, and touches no file.
+         */
+        void gapMarked(ShardQueue queue, long epoch);
+    }
+
+    /** Before the first write is queued. */
+    public void listenToGaps(GapListener listener)
+    {
+        gapListener = listener;
+    }
+
+    void gapMarked(ShardQueue queue, long epoch)
+    {
+        gapListener.gapMarked(queue, epoch);
     }
 
     /**

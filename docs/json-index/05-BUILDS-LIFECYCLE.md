@@ -422,8 +422,7 @@ happens when a record cannot be made durable.
     ([section 12](#12-lifecycle)): it replaces shards by id, and the undo of a switch would leave the new one over
     those that serve again.
 - **Note**: written before the base operation it describes, which it never fails. The caller waits at most
-  `flush_wait_timeout`; a flush has one budget for its shards and its record, so its record gets what the shards left of
-  it, at least 5 seconds.
+  `flush_wait_timeout`; a flush has one budget for its shards and its record, of which its record gets 5 seconds.
   - **A parked write cuts this wait too**, also when the shards have already finished: once a write is parked for
     memtable space, whenever that is ([section 6.5](04-WRITE-PATH.md)), the flush waits for its record at most 1 second
     more, and not at all once one copy has synced it.
@@ -728,6 +727,10 @@ cannot stop the flushes of the node.
   table until its thread returns, so the wait happens once, not once per table.
 - **Unavailable**: no copy can be written. The table's JSON indexes are not queryable, an alert is raised, the state
   goes on in memory, and a new file is tried with back-off; when it succeeds its checkpoint holds everything.
+  The status of the index gives the last error. The back-off, from 1 second to 1 minute, doubles until the copy has been
+  written for 1 minute without a failure, so that a disk that takes the new file and not the next records does not make
+  the index change its status every second. An error of the node itself in a change of the state is not tried again:
+  nothing more is written, and the status says that only a restart, or a new index, ends it.
   Meanwhile **no caller waits**: a note changes the state in memory and returns, a switch is refused at once, except a
   disable, a `pause` and its `resume` (`settings`, above). To leave room for it on a full disk, each copy keeps a spare
   file of `journal_file_size` that is deleted first: `spare`, or `spare.a` and `spare.b` for the two copies in a single
@@ -947,13 +950,13 @@ record explains: the ranges are not indexed until a build of about the whole nod
 `nodetool upgradesstables` and `scrub` are recorded as any rewrite.
 
 **Before the startup is built.** The creation of an index writes its journal, whose first checkpoint names its shards,
-of generation 1, that generation as *building* and the whole ring as pending. Until the journal records the flushes, the
-builds and the other changes of the table, this is not enough for a restart: opening the index deletes the
-`json_index/<nonce>/` left by an earlier start, its journal included, and creates empty shards. The startup removes that
-deletion: a shard directory that no journal record names is deleted, never adopted. Whether the index is queryable does
-not depend on the state of the generation in the journal: the index of an empty table is, once its shards are open and
-the writes that started before have ended. An unavailable journal does not stop the queries yet either: it is only
-logged.
+of generation 1, that generation as *building* and the whole ring as pending; it then records the flushes. Until it
+records the builds and the other changes of the table too, this is not enough for a restart: opening the index deletes
+the `json_index/<nonce>/` left by an earlier start, its journal included, and creates empty shards. The startup removes
+that deletion: a shard directory that no journal record names is deleted, never adopted. Whether the index is queryable
+does not depend on the state of the generation in the journal: the index of an empty table is, once its shards are open
+and the writes that started before have ended. While the journal is unavailable the index is reported as failed, and it
+is built again once a copy is written.
 
 ### 9.4 Path indexes and generations
 

@@ -1266,7 +1266,7 @@ public class LiveShardsTest extends CQLTester
         Files.write(stale, new byte[]{ 1 });
 
         LiveShards reopened = LiveShards.open(getCurrentColumnFamilyStore(), index.lifecycle().view(), index.writes(),
-                                              reason -> {}, () -> {});
+                                              reason -> {}, () -> {}, () -> {});
         try
         {
             assertThat(stale).doesNotExist();

@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -33,6 +34,7 @@ import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.Lists;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -319,7 +321,8 @@ public final class IndexLifecycle
                     return false;
                 // before the writes are queued: a truncate that comes before the shards are published finds none
                 voids = voids();
-                opened = LiveShards.open(table, current, writes.get(), this::shardsFailed, this::reportCoverage);
+                opened = LiveShards.open(table, current, writes.get(), this::shardsFailed, this::reportCoverage,
+                                         this::journalChanged);
                 if (!publish(opened))
                 {
                     opened.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, false);
@@ -331,6 +334,7 @@ public final class IndexLifecycle
                 if (shards == null)
                     NodeShutdown.closed(this);
             }
+            opened.listening(table);
             if (voids == voids())
                 // at once: a row written after the opening is queued, but the look at the table takes it for missed
                 new WritesCheck(opened, voids, checked).run();
@@ -546,28 +550,63 @@ public final class IndexLifecycle
     }
 
     /**
-     * Keeps which sstables a repair streams, which the notification that the table has them does not say, and refuses
-     * the queries that would need those of another stream or of an import.
+     * Reports the status again, on a thread of its own: the journal tells it with its lock held.
+     */
+    private void journalChanged()
+    {
+        try
+        {
+            ScheduledExecutors.optionalTasks.execute(this::reportJournal);
+        }
+        catch (RejectedExecutionException e)
+        {
+            logger.debug("The status of JSON index {} is not reported, the node stops", view.metadata().name, e);
+        }
+    }
+
+    private synchronized void reportJournal()
+    {
+        reportStatus();
+    }
+
+    /**
+     * Records the flush, which waits for its record. For the other transactions, keeps which sstables a repair
+     * streams, which the notification that the table has them does not say, and refuses the queries that would need
+     * those of another stream or of an import.
      *
      * @see Index.Group#onSSTablesCommitting
      */
-    public synchronized void onSSTablesCommitting(TimeUUID transactionId,
-                                                  OperationType operation,
-                                                  @Nullable StreamOperation stream,
-                                                  Collection<SSTableReader> inputs,
-                                                  Collection<SSTableReader> outputs,
-                                                  @Nullable Memtable memtable)
+    public void onSSTablesCommitting(TimeUUID transactionId,
+                                     OperationType operation,
+                                     @Nullable StreamOperation stream,
+                                     Collection<SSTableReader> inputs,
+                                     Collection<SSTableReader> outputs,
+                                     @Nullable Memtable memtable)
     {
         LiveShards open = shards;
         // without shards nothing listens to the notification
-        if (open == null || outputs.isEmpty())
+        if (open == null)
             return;
+        // not under the lock, for which the reads and the other transactions would wait
+        if (memtable != null)
+            open.records().committing(transactionId, memtable, outputs);
+        else if (!outputs.isEmpty())
+            sstablesCommitting(open, transactionId, operation, stream, inputs, outputs);
+    }
+
+    private synchronized void sstablesCommitting(LiveShards open,
+                                                 TimeUUID transactionId,
+                                                 OperationType operation,
+                                                 @Nullable StreamOperation stream,
+                                                 Collection<SSTableReader> inputs,
+                                                 Collection<SSTableReader> outputs)
+    {
         if (stream == StreamOperation.REPAIR || stream == StreamOperation.REGION_REPAIR)
         {
             (open.builds().isLargeRepair(outputs) ? awaited : repaired).put(transactionId, descriptors(outputs));
         }
         // an import has no type of its own, and removes nothing
-        else if (stream != null || (operation == OperationType.UNKNOWN && inputs.isEmpty() && memtable == null))
+        else if (stream != null || (operation == OperationType.UNKNOWN && inputs.isEmpty()))
         {
             awaited.put(transactionId, descriptors(outputs));
         }
@@ -577,6 +616,9 @@ public final class IndexLifecycle
     /** @see Index.Group#onTransactionAborted(TimeUUID) */
     public synchronized void onTransactionAborted(TimeUUID transactionId)
     {
+        LiveShards open = shards;
+        if (open != null)
+            open.records().aborted(transactionId);
         repaired.remove(transactionId);
         awaited.remove(transactionId);
         reportCoverage();
@@ -647,16 +689,20 @@ public final class IndexLifecycle
 
     private void handleNotification(INotification notification, Object sender)
     {
-        if (notification instanceof SSTableAddedNotification
-            && !((SSTableAddedNotification) notification).memtable().isPresent())
+        if (notification instanceof SSTableAddedNotification)
         {
-            sstablesAdded((SSTableAddedNotification) notification);
+            SSTableAddedNotification added = (SSTableAddedNotification) notification;
+            LiveShards open = shards;
+            if (!added.memtable().isPresent())
+                sstablesAdded(added);
+            else if (open != null)
+                open.records().flushed(added.memtable().get(), Lists.newArrayList(added.added));
         }
         else if (notification instanceof MemtableDiscardedNotification)
         {
             LiveShards open = shards;
             if (open != null)
-                open.flushes().epochEnded(((MemtableDiscardedNotification) notification).memtable);
+                open.records().discarded(((MemtableDiscardedNotification) notification).memtable);
         }
     }
 
@@ -839,6 +885,9 @@ public final class IndexLifecycle
         if (failure == null && current.handlesDocuments() && shards == null && !shardsClosed
             && initializedRole != null && initializedRole != IndexView.Role.DOCUMENT)
             failure = BECAME_DOCUMENT_INDEX;
+        LiveShards open = shards;
+        if (failure == null && open != null)
+            failure = open.journalFailure();
         if (failure != null)
             status.failed(failure);
         else if (covered && current.handlesDocuments() && shards != null)

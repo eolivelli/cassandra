@@ -770,13 +770,19 @@ switched out, the shards start writing their indexing buffers on the indexer thr
    paused, disabled or opening;
 5. the flush transaction commits, the tracker receives the sstables, E is confirmed once the record is durable.
 
-Until the journal records the flushes, the hook writes nothing and waits for nothing: an epoch ends when its memtable
-is discarded after the flush, which forgets its budget and its gaps, and no build covers a gap, so an entry dropped by
-a gap makes the index fail, as any dropped write does; its reason tells how many of them the shard dropped for other
-writes of the same memtable that it misses. That includes a healthy shard whose refresh entry of E waits for a stalled
-directory. Builds of gaps turn this failure into an index that builds and is not queryable. Commit log replay is known
-by the options of the replayed writes: it runs from the first of them until another write reaches a table with an index,
-and meanwhile a parked write does not end the wait of a flush.
+The times of the two waits together stay within `flush_wait_timeout`; the sstables may take longer to write, and the
+record has its 5 seconds all the same. It never has more, also when the shards left more: a stuck journal would
+otherwise hold every flush thread of the node, those of the tables without an index too, for the whole time. A record that the flush did not wait for stays queued, and E ends once it is
+durable. A hook that fails, or that came before the index listened to the table, leaves a flush without a record: it is
+written when the tracker has received the sstables, with a gap for every shard. A memtable dropped by a truncate has its
+epoch retired once the shards are empty.
+
+Until builds of gaps exist, no build covers a gap that the journal holds, so an entry dropped by a gap makes the index
+fail, as any dropped write does; its reason tells how many of them the shard dropped for other writes of the same
+memtable that it misses. That includes a healthy shard whose refresh entry of E waits for a stalled directory. Builds of
+gaps turn this failure into an index that builds and is not queryable. Commit log replay is known by the options of the
+replayed writes: it runs from the first of them until another write reaches a table with an index, and meanwhile a
+parked write does not end the wait of a flush.
 
 - **A task that fails** gives a gap for E to every shard that is not done, and fails every shard when it does not know
   E yet, as nothing else covers their writes of the memtable. It may hand the failure to `JVMStabilityInspector`, and

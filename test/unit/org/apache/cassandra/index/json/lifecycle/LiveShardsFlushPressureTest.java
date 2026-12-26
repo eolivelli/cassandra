@@ -71,11 +71,27 @@ import static org.assertj.core.api.Assertions.assertThat;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            condition = "$0.toFlush.metadata().keyspace.equals(\"" + CQLTester.KEYSPACE + "\")",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
-                                    LiveShardsFlushPressureTest.WRITER + "\")") })
+                                    LiveShardsFlushPressureTest.WRITER + "\")"),
+                   @BMRule(name = "sync of the first copy of a journal",
+                           targetClass = "org.apache.cassandra.index.json.journal.JournalCopy",
+                           targetMethod = "sync",
+                           targetLocation = "AT INVOKE force" + FaultPointRule.COMPILE,
+                           condition = "$0.name.equals(\"a\")",
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFlushPressureTest.SYNC_FIRST + "\")"),
+                   @BMRule(name = "sync of the second copy of a journal",
+                           targetClass = "org.apache.cassandra.index.json.journal.JournalCopy",
+                           targetMethod = "sync",
+                           targetLocation = "AT INVOKE force" + FaultPointRule.COMPILE,
+                           condition = "$0.name.equals(\"b\")",
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFlushPressureTest.SYNC_SECOND + "\")") })
 public class LiveShardsFlushPressureTest extends CQLTester
 {
     static final String COMMIT = "commit of a shard";
     static final String WRITER = "sstable writer";
+    static final String SYNC_FIRST = "sync of the first copy";
+    static final String SYNC_SECOND = "sync of the second copy";
 
     private static final int MEMTABLE_SPACE_MIB = 8;
     private static final String DOCUMENT;
@@ -190,6 +206,59 @@ public class LiveShardsFlushPressureTest extends CQLTester
         assertThat(changed).isPositive();
         assertThat(index.lifecycle().shards().flushes().gaps()).isEqualTo(changed);
         assertThat(index.lifecycle().shards().queues().droppedEntries()).isZero();
+    }
+
+    /**
+     * The second copy of the journal hangs: no write waits for it, as one copy that has synced the record of the flush
+     * is enough while writes are parked. The epoch of the flush ends once the copy answers again or is given up.
+     */
+    @Test
+    public void testParkedWritesDoNotWaitForAStuckCopyOfTheJournal() throws Throwable
+    {
+        testParkedWritesWithASlowJournal(FaultPoints.stop(SYNC_SECOND));
+    }
+
+    /**
+     * A sync of the journal takes 1.5 seconds, longer than a parked write leaves for the record of a flush.
+     */
+    @Test
+    public void testParkedWritesDoNotWaitForSlowSyncsOfTheJournal() throws Throwable
+    {
+        testParkedWritesWithASlowJournal(FaultPoints.delay(SYNC_FIRST, 1500));
+    }
+
+    private void testParkedWritesWithASlowJournal(Fault journal) throws Throwable
+    {
+        LiveShards shards;
+        long epoch;
+        JsonIndex index;
+        String other = createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        ColumnFamilyStore indexed = getCurrentColumnFamilyStore();
+        try (Fault slow = journal.mayBeMissed())
+        {
+            index = createJsonIndex();
+            shards = index.lifecycle().shards();
+            int maxKeys = MEMTABLE_SPACE_MIB * 1024 * 1024 / DOCUMENT.length();
+            for (int key = 0; memtableSpaceUsed() < 0.6f; key++)
+            {
+                assertThat(key).isLessThan(maxKeys);
+                execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, DOCUMENT);
+            }
+            epoch = shards.queues().epochOf(indexed.getCurrentMemtable());
+            int hits = slow.hits();
+            Future<?> flush = indexed.forceFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+            slow.awaitHits(hits + 1);
+            long slowest = writeOther(other, 2 * MEMTABLE_SPACE_MIB * 1024 * 1024);
+            flush.get(1, TimeUnit.MINUTES);
+            assertThat(slowest).isLessThan(TimeUnit.SECONDS.toNanos(5));
+            assertThat(index.status().failure()).isNull();
+            assertThat(indexed.indexManager.isIndexQueryable(index)).isTrue();
+        }
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.queues().epochs().hasEnded(epoch));
+        assertThat(shards.flushes().gaps()).isZero();
+        assertThat(shards.queues().droppedEntries()).isZero();
+        assertThat(index.status().failure()).isNull();
     }
 
     /** @return the longest time of a write of these bytes in rows of the table without an index */

@@ -98,12 +98,6 @@ public final class ShardQueue
 
     private static final Lane[] LANES = Lane.values();
 
-    /**
-     * Which epochs have ended is not known: the same write again is written again rather than skipped, which costs a
-     * write and keeps the document right.
-     */
-    private static final LongPredicate NO_EPOCH_ENDED = epoch -> false;
-
     /** The indexer time over which the shares of the lanes are counted, about: the times are halved beyond it. */
     @VisibleForTesting
     static final long SHARE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(1);
@@ -718,6 +712,7 @@ public final class ShardQueue
     {
         if (!gaps.add(epoch))
             return;
+        table.gapMarked(this, epoch);
         List<QueueEntry> fromLanes = new ArrayList<>();
         List<QueueEntry> raised = new ArrayList<>();
         for (ArrayDeque<QueueEntry>[] lanes : queued)
@@ -1549,6 +1544,7 @@ public final class ShardQueue
         long nowInSeconds = FBUtilities.nowInSeconds();
         long gcBefore = table.rows().gcBefore(nowInSeconds);
         Predicate<DocumentVersion> mayBePurged = version -> VersionRules.mayBePurged(version, nowInSeconds, gcBefore);
+        LongPredicate hasEnded = table.epochs()::hasEnded;
         try (Lookup lookup = new Lookup())
         {
             for (QueueEntry entry : batch)
@@ -1575,7 +1571,7 @@ public final class ShardQueue
                     continue;
                 }
                 DocumentVersion version = VersionRules.versionOf(entry);
-                VersionRules.Outcome outcome = VersionRules.decide(version, entry.epoch(), stored, NO_EPOCH_ENDED,
+                VersionRules.Outcome outcome = VersionRules.decide(version, entry.epoch(), stored, hasEnded,
                                                                     mayBePurged);
                 if (outcome.needsRefresh())
                     refreshes.add(entry);

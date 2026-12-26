@@ -764,19 +764,7 @@ final class JournalModel
             return false;
         if (!flushes.isEmpty())
             count("flushes beside another");
-        long flushed = epoch;
-        for (Write write : new ArrayList<>(writes))
-        {
-            if (write.isInMemtable && write.epoch == flushed)
-            {
-                writes.remove(write);
-                apply(write);
-            }
-        }
-        epoch = ++lastEpoch;
-        memtables.put(epoch, new int[POINTS]);
-        openEpochs.add(epoch);
-        epochs.put(epoch, new EpochInfo());
+        long flushed = switchMemtable();
         for (PhysicalShard shard : shards.values())
         {
             if (shard.state == ShardState.OPEN)
@@ -813,6 +801,29 @@ final class JournalModel
         log("flush of epoch " + flushed + " begins: " + (table == null ? "no sstable" : table.id) + ", gaps "
             + gapList);
         return true;
+    }
+
+    /**
+     * The shards apply the writes of the memtable, and the later ones go to a new one with an epoch of its own.
+     *
+     * @return the epoch of the memtable switched out
+     */
+    private long switchMemtable()
+    {
+        long switched = epoch;
+        for (Write write : new ArrayList<>(writes))
+        {
+            if (write.isInMemtable && write.epoch == switched)
+            {
+                writes.remove(write);
+                apply(write);
+            }
+        }
+        epoch = ++lastEpoch;
+        memtables.put(epoch, new int[POINTS]);
+        openEpochs.add(epoch);
+        epochs.put(epoch, new EpochInfo());
+        return switched;
     }
 
     /**
@@ -2438,8 +2449,8 @@ final class JournalModel
     }
 
     /**
-     * The notification of a truncate: the compactions of the table stop, the memtable is flushed, and the marker lists
-     * the live sstables. Streams, imports, drops and flushes go on.
+     * The notification of a truncate: the compactions of the table stop, the memtable is flushed, or is to be dropped
+     * with the sstables, and the marker lists the live sstables. Streams, imports, drops and flushes go on.
      */
     boolean truncateStart()
     {
@@ -2465,13 +2476,22 @@ final class JournalModel
             log("compaction stopped by the truncate");
         }
         completeWrites();
+        long dropped = 0;
         if (!isEmpty(memtables.get(epoch)))
         {
-            forceFlush();
-            flushEnd(flushes.size() - 1, 0);
+            if (random.nextInt(3) == 0)
+            {
+                dropped = switchMemtable();
+            }
+            else
+            {
+                forceFlush();
+                flushEnd(flushes.size() - 1, 0);
+            }
         }
         List<SSTableId> ids = new ArrayList<>(live.keySet());
         truncation = new Truncation(clock, ids);
+        truncation.droppedEpoch = dropped;
         truncation.startedSequence = write(truncateRecord(TruncateMarker.Step.STARTED, clock, ids));
         for (SSTableId id : ids)
             live.get(id).named(truncation.startedSequence);
@@ -2521,6 +2541,13 @@ final class JournalModel
                 removeLive(table, truncation.startedSequence);
                 gone.add(table.id);
             }
+        }
+        if (truncation.droppedEpoch != 0)
+        {
+            // as an sstable that no record names: a crash that loses the marker leaves its documents without a row
+            truncation.dropped = newTable(memtables.remove(truncation.droppedEpoch));
+            removed.add(new Removed(truncation.dropped, truncation.startedSequence));
+            count("memtables dropped by a truncate");
         }
         truncation.isBaseDone = true;
         log("the base table drops " + gone);
@@ -2572,6 +2599,11 @@ final class JournalModel
         if (!settingsWaiting.isEmpty())
             count("truncates applied while a settings switch waits");
         applyTruncate(truncation.truncatedAt);
+        if (truncation.droppedEpoch != 0)
+        {
+            writeRetired(truncation.droppedEpoch);
+            count("epochs of truncated memtables retired");
+        }
         truncation.isTaskDone = true;
         return true;
     }
@@ -2678,6 +2710,8 @@ final class JournalModel
     {
         if (truncation == null || truncation.isBaseDone || !isMarkerStarted())
             return false;
+        // a memtable without a flush is gone: only the base drop follows
+        isLate |= truncation.droppedEpoch != 0;
         write(truncateRecord(TruncateMarker.Step.CLEARED, truncation.truncatedAt, null));
         if (!isLate)
             truncation = null;
@@ -3066,6 +3100,13 @@ final class JournalModel
         return true;
     }
 
+    private void writeRetired(long retired)
+    {
+        epochs.get(retired).confirmedSequence = write(new JournalRecord.Retired(
+            CodedValue.of(JournalRecord.RetiredKind.EPOCH), retired));
+        openEpochs.remove(retired);
+    }
+
     /**
      * The epoch of a clean memtable is retired without a flush: no row, no write and no mark in it.
      */
@@ -3084,10 +3125,8 @@ final class JournalModel
                 return false;
         }
         long retired = epoch;
-        epochs.get(retired).confirmedSequence = write(new JournalRecord.Retired(
-            CodedValue.of(JournalRecord.RetiredKind.EPOCH), retired));
+        writeRetired(retired);
         memtables.remove(retired);
-        openEpochs.remove(retired);
         epoch = ++lastEpoch;
         memtables.put(epoch, new int[POINTS]);
         openEpochs.add(epoch);
@@ -3259,7 +3298,7 @@ final class JournalModel
         for (Removed gone : removed)
         {
             if ((gone.sequence > lastRead && !known.contains(gone.table.id))
-                || (isTruncateLost && truncation.ids.contains(gone.table.id)))
+                || (isTruncateLost && (truncation.ids.contains(gone.table.id) || truncation.dropped == gone.table)))
             {
                 for (int p = 0; p < POINTS; p++)
                 {
@@ -4224,6 +4263,11 @@ final class JournalModel
         final long truncatedAt;
         final List<SSTableId> ids;
         long startedSequence;
+        /** The epoch of the memtable that the truncate drops without a flush, 0 for none. */
+        long droppedEpoch;
+        /** The rows of that memtable, once the base table has dropped them. */
+        @Nullable
+        Table dropped;
         boolean isBaseDone;
         boolean isTaskDone;
 

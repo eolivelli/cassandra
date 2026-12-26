@@ -81,4 +81,42 @@ public class MemtableEpochsTest
         listed.add(next);
         assertThat(epochs.epochOf(next)).isEqualTo(1L << 32 | 3);
     }
+
+    /**
+     * A memtable keeps its epoch once the table no longer lists it, until its end comes. The epochs end in any order.
+     */
+    @Test
+    public void testEnds()
+    {
+        Memtable older = mock(Memtable.class);
+        Memtable newer = mock(Memtable.class);
+        List<Memtable> listed = new ArrayList<>(List.of(older, newer));
+        MemtableEpochs epochs = new MemtableEpochs(7, () -> listed);
+        assertThat(epochs.knownEpochOf(newer)).isZero();
+        long second = epochs.epochOf(newer);
+        long first = epochs.epochOf(older);
+        assertThat(epochs.hasEnded(MemtableEpochs.lastBefore(7))).isTrue();
+        assertThat(epochs.hasEnded(first)).isFalse();
+        assertThat(epochs.openAndUnlisted()).isEmpty();
+
+        listed.clear();
+        Memtable next = mock(Memtable.class);
+        listed.add(next);
+        long third = epochs.epochOf(next);
+        assertThat(third).isEqualTo(7L << 32 | 3);
+        assertThat(epochs.knownEpochOf(older)).isEqualTo(first);
+        assertThat(epochs.epochOf(older)).isEqualTo(first);
+        assertThat(epochs.openAndUnlisted()).containsExactly(first, second);
+
+        epochs.end(second);
+        assertThat(epochs.hasEnded(first)).isFalse();
+        assertThat(epochs.hasEnded(second)).isTrue();
+        assertThat(epochs.openAndUnlisted()).containsExactly(first);
+        epochs.end(first);
+        assertThat(epochs.hasEnded(first)).isTrue();
+        assertThat(epochs.hasEnded(second)).isTrue();
+        assertThat(epochs.hasEnded(third)).isFalse();
+        epochs.end(first);
+        assertThat(epochs.openAndUnlisted()).isEmpty();
+    }
 }

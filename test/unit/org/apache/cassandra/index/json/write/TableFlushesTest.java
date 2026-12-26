@@ -333,9 +333,9 @@ public class TableFlushesTest
         // the third flush waited for every shard
         assertThat(flushes.expiredWaits()).isEqualTo(2);
         assertThat(first.hasGaps()).isTrue();
-        flushes.epochEnded(memtable);
+        flushes.epochEnded(epoch);
         assertThat(first.hasGaps()).isTrue();
-        flushes.epochEnded(next);
+        flushes.epochEnded(fixture.table.epochOf(next));
         assertThat(first.hasGaps()).isFalse();
     }
 
@@ -657,7 +657,7 @@ public class TableFlushesTest
         assertThat(first.hasGap(epoch)).isTrue();
         assertThat(flushes.keptBudgets()).isEqualTo(1);
 
-        flushes.epochEnded(memtable);
+        flushes.epochEnded(epoch);
         assertThat(first.hasGap(epoch)).isFalse();
         assertThat(flushes.budgetOf(memtable)).isNull();
         assertThat(flushes.keptBudgets()).isZero();
@@ -906,5 +906,138 @@ public class TableFlushesTest
     {
         assertThat(NodeFlushes.warnOfFlushWriters(1)).isTrue();
         assertThat(NodeFlushes.warnOfFlushWriters(2)).isFalse();
+    }
+
+    /** A record that the test syncs. */
+    private static final class TestRecord implements TableFlushes.FlushRecord
+    {
+        volatile boolean syncedByOne;
+        volatile boolean synced;
+        volatile boolean expected = true;
+
+        @Override
+        public boolean isSynced(boolean byOne)
+        {
+            return synced || byOne && syncedByOne;
+        }
+
+        @Override
+        public boolean isExpected()
+        {
+            return expected;
+        }
+    }
+
+    private Future<Boolean> awaitRecord(TableFlushes flushes, TestRecord record)
+    {
+        return flushThreads.submit(() -> flushes.awaitRecord(record));
+    }
+
+    /**
+     * The flush waits for its record until every copy has synced it, or until the end of the time
+     * for records, however much its shards left of its budget.
+     */
+    @Test
+    public void testFlushWaitsForItsRecord() throws Exception
+    {
+        TableFlushes flushes = flushes(1);
+        Memtable memtable = memtable();
+        await(flush(flushes, memtable));
+        TestRecord record = new TestRecord();
+        record.syncedByOne = true;
+        Future<Boolean> wait = awaitRecord(flushes, record);
+        awaitLooks();
+        assertThat(wait.isDone()).isFalse();
+        record.synced = true;
+        assertThat(wait.get(1, TimeUnit.MINUTES)).isTrue();
+
+        Future<Boolean> expired = awaitRecord(flushes, new TestRecord());
+        awaitLooks();
+        clock.addAndGet(FlushBudget.RECORD_NANOS - 1);
+        awaitLooks();
+        assertThat(expired.isDone()).isFalse();
+        clock.incrementAndGet();
+        assertThat(expired.get(1, TimeUnit.MINUTES)).isFalse();
+    }
+
+    /**
+     * A flush whose sstables took longer than its budget gives its record the time that is kept for it.
+     */
+    @Test
+    public void testRecordHasItsTimeAfterALongWrite() throws Exception
+    {
+        TableFlushes flushes = flushes(1);
+        Memtable memtable = memtable();
+        await(flush(flushes, memtable));
+        clock.addAndGet(10 * TOTAL);
+        Future<Boolean> wait = awaitRecord(flushes, new TestRecord());
+        awaitLooks();
+        clock.addAndGet(FlushBudget.RECORD_NANOS - 1);
+        awaitLooks();
+        assertThat(wait.isDone()).isFalse();
+        clock.incrementAndGet();
+        assertThat(wait.get(1, TimeUnit.MINUTES)).isFalse();
+    }
+
+    /**
+     * Once a write is parked, whenever that is, the record has one second more, and none once a copy has synced it.
+     */
+    @Test
+    public void testParkedWriteCutsTheWaitForTheRecord() throws Exception
+    {
+        TableFlushes flushes = flushes(1);
+        Memtable memtable = memtable();
+        await(flush(flushes, memtable));
+        Future<Boolean> wait = awaitRecord(flushes, new TestRecord());
+        awaitLooks();
+        clock.addAndGet(TimeUnit.SECONDS.toNanos(3));
+        blocked.set(true);
+        awaitLooks();
+        // the write goes on: the end that it set stays
+        blocked.set(false);
+        clock.addAndGet(FlushBudget.PARKED_RECORD_NANOS - 1);
+        awaitLooks();
+        assertThat(wait.isDone()).isFalse();
+        clock.incrementAndGet();
+        assertThat(wait.get(1, TimeUnit.MINUTES)).isFalse();
+
+        blocked.set(true);
+        TestRecord record = new TestRecord();
+        Future<Boolean> one = awaitRecord(flushes, record);
+        awaitLooks();
+        assertThat(one.isDone()).isFalse();
+        record.syncedByOne = true;
+        assertThat(one.get(1, TimeUnit.MINUTES)).isFalse();
+
+        // no client waits during the replay
+        replay.set(true);
+        Future<Boolean> replayed = awaitRecord(flushes, record);
+        awaitLooks();
+        clock.addAndGet(FlushBudget.PARKED_RECORD_NANOS);
+        awaitLooks();
+        assertThat(replayed.isDone()).isFalse();
+        record.synced = true;
+        assertThat(replayed.get(1, TimeUnit.MINUTES)).isTrue();
+    }
+
+    /**
+     * Nobody waits for a record that no disk takes, nor once the shards close.
+     */
+    @Test
+    public void testRecordThatIsNotExpectedIsNotAwaited() throws Exception
+    {
+        TableFlushes flushes = flushes(1);
+        Memtable memtable = memtable();
+        await(flush(flushes, memtable));
+        TestRecord record = new TestRecord();
+        Future<Boolean> wait = awaitRecord(flushes, record);
+        awaitLooks();
+        record.expected = false;
+        assertThat(wait.get(1, TimeUnit.MINUTES)).isFalse();
+
+        Future<Boolean> closed = awaitRecord(flushes, new TestRecord());
+        awaitLooks();
+        flushes.close(0, TimeUnit.NANOSECONDS);
+        assertThat(closed.get(1, TimeUnit.MINUTES)).isFalse();
     }
 }

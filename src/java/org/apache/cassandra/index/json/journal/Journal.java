@@ -67,6 +67,8 @@ public final class Journal implements AutoCloseable
 
     static final long MIN_RETRY_NANOS = TimeUnit.SECONDS.toNanos(1);
     static final long MAX_RETRY_NANOS = TimeUnit.MINUTES.toNanos(1);
+    /** A copy that fails again before it was written for this long waits longer for its next try. */
+    static final long HEALTHY_NANOS = TimeUnit.MINUTES.toNanos(1);
     private static final int COPIES = 2;
     private static final long CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(JournalDisks.CHECK_PERIOD_MILLIS);
 
@@ -202,11 +204,14 @@ public final class Journal implements AutoCloseable
         }
     }
 
-    /** A copy whose new file failed: it is tried again after a back-off. */
+    /** The last failure of a copy whose new file failed: it is tried again after a back-off. */
     private static final class Failed
     {
         final long retryAt;
         final long backoff;
+        /** Whether the copy is written again, and since when. */
+        boolean isWritten;
+        long writtenSince;
 
         Failed(long retryAt, long backoff)
         {
@@ -228,7 +233,7 @@ public final class Journal implements AutoCloseable
     /** The copies removed whose threads have not closed their files yet. */
     private final Set<JournalCopy> closing = new HashSet<>();
     private final Map<Path, Failed> failed = new HashMap<>();
-    /** Why a copy failed last, null when none has. */
+    /** Why a copy failed last, or why the journal is broken; null when nothing failed. */
     @Nullable
     private Throwable lastFailure;
     private long nextFileNumber;
@@ -249,6 +254,7 @@ public final class Journal implements AutoCloseable
     private final Set<Long> undone = new HashSet<>();
 
     private volatile long durable;
+    private volatile Runnable availabilityListener = () -> {};
 
     /**
      * @param state the state read at startup, or that of a new index
@@ -499,6 +505,31 @@ public final class Journal implements AutoCloseable
         return isSynced.getAsBoolean();
     }
 
+    /**
+     * @param byOne whether one copy that has synced the record is enough
+     * @return whether the record is durable now, or synced by a copy when that is enough
+     */
+    public boolean isSynced(long sequence, boolean byOne)
+    {
+        if (durable >= sequence)
+            return true;
+        if (!byOne)
+            return false;
+        synchronized (this)
+        {
+            return isSyncedByOne(sequence);
+        }
+    }
+
+    /**
+     * @param listener called when {@link #isAvailable} changes, but for the close, under the lock of the journal: it
+     * must neither wait nor take a lock. Before the opening
+     */
+    public void listenToAvailability(Runnable listener)
+    {
+        availabilityListener = listener;
+    }
+
     private boolean isSyncedByOne(long sequence)
     {
         for (JournalCopy copy : copies)
@@ -575,6 +606,7 @@ public final class Journal implements AutoCloseable
         // first, and without an allocation: whatever fails below, nothing more becomes durable
         isBroken = true;
         isUnavailable = true;
+        lastFailure = cause;
         try
         {
             logger.error("The journal of {} failed, nothing is written to it until a restart", identity.tableId,
@@ -582,6 +614,7 @@ public final class Journal implements AutoCloseable
             for (JournalCopy copy : new ArrayList<>(copies))
                 remove(copy);
             undoWaiting();
+            availabilityListener.run();
         }
         catch (Throwable t)
         {
@@ -773,6 +806,21 @@ public final class Journal implements AutoCloseable
     }
 
     /**
+     * @return for an operator, why the journal is not {@linkplain #isAvailable available}, with the last error;
+     * {@code null} when it is
+     */
+    @Nullable
+    public synchronized String failure()
+    {
+        if (isAvailable())
+            return null;
+        if (isBroken)
+            return "The journal of the index failed and is not written any more, see the log: restart the node, or " +
+                   "drop the index and create it again (" + lastFailure + ')';
+        return "The journal of the index cannot be written, its files are tried again (" + lastFailure + ')';
+    }
+
+    /**
      * Makes every record handed durable, the lazy ones too, and the undo of every switch undone: before the node stops,
      * and before files that an undone switch names are deleted.
      *
@@ -831,6 +879,8 @@ public final class Journal implements AutoCloseable
             {
                 logger.error("The journal copy of {} in {} has not synced a record in {} ms, it is dropped",
                              identity.tableId, copy.directory, TimeUnit.NANOSECONDS.toMillis(timeout));
+                lastFailure = new IOException(copy.directory + " did not answer in " +
+                                              TimeUnit.NANOSECONDS.toMillis(timeout) + " ms");
                 remove(copy);
             }
         }
@@ -841,6 +891,9 @@ public final class Journal implements AutoCloseable
     private void remove(JournalCopy copy)
     {
         copies.remove(copy);
+        Failed failure = failed.get(copy.key());
+        if (failure != null)
+            failure.isWritten = false;
         closing.add(copy);
         copy.drop();
         notifyAll();
@@ -865,7 +918,8 @@ public final class Journal implements AutoCloseable
         long now = clock.nanoTime();
         Path key = copy.key();
         Failed before = failed.get(key);
-        long backoff = before == null ? MIN_RETRY_NANOS : Math.min(MAX_RETRY_NANOS, before.backoff * 2);
+        boolean isFirst = before == null || before.isWritten && now - before.writtenSince >= HEALTHY_NANOS;
+        long backoff = isFirst ? MIN_RETRY_NANOS : Math.min(MAX_RETRY_NANOS, before.backoff * 2);
         failed.put(key, new Failed(now + backoff, backoff));
         remove(copy);
         afterLoss();
@@ -891,6 +945,7 @@ public final class Journal implements AutoCloseable
         {
             isUnavailable = true;
             logger.error("No copy of the journal of {} can be written, new files are tried again", identity.tableId);
+            availabilityListener.run();
         }
         updateDurable();
         for (JournalCopy copy : copies)
@@ -994,11 +1049,17 @@ public final class Journal implements AutoCloseable
     {
         if (isBroken || !copies.contains(copy))
             return;
-        failed.remove(copy.key());
+        Failed failure = failed.get(copy.key());
+        if (failure != null && !failure.isWritten)
+        {
+            failure.isWritten = true;
+            failure.writtenSince = clock.nanoTime();
+        }
         if (isUnavailable && copy.isReady())
         {
             isUnavailable = false;
             logger.info("The journal of {} is written again in {}", identity.tableId, copy.directory);
+            availabilityListener.run();
         }
         updateDurable();
         // the waits for one copy, and that of the opening

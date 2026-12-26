@@ -47,11 +47,12 @@ public class FlushBudgetTest
     }
 
     @Test
-    public void testRecordEndsAtTheTotalOrOneSecondAfterAParkedWrite()
+    public void testRecordHasItsPartOrOneSecondAfterAParkedWrite()
     {
-        FlushBudget budget = new FlushBudget(START, seconds(30), true);
-        assertThat(budget.recordDeadline(Long.MAX_VALUE)).isEqualTo(START + seconds(30));
-        assertThat(budget.recordDeadline(START + seconds(26))).isEqualTo(START + seconds(27));
-        assertThat(budget.recordDeadline(START + seconds(29) + 1)).isEqualTo(START + seconds(30));
+        long start = START + seconds(3);
+        assertThat(FlushBudget.recordDeadline(start, Long.MAX_VALUE)).isEqualTo(start + seconds(5));
+        assertThat(FlushBudget.recordDeadline(start, start)).isEqualTo(start + seconds(1));
+        assertThat(FlushBudget.recordDeadline(start, start + seconds(2))).isEqualTo(start + seconds(3));
+        assertThat(FlushBudget.recordDeadline(start, start + seconds(4) + 1)).isEqualTo(start + seconds(5));
     }
 }

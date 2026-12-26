@@ -33,7 +33,6 @@ import java.util.function.LongSupplier;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.collect.MapMaker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -71,8 +70,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * table, so an expired wait, after which the memtable is released, leaves nothing that reads it.
  * <p>
  * The budget of a flush is kept until its epoch ends, for the commit hook of the flush, which waits for the record of
- * the flush with what the budget has left. An epoch ends when its memtable is discarded after the flush, which also
- * forgets its gaps; the epoch of a failed flush does not end before the node restarts. Thread-safe.
+ * the flush with what the budget has left (see {@link #awaitRecord}). The epoch of a failed flush does not end before
+ * the node restarts. Thread-safe.
  */
 public final class TableFlushes
 {
@@ -85,11 +84,8 @@ public final class TableFlushes
     private final long bootCounter;
     private final LongSupplier journalSequence;
     private final List<ShardFlush> shards;
-    /**
-     * The flushes whose epoch has not ended, by memtable: a memtable that the table no longer lists may get another
-     * epoch when it is asked for again.
-     */
-    private final Map<Memtable, Flushed> flushed = new MapMaker().weakKeys().makeMap();
+    /** The budgets of the flushes whose epoch has not ended, by epoch. */
+    private final Map<Long, FlushBudget> budgets = new ConcurrentHashMap<>();
     private final LongAdder gaps = new LongAdder();
     private final LongAdder failedCommits = new LongAdder();
     /** The epochs of the flushes that run and gave a gap to a shard. */
@@ -140,7 +136,7 @@ public final class TableFlushes
             epoch = queues.epochOf(memtable);
             longWait = node.tryLongWait();
             FlushBudget budget = new FlushBudget(node.now(), node.flushWaitNanos(), longWait);
-            flushed.put(memtable, new Flushed(epoch, budget));
+            budgets.put(epoch, budget);
             awaiting = true;
             await(epoch, budget, sstablesWritten);
         }
@@ -327,16 +323,54 @@ public final class TableFlushes
     }
 
     /**
-     * The epoch of the memtable has ended: its memtable was discarded after its flush. Its budget and its gaps are
-     * forgotten. Nothing is known of a memtable whose flush task did not run.
+     * The epoch has ended: the versions of its memtable are in live sstables and the shards hold them or have their gap
+     * recorded, or they are gone with the memtable. Its budget and its gaps are forgotten.
      */
-    public void epochEnded(Memtable memtable)
+    public void epochEnded(long epoch)
     {
-        Flushed ended = flushed.remove(memtable);
-        if (ended == null)
-            return;
-        for (ShardFlush shard : shards)
-            shard.queue.endEpoch(ended.epoch);
+        budgets.remove(epoch);
+        queues.endEpoch(epoch);
+    }
+
+    /** The record of a flush, on its way to the disks. */
+    public interface FlushRecord
+    {
+        /**
+         * @param byOne whether one copy that has synced it is enough
+         */
+        boolean isSynced(boolean byOne);
+
+        /** @return whether it can still be synced soon: false when no disk takes it, which nobody waits for */
+        boolean isExpected();
+    }
+
+    /**
+     * For the commit hook of a flush, on its flush thread: waits until the record of the flush is durable, or for
+     * {@link FlushBudget#RECORD_NANOS}. Once a write is parked for memtable space the record has
+     * {@link FlushBudget#PARKED_RECORD_NANOS} more at most, and none once a copy has synced it, but during commit log
+     * replay, in which no client waits. The record stays on its way when the wait ends.
+     *
+     * @return whether the record is durable
+     */
+    public boolean awaitRecord(FlushRecord record)
+    {
+        boolean replay = node.isCommitLogReplay();
+        long start = node.now();
+        long parkedAt = Long.MAX_VALUE;
+        while (!record.isSynced(parkedAt != Long.MAX_VALUE))
+        {
+            long now = node.now();
+            if (parkedAt == Long.MAX_VALUE && !replay && node.hasBlockedWrites())
+            {
+                parkedAt = now;
+                continue;
+            }
+            long left = FlushBudget.recordDeadline(start, parkedAt) - now;
+            if (left <= 0 || !record.isExpected() || isClosed() || Thread.currentThread().isInterrupted())
+                return false;
+            node.pause(Math.min(NodeFlushes.POLL_NANOS, left));
+        }
+        return record.isSynced(false);
     }
 
     /**
@@ -347,8 +381,7 @@ public final class TableFlushes
     @Nullable
     public FlushBudget budgetOf(Memtable memtable)
     {
-        Flushed flush = flushed.get(memtable);
-        return flush == null ? null : flush.budget;
+        return budgets.get(queues.epochs().knownEpochOf(memtable));
     }
 
     /**
@@ -419,27 +452,15 @@ public final class TableFlushes
 
     /** @return the flushes whose epoch has not ended */
     @VisibleForTesting
-    int keptBudgets()
+    public int keptBudgets()
     {
-        return flushed.size();
+        return budgets.size();
     }
 
     @Override
     public String toString()
     {
         return table;
-    }
-
-    private static final class Flushed
-    {
-        final long epoch;
-        final FlushBudget budget;
-
-        Flushed(long epoch, FlushBudget budget)
-        {
-            this.epoch = epoch;
-            this.budget = budget;
-        }
     }
 
     /**

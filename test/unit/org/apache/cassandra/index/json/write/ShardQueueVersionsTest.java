@@ -686,4 +686,27 @@ public class ShardQueueVersionsTest
         }
         throw new AssertionError(field + " is not in " + document);
     }
+
+    /**
+     * The same write again, as a hint or a replay brings it, is written again while the epoch of the stored document
+     * is open, and skipped once it has ended: the document is then as durable as the sstable.
+     */
+    @Test
+    public void testSameWriteIsSkippedOnceItsEpochHasEnded() throws Exception
+    {
+        open();
+        Cell<?> cell = value(10, "{\"a\":1}");
+        for (long epoch = 1; epoch <= 3; epoch++)
+        {
+            int applied = shard.applied.size();
+            QueueEntry same = entry(1, cell);
+            same.setEpoch(epoch);
+            offer(same, Lane.LIVE);
+            drain(100);
+            assertThat(shard.applied).hasSize(epoch < 3 ? applied + 1 : applied);
+            // the epoch of the document is still open at the second write, and has ended at the third
+            if (epoch == 2)
+                fixture.table.endEpoch(epoch);
+        }
+    }
 }

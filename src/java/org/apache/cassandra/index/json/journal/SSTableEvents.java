@@ -27,7 +27,7 @@ import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.TimeUUID;
 
 /**
- * The changes of the sstables of a table, which the journal records. None is recorded yet.
+ * The changes of the sstables of a table other than its flushes, which the journal records. None is recorded yet.
  */
 public final class SSTableEvents
 {

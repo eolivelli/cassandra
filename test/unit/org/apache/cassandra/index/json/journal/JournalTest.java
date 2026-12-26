@@ -54,10 +54,12 @@ import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.index.json.journal.Journal.SwitchResult;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -1196,6 +1198,53 @@ public class JournalTest
             }
             assertEquals(hits, writes.hits());
         }
+    }
+
+    /**
+     * New files can be written and the records after them cannot: the journal comes back less and less often. Once it
+     * has been written for a while the next failure is as the first one.
+     */
+    @Test
+    public void testBackOffGrowsWhileTheNextRecordsFail()
+    {
+        start(2, NO_ROTATION);
+        assertNull(journal.failure());
+        int losses = 0;
+        for (int second = 0; second < 60; second++)
+        {
+            if (journal.isAvailable())
+            {
+                failRecord();
+                losses++;
+            }
+            tryAgain(1);
+        }
+        // after 1, 2, 4, 8, 16 and 32 seconds
+        assertEquals(6, losses);
+        tryAgain(60);
+        assertNull(journal.failure());
+        tryAgain(60);
+        failRecord();
+        tryAgain(1);
+        assertTrue(journal.isAvailable());
+    }
+
+    private void failRecord()
+    {
+        try (Fault writes = memory.faults.failWrites(file -> true))
+        {
+            journal.append(pending(0, 0));
+            directories.runDisks();
+        }
+        assertFalse(journal.isAvailable());
+        assertThat(journal.failure()).contains("its files are tried again (java.io.IOException");
+    }
+
+    private void tryAgain(int seconds)
+    {
+        directories.clock.advance(seconds, TimeUnit.SECONDS);
+        journal.check();
+        directories.runDisks();
     }
 
     /**
