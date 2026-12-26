@@ -1508,6 +1508,7 @@ public abstract class ShardEngineTester
         QueryDescription a = term(STRING, bytes("a"));
         try (ShardReader reader = engine.acquireReader())
         {
+            assertThat(reader.documents()).isEqualTo(10);
             assertThat(reader.estimateMatches(few)).isEqualTo(3);
             // the tombstone is counted
             assertThat(reader.estimateMatches(many)).isEqualTo(7);

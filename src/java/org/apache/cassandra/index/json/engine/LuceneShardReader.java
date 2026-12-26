@@ -259,6 +259,13 @@ final class LuceneShardReader implements ShardReader
     }
 
     @Override
+    public long documents()
+    {
+        checkOpen();
+        return reader.maxDoc();
+    }
+
+    @Override
     public OptionalLong medianToken(TokenIntervals intervals) throws IOException
     {
         checkOpen();

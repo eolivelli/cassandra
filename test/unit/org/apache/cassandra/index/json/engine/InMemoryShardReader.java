@@ -100,6 +100,13 @@ class InMemoryShardReader implements ShardReader
     }
 
     @Override
+    public long documents()
+    {
+        checkOpen();
+        return documents.size();
+    }
+
+    @Override
     public long estimateMatches(QueryDescription query)
     {
         checkOpen();

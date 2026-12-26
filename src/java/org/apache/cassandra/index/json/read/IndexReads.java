@@ -20,8 +20,11 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -113,13 +116,20 @@ public final class IndexReads
     @VisibleForTesting
     static final int ESTIMATE_MAX_TEXT_BYTES = (int) (ESTIMATES_MAX_BYTES / 16);
 
+    /**
+     * The matches after which an estimate asks no other shard: the scaled number is then within about a third of
+     * the one of all the shards, two standard deviations, when the matches are spread over the ring.
+     */
+    @VisibleForTesting
+    static final int ESTIMATE_ENOUGH_MATCHES = 32;
+
     private final Index index;
     private final Supplier<IndexView> view;
     private final Supplier<ReadShards> shards;
     private volatile LongSupplier clock;
     private final RunningQueries queries;
     /** By the text of the filter. */
-    private final Cache<ByteBuffer, Long> estimates;
+    private final Cache<ByteBuffer, Estimate> estimates;
     private final ReadMetrics metrics = new ReadMetrics();
 
     /**
@@ -150,7 +160,8 @@ public final class IndexReads
         this.estimates = Caffeine.newBuilder()
                                  .expireAfterWrite(ESTIMATE_LIFETIME_SECONDS, TimeUnit.SECONDS)
                                  .maximumWeight(ESTIMATES_MAX_BYTES)
-                                 .weigher((ByteBuffer text, Long estimate) -> text.remaining() + ESTIMATE_ENTRY_BYTES)
+                                 .weigher((ByteBuffer text, Estimate estimate) ->
+                                          text.remaining() + ESTIMATE_ENTRY_BYTES)
                                  .executor(ImmediateExecutor.INSTANCE)
                                  .build();
     }
@@ -653,51 +664,114 @@ public final class IndexReads
     }
 
     /**
-     * The matches of the expression on this node, from the cost of its lead clause in each shard, as
-     * {@link ShardReader#estimateMatches} gives it. Kept for {@link #ESTIMATE_LIFETIME_SECONDS} by the text of the
-     * filter. A node without an open shard, or whose shards cannot tell, has none and answers 0.
+     * How many rows of this node match a filter, about.
      */
-    long estimate(JsonExpression expression)
+    static final class Estimate
+    {
+        /** That of a node which has no shard open, or whose shards cannot tell. */
+        static final Estimate NONE = new Estimate(0, true);
+
+        final long rows;
+        /** Whether it counts every shard, or enough matches: otherwise it only tells that they are few. */
+        private final boolean isPrecise;
+
+        @VisibleForTesting
+        Estimate(long rows, boolean isPrecise)
+        {
+            this.rows = rows;
+            this.isPrecise = isPrecise;
+        }
+
+        /** @param limit as in {@link #estimate} */
+        boolean answers(long limit)
+        {
+            return isPrecise || rows < limit;
+        }
+    }
+
+    /**
+     * The matches of the expression on this node, from the cost of its lead clause in its shards, as
+     * {@link ShardReader#estimateMatches} gives it. A shard has the rows of a slice of the ring, so those of the shards
+     * asked so far, the largest first, are scaled to the documents of all of them. No other shard is asked once the
+     * scaled number is below the limit, or {@link #ESTIMATE_ENOUGH_MATCHES} are found. Kept for
+     * {@link #ESTIMATE_LIFETIME_SECONDS} by the text of the filter.
+     *
+     * @param limit the rows wanted, below which how many match makes no difference; 0 when it does
+     */
+    Estimate estimate(JsonExpression expression, long limit)
     {
         ReadShards open = shards.get();
         if (open == null)
-            return 0;
-        Long kept = estimates.getIfPresent(expression.text());
-        if (kept != null)
+            return Estimate.NONE;
+        Estimate kept = estimates.getIfPresent(expression.text());
+        if (kept != null && kept.answers(limit))
             return kept;
         QueryBuilder.PreparedQuery query = new QueryBuilder(open.documentSettings()).prepare(expression.ids()
                                                                                                        .expression()
                                                                                                        .filter(),
                                                                                              expression.ids());
-        long sum = 0;
+        Map<IndexShard, Long> documents = new IdentityHashMap<>();
+        long total = 0;
         for (IndexShard shard : open.shards())
         {
             try (ShardReader reader = shard.engine().acquireReader())
             {
-                sum = LongMath.saturatedAdd(sum, reader.estimateMatches(query.bind(shard.dedicatedPaths())));
+                documents.put(shard, reader.documents());
             }
             catch (IOException | IllegalStateException e)
             {
-                // failed or closed meanwhile
-                NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES,
-                                 "The shard {} of the JSON index {} cannot estimate the matches of a query: {}",
-                                 shard, index.getIndexMetadata().name, e.toString());
-                return 0;
+                return cannotEstimate(shard, e);
             }
+            total += documents.get(shard);
         }
-        keep(expression.text(), sum);
-        return sum;
+        List<IndexShard> largestFirst = new ArrayList<>(documents.keySet());
+        largestFirst.sort(Comparator.comparing(documents::get, Comparator.reverseOrder()));
+        long asked = 0;
+        long matches = 0;
+        Estimate estimate = Estimate.NONE;
+        for (IndexShard shard : largestFirst)
+        {
+            if (asked == total)
+                break;
+            try (ShardReader reader = shard.engine().acquireReader())
+            {
+                matches = LongMath.saturatedAdd(matches, reader.estimateMatches(query.bind(shard.dedicatedPaths())));
+            }
+            catch (IOException | IllegalStateException e)
+            {
+                return cannotEstimate(shard, e);
+            }
+            asked += documents.get(shard);
+            if (asked == total)
+                estimate = new Estimate(matches, true);
+            else
+                estimate = new Estimate(Math.round((double) matches * total / asked),
+                                        matches >= ESTIMATE_ENOUGH_MATCHES);
+            if (estimate.answers(limit))
+                break;
+        }
+        keep(expression.text(), estimate);
+        return estimate;
+    }
+
+    /** The shard failed or was closed meanwhile. */
+    private Estimate cannotEstimate(IndexShard shard, Exception failure)
+    {
+        NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES,
+                         "The shard {} of the JSON index {} cannot estimate the matches of a query: {}",
+                         shard, index.getIndexMetadata().name, failure.toString());
+        return Estimate.NONE;
     }
 
     @VisibleForTesting
-    void keep(ByteBuffer text, long estimate)
+    void keep(ByteBuffer text, Estimate estimate)
     {
         if (text.remaining() <= ESTIMATE_MAX_TEXT_BYTES)
             estimates.put(ByteBufferUtil.clone(text), estimate);
     }
 
     @VisibleForTesting
-    Cache<ByteBuffer, Long> estimates()
+    Cache<ByteBuffer, Estimate> estimates()
     {
         return estimates;
     }

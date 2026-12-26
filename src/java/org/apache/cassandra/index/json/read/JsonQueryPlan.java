@@ -59,8 +59,9 @@ final class JsonQueryPlan implements Index.QueryPlan
     private final Index index;
     private final RowFilter.CustomExpression expression;
     private final RowFilter postIndexFilter;
-    /** Negative until computed; a race computes it twice. */
-    private volatile long estimate = -1;
+    /** Null until computed; a race computes it twice. */
+    @Nullable
+    private volatile IndexReads.Estimate estimate;
     /** The expression as {@link #readiness} parsed it, for the searcher; null before. */
     @Nullable
     private volatile JsonExpression parsed;
@@ -94,15 +95,21 @@ final class JsonQueryPlan implements Index.QueryPlan
     @Override
     public long getEstimatedResultRows()
     {
+        return estimatedRows(0);
+    }
+
+    /** @param limit as in {@link IndexReads#estimate} */
+    private long estimatedRows(long limit)
+    {
         if (!(expression instanceof JsonExpression))
             return 0;
-        long known = estimate;
-        if (known < 0)
+        IndexReads.Estimate known = estimate;
+        if (known == null || !known.answers(limit))
         {
-            known = reads.estimate((JsonExpression) expression);
+            known = reads.estimate((JsonExpression) expression, limit);
             estimate = known;
         }
-        return known;
+        return known.rows;
     }
 
     /**
@@ -188,7 +195,8 @@ final class JsonQueryPlan implements Index.QueryPlan
     public boolean runsInOneRound(ReadCommand command)
     {
         // each node may hold less than a page, or nothing at all when this one has no shard to estimate from
-        return getEstimatedResultRows() < command.limits().count();
+        int limit = command.limits().count();
+        return estimatedRows(limit) < limit;
     }
 
     @Override

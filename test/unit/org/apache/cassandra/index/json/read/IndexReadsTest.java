@@ -1254,15 +1254,15 @@ public class IndexReadsTest extends CQLTester
     @Test
     public void testEstimatesKeptAreBounded()
     {
-        Cache<ByteBuffer, Long> kept = reads.estimates();
+        Cache<ByteBuffer, IndexReads.Estimate> kept = reads.estimates();
         for (int i = 0; i < 2 * IndexReads.ESTIMATES_MAX_ENTRIES; i++)
-            reads.keep(text("{\"filter\": {\"a\": " + i + "}}"), i);
+            reads.keep(text("{\"filter\": {\"a\": " + i + "}}"), new IndexReads.Estimate(i, true));
         kept.cleanUp();
         assertThat(kept.estimatedSize()).isPositive().isLessThanOrEqualTo(IndexReads.ESTIMATES_MAX_ENTRIES);
 
         int longest = IndexReads.ESTIMATE_MAX_TEXT_BYTES;
         for (int i = 0; i < 64; i++)
-            reads.keep(text(i + "x".repeat(longest - String.valueOf(i).length())), i);
+            reads.keep(text(i + "x".repeat(longest - String.valueOf(i).length())), new IndexReads.Estimate(i, true));
         kept.cleanUp();
         assertThat(kept.policy().eviction().get().weightedSize().getAsLong())
         .isLessThanOrEqualTo(IndexReads.ESTIMATES_MAX_BYTES);
@@ -1272,9 +1272,9 @@ public class IndexReadsTest extends CQLTester
                                           queries);
         ByteBuffer atLimit = text("y".repeat(longest));
         ByteBuffer above = text("y".repeat(longest + 1));
-        empty.keep(atLimit, 7);
-        empty.keep(above, 8);
-        assertThat(empty.estimates().getIfPresent(atLimit)).isEqualTo(7);
+        empty.keep(atLimit, new IndexReads.Estimate(7, true));
+        empty.keep(above, new IndexReads.Estimate(8, true));
+        assertThat(empty.estimates().getIfPresent(atLimit).rows).isEqualTo(7);
         assertThat(empty.estimates().getIfPresent(above)).isNull();
         assertThat(atLimit.remaining()).isEqualTo(longest);
     }
@@ -1821,6 +1821,56 @@ public class IndexReadsTest extends CQLTester
         assertThat(reads.queryPlanFor(command("{}").rowFilter(), false).getEstimatedResultRows()).isZero();
         assertThat(estimates).hasValue(shards.size());
         assertThat(openReaders).hasValue(0);
+    }
+
+    /**
+     * An estimate asks the shards until it is known how many ranges a read starts with. The two shards have about half
+     * of the documents each.
+     */
+    @Test
+    public void testEstimateAsksNoMoreShardsThanItNeeds() throws Exception
+    {
+        int rows = 500;
+        for (int k = 0; k < rows; k++)
+            indexDocument(k, "{\"n\": " + k + ", \"half\": " + k % 2 + ", \"tenth\": " + k % 10 + '}');
+        refresh();
+
+        // few rows, or none: less than a page, whichever shard has them
+        assertThat(oneRound("{\"filter\": {\"n\": 7}}", 20, 1)).isTrue();
+        assertThat(oneRound("{\"filter\": {\"n\": -1}}", 1, 1)).isTrue();
+        assertThat(oneRound("{\"filter\": {\"n\": {\"$in\": [1, 2, 3, 4, 5, 6, 7, 8]}}}", 20, 1)).isTrue();
+        // one shard has enough matches to tell how many there are
+        assertThat(oneRound("{\"filter\": {\"half\": 0}}", 20, 1)).isFalse();
+        // it has not here, and the number is above the page
+        assertThat(oneRound("{\"filter\": {\"tenth\": 0}}", 20, 2)).isFalse();
+
+        String half = "{\"filter\": {\"half\": 1}}";
+        assertThat(plan(half).getEstimatedResultRows()).isBetween(rows / 3L, 2L * rows / 3);
+        assertThat(plan("{\"filter\": {\"tenth\": 1}}").getEstimatedResultRows()).isEqualTo(rows / 10);
+
+        // "few" for a page is kept, but does not answer for a smaller one, nor when the number is wanted
+        String five = "{\"filter\": {\"n\": {\"$in\": [11, 12, 13, 14, 15]}}}";
+        assertThat(oneRound(five, 100, 1)).isTrue();
+        assertThat(oneRound(five, 100, 0)).isTrue();
+        assertThat(oneRound(five, 1, 2)).isFalse();
+        assertThat(oneRound(five, 100, 0)).isTrue();
+        assertThat(plan(five).getEstimatedResultRows()).isEqualTo(5);
+        assertThat(openReaders).hasValue(0);
+    }
+
+    private Index.QueryPlan plan(String expression)
+    {
+        return reads.queryPlanFor(command(expression).rowFilter(), false);
+    }
+
+    /** @param asked the shards that the estimate asks */
+    private boolean oneRound(String expression, int limit, int asked)
+    {
+        PartitionRangeReadCommand command = command(expression).withUpdatedLimit(DataLimits.cqlLimits(limit));
+        estimates.set(0);
+        boolean oneRound = reads.queryPlanFor(command.rowFilter(), false).runsInOneRound(command);
+        assertThat(estimates).as(expression).hasValue(asked);
+        return oneRound;
     }
 
     /**
