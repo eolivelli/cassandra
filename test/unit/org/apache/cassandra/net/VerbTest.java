@@ -29,6 +29,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.MutationVerbHandler;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertThrows;
@@ -62,6 +63,42 @@ public class VerbTest
         {
             DatabaseDescriptor.setStorageCompatibilityMode(before);
         }
+    }
+
+    /** The ids are part of the protocol: a node of another release sends them. */
+    @Test
+    public void jsonIndexVerbsHaveFixedIds()
+    {
+        assertEquals(500, Verb.JSON_INDEX_SEARCH_REQ.id);
+        assertEquals(501, Verb.JSON_INDEX_SEARCH_RSP.id);
+        assertEquals(502, Verb.JSON_INDEX_CANCEL_REQ.id);
+        assertEquals(503, Verb.JSON_INDEX_STALE_KEYS_REQ.id);
+        assertEquals(Verb.JSON_INDEX_SEARCH_RSP, Verb.JSON_INDEX_SEARCH_REQ.responseVerb);
+        assertTrue(Verb.JSON_INDEX_SEARCH_RSP.isResponse());
+    }
+
+    /** A search never runs on the threads of the reads, nor takes the connection of gossip. */
+    @Test
+    public void jsonIndexVerbsHaveFixedAttributes()
+    {
+        // for the timeouts
+        DatabaseDescriptor.daemonInitialization();
+        for (Verb request : new Verb[]{ Verb.JSON_INDEX_SEARCH_REQ, Verb.JSON_INDEX_CANCEL_REQ,
+                                        Verb.JSON_INDEX_STALE_KEYS_REQ })
+            assertEquals(request.name(), Stage.IMMEDIATE, request.stage);
+        assertEquals(Stage.REQUEST_RESPONSE, Verb.JSON_INDEX_SEARCH_RSP.stage);
+
+        assertEquals(Verb.Priority.P3, Verb.JSON_INDEX_SEARCH_REQ.priority);
+        assertEquals(Verb.Priority.P2, Verb.JSON_INDEX_SEARCH_RSP.priority);
+        assertEquals(Verb.Priority.P1, Verb.JSON_INDEX_CANCEL_REQ.priority);
+        assertEquals(Verb.Priority.P2, Verb.JSON_INDEX_STALE_KEYS_REQ.priority);
+
+        long rangeTimeout = DatabaseDescriptor.getRangeRpcTimeout(NANOSECONDS);
+        assertEquals(rangeTimeout, Verb.JSON_INDEX_SEARCH_REQ.expiresAfterNanos());
+        assertEquals(rangeTimeout, Verb.JSON_INDEX_SEARCH_RSP.expiresAfterNanos());
+        assertEquals(rangeTimeout, Verb.JSON_INDEX_CANCEL_REQ.expiresAfterNanos());
+        assertEquals(DatabaseDescriptor.getRpcTimeout(NANOSECONDS),
+                     Verb.JSON_INDEX_STALE_KEYS_REQ.expiresAfterNanos());
     }
 
     @Test

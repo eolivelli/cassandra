@@ -127,6 +127,42 @@ public class Dse6RefusedVerbTest
         }
     }
 
+    /** The messages of the JSON index are refused in the same way. */
+    @Test
+    public void jsonIndexVerbsAreRefused() throws Throwable
+    {
+        InboundSockets inbound = new InboundSockets(new InboundConnectionSettings().withAcceptMessaging(null));
+        inbound.open().sync();
+        InetAddressAndPort peer = inbound.sockets().stream().map(s -> s.settings.bindAddress).findFirst().get();
+        MessagingService messaging = MessagingService.instance();
+        int minClusterVersionBefore = messaging.versions.minClusterVersion;
+        messaging.versions.set(peer, VERSION_3014);
+        JsonIndexVerbs.installSearch(NoPayload.serializer, NoPayload.serializer, message -> {});
+        JsonIndexVerbs.installCancel(NoPayload.serializer, message -> {});
+        JsonIndexVerbs.installStaleKeys(NoPayload.serializer, message -> {});
+        try
+        {
+            for (Verb verb : new Verb[]{ Verb.JSON_INDEX_SEARCH_REQ, Verb.JSON_INDEX_CANCEL_REQ,
+                                         Verb.JSON_INDEX_STALE_KEYS_REQ })
+            {
+                CompletableFuture<RequestFailureReason> failure = new CompletableFuture<>();
+                messaging.sendWithCallback(Message.out(verb, noPayload), peer, failureCallback(failure));
+                assertSame(verb.name(), RequestFailureReason.UNKNOWN, failure.get(30, TimeUnit.SECONDS));
+                assertEquals(1, DseCompatRefusals.count("verb " + verb + " to a DSE peer"));
+            }
+        }
+        finally
+        {
+            JsonIndexVerbs.searchRequest.uninstall();
+            JsonIndexVerbs.searchResponse.uninstall();
+            JsonIndexVerbs.cancelRequest.uninstall();
+            JsonIndexVerbs.staleKeysRequest.uninstall();
+            messaging.closeOutboundNow(peer);
+            inbound.close().get(30, TimeUnit.SECONDS);
+            forget(messaging, peer, minClusterVersionBefore);
+        }
+    }
+
     /**
      * With the mode off nothing is refused: a message to a peer recorded below 4.0 (which no handshake records without
      * the mode) is queued on a connection like any other, its callback left to its timeout.

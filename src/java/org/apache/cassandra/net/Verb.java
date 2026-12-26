@@ -219,6 +219,12 @@ public class Verb
     public static Verb PAXOS2_CLEANUP_COMPLETE_RSP      = new Verb("PAXOS2_CLEANUP_COMPLETE_RSP", 59, P2, repairTimeout, PAXOS_REPAIR, () -> NoPayload.serializer,          () -> ResponseVerbHandler.instance                             );
     public static Verb PAXOS2_CLEANUP_COMPLETE_REQ      = new Verb("PAXOS2_CLEANUP_COMPLETE_REQ", 48, P2, repairTimeout, PAXOS_REPAIR, () -> PaxosCleanupComplete.serializer, () -> PaxosCleanupComplete.verbHandler,  PAXOS2_CLEANUP_COMPLETE_RSP);
 
+    // the JSON index. The ids 500 to 799 belong to this fork: Cassandra uses up to 201, and 801 to 821
+    public static Verb JSON_INDEX_SEARCH_RSP     = new Verb("JSON_INDEX_SEARCH_RSP",     501, P2, rangeTimeout, REQUEST_RESPONSE, () -> JsonIndexVerbs.searchResponse,    () -> ResponseVerbHandler.instance);
+    public static Verb JSON_INDEX_SEARCH_REQ     = new Verb("JSON_INDEX_SEARCH_REQ",     500, P3, rangeTimeout, IMMEDIATE,        () -> JsonIndexVerbs.searchRequest,     () -> JsonIndexVerbs.searchRequest, JSON_INDEX_SEARCH_RSP);
+    public static Verb JSON_INDEX_CANCEL_REQ     = new Verb("JSON_INDEX_CANCEL_REQ",     502, P1, rangeTimeout, IMMEDIATE,        () -> JsonIndexVerbs.cancelRequest,     () -> JsonIndexVerbs.cancelRequest);
+    public static Verb JSON_INDEX_STALE_KEYS_REQ = new Verb("JSON_INDEX_STALE_KEYS_REQ", 503, P2, rpcTimeout,   IMMEDIATE,        () -> JsonIndexVerbs.staleKeysRequest,  () -> JsonIndexVerbs.staleKeysRequest);
+
     // generic failure response
     public static Verb FAILURE_RSP            = new Verb("FAILURE_RSP",            99,  P0, noTimeout,       REQUEST_RESPONSE,  () -> RequestFailureReason.serializer,      CustomResponseVerbHandlerProvider.instance                     );
 
@@ -237,7 +243,7 @@ public class Verb
     @Deprecated(since = "4.0")
     public static Verb INTERNAL_RSP           = new Verb("INTERNAL_RSP",           23,  P1, rpcTimeout,      INTERNAL_RESPONSE, () -> null,                                 () -> ResponseVerbHandler.instance                             );
 
-    // largest used public static Verb ID: 116
+    // largest used public static Verb ID: 116; the JSON index has 500 to 503
 
     // CUSTOM VERBS
     public static Verb UNUSED_CUSTOM_VERB     = new Verb("UNUSED_CUSTOM_VERB", CUSTOM,0,P1, rpcTimeout,      INTERNAL_RESPONSE, () -> null,                                 () -> null                                                     );

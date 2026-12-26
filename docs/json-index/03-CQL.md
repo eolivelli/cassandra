@@ -323,6 +323,8 @@ instead of dropping the message; an index the replica does not know fails with `
 expression that the replica cannot parse although its coordinator could: another replica may. The index has
 three `RequestFailureReason` codes of its own: `INDEX_OVERLOADED`, `INDEX_RESULT_TOO_LARGE`,
 `INDEX_RANGE_INCOMPLETE` (a change, [section 13](10-PROJECT.md); older peers decode an unknown code as `UNKNOWN`).
+A search verb that reaches a node which has opened no JSON index fails with `INCOMPATIBLE_SCHEMA`, since the node cannot
+read the message.
 
 **Version gates.** DDL is gated on the minimum version of the cluster; an unknown minimum is a rejection. A query is
 gated by the release versions of **the replicas it contacts**, which gossip always has for a live node: a gate on the

@@ -508,8 +508,11 @@ filter does (section 10.3):
   subclass of `ReadFailureException` carries it. For a vector sort the verified rows count in `search_space` only
   ([section 14.2](07-SEARCH.md)).
 
-**Verbs.** Four constants of `Verb`, with ids reserved above the range Cassandra uses
-([section 13](10-PROJECT.md)), sent only to nodes whose release knows them:
+**Verbs.** Four constants of `Verb`, with ids that Cassandra does not use ([section 13](10-PROJECT.md)), sent only to
+nodes whose gossiped release has them. A node that does not know an id closes the connection, at each such message. The
+check cannot tell an HCD 2 build without the verbs from one that has them, as both gossip the same release number: a
+search must not reach such a node, see C38. A replica that fails with `INCOMPATIBLE_SCHEMA`, as it has opened no JSON
+index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to another replica.
 
 | Verb | Use |
 | :--- | :--- |
