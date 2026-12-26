@@ -48,6 +48,7 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.json.builds.TableBuilds;
 import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
+import org.apache.cassandra.index.json.read.IndexReads;
 import org.apache.cassandra.index.json.status.IndexStatus;
 import org.apache.cassandra.index.json.write.IndexWrites;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -124,6 +125,7 @@ public final class IndexLifecycle
     private final ColumnFamilyStore table;
     private final IndexStatus status;
     private final Supplier<IndexWrites> writes;
+    private final Supplier<IndexReads> reads;
     private final boolean inert;
     private final ViewListener viewListener = new ViewListener();
     private final AtomicBoolean listening = new AtomicBoolean();
@@ -185,12 +187,14 @@ public final class IndexLifecycle
                           IndexMetadata metadata,
                           IndexStatus status,
                           Supplier<IndexWrites> writes,
+                          Supplier<IndexReads> reads,
                           boolean inert)
     {
         this.index = index;
         this.table = table;
         this.status = status;
         this.writes = writes;
+        this.reads = reads;
         this.inert = inert;
         this.view = IndexView.of(table.metadata(), metadata);
     }
@@ -237,7 +241,7 @@ public final class IndexLifecycle
             Schema.instance.registerListener(viewListener);
             if (view.handlesDocuments())
                 metrics = new JsonIndexTableMetrics(table.getKeyspaceName(), table.getTableName(),
-                                                    writes.get().metrics(), this::shards);
+                                                    writes.get().metrics(), reads.get().metrics(), this::shards);
         }
     }
 

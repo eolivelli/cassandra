@@ -924,7 +924,7 @@ clean.
 | Failure | Behaviour |
 | :--- | :--- |
 | Invalid JSON, a document over a limit | rejected by `Index.validate` on the coordinator. A document that reaches the indexer anyway is indexed as [section 4.5](02-DOCUMENT-MODEL.md) says (invalid JSON: system fields only, no `_doc`) |
-| Lucene rejects one document without closing the writer | a **rejected document** is indexed for the key: the system fields, with its own version and epoch, and `_recheck` (and `_vord` −1 when a vector index exists). It is not a placeholder: no `_reindex`, no refresh, not counted with them. The ordinary rules apply to the next write |
+| The document of a row cannot be made (an unexpected exception, not an `Error`), or Lucene rejects it without closing the writer | a **rejected document** is indexed for the key: the system fields, with its own version and epoch, and `_recheck` (and `_vord` −1 when a vector index exists). It is not a placeholder: no `_reindex`, no refresh, not counted with them. The ordinary rules apply to the next write |
 | The indexers or a commit are **slow** | nothing fails: coordinators refuse client writes when a majority of the local replicas is slow, a full queue or an expired flush leaves a gap (sections 6.3, 6.5) |
 | Tragic `IndexWriter` event, a failed commit or merge, corruption found by a search, a thread without progress for `shard_stall_timeout`, the document limit of a shard | the **shard** is failed |
 | Low disk space | below |

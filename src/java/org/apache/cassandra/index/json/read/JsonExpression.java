@@ -18,19 +18,26 @@ package org.apache.cassandra.index.json.read;
 
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.matcher.JsonMatcher;
+import org.apache.cassandra.index.json.metrics.ReadMetrics;
 import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.QuerySort;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.NoSpamLogger;
 
 /**
  * The custom expression of a JSON index, parsed: on the coordinator from the text of the statement, on a replica from
@@ -39,6 +46,9 @@ import org.apache.cassandra.schema.TableMetadata;
  */
 final class JsonExpression extends RowFilter.CustomExpression
 {
+    private static final Logger logger = LoggerFactory.getLogger(JsonExpression.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
+
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
 
     private final ByteBuffer text;
@@ -49,6 +59,7 @@ final class JsonExpression extends RowFilter.CustomExpression
     private final ColumnMetadata column;
     @Nullable
     private final QuerySort sort;
+    private final ReadMetrics metrics;
 
     /**
      * @param value as sent to the replicas
@@ -57,6 +68,7 @@ final class JsonExpression extends RowFilter.CustomExpression
      * @param pathIndexNonces of the fingerprint
      * @param column of the documents
      * @param sort {@code null} when the rows are not sorted
+     * @param metrics of the reads of the index
      */
     JsonExpression(TableMetadata table,
                    IndexMetadata index,
@@ -66,7 +78,8 @@ final class JsonExpression extends RowFilter.CustomExpression
                    List<String> pathIndexNonces,
                    IdConditions ids,
                    ColumnMetadata column,
-                   @Nullable QuerySort sort)
+                   @Nullable QuerySort sort,
+                   ReadMetrics metrics)
     {
         super(table, index, value);
         this.text = text;
@@ -76,6 +89,7 @@ final class JsonExpression extends RowFilter.CustomExpression
         this.matcher = new JsonMatcher(ids);
         this.column = column;
         this.sort = sort;
+        this.metrics = metrics;
     }
 
     /**
@@ -135,12 +149,31 @@ final class JsonExpression extends RowFilter.CustomExpression
     }
 
     /**
+     * A row on which the matcher fails matches no filter, as one whose document is not valid: it is counted and logged,
+     * and the other rows are answered.
+     *
      * @param document the text of the row, null when it has none
      * @param stopped as {@link JsonMatcher#matches}
      */
     boolean matches(DecoratedKey partitionKey, @Nullable ByteBuffer document, BooleanSupplier stopped)
     {
-        return matcher.matches(partitionKey.getKey(), document, stopped);
+        try
+        {
+            return matcher.matches(partitionKey.getKey(), document, stopped);
+        }
+        catch (OperationStoppedException e)
+        {
+            throw e;
+        }
+        catch (RuntimeException e)
+        {
+            metrics.matchFailures.mark();
+            // the message may have a value of the document
+            noSpamLogger.error("A query of the JSON index {} leaves out the row of {}, on which its filter failed: {}",
+                               getTargetIndex().name, partitionKey, e.getClass().getName());
+            logger.debug("A filter failed on a row", e);
+            return false;
+        }
     }
 
     /**

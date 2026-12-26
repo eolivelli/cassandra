@@ -1,0 +1,221 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import com.datastax.driver.core.Row;
+import com.datastax.driver.core.exceptions.ReadFailureException;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import org.awaitility.Awaitility;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexStatusManager;
+import org.apache.cassandra.index.json.fault.FaultPointRule;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMRules;
+import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * A row on which the code of the index fails unexpectedly does not fail the index, nor the queries that read it.
+ */
+@RunWith(BMUnitRunner.class)
+@BMRules(rules = {
+        @BMRule(name = "document of a bad row",
+                targetClass = "org.apache.cassandra.index.json.document.DocumentBuilder",
+                targetMethod = "document",
+                targetLocation = FaultPointRule.AT_ENTRY,
+                condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.failsToIndex($3)",
+                action = "throw new java.lang.IllegalStateException(\"injected\")"),
+        @BMRule(name = "error of the document of a bad row",
+                targetClass = "org.apache.cassandra.index.json.document.DocumentBuilder",
+                targetMethod = "document",
+                targetLocation = FaultPointRule.AT_ENTRY,
+                condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.breaksTheShard($3)",
+                action = "throw new java.lang.StackOverflowError(\"injected\")"),
+        @BMRule(name = "filter on a bad row",
+                targetClass = "org.apache.cassandra.index.json.matcher.JsonMatcher",
+                targetMethod = "matches",
+                targetLocation = FaultPointRule.AT_ENTRY,
+                condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.failsToMatch($2)",
+                action = "throw new java.lang.IllegalStateException(\"injected\")")
+})
+public class JsonIndexBadRowTest extends CQLTester
+{
+    private static final String BAD = "{\"a\": 1, \"bad\": true}";
+    private static final String GOOD = "{\"a\": 1}";
+
+    private static volatile boolean failsToIndex;
+    private static volatile boolean failsToMatch;
+    private static volatile boolean breaksTheShard;
+
+    private StorageCompatibilityMode mode;
+    private boolean allowCreate;
+
+    @BeforeClass
+    public static void connect()
+    {
+        requireNetwork();
+    }
+
+    @Before
+    public void allowCreate()
+    {
+        mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        allowCreate = DatabaseDescriptor.getRawConfig().json_index.allow_create;
+        DatabaseDescriptor.getRawConfig().json_index.allow_create = true;
+    }
+
+    @After
+    public void restore()
+    {
+        failsToIndex = false;
+        failsToMatch = false;
+        breaksTheShard = false;
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        DatabaseDescriptor.getRawConfig().json_index.allow_create = allowCreate;
+    }
+
+    /** Called by a rule. */
+    public static boolean failsToIndex(ByteBuffer document)
+    {
+        return failsToIndex && isBad(document);
+    }
+
+    /** Called by a rule. */
+    public static boolean failsToMatch(ByteBuffer document)
+    {
+        return failsToMatch && isBad(document);
+    }
+
+    /** Called by a rule. */
+    public static boolean breaksTheShard(ByteBuffer document)
+    {
+        return breaksTheShard && isBad(document);
+    }
+
+    private static boolean isBad(ByteBuffer document)
+    {
+        return document != null && UTF_8.decode(document.duplicate()).toString().equals(BAD);
+    }
+
+    @Test
+    public void testBadRows() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        failsToIndex = true;
+        insert(1, GOOD);
+        insert(2, BAD);
+        insert(3, GOOD);
+        JsonIndex index = createJsonIndex("i");
+        assertThat(index.lifecycle().shards().rejectedDocuments()).isEqualTo(1);
+
+        insert(4, BAD);
+        insert(5, GOOD);
+        // each query reads the rows of the rejected documents
+        assertKeys("{\"a\": 1}", 1, 2, 3, 4, 5);
+        assertKeys("{\"bad\": true}", 2, 4);
+        assertKeys("{\"a\": 2}");
+        assertThat(index.lifecycle().shards().rejectedDocuments()).isEqualTo(2);
+        assertThat(index.reads().metrics().matchFailures.getCount()).isZero();
+
+        // such a row matches nothing
+        failsToMatch = true;
+        assertKeys("{\"a\": 1}", 1, 3, 5);
+        assertThat(index.reads().metrics().matchFailures.getCount()).isEqualTo(2);
+        assertKeys("{\"a\": {\"$ne\": 2}}", 1, 3, 5);
+        String byKey = "SELECT k FROM %s WHERE k = ? AND expr(i, '{\"filter\": {\"a\": 1}}')";
+        assertRowsNet(executeNet(byKey, 2));
+        assertRowsNet(executeNet(byKey, 3), row(3));
+
+        // a write takes the place of a rejected document
+        failsToMatch = false;
+        failsToIndex = false;
+        insert(2, BAD);
+        insert(4, "{\"a\": 2}");
+        assertKeys("{\"a\": 1}", 1, 2, 3, 5);
+        assertKeys("{\"a\": 2}", 4);
+        assertThat(index.lifecycle().shards().rejectedDocuments()).isEqualTo(2);
+        assertThat(hasFailedShard(index)).isFalse();
+        assertThat(index.status().failure()).isNull();
+    }
+
+    @Test
+    public void testErrorFailsTheShard() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("broken");
+        breaksTheShard = true;
+        insert(1, BAD);
+        // this query waits for the write
+        assertThatThrownBy(() -> executeNet("SELECT k FROM %s WHERE expr(broken, ?)",
+                                            "{\"filter\": {\"a\": 1}, \"refresh\": \"wait_for\"}"))
+            .isInstanceOf(ReadFailureException.class);
+        assertThat(hasFailedShard(index)).isTrue();
+        assertThat(index.lifecycle().shards().rejectedDocuments()).isZero();
+    }
+
+    private JsonIndex createJsonIndex(String name) throws Throwable
+    {
+        createIndexAsync("CREATE CUSTOM INDEX " + name + " ON %s (doc) USING 'JsonIndex'");
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(),
+                                                                          KEYSPACE, name)
+                               == Index.Status.BUILD_SUCCEEDED);
+        return (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name);
+    }
+
+    private static boolean hasFailedShard(JsonIndex index)
+    {
+        for (ShardQueue queue : index.lifecycle().shards().queues().queues())
+            if (queue.hasFailed())
+                return true;
+        return false;
+    }
+
+    private void insert(int key, String document) throws Throwable
+    {
+        executeNet("INSERT INTO %s (k, doc) VALUES (?, ?)", key, document);
+    }
+
+    private void assertKeys(String filter, Integer... keys) throws Throwable
+    {
+        List<Integer> found = new ArrayList<>();
+        for (Row row : executeNet("SELECT k FROM %s WHERE expr(i, ?)",
+                                  "{\"filter\": " + filter + ", \"refresh\": \"wait_for\"}"))
+            found.add(row.getInt("k"));
+        assertThat(found).containsExactlyInAnyOrder(keys);
+    }
+}

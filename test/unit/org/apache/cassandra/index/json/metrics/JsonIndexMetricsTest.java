@@ -82,6 +82,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "FailedShards",
                                                             "FlushWaitsExpired",
                                                             "Gaps",
+                                                            "MatchFailures",
                                                             "Pressure",
                                                             "QueueDelay",
                                                             "QueueUsedPercent",
@@ -384,7 +385,8 @@ public class JsonIndexMetricsTest extends CQLTester
     public void testValueOfEachGauge()
     {
         AtomicReference<JsonIndexTableMetrics.Shards> open = new AtomicReference<>();
-        JsonIndexTableMetrics metrics = new JsonIndexTableMetrics(KEYSPACE, "values", new WriteMetrics(), open::get);
+        JsonIndexTableMetrics metrics = new JsonIndexTableMetrics(KEYSPACE, "values", new WriteMetrics(),
+                                                                  new ReadMetrics(), open::get);
         try
         {
             Map<String, Long> values = Map.ofEntries(Map.entry("QueueUsedPercent", 1L),

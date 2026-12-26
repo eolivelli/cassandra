@@ -56,6 +56,7 @@ import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.lifecycle.TableIndexes;
+import org.apache.cassandra.index.json.metrics.ReadMetrics;
 import org.apache.cassandra.index.json.query.FilterLimits;
 import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.IdType;
@@ -116,6 +117,7 @@ public final class IndexReads
     private final RunningQueries queries;
     /** By the text of the filter. */
     private final Cache<ByteBuffer, Long> estimates;
+    private final ReadMetrics metrics = new ReadMetrics();
 
     /**
      * @param view the index as the schema of its table says now
@@ -148,6 +150,12 @@ public final class IndexReads
                                  .weigher((ByteBuffer text, Long estimate) -> text.remaining() + ESTIMATE_ENTRY_BYTES)
                                  .executor(ImmediateExecutor.INSTANCE)
                                  .build();
+    }
+
+    /** @return what the reads of this index measure */
+    public ReadMetrics metrics()
+    {
+        return metrics;
     }
 
     /** @see Index#supportsExpression(RowFilter.Expression) */
@@ -221,7 +229,7 @@ public final class IndexReads
             ByteBuffer text = encoded.duplicate();
             text.position(text.limit() - value.remaining());
             return new JsonExpression(table, current.metadata(), encoded, text.slice(), current.nonce(),
-                                      pathIndexNonces, ids, current.column(), sort);
+                                      pathIndexNonces, ids, current.column(), sort, metrics);
         }
         catch (InvalidExpressionException e)
         {
@@ -298,7 +306,7 @@ public final class IndexReads
             if (!received.pathIndexNonces().containsAll(pathIndexNonces(sort, current.nonce())))
                 throw unavailable(table, "the expression sorts by a path that another index declares here");
             return new JsonExpression(table, current.metadata(), value, received.text(), received.documentIndexNonce(),
-                                      received.pathIndexNonces(), ids, current.column(), sort);
+                                      received.pathIndexNonces(), ids, current.column(), sort, metrics);
         }
         catch (InvalidExpressionException e)
         {

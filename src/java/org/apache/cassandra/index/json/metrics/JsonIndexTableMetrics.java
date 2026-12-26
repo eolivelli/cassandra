@@ -63,12 +63,14 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
      *
      * @param open the open shards, null while none is open
      */
-    public JsonIndexTableMetrics(String keyspace, String table, WriteMetrics writes, Supplier<Shards> open)
+    public JsonIndexTableMetrics(String keyspace, String table, WriteMetrics writes, ReadMetrics reads,
+                                 Supplier<Shards> open)
     {
         super(keyspace, table);
         register("QueueDelay", writes.queueDelay);
         register("ShardCommitTime", writes.shardCommitTime);
         register("WritesRefusedByCoordinator", writes.writesRefused);
+        register("MatchFailures", reads.matchFailures);
         gauge("QueueUsedPercent", open, Shards::queueUsedPercent);
         gauge("Pressure", open, Shards::pressure);
         gauge("RefreshLag", open, Shards::refreshLagMillis);

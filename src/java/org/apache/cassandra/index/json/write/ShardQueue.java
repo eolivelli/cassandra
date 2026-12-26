@@ -1527,10 +1527,10 @@ public final class ShardQueue
      * The key is looked up first in the entries of the batch, then in the version map, then in the reader. Only the
      * last change of a key in the batch reaches the engine, as an addition when the lookup found no document.
      * <p>
-     * A document that the engine rejects is replaced by a rejected document, with the stamp that the document had and
-     * without the content, which every query rechecks against the row; such a document is counted and logged. A
-     * placeholder or a rejected document that the engine rejects too fails the shard, rather than leave the key with
-     * the document it had.
+     * A document that cannot be made, or that the engine rejects, is replaced by a rejected document, with the stamp
+     * that the document had and without the content, which every query rechecks against the row; such a document is
+     * counted and logged. A placeholder or a rejected document that the engine rejects too fails the shard, rather
+     * than leave the key with the document it had.
      * <p>
      * When the version map of the shard takes more than its share of the heap, the shard is refreshed.
      *
@@ -1865,12 +1865,31 @@ public final class ShardQueue
                             boolean isStored)
     {
         DocumentStamp stamp = new DocumentStamp(version, entry.epoch(), isLate);
-        DocumentDescription document = entry.isDeletion()
-                                       ? builder.tombstone(key, stamp)
-                                       : builder.document(key, stamp, entry.value(),
-                                                          VersionRules.hasInvalidDeletionTime(entry), PathIndexer.NONE);
+        DocumentDescription document = entry.isDeletion() ? builder.tombstone(key, stamp)
+                                                          : describe(entry, key, stamp);
         return new Change(key, stamp, isStored, document, isStored ? DocumentUpdate.replace(document)
                                                                     : DocumentUpdate.add(document));
+    }
+
+    /**
+     * @return the document of a write, or a rejected document when it cannot be made: one row does not fail the shard
+     */
+    private DocumentDescription describe(QueueEntry entry, DocumentKey key, DocumentStamp stamp)
+    {
+        try
+        {
+            return builder.document(key, stamp, entry.value(), VersionRules.hasInvalidDeletionTime(entry),
+                                    PathIndexer.NONE);
+        }
+        catch (RuntimeException e)
+        {
+            rejectedDocuments.increment();
+            // the message may have a value of the document
+            noSpamLogger.error("The document of {} could not be made for the shard {}; it is recorded as rejected, " +
+                               "for every query to check against its row: {}", key, shard, e.getClass().getName());
+            logger.debug("A document could not be made", e);
+            return builder.rejected(key, stamp);
+        }
     }
 
     /**
@@ -2223,7 +2242,7 @@ public final class ShardQueue
         }
     }
 
-    /** @return the documents that the engine rejected, each replaced by a rejected document */
+    /** @return the documents that could not be made or that the engine rejected, each one a rejected document */
     public long rejectedDocuments()
     {
         return rejectedDocuments.sum();

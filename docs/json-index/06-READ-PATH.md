@@ -365,6 +365,8 @@ no result, and the coordinator does not hand the plan the result of an answer th
 - The lead clause is chosen by cost (for ranges and sets of terms, the cost of [section 5.3](03-CQL.md)); the other
   clauses verify candidates from doc values where they have them.
 - For each hit the replica reads the row with the JSON column, applies the matcher and returns the row as stored.
+  A row on which the matcher fails unexpectedly matches no filter, as one whose JSON is not valid, instead of failing
+  every query that reads it: `MatchFailures` counts it and a line at most once a minute names its key.
   A rejected candidate does not count against the tombstone thresholds of the read.
 - One searcher per request, released when the iterator closes; never kept across pages. A query takes its reader
   first and reads the shard's set of dedicated paths afterwards, so the set covers every document it sees
