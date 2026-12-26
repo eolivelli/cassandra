@@ -26,7 +26,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
-import com.google.common.primitives.Doubles;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,9 +42,6 @@ import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.partitions.ImmutableBTreePartition;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
-import org.apache.cassandra.dht.Range;
-import org.apache.cassandra.dht.Splitter.WeightedRange;
-import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.IndexRangeIncompleteException;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.document.Fields;
@@ -99,6 +95,8 @@ final class SortSearch implements AutoCloseable
     private final QueryDescription notExpired;
     private final BestEntries best;
     private final List<Part> parts = new ArrayList<>();
+    private final double shareOfNode;
+    private final TokenIntervals notOwned;
     private final TokenIntervals notIndexed;
     private final int maxRows;
     private final long maxRowBytes;
@@ -120,12 +118,14 @@ final class SortSearch implements AutoCloseable
     private long rowBytes;
 
     /**
+     * @param replicated the tokens that this node replicates: it searches no other, whose rows can be old
      * @param stopped whether nobody waits for the answer any more
      */
     SortSearch(ColumnFamilyStore store,
                SortRequest request,
                JsonExpression expression,
                ReadShards shards,
+               TokenIntervals replicated,
                RunningQueries queries,
                BooleanSupplier stopped)
     {
@@ -141,7 +141,9 @@ final class SortSearch implements AutoCloseable
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
         this.maxRows = settings.max_recheck_rows;
         this.maxRowBytes = settings.max_recheck_bytes.toBytes();
-        this.notIndexed = addParts(shards);
+        this.notOwned = ReadRanges.difference(request.tokens, replicated);
+        this.notIndexed = addParts(shards, ReadRanges.intersection(request.tokens, replicated));
+        this.shareOfNode = shareOf(replicated);
         this.registered = queries.register(table, KIND, expression.text());
         this.stopped = () -> stopped.getAsBoolean() || registered.endedBecause() != null || failure != null;
     }
@@ -170,15 +172,15 @@ final class SortSearch implements AutoCloseable
     }
 
     /**
-     * Gives each token of the request to one shard at most, since the slices of two shards can overlap.
+     * Gives each token to one shard at most, since the slices of two shards can overlap.
      *
      * @return the tokens that are not indexed: no shard has them, or their rows are not built yet
      */
-    private TokenIntervals addParts(ReadShards shards)
+    private TokenIntervals addParts(ReadShards shards, TokenIntervals tokensToSearch)
     {
         // before any reader is acquired: a build removes its tokens once new readers show its rows
-        TokenIntervals unbuilt = ReadRanges.intersection(request.tokens, shards.notIndexed());
-        TokenIntervals left = ReadRanges.difference(request.tokens, unbuilt);
+        TokenIntervals unbuilt = ReadRanges.intersection(tokensToSearch, shards.notIndexed());
+        TokenIntervals left = ReadRanges.difference(tokensToSearch, unbuilt);
         for (IndexShard shard : shards.shards())
         {
             ShardCommitData commit = shard.lastCommit();
@@ -223,27 +225,20 @@ final class SortSearch implements AutoCloseable
         return tasks;
     }
 
-    /**
-     * @return the part that the request searches of the ranges that this node replicates, between 0 and 1; 1 when it
-     * replicates none
-     */
-    double shareOfNode()
+    private double shareOf(TokenIntervals replicated)
     {
-        double replicated = 0;
-        for (WeightedRange range : store.getLocalRanges().getRanges())
-            replicated += tokensIn(range.range());
         double searched = 0;
         for (Part part : parts)
             searched += tokensIn(part.tokens);
-        return replicated == 0 ? 1 : Doubles.constrainToRange(searched / replicated, 0, 1);
+        return searched == 0 ? 0 : searched / tokensIn(replicated);
     }
 
-    private static double tokensIn(Range<Token> range)
+    /**
+     * @return the part that the request searches of the tokens that this node replicates, between 0 and 1
+     */
+    double shareOfNode()
     {
-        double tokens = 0;
-        for (TokenIntervals part : ReadRanges.sliceParts(range))
-            tokens += tokensIn(part);
-        return tokens;
+        return shareOfNode;
     }
 
     private static double tokensIn(TokenIntervals intervals)
@@ -446,10 +441,15 @@ final class SortSearch implements AutoCloseable
         entries.sort((a, b) -> sort.order().compare(a.position, b.position));
         SortPosition bound = best.isExhausted() ? null : found.get(found.size() - 1);
         List<SortAnswer.Report> excluded = new ArrayList<>();
-        if (!notIndexed.intervals().isEmpty())
-            excluded.add(new SortAnswer.Report(notIndexed, SortAnswer.Reason.NOT_INDEXED,
-                                               SortAnswer.Scope.ALL_QUERIES));
+        addExcluded(excluded, notOwned, SortAnswer.Reason.NOT_OWNED);
+        addExcluded(excluded, notIndexed, SortAnswer.Reason.NOT_INDEXED);
         return new SortAnswer(entries, bound, excluded, List.of(), Map.of(), SortAnswer.Counters.NONE);
+    }
+
+    private static void addExcluded(List<SortAnswer.Report> excluded, TokenIntervals tokens, SortAnswer.Reason reason)
+    {
+        if (!tokens.intervals().isEmpty())
+            excluded.add(new SortAnswer.Report(tokens, reason, SortAnswer.Scope.ALL_QUERIES));
     }
 
     @Override

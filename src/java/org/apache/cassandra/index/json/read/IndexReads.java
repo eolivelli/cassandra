@@ -129,6 +129,7 @@ public final class IndexReads
     private final Supplier<ReadShards> shards;
     private volatile LongSupplier clock;
     private final RunningQueries queries;
+    private final ReplicatedTokens replicated = new ReplicatedTokens();
     /** By the text of the filter. */
     private final Cache<ByteBuffer, Estimate> estimates;
     private final ReadMetrics metrics = new ReadMetrics();
@@ -655,7 +656,8 @@ public final class IndexReads
         if (expression.sort() == null)
             throw unavailable(metadata, "the expression of the index " + index.getIndexMetadata().name +
                                         " has no sort");
-        return new SortSearch(table, request, expression, openShards(metadata), queries, stopped);
+        return new SortSearch(table, request, expression, openShards(metadata), replicated.get(table.keyspace), queries,
+                              stopped);
     }
 
     /**

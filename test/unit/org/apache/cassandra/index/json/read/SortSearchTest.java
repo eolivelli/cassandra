@@ -52,6 +52,7 @@ import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.exceptions.IncompatibleSchemaException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.json.JsonIndex;
@@ -66,10 +67,13 @@ import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -121,6 +125,12 @@ public class SortSearchTest extends CQLTester
             return config;
         });
         CQLTester.setUpClass();
+        ring().updateNormalTokens(List.of(new LongToken(0)), FBUtilities.getBroadcastAddressAndPort());
+    }
+
+    private static TokenMetadata ring()
+    {
+        return StorageService.instance.getTokenMetadata();
     }
 
     @Before
@@ -771,6 +781,70 @@ public class SortSearchTest extends CQLTester
         assertThat(failures).containsExactly(RequestFailureReason.UNKNOWN);
     }
 
+    /** The rows of the ranges that another node has now can be old, until a cleanup removes them. */
+    @Test
+    public void tokensOfAnotherNodeAreNotSearched() throws Throwable
+    {
+        writeRows();
+        InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.2");
+        List<Integer> negative = allRows(AGE.thenComparing(TOKEN));
+        negative.removeIf(k -> token(k) > 0);
+        TokenIntervals owned = TokenIntervals.of(Long.MIN_VALUE, 0);
+        SortRequest all = request(BY_AGE, null, null, 1000, MIB);
+        assertThat(answer(all).excluded).isEmpty();
+        try
+        {
+            // a node that leaves has its tokens until it has left
+            ring().addLeavingEndpoint(FBUtilities.getBroadcastAddressAndPort());
+            ring().updateNormalToken(new LongToken(Long.MAX_VALUE), other);
+            SortAnswer answer = answer(request(BY_AGE, null, null, 1000, MIB));
+            assertThat(keys(answer)).isEqualTo(negative);
+            assertThat(answer.excluded).hasSize(1);
+            assertThat(answer.excluded.get(0).reason).isEqualTo(NOT_OWNED);
+            assertThat(answer.excluded.get(0).tokens.intervals()).containsExactly(interval(1, Long.MAX_VALUE));
+
+            // a request for the tokens that it has is answered in full
+            answer = answer(with(request(BY_AGE, null, null, 1000, MIB), all.table, owned, all.nowInSec));
+            assertThat(keys(answer)).isEqualTo(negative);
+            assertThat(answer.excluded).isEmpty();
+        }
+        finally
+        {
+            ring().removeEndpoint(other);
+            ring().updateNormalTokens(List.of(new LongToken(0)), FBUtilities.getBroadcastAddressAndPort());
+        }
+        SortAnswer answer = answer(request(BY_AGE, null, null, 1000, MIB));
+        assertThat(keys(answer)).hasSize(ROWS);
+        assertThat(answer.excluded).isEmpty();
+    }
+
+    /** The ring is the same, and the node replicates more of it. */
+    @Test
+    public void tokensOfTheReplicationInUseAreSearched() throws Throwable
+    {
+        writeRows();
+        InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.2");
+        try
+        {
+            ring().updateNormalToken(new LongToken(Long.MAX_VALUE), other);
+            assertThat(answer(request(BY_AGE, null, null, 1000, MIB)).excluded).hasSize(1);
+            schemaChange("ALTER KEYSPACE " + KEYSPACE +
+                         " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}");
+            SortAnswer answer = answer(request(BY_AGE, null, null, 1000, MIB));
+            assertThat(keys(answer)).hasSize(ROWS);
+            assertThat(answer.excluded).isEmpty();
+        }
+        finally
+        {
+            ring().removeEndpoint(other);
+        }
+    }
+
+    private static TokenIntervals.Interval interval(long first, long last)
+    {
+        return new TokenIntervals.Interval(first, last);
+    }
+
     @Test
     public void requestThatComesAfterItsCancellationIsDropped() throws Throwable
     {
@@ -796,10 +870,10 @@ public class SortSearchTest extends CQLTester
     public void searchThatWaitsTooLongIsRefused() throws Throwable
     {
         writeRows();
-        settings().search_queue_timeout = new DurationSpec.LongMillisecondsBound("1ms");
         searches = searches(4, 1);
         Outcome running = start(request(BY_AGE, null, null, 10, MIB));
         started.poll().run();
+        settings().search_queue_timeout = new DurationSpec.LongMillisecondsBound("1ms");
         Outcome refused = start(request(BY_AGE, null, null, 10, MIB));
         started.pollLast().run();
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> searches.size() == 1);
@@ -814,12 +888,12 @@ public class SortSearchTest extends CQLTester
     public void searchThatWaitsTooLongForAThreadIsRefused() throws Throwable
     {
         writeRows();
-        settings().search_queue_timeout = new DurationSpec.LongMillisecondsBound("1ms");
         searches = searches(1, 8);
         Outcome running = start(request(BY_AGE, null, null, 10, MIB));
         started.poll().run();
         // the only thread is in the task of a shard
         assertThat(started).hasSize(1);
+        settings().search_queue_timeout = new DurationSpec.LongMillisecondsBound("1ms");
         Outcome refused = start(request(BY_AGE, null, null, 10, MIB));
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> refused.calls == 1);
         assertThat(refused.failure).isEqualTo(RequestFailureReason.INDEX_OVERLOADED);
