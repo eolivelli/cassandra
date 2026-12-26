@@ -46,6 +46,8 @@ Beside the design:
 - [IMPLEMENTATION-PLAN.md](IMPLEMENTATION-PLAN.md): milestones, tasks and gates;
 - [COMPARISON-SAI.md](COMPARISON-SAI.md): the design compared with SAI, and why the index is not attached to
   sstables;
+- [COMPARISON-DSE-SEARCH.md](COMPARISON-DSE-SEARCH.md): the query patterns of DSE Search, where each stands in the
+  design, and what is still to be designed;
 - [COMPARISON-SUPER-SHREDDING.md](COMPARISON-SUPER-SHREDDING.md): the design compared with the Data API's shredded
   schema.
 
