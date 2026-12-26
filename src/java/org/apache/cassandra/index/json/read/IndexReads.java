@@ -455,7 +455,8 @@ public final class IndexReads
      */
     public ReadQuery orderedQuery(RowFilter.CustomExpression expression, PartitionRangeReadQuery range)
     {
-        return new SortedQuery(range, statementExpression(expression), shards);
+        return new SortedQuery(range, statementExpression(expression),
+                               () -> view.get().documentSettings(range.metadata()));
     }
 
     /** @see Index#isAnalyzed() */

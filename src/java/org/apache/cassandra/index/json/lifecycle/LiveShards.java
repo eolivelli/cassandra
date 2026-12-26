@@ -84,7 +84,6 @@ import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.schema.TableId;
-import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
@@ -226,8 +225,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
 
         TableEngineSettings settings = new TableEngineSettings(name, node.settings(), node::openShards);
         ShardEngine.Factory factory = new LuceneShards(settings, pool, node.merges());
-        List<SortPath> sortPaths = sortPaths(table.metadata(), view);
-        DocumentSettings documents = documentSettings(table.metadata(), view, sortPaths);
+        List<SortPath> sortPaths = view.keptSortPaths(table.metadata());
+        DocumentSettings documents = view.documentSettings(table.metadata());
         List<DedicatedPath> declared = new ArrayList<>();
         for (String path : options.dedicatedPaths().escaped())
             declared.add(new DedicatedPath(path, true, false));
@@ -355,38 +354,6 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                                           int maxPaths) throws IOException
     {
         return IndexShard.create(factory, directory, first, partitioner, maxPaths);
-    }
-
-    /**
-     * @return the sort paths that the document index declares and keeps against the vector paths of the table: this
-     * release maintains no path index
-     */
-    private static List<SortPath> sortPaths(TableMetadata table, IndexView view)
-    {
-        List<SortPath> sortPaths = new ArrayList<>();
-        for (Map.Entry<String, String> sortPath : TableIndexes.of(table).sortPathNonces().entrySet())
-        {
-            if (sortPath.getValue().equals(view.nonce()))
-                sortPaths.add(new SortPath(sortPath.getValue(), sortPath.getKey()));
-        }
-        return sortPaths;
-    }
-
-    /**
-     * @return what the definition of the document index and of the table says of the documents
-     */
-    private static DocumentSettings documentSettings(TableMetadata table, IndexView view, List<SortPath> sortPaths)
-    {
-        IndexOptions options = view.options();
-        DocumentSettings.Builder builder = DocumentSettings.builder()
-                                                           .limits(view.limits())
-                                                           .maxExactBytes(options.number(IndexOptions.MAX_EXACT_BYTES))
-                                                           .sortKeyBytes(options.number(IndexOptions.SORT_KEY_BYTES))
-                                                           .vectorPaths(view.vectorPaths())
-                                                           .sortPaths(sortPaths);
-        if (table.partitionKeyColumns().size() == 1)
-            builder.idType(table.partitionKeyColumns().get(0).type).idFormat(options.idFormat());
-        return builder.build();
     }
 
     /**

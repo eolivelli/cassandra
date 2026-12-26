@@ -19,9 +19,12 @@ package org.apache.cassandra.index.json.read;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -33,6 +36,7 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.PartitionRangeReadQuery;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.filter.DataLimits;
+import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.partitions.FilteredPartition;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.rows.Row;
@@ -50,14 +54,24 @@ import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
-import org.apache.cassandra.index.json.model.InvalidJsonException;
+import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.locator.AbstractReplicationStrategy;
-import org.apache.cassandra.locator.EndpointsForRange;
+import org.apache.cassandra.locator.InOurDc;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.Replica;
+import org.apache.cassandra.locator.ReplicaPlan;
 import org.apache.cassandra.locator.ReplicaPlans;
+import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.net.JsonIndexVerbs;
+import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessageFlag;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.RequestCallback;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
-import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.service.ClientWarn;
+import org.apache.cassandra.transport.Dispatcher.RequestTime;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Condition;
@@ -65,15 +79,24 @@ import org.apache.cassandra.utils.concurrent.Condition;
 import static org.apache.cassandra.utils.MonotonicClock.Global.preciseTime;
 
 /**
- * Reads one page of a sorted query whose rows this node alone has: {@link SortMerge} decides what to ask, this class
- * asks it. The thread of the request waits for the answers, and stops a search that it does not need any more.
+ * Reads one page of a sorted query: {@link SortMerge} decides what to ask, {@link SortReplicas} which replica to ask,
+ * and this class asks it. The thread of the request waits for the answers, and stops the searches that it does not
+ * need any more.
  * <p>
- * With another replica the index of the one searched and the rows of the others could disagree, and a node that lost a
- * range could answer from its old documents: the page would lack rows without saying so.
+ * The rows are read by key at the consistency level of the statement and matched here, so a page has no row that a
+ * read at that level would not give. The keys are those that the index of one replica of each range has: the page
+ * lacks, without a sign, a row that this replica did not receive or has not shown yet. With {@code sort_searches_quorum} as
+ * many replicas are searched as the level reads, so one of them has every row written at a level that overlaps it.
  */
-final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<FilteredPartition>
+final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<FilteredPartition>
 {
-    /** Where the searches run. */
+    /** With one of these, the rows read are those of the last writes at the same level. */
+    private static final Set<ConsistencyLevel> MAJORITIES = EnumSet.of(ConsistencyLevel.QUORUM,
+                                                                       ConsistencyLevel.LOCAL_QUORUM,
+                                                                       ConsistencyLevel.EACH_QUORUM,
+                                                                       ConsistencyLevel.ALL);
+
+    /** Where the searches of this node run. */
     interface Searches
     {
         /** @see NodeSearches#search */
@@ -83,17 +106,20 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
         void cancel(TimeUUID id);
     }
 
+    private static final BooleanSupplier NEVER_STOPPED = () -> false;
+
     private final TableMetadata table;
     private final PartitionRangeReadQuery range;
     private final JsonExpression expression;
     private final DocumentSort sort;
     private final ConsistencyLevel consistency;
     private final ClientState state;
-    private final Dispatcher.RequestTime requestTime;
+    private final RequestTime requestTime;
     private final JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
     private final Searches searches;
-    private final SortMemory memory;
     private long largestRow;
+    /** Of the page being read. */
+    private SortMemory memory;
     @Nullable
     private SortPosition pageStart;
 
@@ -105,9 +131,8 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
                     DocumentSettings documents,
                     ConsistencyLevel consistency,
                     ClientState state,
-                    Dispatcher.RequestTime requestTime,
-                    Searches searches,
-                    SortMemory memory)
+                    RequestTime requestTime,
+                    Searches searches)
     {
         this.table = range.metadata();
         this.range = range;
@@ -117,7 +142,6 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
         this.state = state;
         this.requestTime = requestTime;
         this.searches = searches;
-        this.memory = memory;
     }
 
     /**
@@ -128,10 +152,30 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
     SortMerge.Page<FilteredPartition> page(@Nullable SortPosition pageStart, long skip, int wanted)
     {
         this.pageStart = pageStart;
-        SortMerge.Page<FilteredPartition> page;
-        try
+        TokenMetadata ring = Keyspace.open(table.keyspace).getReplicationStrategy().getTokenMetadata();
+        while (true)
         {
-            page = new SortMerge<>(sort.order(), this, this, List.of(1.0), pageStart, skip, wanted,
+            long version = ring.getRingVersion();
+            SortReplicas replicas = new SortReplicas(ranges(), sort.order(), consistency,
+                                                     FBUtilities.getBroadcastAddressAndPort(),
+                                                     endpoint -> InOurDc.endpoints().test(endpoint), this);
+            SortMerge.Page<FilteredPartition> page = page(replicas, pageStart, skip, wanted);
+            // else a node that joined meanwhile can have rows that the search did not see
+            if (ring.getRingVersion() == version)
+            {
+                warn(replicas);
+                return page;
+            }
+        }
+    }
+
+    private SortMerge.Page<FilteredPartition> page(SortReplicas replicas, @Nullable SortPosition pageStart, long skip,
+                                                   int wanted)
+    {
+        try (SortMemory memory = new SortMemory(SearchSpace.node()))
+        {
+            this.memory = memory;
+            return new SortMerge<>(sort.order(), replicas, this, replicas.start(), pageStart, skip, wanted,
                                    settings.fetch_window, settings.search_max_limit, memory).run();
         }
         catch (IndexResultTooLargeException e)
@@ -140,50 +184,22 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
         }
         catch (IndexOverloadedException e)
         {
-            throw failure(consistency, e.getReason());
-        }
-        // a node that joined meanwhile can have rows that the search did not see
-        checkOnlyReplica(range, expression);
-        return page;
-    }
-
-    /**
-     * @throws InvalidRequestException if this node is not the only replica of every row of the table
-     */
-    static void checkOnlyReplica(PartitionRangeReadQuery range, JsonExpression expression)
-    {
-        TableMetadata table = range.metadata();
-        AbstractReplicationStrategy strategy = Keyspace.open(table.keyspace).getReplicationStrategy();
-        for (Token end : rangeEnds(strategy.getTokenMetadata().sortedTokens(), table.partitioner.getMinimumToken()))
-        {
-            // those that are down count: they may have rows that this node does not
-            EndpointsForRange replicas = strategy.getNaturalReplicas(end);
-            if (replicas.size() != 1 || !replicas.get(0).isSelf())
-                throw SortedQuery.refused(expression, "this release supports it only when the node that receives the " +
-                                                      "statement is the only replica of all the rows of the keyspace " +
-                                                      table.keyspace);
+            throw new ReadFailureException(consistency, 0, 1, false,
+                                           Collections.singletonMap(FBUtilities.getBroadcastAddressAndPort(),
+                                                                    e.getReason()));
         }
     }
 
-    /**
-     * @throws RequestExecutionException if the consistency level or the state of the index does not allow the read
-     */
-    static void checkAvailable(PartitionRangeReadQuery range, ConsistencyLevel consistency)
+    /** Tells the client which rows the page can lack. */
+    private void warn(SortReplicas replicas)
     {
-        Token minimum = range.metadata().partitioner.getMinimumToken();
-        ReplicaPlans.forRangeRead(Keyspace.open(range.metadata().keyspace), range.indexQueryPlan(), consistency,
-                                  Range.makeRowRange(new Range<>(minimum, minimum)), 1);
-    }
-
-    /**
-     * @param ring the tokens of the nodes
-     * @return a token of each range between them, the one that wraps around included
-     */
-    private static List<Token> rangeEnds(List<Token> ring, Token minimum)
-    {
-        List<Token> ends = new ArrayList<>(ring);
-        ends.add(minimum);
-        return ends;
+        String index = expression.getTargetIndex().name;
+        if (replicas.hasIncomplete())
+            ClientWarn.instance.warn("The JSON index " + index + " may lack a few rows of some token ranges on all " +
+                                     "their replicas: the sorted query can lack them too");
+        if (replicas.leftOut() > 0)
+            ClientWarn.instance.warn("The sorted query leaves out " + replicas.leftOut() + " documents that the JSON " +
+                                     "index " + index + " cannot sort");
     }
 
     /** The read failure of a sort that is too large, whose message says why. */
@@ -197,74 +213,103 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
         }
     }
 
+    /**
+     * @return the ranges between the nodes, with the replicas that can search each
+     * @throws InvalidRequestException if a range has several replicas and the level does not read most of them
+     * @throws RequestExecutionException if too few replicas are up, or have the index, for the level
+     */
+    private List<SortReplicas.RingRange> ranges()
+    {
+        Keyspace keyspace = Keyspace.open(table.keyspace);
+        AbstractReplicationStrategy strategy = keyspace.getReplicationStrategy();
+        Map<InetAddressAndPort, Boolean> knownVerbs = new HashMap<>();
+        List<SortReplicas.RingRange> ranges = new ArrayList<>();
+        for (Range<Token> part : ringParts(strategy.getTokenMetadata().sortedTokens()))
+        {
+            // the replicas that are down count: one of them may have rows that the others do not
+            if (!MAJORITIES.contains(consistency) && strategy.getNaturalReplicas(part.right).size() > 1)
+                throw SortedQuery.refused(expression, "this release supports it only at QUORUM, LOCAL_QUORUM, " +
+                                                      "EACH_QUORUM and ALL when the rows of the keyspace " +
+                                                      table.keyspace + " have several replicas, not at " + consistency);
+            ReplicaPlan.ForRangeRead plan = ReplicaPlans.forRangeRead(keyspace, range.indexQueryPlan(), consistency,
+                                                                      Range.makeRowRange(part), 1);
+            List<InetAddressAndPort> candidates = new ArrayList<>();
+            for (Replica replica : plan.readCandidates())
+            {
+                // a node that does not know the verb would close the connection
+                if (knownVerbs.computeIfAbsent(replica.endpoint(), JsonIndexVerbs::isKnownBy))
+                    candidates.add(replica.endpoint());
+            }
+            int copies = settings.sort_searches_quorum ? plan.contacts().size() : 1;
+            for (TokenIntervals tokens : ReadRanges.sliceParts(part))
+                ranges.add(new SortReplicas.RingRange(tokens, candidates, copies));
+        }
+        return ranges;
+    }
+
+    /**
+     * @param ring the tokens of the nodes, in ascending order
+     * @return the ranges between them, none of which wraps around
+     */
+    private List<Range<Token>> ringParts(List<Token> ring)
+    {
+        List<Range<Token>> parts = new ArrayList<>(ring.size() + 1);
+        Token left = table.partitioner.getMinimumToken();
+        for (Token right : ring)
+        {
+            if (right.isMinimum())
+                continue;
+            parts.add(new Range<>(left, right));
+            left = right;
+        }
+        parts.add(new Range<>(left, table.partitioner.getMinimumToken()));
+        return parts;
+    }
+
     private long deadline()
     {
         return requestTime.computeDeadline(Verb.JSON_INDEX_SEARCH_REQ.expiresAfterNanos());
     }
 
     @Override
-    public List<SortAnswer> search(List<SortMerge.Request> requests)
+    public List<SortReplicas.Answer> search(List<SortReplicas.Request> requests)
     {
         long deadline = deadline();
-        List<SortAnswer> answers = new ArrayList<>(requests.size());
-        for (SortMerge.Request request : requests)
-            answers.add(search(request, deadline));
-        return answers;
-    }
-
-    private SortAnswer search(SortMerge.Request request, long deadline)
-    {
-        SortPosition from = request.continueAfter;
-        SortRequest message = new SortRequest(TimeUUID.Generator.nextTimeUUID(), table.id,
-                                              expression.getValue().duplicate(), TokenIntervals.ALL, pageStart, from,
-                                              request.maxEntries, Math.max(1, memory.free() / 2), false,
-                                              range.nowInSec(),
-                                              Math.max(0, preciseTime.now() - requestTime.startedAtNanos()));
-        Search search = new Search();
+        long elapsedNanos = Math.max(0, preciseTime.now() - requestTime.startedAtNanos());
+        List<Search> searches = new ArrayList<>(requests.size());
+        List<SortReplicas.Answer> answers = new ArrayList<>(requests.size());
         try
         {
-            searches.search(message, deadline, search);
-            if (!search.ended.awaitUntilThrowUncheckedOnInterrupt(deadline))
-                throw new ReadTimeoutException(consistency, 0, 1, false);
+            for (SortReplicas.Request request : requests)
+            {
+                // half of what is left, for the rows of the entries
+                long maxBytes = Math.max(1, memory.free() / 2 / requests.size());
+                SortRequest message = new SortRequest(TimeUUID.Generator.nextTimeUUID(), table.id,
+                                                      expression.getValue().duplicate(), request.tokens, pageStart,
+                                                      request.continueAfter, request.maxEntries, maxBytes,
+                                                      request.acceptIncomplete, range.nowInSec(), elapsedNanos);
+                Search search = new Search(request.endpoint, message);
+                searches.add(search);
+                search.start(deadline);
+            }
+            for (Search search : searches)
+            {
+                if (!search.ended.awaitUntilThrowUncheckedOnInterrupt(deadline))
+                    throw new ReadTimeoutException(consistency, answers.size(), searches.size(), false);
+                answers.add(new SortReplicas.Answer(search.answer, search.failure));
+            }
+            return answers;
         }
         finally
         {
-            if (!search.ended.isSignalled())
-                searches.cancel(message.id);
+            for (Search search : searches)
+                search.cancelIfRunning();
         }
-        if (search.failure != null)
-            throw failure(consistency, search.failure);
-        SortAnswer answer = search.answer;
-        // their rows would be missing without a sign, and no other replica has them
-        if (!answer.excluded.isEmpty())
-            throw failure(consistency, reason(answer.excluded));
-        // a search that does not advance would be repeated for ever
-        if (answer.bound != null && from != null && sort.order().compare(answer.bound, from) <= 0)
-            throw failure(consistency, RequestFailureReason.INDEX_NOT_AVAILABLE);
-        return answer;
-    }
-
-    private static RequestFailureReason reason(List<SortAnswer.Report> excluded)
-    {
-        for (SortAnswer.Report report : excluded)
-        {
-            if (report.reason != SortAnswer.Reason.INCOMPLETE)
-                return RequestFailureReason.INDEX_NOT_AVAILABLE;
-        }
-        return RequestFailureReason.INDEX_RANGE_INCOMPLETE;
-    }
-
-    static RuntimeException failure(ConsistencyLevel consistency, RequestFailureReason reason)
-    {
-        if (reason == RequestFailureReason.TIMEOUT)
-            return new ReadTimeoutException(consistency, 0, 1, false);
-        return new ReadFailureException(consistency, 0, 1, false,
-                                        Collections.singletonMap(FBUtilities.getBroadcastAddressAndPort(), reason));
     }
 
     /**
-     * Reads the rows at the level of the statement. The read leaves out those that do not match. It has the time of a
-     * read by key from its start, as the statement, whose time is that of a range read, can search for longer than that.
+     * Reads the rows at the level of the statement, and leaves out those that do not match. The filter is not given to
+     * the replicas: one with an old version of a row could hide the new one.
      */
     @Override
     public Map<SortPosition, FilteredPartition> read(List<SortPosition> entries)
@@ -276,17 +321,18 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
         {
             DecoratedKey key = table.partitioner.decorateKey(ByteBuffer.wrap(entry.key().array()));
             commands.add(SinglePartitionReadCommand.create(table, range.nowInSec(), range.columnFilter(),
-                                                           range.rowFilter(), DataLimits.NONE, key,
+                                                           RowFilter.none(), DataLimits.NONE, key,
                                                            SortSearch.WHOLE_PARTITION));
         }
         Map<SortPosition, FilteredPartition> rows = new HashMap<>();
-        SinglePartitionReadCommand.Group group = SinglePartitionReadCommand.Group.create(commands, DataLimits.NONE);
-        Dispatcher.RequestTime now = Dispatcher.RequestTime.forImmediateExecution();
-        try (PartitionIterator partitions = group.execute(consistency, state, now))
+        // the time of a read by key counts from its start, that of the statement is checked before each window
+        try (PartitionIterator read = SinglePartitionReadCommand.Group.create(commands, DataLimits.NONE)
+                                                                      .execute(consistency, state,
+                                                                               RequestTime.forImmediateExecution()))
         {
-            while (partitions.hasNext())
+            while (read.hasNext())
             {
-                try (RowIterator partition = partitions.next())
+                try (RowIterator partition = read.next())
                 {
                     FilteredPartition row = FilteredPartition.create(partition);
                     largestRow = Math.max(largestRow, size(row));
@@ -312,30 +358,63 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
         return largestRow;
     }
 
+    /**
+     * @return where the row is now, null when it does not match. One on which the filter or the sort fails is left out,
+     * as in a query without a sort
+     */
     @Nullable
-    private SortPosition position(FilteredPartition row)
+    private SortPosition position(FilteredPartition partition)
     {
-        ByteBuffer document = expression.document(row.getRow(Clustering.EMPTY), range.nowInSec());
-        if (document == null)
+        ByteBuffer document = expression.document(partition.getRow(Clustering.EMPTY), range.nowInSec());
+        DecoratedKey key = partition.partitionKey();
+        if (document == null || !expression.matches(key, document, NEVER_STOPPED))
             return null;
-        DecoratedKey key = row.partitionKey();
-        try
-        {
-            return sort.position(key.getKey(), key.getToken().getLongValue(), document);
-        }
-        catch (InvalidJsonException e)
-        {
-            throw new IllegalStateException("A document that matches is not valid", e);
-        }
+        return expression.position(sort, key, document);
     }
 
-    private static final class Search implements NodeSearches.Reply
+    /** A request to one replica, which can be this node. */
+    private final class Search implements RequestCallback<SortAnswer>, NodeSearches.Reply
     {
+        private final InetAddressAndPort endpoint;
+        private final SortRequest request;
         final Condition ended = Condition.newOneTimeCondition();
         @Nullable
         private volatile SortAnswer answer;
         @Nullable
         private volatile RequestFailureReason failure;
+
+        Search(InetAddressAndPort endpoint, SortRequest request)
+        {
+            this.endpoint = endpoint;
+            this.request = request;
+        }
+
+        private boolean isLocal()
+        {
+            return endpoint.equals(FBUtilities.getBroadcastAddressAndPort());
+        }
+
+        void start(long deadline)
+        {
+            if (isLocal())
+            {
+                searches.search(request, deadline, this);
+                return;
+            }
+            Message<SortRequest> message = Message.out(Verb.JSON_INDEX_SEARCH_REQ, request, deadline)
+                                                  .withFlag(MessageFlag.CALL_BACK_ON_FAILURE);
+            MessagingService.instance().sendWithCallback(message, endpoint, this);
+        }
+
+        void cancelIfRunning()
+        {
+            if (ended.isSignalled())
+                return;
+            if (isLocal())
+                searches.cancel(request.id);
+            else
+                MessagingService.instance().send(Message.out(Verb.JSON_INDEX_CANCEL_REQ, request.id), endpoint);
+        }
 
         @Override
         public void answer(SortAnswer answer)
@@ -349,6 +428,24 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
         {
             this.failure = reason;
             ended.signalAll();
+        }
+
+        @Override
+        public void onResponse(Message<SortAnswer> message)
+        {
+            answer(message.payload);
+        }
+
+        @Override
+        public void onFailure(InetAddressAndPort from, RequestFailureReason reason)
+        {
+            failure(reason);
+        }
+
+        @Override
+        public boolean invokeOnFailure()
+        {
+            return true;
         }
     }
 }

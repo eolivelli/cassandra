@@ -96,7 +96,8 @@ public class SortMergeTest
         };
         try (SortMemory memory = new SortMemory(space))
         {
-            return new SortMerge<>(ORDER, asked -> search(pageStart, asked), rows, shares, pageStart, skip, wanted,
+            return new SortMerge<>(ORDER, asked -> new SortMerge.Answers(search(pageStart, asked), List.of()), rows, shares,
+                                   pageStart, skip, wanted,
                                    128, maxRequest, memory).run();
         }
         finally
@@ -131,8 +132,7 @@ public class SortMergeTest
                 for (SortPosition entry : apart.getOrDefault(request.replica, List.of()))
                     entries.add(new SortAnswer.Entry(entry, true));
             }
-            answers.add(new SortAnswer(entries, bound, List.of(), List.of(), Map.of(),
-                                       SortAnswer.Counters.NONE));
+            answers.add(SortReplicasTest.answer(entries, bound, List.of(), List.of()));
         }
         return answers;
     }

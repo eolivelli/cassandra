@@ -440,7 +440,8 @@ then its key bytes. Positions are total: two entries never tie.
 
 **The invariants.** Everything below about routing is an optimization on top of them.
 
-1. **Every range of the query is searched by exactly one attempt**, checked before sending. A range with no
+1. **Every range of the query is searched by exactly one attempt**, or with `sort_searches_quorum` by one on each of
+   as many replicas as the level reads, checked before sending. A range with no
    assignable replica fails the query with `INDEX_NOT_AVAILABLE`.
 2. **Every answer states its bound**: "exhausted", or the position up to which it is complete. All that the replica's
    index holds for the ranges of the attempt, up to the bound, is in the entries sent so far; nothing is known after it.
@@ -483,8 +484,27 @@ such entry, and a count reads no row.
 - When a replica is replaced between two requests, because it failed or reports a range as not indexed, the ranges
   **start again from the start of the page** on the other one, with a first share, and the keys already seen are
   ignored. The bound of one replica means nothing on another: a row that one still has at a stale position after the
-  bound can be, correctly, before the bound on the other, and neither would send it. In both kinds of sort, the entries
-  of the replaced replica that are not verified yet are dropped, and their keys are not keys seen.
+  bound can be, correctly, before the bound on the other, and neither would send it. The entries that the replaced
+  replica sent are kept: an entry is only a reason to read a row, and the row decides. A replica never gets a range
+  back that it failed for.
+- **Which failures move the ranges.** Those of `RequestFailureReason.mayBeServedByAnotherReplica()`, and
+  `INDEX_RANGE_INCOMPLETE`. The predicate is right to be false for the latter: it is also the answer to a `"strict"`
+  request, which every replica would give for the documents that they all have. But a request of this verb concerns
+  ranges, and the documents that one replica cannot sort differ after a crash or an import, so the coordinator of a sort
+  has this rule of its own. When no replica is left the query fails with the reason of each, never with a short page.
+- **Several replicas of each range.** With `sort_searches_quorum` (default false) as many replicas search each range as
+  the level reads: 2 of 3 at `LOCAL_QUORUM`. Their entries are merged by key, so each row is read once, and a row that
+  one of them did not receive, or has not shown yet, is found on the other. A sort then has the guarantee of an
+  unsorted filter, for about twice the searches; it fails when fewer replicas than that can search a range.
+- **Incomplete ranges.** The first requests leave them out. Another replica of the range is preferred; when each has
+  left it out, one is asked again and accepts it, and the client gets a warning. A page does not remember what the one before
+  learned.
+- **`"refresh": "wait_for"`.** Each replica waits before its first search of a page until its index shows the writes
+  that it received before the statement; the request says how long ago that was. On one node a sort then sees every write
+  acknowledged before it. On several nodes only with `sort_searches_quorum`, at a level that overlaps that of the write:
+  the one replica searched otherwise may not have received the write.
+- **A row on which the filter or the computation of its place fails** is left out and counted (`MatchFailures`), as in a
+  query without a sort.
 - **By score.** Scores differ between replicas and refreshes, so a continuation of a BM25 or vector search asks the
   replica again, from the start, for more entries, and the coordinator ignores the keys it has already seen. The largest
   request is `search_max_limit` entries, for a vector search `vector_max_limit` plus its margin: when that is not
@@ -492,7 +512,8 @@ such entry, and a count reads no row.
   row at its recomputed similarity ([section 14](07-SEARCH.md)).
 - **There is no limit on the number of rounds, but one on the rows read**: `search_max_limit` and ten for each row
   wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there; beyond it the query
-  fails with `INDEX_RESULT_TOO_LARGE`. The statement's deadline ends the loop too, with a timeout.
+  fails with `INDEX_RESULT_TOO_LARGE`. The statement's deadline ends the loop too, with a timeout. When the statement
+  ends in any way, the searches not answered are cancelled on their replicas.
 
 **Memory of a sort by path, as built.** A page reserves from `search_space`, and may hold `search_merge_space`: its
 entries, the rows kept, and the window being read, at the size of the largest row so far. The first window, of 32 rows
@@ -751,8 +772,8 @@ one page.
   with the size of the page as `K`. The paging state has the position of the last row returned, at the sort keys that its
   document had when it was read, the rows left of `LIMIT`, the nonce of the document index, and a hash of the text
   of the expression: a state of an index created meanwhile, or of any other text (another sort, filter or `skip`), is
-  refused. The next page starts after that position. `skip` and `after` of the
-  expression apply to the first page only. A page size in bytes is refused.
+  refused, also when only the format of the JSON is another. The next page starts after that position. `skip` and
+  `after` of the expression apply to the first page only. A page size in bytes is refused.
 - **`after` is the same position, written by the client**: `"after": [<sort key of each path>, <key>]`, from the last
   row of a page. It starts a statement where a paging state cannot: beyond the `LIMIT` of the statement before, whose
   rows and `skip` do not pass `search_max_limit`, or when no state was kept. A row gives the same next rows by either.
@@ -833,7 +854,10 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
 | `SERIAL`, `LOCAL_SERIAL` | runs as `QUORUM` / `LOCAL_QUORUM` without Paxos | linearizable, one key | rejected |
 | `NODE_LOCAL` (debugging only, behind a system property) | rejected: it runs without a coordinator, so nothing would continue a search from its stop position | as a base read | rejected |
 
-- The **search** of a search-verb query reads one replica per range at every level (guarantee 2).
+- The **search** of a search-verb query reads one replica per range at every level (guarantee 2), unless
+  `sort_searches_quorum` is set for sorts ([section 10.4](#104-search-verb-search-then-fetch)).
+- **Until the fetch from the supplier exists** a sort is refused at `ONE`, `LOCAL_ONE`, `TWO` and `THREE` when a range
+  has several replicas: the row could be read from replicas that do not have it.
 - When too few replicas have a queryable index the read fails with `INDEX_NOT_AVAILABLE` or
   `INDEX_BUILD_IN_PROGRESS`.
 - **Availability.** A node whose index is not queryable counts as down for index queries, and a range a node reports

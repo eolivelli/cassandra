@@ -42,13 +42,12 @@ import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.PartitionIterators;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.exceptions.InvalidRequestException;
-import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.query.QuerySort;
 import org.apache.cassandra.index.json.query.SortCursor;
-import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.pager.PagingState;
@@ -62,33 +61,33 @@ import org.apache.cassandra.utils.Closeable;
  * expression; the paging state holds the position of the last row of a page, and the next page has the rows after it.
  * So a paging state is what an {@code after} would be, and it replaces the one of the expression.
  * <p>
- * It is executed only by a node that is the only replica of every row, and not internally.
+ * It is not executed internally.
  */
 final class SortedQuery implements ReadQuery
 {
     private final PartitionRangeReadQuery range;
     private final JsonExpression expression;
-    private final Supplier<ReadShards> shards;
+    private final Supplier<DocumentSettings> documents;
     private final Supplier<? extends SortCoordinator.Searches> searches;
 
     /**
      * @param range the read of the rows that match, in any order
-     * @param shards of the index on this node, null when none is open
+     * @param documents what the definition of the index says of the documents now
      * @throws InvalidRequestException if the statement has no limit or one too large, or its expression has a key not
      * supported with a sort
      */
-    SortedQuery(PartitionRangeReadQuery range, JsonExpression expression, Supplier<ReadShards> shards)
+    SortedQuery(PartitionRangeReadQuery range, JsonExpression expression, Supplier<DocumentSettings> documents)
     {
-        this(range, expression, shards, NodeSearches::node);
+        this(range, expression, documents, NodeSearches::node);
     }
 
     @VisibleForTesting
-    SortedQuery(PartitionRangeReadQuery range, JsonExpression expression, Supplier<ReadShards> shards,
+    SortedQuery(PartitionRangeReadQuery range, JsonExpression expression, Supplier<DocumentSettings> documents,
                 Supplier<? extends SortCoordinator.Searches> searches)
     {
         this.range = range;
         this.expression = expression;
-        this.shards = shards;
+        this.documents = documents;
         this.searches = searches;
         QuerySort sort = expression.sort();
         int limit = range.limits().count();
@@ -97,8 +96,6 @@ final class SortedQuery implements ReadQuery
             throw refused(expression, "it needs a LIMIT");
         if (sort.skip() > max - (long) limit)
             throw refused(expression, "the LIMIT and the skip are more than search_max_limit (" + max + ") together");
-        if (expression.ids().expression().waitsForRefresh())
-            throw refused(expression, "this release does not support \"refresh\": \"wait_for\" with it");
         if (sort.after() != null && sort.after().key() == null)
             throw refused(expression, "this release does not support $hash in its cursor");
     }
@@ -135,16 +132,10 @@ final class SortedQuery implements ReadQuery
                                                    ConsistencyLevel consistency, ClientState state,
                                                    Dispatcher.RequestTime requestTime)
     {
-        SortCoordinator.checkOnlyReplica(range, expression);
-        SortCoordinator.checkAvailable(range, consistency);
-        ReadShards open = shards.get();
-        if (open == null)
-            throw SortCoordinator.failure(consistency, RequestFailureReason.INDEX_NOT_AVAILABLE);
-        try (Closeable statement = SortStatements.node().start();
-             SortMemory memory = new SortMemory(SearchSpace.node()))
+        try (Closeable statement = SortStatements.node().start())
         {
-            return new SortCoordinator(range, expression, open.documentSettings(), consistency, state, requestTime,
-                                       searches.get(), memory).page(pageStart, skip, wanted);
+            return new SortCoordinator(range, expression, documents.get(), consistency, state, requestTime,
+                                       searches.get()).page(pageStart, skip, wanted);
         }
     }
 

@@ -69,6 +69,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                 targetMethod = "matches",
                 targetLocation = FaultPointRule.AT_ENTRY,
                 condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.failsToMatch($2)",
+                action = "throw new java.lang.IllegalStateException(\"injected\")"),
+        @BMRule(name = "sort of a bad row",
+                targetClass = "org.apache.cassandra.index.json.document.DocumentSort",
+                targetMethod = "position",
+                targetLocation = FaultPointRule.AT_ENTRY,
+                condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.failsToSort($3)",
                 action = "throw new java.lang.IllegalStateException(\"injected\")")
 })
 public class JsonIndexBadRowTest extends CQLTester
@@ -78,6 +84,7 @@ public class JsonIndexBadRowTest extends CQLTester
 
     private static volatile boolean failsToIndex;
     private static volatile boolean failsToMatch;
+    private static volatile boolean failsToSort;
     private static volatile boolean breaksTheShard;
 
     private StorageCompatibilityMode mode;
@@ -103,6 +110,7 @@ public class JsonIndexBadRowTest extends CQLTester
     {
         failsToIndex = false;
         failsToMatch = false;
+        failsToSort = false;
         breaksTheShard = false;
         DatabaseDescriptor.setStorageCompatibilityMode(mode);
         DatabaseDescriptor.getRawConfig().json_index.allow_create = allowCreate;
@@ -118,6 +126,12 @@ public class JsonIndexBadRowTest extends CQLTester
     public static boolean failsToMatch(ByteBuffer document)
     {
         return failsToMatch && isBad(document);
+    }
+
+    /** Called by a rule. */
+    public static boolean failsToSort(ByteBuffer document)
+    {
+        return failsToSort && isBad(document);
     }
 
     /** Called by a rule. */
@@ -172,6 +186,23 @@ public class JsonIndexBadRowTest extends CQLTester
         assertThat(index.status().failure()).isNull();
     }
 
+    /** The coordinator computes where the row is now. */
+    @Test
+    public void testSortThatFailsOnARow() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("sorted", " WITH OPTIONS = {'sort_paths': 'n'}");
+        insert(1, "{\"n\": 5}");
+        insert(2, BAD);
+        insert(3, "{\"n\": 4}");
+        String query = "SELECT k FROM %s " +
+                       "WHERE expr(sorted, '{\"sort\": {\"n\": 1}, \"refresh\": \"wait_for\"}') LIMIT 5";
+        assertRowsNet(executeNet(query), row(2), row(3), row(1));
+        failsToSort = true;
+        assertRowsNet(executeNet(query), row(3), row(1));
+        assertThat(index.reads().metrics().matchFailures.getCount()).isEqualTo(1);
+    }
+
     @Test
     public void testErrorFailsTheShard() throws Throwable
     {
@@ -189,7 +220,12 @@ public class JsonIndexBadRowTest extends CQLTester
 
     private JsonIndex createJsonIndex(String name) throws Throwable
     {
-        createIndexAsync("CREATE CUSTOM INDEX " + name + " ON %s (doc) USING 'JsonIndex'");
+        return createJsonIndex(name, "");
+    }
+
+    private JsonIndex createJsonIndex(String name, String options) throws Throwable
+    {
+        createIndexAsync("CREATE CUSTOM INDEX " + name + " ON %s (doc) USING 'JsonIndex'" + options);
         Awaitility.await().atMost(1, TimeUnit.MINUTES)
                   .until(() -> IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(),
                                                                           KEYSPACE, name)

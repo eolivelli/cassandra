@@ -314,6 +314,12 @@ public class JsonIndexOptions
     @Nullable
     public volatile Integer search_max_statements;
 
+    /**
+     * Searches for a sorted query as many replicas of each row as its consistency level reads, instead of one: a row
+     * that a replica did not receive is then found, for about that many times the work.
+     */
+    public volatile boolean sort_searches_quorum = false;
+
     /** Serves filters from the replicas left when too few of them have a range indexed. */
     public volatile boolean degraded_index_reads = false;
 

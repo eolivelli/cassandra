@@ -97,7 +97,7 @@ final class SortPagingState
     private static InvalidRequestException invalid(String index)
     {
         return new InvalidRequestException("The paging state is not one of this sort by an expression of the index " +
-                                           index);
+                                           index + ": the text of the expression must be the same on every page");
     }
 
     private static byte[] nonce(JsonExpression expression)

@@ -54,7 +54,6 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.Keyspace;
-import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
@@ -62,8 +61,6 @@ import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.locator.TokenMetadata;
-import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.transport.CBUtil;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.SimpleClient;
@@ -723,23 +720,10 @@ public class DataApiStatementsTest extends CQLTester
         createCollection(" WITH OPTIONS = {'sort_paths': 'age'}");
         String find = "SELECT key FROM %s WHERE " + EXPR;
         String beginning = "The expression of the JSON index " + INDEX + " has a sort: ";
-        assertSortRefused(find + " LIMIT 5", "{'sort': {'age': 1}, 'refresh': 'wait_for'}", beginning);
         assertSortRefused(find + " LIMIT 5", "{'sort': {'age': 1}, 'after': [1, {'$hash': '" + "0".repeat(32) +
                                              "', '$token': '5'}]}", beginning);
         assertSortRefused(find + " LIMIT 5", "{'sort': {'age': 1}, 'skip': 9996}", beginning);
         assertSortRefused(find, "{'sort': {'age': 1}}", beginning);
-        // the Data API then sorts itself
-        InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.9");
-        TokenMetadata ring = StorageService.instance.getTokenMetadata();
-        ring.updateNormalToken(new Murmur3Partitioner.LongToken(77), other);
-        try
-        {
-            assertSortRefused(find + " LIMIT 5", "{'sort': {'age': 1}}", beginning + "this release supports it only when");
-        }
-        finally
-        {
-            ring.removeEndpoint(other);
-        }
     }
 
     private void assertSortRefused(String find, String expression, String beginning)

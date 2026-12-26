@@ -1,0 +1,542 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.read;
+
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Function;
+import javax.annotation.Nullable;
+
+import org.junit.Test;
+
+import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.exceptions.ReadFailureException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.index.json.document.Fields;
+import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.SortOrder;
+import org.apache.cassandra.index.json.engine.SortPosition;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.locator.InetAddressAndPort;
+
+import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_BUILD_IN_PROGRESS;
+import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_NOT_AVAILABLE;
+import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_OVERLOADED;
+import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_RANGE_INCOMPLETE;
+import static org.apache.cassandra.exceptions.RequestFailureReason.READ_TOO_MANY_TOMBSTONES;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The choice of the replicas of a sorted query, and whole queries over simulated replicas that fail, that have not
+ * indexed some ranges, and whose indexes are behind.
+ */
+public class SortReplicasTest
+{
+    private static final SortOrder ORDER = SortOrder.of(List.of(SortOrder.Field.ascending(Fields.ID_SORT_KEY)));
+    private static final InetAddressAndPort A = endpoint(1);
+    private static final InetAddressAndPort B = endpoint(2);
+    private static final InetAddressAndPort C = endpoint(3);
+
+    private static InetAddressAndPort endpoint(int number)
+    {
+        try
+        {
+            return InetAddressAndPort.getByName("127.0.0." + number);
+        }
+        catch (UnknownHostException e)
+        {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static SortReplicas.RingRange range(long first, long last, int copies, InetAddressAndPort... candidates)
+    {
+        return new SortReplicas.RingRange(TokenIntervals.of(first, last), List.of(candidates), copies);
+    }
+
+    /** The requests of each call. */
+    private final List<List<SortReplicas.Request>> sent = new ArrayList<>();
+
+    /** The replicas answer with this, without any entry when it gives null. */
+    private SortReplicas replicas(List<SortReplicas.RingRange> ranges,
+                                  Function<SortReplicas.Request, SortReplicas.Answer> answers)
+    {
+        return new SortReplicas(ranges, ORDER, ConsistencyLevel.QUORUM, A, endpoint -> true, requests -> {
+            sent.add(requests);
+            List<SortReplicas.Answer> result = new ArrayList<>();
+            for (SortReplicas.Request request : requests)
+            {
+                SortReplicas.Answer answer = answers.apply(request);
+                result.add(answer == null ? indexed(TokenIntervals.NONE) : answer);
+            }
+            return result;
+        });
+    }
+
+    private static SortReplicas.Answer failed(RequestFailureReason reason)
+    {
+        return new SortReplicas.Answer(null, reason);
+    }
+
+    private static SortReplicas.Answer indexed(TokenIntervals notIndexed)
+    {
+        return excluded(notIndexed, SortAnswer.Reason.NOT_INDEXED);
+    }
+
+    private static SortReplicas.Answer excluded(TokenIntervals tokens, SortAnswer.Reason reason)
+    {
+        return new SortReplicas.Answer(answer(List.of(), null, reports(tokens, reason), List.of()), null);
+    }
+
+    private static List<SortAnswer.Report> reports(TokenIntervals tokens, SortAnswer.Reason reason)
+    {
+        return tokens.intervals().isEmpty()
+               ? List.of()
+               : List.of(new SortAnswer.Report(tokens, reason, SortAnswer.Scope.SORTS_BY_PATH));
+    }
+
+    static SortAnswer answer(List<SortAnswer.Entry> entries, @Nullable SortPosition bound,
+                             List<SortAnswer.Report> excluded, List<SortAnswer.Report> incomplete)
+    {
+        return new SortAnswer(entries, bound, excluded, incomplete, Map.of(), SortAnswer.Counters.NONE);
+    }
+
+    private static void run(SortReplicas replicas)
+    {
+        try (SortMemory memory = memory())
+        {
+            new SortMerge<>(ORDER, replicas, new Database(), replicas.start(), null, 0, 10, 128, 1000, memory).run();
+        }
+    }
+
+    private static SortMemory memory()
+    {
+        return new SortMemory(new SortMemoryTest.Space(1L << 40, 1L << 40));
+    }
+
+    private Map<InetAddressAndPort, TokenIntervals> sent(int call)
+    {
+        Map<InetAddressAndPort, TokenIntervals> tokens = new HashMap<>();
+        for (SortReplicas.Request request : sent.get(call))
+            assertThat(tokens.put(request.endpoint, request.tokens)).isNull();
+        return tokens;
+    }
+
+    @Test
+    public void thisNodeThenFewReplicas()
+    {
+        run(replicas(List.of(range(0, 9, 1, B, A), range(10, 19, 1, B, C), range(20, 29, 1, C, B)), request -> null));
+        assertThat(sent).hasSize(1);
+        assertThat(sent(0)).isEqualTo(Map.of(A, TokenIntervals.of(0, 9), B, TokenIntervals.of(10, 29)));
+    }
+
+    @Test
+    public void severalReplicasOfEachRange()
+    {
+        run(replicas(List.of(range(0, 9, 2, C, B, A), range(10, 19, 2, B, C)), request -> null));
+        assertThat(sent(0)).isEqualTo(Map.of(A, TokenIntervals.of(0, 9), C, TokenIntervals.of(0, 19),
+                                             B, TokenIntervals.of(10, 19)));
+        assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 2, A)), request -> null)))
+        .isInstanceOf(ReadFailureException.class);
+    }
+
+    @Test
+    public void tokensOfAReplicaThatFailsGoToOthers()
+    {
+        run(replicas(List.of(range(0, 9, 1, A, B), range(10, 19, 1, A, C)),
+                     request -> request.endpoint.equals(A) ? failed(INDEX_BUILD_IN_PROGRESS) : null));
+        assertThat(sent).hasSize(2);
+        assertThat(sent(1)).isEqualTo(Map.of(B, TokenIntervals.of(0, 9), C, TokenIntervals.of(10, 19)));
+    }
+
+    /** Only these, and never to a replica that had them. */
+    @Test
+    public void tokensNotIndexedGoToOthers()
+    {
+        run(replicas(List.of(range(0, 99, 1, A, B, C)), request -> {
+            if (request.endpoint.equals(A))
+                return indexed(TokenIntervals.of(20, 49));
+            return request.endpoint.equals(B) ? indexed(TokenIntervals.of(30, 200)) : null;
+        }));
+        assertThat(sent).hasSize(3);
+        assertThat(sent(1)).isEqualTo(Map.of(B, TokenIntervals.of(20, 49)));
+        assertThat(sent(2)).isEqualTo(Map.of(C, TokenIntervals.of(30, 49)));
+    }
+
+    /** With two replicas of each token, the third one replaces both, each for other tokens. */
+    @Test
+    public void twoReplicasThatLackTokens()
+    {
+        List<SortReplicas.RingRange> ranges = List.of(range(0, 99, 2, A, B, C));
+        run(replicas(ranges, request -> {
+            if (request.endpoint.equals(A))
+                return indexed(TokenIntervals.of(0, 9));
+            return request.endpoint.equals(B) ? indexed(TokenIntervals.of(10, 19)) : null;
+        }));
+        assertThat(sent.get(1)).extracting(request -> request.endpoint).containsExactly(C, C);
+        assertThat(sent.get(1)).extracting(request -> request.tokens)
+                               .containsExactlyInAnyOrder(TokenIntervals.of(0, 9), TokenIntervals.of(10, 19));
+        // the third one cannot be two copies of the same token
+        assertThatThrownBy(() -> run(replicas(List.of(range(0, 99, 2, A, B, C)),
+                                              request -> request.endpoint.equals(C) ? null
+                                                                                    : failed(INDEX_NOT_AVAILABLE))))
+        .isInstanceOf(ReadFailureException.class);
+    }
+
+    @Test
+    public void failureHasTheReasonOfEachReplica()
+    {
+        Map<InetAddressAndPort, RequestFailureReason> reasons = Map.of(A, INDEX_BUILD_IN_PROGRESS,
+                                                                       B, INDEX_RANGE_INCOMPLETE);
+        assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 1, A, B)),
+                                              request -> failed(reasons.get(request.endpoint)))))
+        .isInstanceOfSatisfying(ReadFailureException.class,
+                                e -> assertThat(e.failureReasonByEndpoint).isEqualTo(reasons));
+        assertThat(sent).hasSize(2);
+    }
+
+    @Test
+    public void failureThatAnotherReplicaWouldRepeat()
+    {
+        assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 1, A, B)),
+                                              request -> failed(READ_TOO_MANY_TOMBSTONES))))
+        .isInstanceOf(ReadFailureException.class);
+        assertThat(sent).hasSize(1);
+    }
+
+    /** A second one means that the cluster has no room, not one replica. */
+    @Test
+    public void oneReplicaWithoutRoomIsReplacedOnce()
+    {
+        run(replicas(List.of(range(0, 9, 1, A, B, C)),
+                     request -> request.endpoint.equals(A) ? failed(INDEX_OVERLOADED) : null));
+        assertThat(sent).hasSize(2);
+        sent.clear();
+        assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 1, A, B, C)),
+                                              request -> request.endpoint.equals(C) ? null : failed(INDEX_OVERLOADED))))
+        .isInstanceOf(ReadFailureException.class);
+        assertThat(sent).hasSize(2);
+    }
+
+    /** A replica that does not advance would be asked for ever. */
+    @Test
+    public void replicaThatStaysAtItsStartIsReplaced()
+    {
+        SortPosition stuck = new SortPosition(List.of(Bytes.wrap((byte) 1)), 5, Bytes.wrap((byte) 1));
+        run(replicas(List.of(range(0, 9, 1, A, B)), request -> {
+            SortAnswer answer = answer(List.of(), stuck, List.of(), List.of());
+            return request.endpoint.equals(A) ? new SortReplicas.Answer(answer, null) : null;
+        }));
+        assertThat(sent.stream().map(requests -> requests.get(0).endpoint)).containsExactly(A, A, B);
+    }
+
+    /** A replica that has them complete is better; without one, one that left them out searches them. */
+    @Test
+    public void incompleteTokensAreSearchedLast()
+    {
+        SortReplicas replicas = replicas(List.of(range(0, 99, 1, A, B)), request -> {
+            if (request.acceptIncomplete)
+                return new SortReplicas.Answer(answer(List.of(), null, List.of(),
+                                                      reports(request.tokens, SortAnswer.Reason.INCOMPLETE)), null);
+            return excluded(request.endpoint.equals(A) ? TokenIntervals.of(20, 49) : TokenIntervals.of(30, 200),
+                            SortAnswer.Reason.INCOMPLETE);
+        });
+        run(replicas);
+        assertThat(sent).hasSize(3);
+        assertThat(sent(1)).isEqualTo(Map.of(B, TokenIntervals.of(20, 49)));
+        assertThat(sent(2)).isEqualTo(Map.of(A, TokenIntervals.of(30, 49)));
+        assertThat(sent.get(2).get(0).acceptIncomplete).isTrue();
+        assertThat(replicas.hasIncomplete()).isTrue();
+    }
+
+    /** One that leaves them out again is not asked for ever. */
+    @Test
+    public void incompleteTokensThatAreRefusedAgain()
+    {
+        assertThatThrownBy(() -> run(replicas(List.of(range(0, 99, 1, A)),
+                                              request -> excluded(request.tokens, SortAnswer.Reason.INCOMPLETE))))
+        .isInstanceOfSatisfying(ReadFailureException.class,
+                                e -> assertThat(e.failureReasonByEndpoint)
+                                     .isEqualTo(Map.of(A, INDEX_RANGE_INCOMPLETE)));
+        assertThat(sent).hasSize(2);
+    }
+
+    // whole queries
+
+    /** The rows that match, by key, and where they are. */
+    private static final class Database implements SortMerge.Rows<SortPosition>
+    {
+        final Map<Bytes, SortPosition> rows = new HashMap<>();
+
+        @Override
+        public Map<SortPosition, SortPosition> read(List<SortPosition> entries)
+        {
+            Map<SortPosition, SortPosition> read = new HashMap<>();
+            for (SortPosition entry : entries)
+            {
+                SortPosition row = rows.get(entry.key());
+                if (row != null)
+                    read.put(row, row);
+            }
+            return read;
+        }
+
+        @Override
+        public long size(SortPosition row)
+        {
+            return 1;
+        }
+
+        @Override
+        public long largest()
+        {
+            return 1;
+        }
+
+        List<SortPosition> sorted()
+        {
+            List<SortPosition> all = new ArrayList<>(rows.values());
+            all.sort(ORDER);
+            return all;
+        }
+    }
+
+    private static final class Node
+    {
+        /** The entries of its index, one for each key. */
+        final Map<Bytes, SortPosition> index = new HashMap<>();
+        /** The keys that it gives apart. */
+        final Set<Bytes> unsorted = new HashSet<>();
+        TokenIntervals notIndexed = TokenIntervals.NONE;
+        TokenIntervals incomplete = TokenIntervals.NONE;
+        @Nullable
+        RequestFailureReason failure;
+        /** The requests that it answers before it fails. */
+        int answersBefore;
+
+        SortReplicas.Answer search(SortReplicas.Request request, @Nullable SortPosition pageStart, Random random)
+        {
+            if (failure != null && answersBefore-- <= 0)
+                return failed(failure);
+            TokenIntervals searched = ReadRanges.difference(request.tokens, notIndexed);
+            TokenIntervals reported = ReadRanges.intersection(searched, incomplete);
+            if (!request.acceptIncomplete)
+                searched = ReadRanges.difference(searched, reported);
+            TreeMap<SortPosition, Boolean> sorted = new TreeMap<>(ORDER);
+            TreeMap<SortPosition, Boolean> apart = new TreeMap<>(ORDER);
+            for (SortPosition entry : index.values())
+            {
+                if (!searched.contains(entry.token()) || pageStart != null && ORDER.compare(entry, pageStart) <= 0)
+                    continue;
+                if (unsorted.contains(entry.key()))
+                    apart.put(entry, true);
+                else if (request.continueAfter == null || ORDER.compare(entry, request.continueAfter) > 0)
+                    sorted.put(entry, true);
+            }
+            // cut by its bytes
+            int max = random.nextInt(3) == 0 ? 1 + random.nextInt(request.maxEntries) : request.maxEntries;
+            List<SortAnswer.Entry> entries = new ArrayList<>();
+            SortPosition last = null;
+            for (SortPosition entry : sorted.keySet())
+            {
+                if (entries.size() == max)
+                    break;
+                entries.add(new SortAnswer.Entry(entry, false));
+                last = entry;
+            }
+            SortPosition bound = entries.size() == sorted.size() ? null : last;
+            if (request.continueAfter == null)
+                apart.keySet().forEach(entry -> entries.add(new SortAnswer.Entry(entry, true)));
+            TokenIntervals left = ReadRanges.intersection(request.tokens, notIndexed);
+            List<SortAnswer.Report> excluded = new ArrayList<>(reports(left, SortAnswer.Reason.NOT_INDEXED));
+            List<SortAnswer.Report> incompletes = reports(reported, SortAnswer.Reason.INCOMPLETE);
+            if (!request.acceptIncomplete)
+                excluded.addAll(incompletes);
+            return new SortReplicas.Answer(answer(entries, bound, excluded,
+                                                  request.acceptIncomplete ? incompletes : List.of()), null);
+        }
+    }
+
+    private static SortPosition row(int key, long token, Random random)
+    {
+        // many ties
+        return new SortPosition(List.of(Bytes.wrap((byte) random.nextInt(20))), token,
+                                Bytes.wrap((byte) (key >> 8), (byte) key));
+    }
+
+    /**
+     * With one replica searched for each token, the indexes know every row, and rows that are gone. When all is in one
+     * page they also have rows that moved to a later place, which the next page would not find. With two of three, one
+     * replica of each row can know anything of it. One node fails, or has ranges
+     * that are not indexed or incomplete. The pages have the rows of a sort in memory.
+     */
+    @Test
+    public void pagesAreThoseOfASortInMemory()
+    {
+        int replaced = 0;
+        for (int seed = 0; seed < 4000; seed++)
+        {
+            Random random = new Random(seed);
+            boolean isQuorum = random.nextBoolean();
+            boolean isOnePage = random.nextInt(3) == 0;
+            Database database = new Database();
+            List<InetAddressAndPort> endpoints = new ArrayList<>();
+            Map<InetAddressAndPort, Node> nodes = new HashMap<>();
+            for (int i = 1; i <= 3 + random.nextInt(4); i++)
+            {
+                endpoints.add(endpoint(i));
+                nodes.put(endpoint(i), new Node());
+            }
+            Map<TokenIntervals, List<InetAddressAndPort>> ring = ring(endpoints, random);
+            int rows = random.nextInt(300);
+            for (int key = 0; key < rows; key++)
+                addRow(row(key, random.nextLong(), random), ring, nodes, database, isQuorum,
+                       isOnePage, random);
+            Node faulty = nodes.get(endpoints.get(random.nextInt(endpoints.size())));
+            RequestFailureReason[] reasons = { INDEX_BUILD_IN_PROGRESS, INDEX_NOT_AVAILABLE, INDEX_OVERLOADED,
+                                               INDEX_RANGE_INCOMPLETE };
+            if (random.nextBoolean())
+            {
+                faulty.failure = reasons[random.nextInt(reasons.length)];
+                faulty.answersBefore = random.nextInt(4);
+            }
+            else if (random.nextBoolean())
+            {
+                faulty.notIndexed = TokenIntervals.of(Math.min(0, random.nextLong()), Math.max(0, random.nextLong()));
+            }
+            if (random.nextInt(4) == 0)
+            {
+                // on one node, or on all
+                TokenIntervals incomplete = TokenIntervals.of(Math.min(0, random.nextLong()),
+                                                              Math.max(0, random.nextLong()));
+                boolean isEverywhere = random.nextBoolean();
+                for (Node node : nodes.values())
+                {
+                    if (isEverywhere || node == faulty)
+                        node.incomplete = incomplete;
+                }
+            }
+            replaced += checkPages(random, ring, nodes, database, isQuorum ? 2 : 1, isOnePage, endpoints.get(0),
+                                   "seed " + seed);
+        }
+        // the test is of nothing without them
+        assertThat(replaced).isGreaterThan(1000);
+    }
+
+    /** The ranges of a few tokens, with three replicas each. */
+    private static Map<TokenIntervals, List<InetAddressAndPort>> ring(List<InetAddressAndPort> endpoints, Random random)
+    {
+        Map<TokenIntervals, List<InetAddressAndPort>> ring = new HashMap<>();
+        long first = Long.MIN_VALUE;
+        List<Long> ends = new ArrayList<>(List.of(Long.MAX_VALUE));
+        for (int i = random.nextInt(8); i > 0; i--)
+            ends.add(random.nextLong());
+        Collections.sort(ends);
+        for (long end : ends)
+        {
+            List<InetAddressAndPort> candidates = new ArrayList<>(endpoints);
+            Collections.shuffle(candidates, random);
+            ring.put(TokenIntervals.of(first, end), candidates.subList(0, 3));
+            first = end + 1;
+        }
+        return ring;
+    }
+
+    private static void addRow(SortPosition row, Map<TokenIntervals, List<InetAddressAndPort>> ring,
+                               Map<InetAddressAndPort, Node> nodes, Database database, boolean isQuorum,
+                               boolean isOnePage, Random random)
+    {
+        List<InetAddressAndPort> replicas = null;
+        for (Map.Entry<TokenIntervals, List<InetAddressAndPort>> range : ring.entrySet())
+        {
+            if (range.getKey().contains(row.token()))
+                replicas = range.getValue();
+        }
+        SortPosition other = new SortPosition(List.of(Bytes.wrap((byte) random.nextInt(20))), row.token(), row.key());
+        boolean isGone = random.nextInt(10) == 0;
+        boolean isUnsorted = random.nextInt(40) == 0;
+        boolean isBehind = random.nextInt(4) == 0;
+        if (!isGone)
+            database.rows.put(row.key(), row);
+        for (int i = 0; i < 3; i++)
+        {
+            Node node = nodes.get(replicas.get(i));
+            SortPosition entry = row;
+            if (isQuorum && i == 0 && isBehind)
+                entry = random.nextBoolean() ? null : other;
+            else if (isBehind && isOnePage && ORDER.compare(other, row) < 0)
+                entry = other;
+            if (entry != null)
+                node.index.put(row.key(), entry);
+            if (isUnsorted && entry == row)
+                node.unsorted.add(row.key());
+        }
+    }
+
+    /** @return how many requests replaced a replica */
+    private static int checkPages(Random random, Map<TokenIntervals, List<InetAddressAndPort>> ring,
+                                  Map<InetAddressAndPort, Node> nodes, Database database, int copies,
+                                  boolean isOnePage, InetAddressAndPort self, String description)
+    {
+        List<SortPosition> expected = database.sorted();
+        int skip = random.nextInt(3) == 0 ? random.nextInt(50) : 0;
+        List<SortPosition> found = new ArrayList<>();
+        int replaced = 0;
+        SortPosition pageStart = null;
+        while (true)
+        {
+            List<SortReplicas.RingRange> ranges = new ArrayList<>();
+            ring.forEach((tokens, candidates) -> ranges.add(new SortReplicas.RingRange(tokens, candidates, copies)));
+            SortPosition start = pageStart;
+            int[] requests = new int[1];
+            SortReplicas replicas = new SortReplicas(ranges, ORDER, ConsistencyLevel.QUORUM, self, e -> true, asked -> {
+                List<SortReplicas.Answer> answers = new ArrayList<>();
+                for (SortReplicas.Request request : asked)
+                {
+                    requests[0] += request.continueAfter == null ? 1 : 0;
+                    answers.add(nodes.get(request.endpoint).search(request, start, random));
+                }
+                return answers;
+            });
+            List<Double> shares = replicas.start();
+            int size = isOnePage ? 400 : 1 + random.nextInt(random.nextBoolean() ? 5 : 100);
+            SortMerge.Page<SortPosition> page;
+            try (SortMemory memory = memory())
+            {
+                page = new SortMerge<>(ORDER, replicas, database, shares, pageStart, found.isEmpty() ? skip : 0, size,
+                                       1 + random.nextInt(40), 1000, memory).run();
+            }
+            replaced += requests[0] - shares.size();
+            found.addAll(page.rows);
+            assertThat(page.isLast || page.rows.size() == size).as(description).isTrue();
+            if (page.isLast)
+                break;
+            pageStart = page.end;
+        }
+        assertThat(found).as(description).isEqualTo(expected.subList(Math.min(skip, expected.size()), expected.size()));
+        return replaced;
+    }
+}

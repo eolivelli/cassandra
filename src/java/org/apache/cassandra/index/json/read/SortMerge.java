@@ -36,10 +36,13 @@ import org.apache.cassandra.index.json.engine.SortOrder;
 import org.apache.cassandra.index.json.engine.SortPosition;
 
 /**
- * Finds the rows of one page of a sorted query. The replicas give the positions that their indexes have, in parts of
- * the ring that do not overlap. An entry is used once no replica can have one before it that it has not sent. The row
- * of each entry is then read: it takes the position that its document has now, or none when it does not match any more.
- * The page is complete when no entry that is left, sent or not, can precede its last row.
+ * Finds the rows of one page of a sorted query. The replicas give the positions that their indexes have: each of them
+ * those of its part of the ring, and the parts can overlap. An entry is used once no replica can have one before it that
+ * it has not sent. The row of each entry is then read: it takes the position that its document has now, or none when it
+ * does not match any more. The page is complete when no entry that is left, sent or not, can precede its last row.
+ * <p>
+ * An entry is only a reason to read a row, and the row of a key is read once. So those that a replica sent are used
+ * also when others take its place, which start again from the start of the page.
  * <p>
  * A row written since the last refresh of its index has the place that it had before in the entries: when that is after
  * the end of the page, or when it has none, the page does not have it.
@@ -65,11 +68,24 @@ final class SortMerge<R>
     interface Replicas
     {
         /**
-         * Searches several replicas and waits for all.
-         *
-         * @return the answer to each request, in the same order
+         * Searches several replicas and waits for all. The tokens that one of them does not answer for are given to
+         * others, which are numbered after those there.
          */
-        List<SortAnswer> search(List<Request> requests);
+        Answers search(List<Request> requests);
+    }
+
+    static final class Answers
+    {
+        /** For each request, in the same order; null when others take the place of the replica. */
+        final List<SortAnswer> answers;
+        /** The part of the ring of each replica added. */
+        final List<Double> added;
+
+        Answers(List<SortAnswer> answers, List<Double> added)
+        {
+            this.answers = answers;
+            this.added = added;
+        }
     }
 
     interface Rows<R>
@@ -128,7 +144,7 @@ final class SortMerge<R>
     {
         final int number;
         int asked;
-        /** Up to which it has sent its entries; not changed after the last answer. */
+        /** Up to which it has sent its entries, null before the first answer; not changed after the last one. */
         @Nullable
         SortPosition bound;
         boolean isExhausted;
@@ -207,12 +223,14 @@ final class SortMerge<R>
         this.outOfPlace = new PriorityQueue<>(order);
         this.verified = new TreeMap<>(order);
         this.passed = new TreeSet<>(order);
+        shares.forEach(this::add);
+    }
+
+    private void add(double share)
+    {
         double needed = (double) wanted + margin();
-        for (double share : shares)
-        {
-            double first = Math.min(needed, Math.max(MIN_SHARE, Math.ceil(SHARE_FACTOR * needed * share)));
-            states.add(new Replica(states.size(), Ints.saturatedCast((long) Math.min(first, maxRequest))));
-        }
+        double first = Math.min(needed, Math.max(MIN_SHARE, Math.ceil(SHARE_FACTOR * needed * share)));
+        states.add(new Replica(states.size(), Ints.saturatedCast((long) Math.min(first, maxRequest))));
     }
 
     private int margin()
@@ -226,7 +244,6 @@ final class SortMerge<R>
      */
     Page<R> run()
     {
-        ask(states);
         while (true)
         {
             passOver();
@@ -307,10 +324,15 @@ final class SortMerge<R>
     {
         for (Replica replica : states)
         {
-            if (replica.isHoldingBack() && order.compare(replica.bound, position) < 0)
+            if (replica.isHoldingBack() && isBoundBefore(replica, position))
                 return true;
         }
         return false;
+    }
+
+    private boolean isBoundBefore(Replica replica, SortPosition position)
+    {
+        return replica.bound == null || order.compare(replica.bound, position) < 0;
     }
 
     @Nullable
@@ -388,10 +410,11 @@ final class SortMerge<R>
         for (Replica replica : states)
         {
             if (!replica.isHoldingBack()
-                || verified.size() == wanted && order.compare(replica.bound, verified.lastKey()) >= 0
-                || next != null && order.compare(replica.bound, next) >= 0)
+                || verified.size() == wanted && !isBoundBefore(replica, verified.lastKey())
+                || next != null && !isBoundBefore(replica, next))
                 continue;
-            replica.asked = Ints.saturatedCast(Math.min((long) replica.asked * GROWTH, maxRequest));
+            if (replica.bound != null)
+                replica.asked = Ints.saturatedCast(Math.min((long) replica.asked * GROWTH, maxRequest));
             asked.add(replica);
         }
         if (asked.isEmpty())
@@ -405,11 +428,17 @@ final class SortMerge<R>
         List<Request> requests = new ArrayList<>(asked.size());
         for (Replica replica : asked)
             requests.add(new Request(replica.number, replica.bound, replica.asked));
-        List<SortAnswer> answers = replicas.search(requests);
+        Answers result = replicas.search(requests);
         for (int i = 0; i < asked.size(); i++)
         {
             Replica replica = asked.get(i);
-            SortAnswer answer = answers.get(i);
+            SortAnswer answer = result.answers.get(i);
+            if (answer == null)
+            {
+                // the entries that it sent, if any, are still used
+                replica.isExhausted = true;
+                continue;
+            }
             for (SortAnswer.Entry entry : answer.entries)
             {
                 // until the end of the page, as its key is kept
@@ -424,6 +453,7 @@ final class SortMerge<R>
             else
                 replica.bound = answer.bound;
         }
+        result.added.forEach(this::add);
     }
 
     private boolean isExhausted()

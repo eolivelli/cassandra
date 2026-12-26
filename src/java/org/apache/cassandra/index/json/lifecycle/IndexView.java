@@ -16,12 +16,16 @@
 
 package org.apache.cassandra.index.json.lifecycle;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.TargetParser;
+import org.apache.cassandra.index.json.document.DocumentSettings;
+import org.apache.cassandra.index.json.document.SortPath;
 import org.apache.cassandra.index.json.journal.JournalHeader;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.PathTree;
@@ -207,6 +211,39 @@ public final class IndexView
     public String failure()
     {
         return failure;
+    }
+
+    /**
+     * @param table of the index
+     * @return the sort paths that this document index declares and keeps against the vector paths of the table: this
+     * release maintains no path index
+     */
+    List<SortPath> keptSortPaths(TableMetadata table)
+    {
+        List<SortPath> sortPaths = new ArrayList<>();
+        for (Map.Entry<String, String> sortPath : TableIndexes.of(table).sortPathNonces().entrySet())
+        {
+            if (sortPath.getValue().equals(nonce()))
+                sortPaths.add(new SortPath(sortPath.getValue(), sortPath.getKey()));
+        }
+        return sortPaths;
+    }
+
+    /**
+     * @param table of the index, which is its document index
+     * @return what the definition of the index and of the table says of the documents
+     */
+    public DocumentSettings documentSettings(TableMetadata table)
+    {
+        DocumentSettings.Builder builder = DocumentSettings.builder()
+                                                           .limits(limits())
+                                                           .maxExactBytes(options().number(IndexOptions.MAX_EXACT_BYTES))
+                                                           .sortKeyBytes(options().number(IndexOptions.SORT_KEY_BYTES))
+                                                           .vectorPaths(vectorPaths())
+                                                           .sortPaths(keptSortPaths(table));
+        if (table.partitionKeyColumns().size() == 1)
+            builder.idType(table.partitionKeyColumns().get(0).type).idFormat(options().idFormat());
+        return builder.build();
     }
 
     /**

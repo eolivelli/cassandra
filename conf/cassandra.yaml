@@ -1967,6 +1967,9 @@ transparent_data_encryption_options:
   ## Sorted queries that this node coordinates at once; each holds a thread of the client requests. Default: a quarter
   ## of native_transport_max_threads, and at most half of them.
   # search_max_statements: 32
+  ## Searches for a sorted query as many replicas of each row as its consistency level reads, instead of one: a row
+  ## that a replica did not receive is then found, for about that many times the work.
+  # sort_searches_quorum: false
   ## Serve filters from the replicas left when too few of them have a range indexed.
   # degraded_index_reads: false
   ## How long a coordinator remembers a range reported as not indexed or incomplete.

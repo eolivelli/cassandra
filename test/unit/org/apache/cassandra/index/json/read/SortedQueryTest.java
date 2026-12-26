@@ -68,6 +68,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.pager.QueryPager;
 import org.apache.cassandra.transport.Dispatcher;
@@ -489,14 +490,9 @@ public class SortedQueryTest extends CQLTester
             cancelled.add(id);
         }
 
-        void answer(@Nullable SortPosition bound, SortAnswer.Reason... excluded)
+        void answer(@Nullable SortPosition bound, SortAnswer.Report... excluded)
         {
-            List<SortAnswer.Report> reports = new ArrayList<>();
-            for (SortAnswer.Reason reason : excluded)
-                reports.add(new SortAnswer.Report(TokenIntervals.of(reports.size(), reports.size()), reason,
-                                                  SortAnswer.Scope.ALL_QUERIES));
-            answers.add(reply -> reply.answer(new SortAnswer(List.of(), bound, reports, List.of(), Map.of(),
-                                                             SortAnswer.Counters.NONE)));
+            answers.add(reply -> reply.answer(SortReplicasTest.answer(List.of(), bound, List.of(excluded), List.of())));
         }
 
         SortedQuery query()
@@ -509,7 +505,7 @@ public class SortedQueryTest extends CQLTester
                                                                     ColumnFilter.all(table), filter,
                                                                     DataLimits.cqlLimits(10),
                                                                     DataRange.allData(table.partitioner)),
-                                   expression, () -> index.lifecycle().shards(), () -> this);
+                                   expression, () -> index.lifecycle().view().documentSettings(table), () -> this);
         }
 
         void execute()
@@ -530,16 +526,12 @@ public class SortedQueryTest extends CQLTester
     @Test
     public void testRangesNotSearched()
     {
-        for (SortAnswer.Reason reason : SortAnswer.Reason.values())
+        for (SortAnswer.Reason reason : List.of(SortAnswer.Reason.NOT_INDEXED, SortAnswer.Reason.NOT_OWNED))
         {
             FakeSearches searches = new FakeSearches();
-            searches.answer(null, reason);
-            searches.assertFailure(reason == SortAnswer.Reason.INCOMPLETE ? RequestFailureReason.INDEX_RANGE_INCOMPLETE
-                                                                          : RequestFailureReason.INDEX_NOT_AVAILABLE);
+            searches.answer(null, new SortAnswer.Report(TokenIntervals.of(1, 5), reason, SortAnswer.Scope.ALL_QUERIES));
+            searches.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
         }
-        FakeSearches searches = new FakeSearches();
-        searches.answer(null, SortAnswer.Reason.INCOMPLETE, SortAnswer.Reason.NOT_INDEXED);
-        searches.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
     }
 
     @Test
@@ -580,7 +572,7 @@ public class SortedQueryTest extends CQLTester
         }
     }
 
-    /** A node that joins during the page can take rows that the search did not see. */
+    /** A node that joins during the page can take rows that the search did not see: the page is read again. */
     @Test
     public void testRingThatChangesDuringThePage() throws Exception
     {
@@ -589,17 +581,36 @@ public class SortedQueryTest extends CQLTester
         FakeSearches searches = new FakeSearches();
         searches.answers.add(reply -> {
             ring.updateNormalToken(new Murmur3Partitioner.LongToken(77), other);
-            reply.answer(new SortAnswer(List.of(), null, List.of(), List.of(), Map.of(),
-                                        SortAnswer.Counters.NONE));
+            ring.removeEndpoint(other);
+            reply.answer(SortReplicasTest.answer(List.of(), null, List.of(), List.of()));
         });
+        searches.answer(null);
+        searches.execute();
+        assertThat(searches.requests).hasSize(2);
+    }
+
+    /** Nobody else has the tokens: the replica is asked for them again, and the client is told. */
+    @Test
+    public void testIncompleteRanges()
+    {
+        SortAnswer.Report report = new SortAnswer.Report(TokenIntervals.of(1, 5), SortAnswer.Reason.INCOMPLETE,
+                                                         SortAnswer.Scope.SORTS_BY_PATH);
+        FakeSearches searches = new FakeSearches();
+        searches.answer(null, report);
+        SortAnswer accepted = SortReplicasTest.answer(List.of(), null, List.of(), List.of(report));
+        searches.answers.add(reply -> reply.answer(accepted));
+        ClientWarn.instance.captureWarnings();
         try
         {
-            assertThatThrownBy(searches::execute).hasMessageContaining("the only replica of all the rows");
+            searches.execute();
+            assertThat(ClientWarn.instance.getWarnings()).hasSize(1).first().asString().contains("may lack a few rows");
         }
         finally
         {
-            ring.removeEndpoint(other);
+            ClientWarn.instance.resetWarnings();
         }
+        assertThat(searches.requests).extracting(request -> request.acceptIncomplete).containsExactly(false, true);
+        assertThat(searches.requests.get(1).tokens).isEqualTo(TokenIntervals.of(1, 5));
     }
 
     @Test
@@ -628,7 +639,7 @@ public class SortedQueryTest extends CQLTester
     }
 
     @Test
-    public void testNodeThatIsNotTheOnlyReplica() throws Throwable
+    public void testRangeWhoseReplicaIsDown() throws Throwable
     {
         String query = select("k", "{\"sort\": {\"age\": 1}}", " LIMIT 5");
         InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.9");
@@ -636,7 +647,7 @@ public class SortedQueryTest extends CQLTester
         ring.updateNormalToken(new Murmur3Partitioner.LongToken(77), other);
         try
         {
-            assertRefused(query, "only when the node that receives the statement is the only replica of all the rows");
+            assertRefused(query, "Not enough replicas available for query at consistency");
         }
         finally
         {
@@ -652,8 +663,6 @@ public class SortedQueryTest extends CQLTester
         assertRefused(select("k", sort, " AND k = 1 LIMIT 5"), "must be the only restriction");
         assertRefused(select("k", sort, " AND c = 1 LIMIT 5 ALLOW FILTERING"), "must be the only restriction");
         assertRefused(select("count(*)", sort, " LIMIT 5"), "Aggregates and GROUP BY are not supported");
-        assertRefused(select("k", "{\"sort\": {\"age\": 1}, \"refresh\": \"wait_for\"}", " LIMIT 5"),
-                      "does not support \"refresh\": \"wait_for\" with it");
         assertInvalidMessage("not supported in an internal query", select("k", sort, " LIMIT 5"));
     }
 
