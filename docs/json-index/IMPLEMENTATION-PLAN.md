@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index: implementation plan (draft 5)
 
-Plan for the **first release** of the [design](DESIGN.md), draft 12: phases 1 and 2 of
+Plan for the **first release** of the [design](DESIGN.md), draft 13: phases 1 and 2 of
 [section 16](10-PROJECT.md), in eight milestones, M0 to M7. The later phases are outlined as M8 to M12. Nothing here
 is started. The design says *what* is built; this plan says in which order, and what must be green before going on.
 
