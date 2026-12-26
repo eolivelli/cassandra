@@ -313,6 +313,13 @@ final class LuceneShardReader implements ShardReader
         int from = 0;
         for (TokenIntervals.Interval interval : intervals.intervals())
         {
+            // a segment inside the interval is taken whole, without a search of its tokens
+            if (from == 0 && tokens.areIn(interval))
+            {
+                i++;
+                from = ranges[i++] = leaf.maxDoc();
+                continue;
+            }
             from = ranges[i++] = tokens.firstDocument(interval.first(), from);
             from = ranges[i++] = interval.last() == Long.MAX_VALUE ? leaf.maxDoc()
                                                                    : tokens.firstDocument(interval.last() + 1, from);
@@ -344,6 +351,15 @@ final class LuceneShardReader implements ShardReader
                     return 0;
             }
             return LuceneShardReader.token(tokens, document);
+        }
+
+        /** @return whether the interval has all the documents, from the tokens of the first and the last one */
+        boolean areIn(TokenIntervals.Interval interval) throws IOException
+        {
+            int documents = leaf.maxDoc();
+            return documents > 0
+                   && (interval.first() == Long.MIN_VALUE || token(0) >= interval.first())
+                   && (interval.last() == Long.MAX_VALUE || token(documents - 1) <= interval.last());
         }
 
         /**
