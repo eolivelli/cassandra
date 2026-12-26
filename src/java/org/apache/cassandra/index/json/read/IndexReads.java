@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -40,6 +41,7 @@ import org.apache.cassandra.concurrent.ImmediateExecutor;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
@@ -63,6 +65,7 @@ import org.apache.cassandra.index.json.query.QueryExpressionParser;
 import org.apache.cassandra.index.json.query.QuerySort;
 import org.apache.cassandra.index.json.query.ReplicaExpression;
 import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -542,6 +545,40 @@ public final class IndexReads
         if (open == null)
             throw unavailable(table, "the index " + index.getIndexMetadata().name + " has no shard open");
         return new JsonSearcher(command, parsed, open, request, queries, clock);
+    }
+
+    /**
+     * @param table of this index
+     * @param stopped whether the request was cancelled or its time is over
+     * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression or sort by its paths, or
+     * has no shard open
+     */
+    SortSearch sortSearch(ColumnFamilyStore table, SortRequest request, BooleanSupplier stopped)
+    {
+        TableMetadata metadata = table.metadata();
+        JsonExpression expression = (JsonExpression) customExpressionForReplica(metadata, request.expression);
+        if (expression.sort() == null)
+            throw unavailable(metadata, "the expression of the index " + index.getIndexMetadata().name +
+                                        " has no sort");
+        ReadShards open = shards.get();
+        if (open == null)
+            throw unavailable(metadata, "the index " + index.getIndexMetadata().name + " has no shard open");
+        return new SortSearch(table, request, expression, open, queries, stopped);
+    }
+
+    /**
+     * @throws IndexExpressionUnavailableException if the documents of the shard are not those of the index that the
+     * expression names
+     */
+    static void checkDefinition(TableMetadata table,
+                                JsonExpression expression,
+                                IndexShard shard,
+                                ShardCommitData commit)
+    {
+        if (!commit.nonce().equals(expression.documentIndexNonce())
+            || !commit.pathIndexes().values().containsAll(expression.pathIndexNonces()))
+            throw unavailable(table, "the expression uses another definition of the index " +
+                                     expression.getTargetIndex().name + " than the shard " + shard);
     }
 
     /**

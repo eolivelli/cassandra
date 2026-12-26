@@ -28,8 +28,9 @@ public interface ReadShards
 {
     /**
      * @return the shards that serve, in any order. Their slices may overlap: shards of two generations, or a shard and
-     * its halves during a split, whose keys the read merges. A shard may be closed while a read uses it: the read then
-     * fails as if the index were not available
+     * its halves during a split, whose keys the read merges. Each has every document of its slice, so a read may also
+     * take a token from any one of them. A shard may be closed while a read uses it: the read then fails as if the
+     * index were not available
      */
     List<IndexShard> shards();
 

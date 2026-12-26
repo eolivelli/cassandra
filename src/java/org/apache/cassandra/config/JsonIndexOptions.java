@@ -256,6 +256,9 @@ public class JsonIndexOptions
     /** Rows that one request to a replica reads again from the base table. */
     public volatile int max_recheck_rows = 1000;
 
+    /** Size of the documents that one request of a sorted query to a replica reads again from the base table. */
+    public volatile DataStorageSpec.LongBytesBound max_recheck_bytes = bytes(64 * MIB);
+
     /** Matching rows read by an aggregate. */
     public volatile int count_max_rows = 1000;
 
@@ -272,6 +275,24 @@ public class JsonIndexOptions
     /** Memory of one coordinated request. Default: 64 MiB, at most a quarter of {@link #search_space}. */
     @Nullable
     public DataStorageSpec.LongBytesBound search_merge_space;
+
+    /**
+     * How long a query waits for its first reservation in {@link #search_space}, or a request of a sorted query for a
+     * thread and a slot, before it is refused.
+     */
+    public volatile DurationSpec.LongMillisecondsBound search_queue_timeout =
+        new DurationSpec.LongMillisecondsBound("250ms");
+
+    /** Threads that run the requests of sorted queries. Default: half of the cores, at least 2 and at most 32. */
+    @Nullable
+    public Integer search_threads;
+
+    /**
+     * Requests for all the ranges of this node that run at once; one for a part of them counts as that part, at least
+     * 1/8. Others wait for {@link #search_queue_timeout} at most. Default: twice {@link #search_threads}.
+     */
+    @Nullable
+    public Integer search_max_concurrent;
 
     /** Serves filters from the replicas left when too few of them have a range indexed. */
     public volatile boolean degraded_index_reads = false;
@@ -332,6 +353,11 @@ public class JsonIndexOptions
             max_segment_size = bytes(heap < 8 * GIB ? GIB : 5 * GIB);
         if (merge_throughput == null)
             merge_throughput = new DataRateSpec.LongBytesPerSecondBound(conf.disk_optimization_strategy == Config.DiskOptimizationStrategy.spinning ? "100MiB/s" : "400MiB/s");
+
+        if (search_threads == null)
+            search_threads = clamp(cores / 2, 2, 32);
+        if (search_max_concurrent == null)
+            search_max_concurrent = Ints.saturatedCast(2L * search_threads);
 
         if (filter_max_concurrent == null)
             filter_max_concurrent = conf.concurrent_reads / 2;
@@ -404,11 +430,14 @@ public class JsonIndexOptions
         checkRange("max_docs_visited", max_docs_visited, 1, Long.MAX_VALUE);
         checkRange("max_rejected_candidates", max_rejected_candidates, 1, Integer.MAX_VALUE);
         checkRange("max_recheck_rows", max_recheck_rows, 0, Integer.MAX_VALUE);
+        checkPositive("max_recheck_bytes", max_recheck_bytes);
         checkRange("count_max_rows", count_max_rows, 1, Integer.MAX_VALUE);
         checkRange("search_max_moved", search_max_moved, 0, Integer.MAX_VALUE);
         checkRange("fetch_window", fetch_window, 1, Integer.MAX_VALUE);
         checkPositive("search_space", search_space);
         checkPositive("search_merge_space", search_merge_space);
+        checkRange("search_threads", search_threads, 1, Integer.MAX_VALUE);
+        checkRange("search_max_concurrent", search_max_concurrent, 1, Integer.MAX_VALUE);
         checkRange("gossip_status_max_bytes", gossip_status_max_bytes, 0, Short.MAX_VALUE);
     }
 

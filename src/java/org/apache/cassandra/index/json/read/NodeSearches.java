@@ -1,0 +1,360 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.read;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.LongSupplier;
+import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import org.apache.cassandra.concurrent.ImmediateExecutor;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
+import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.index.IndexExpressionUnavailableException;
+import org.apache.cassandra.index.IndexOverloadedException;
+import org.apache.cassandra.index.json.engine.OperationStoppedException;
+import org.apache.cassandra.net.JsonIndexVerbs;
+import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.TimeUUID;
+
+import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
+import static org.apache.cassandra.concurrent.ScheduledExecutors.scheduledFastTasks;
+import static org.apache.cassandra.net.Verb.JSON_INDEX_SEARCH_REQ;
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
+
+/**
+ * The searches that this node runs for the coordinators of sorted queries, by any table. The thread that receives a
+ * message only hands the search over.
+ */
+public final class NodeSearches
+{
+    private static final Logger logger = LoggerFactory.getLogger(NodeSearches.class);
+
+    /** A request costs at least this part of what one for all the ranges of the node does. */
+    private static final long MIN_COST = SearchExecutor.SLOT / 8;
+
+    private static final int MAX_CANCELLED = 1024;
+
+    private final SearchExecutor executor;
+    private final Function<ColumnFamilyStore, IndexReads> indexes;
+    private final LongSupplier clock;
+    private final Map<TimeUUID, Search> searches = new ConcurrentHashMap<>();
+    /** The last searches cancelled, until no request of theirs can come any more. */
+    private final Cache<TimeUUID, Boolean> cancelled =
+        Caffeine.newBuilder()
+                .maximumSize(MAX_CANCELLED)
+                .expireAfterWrite(JSON_INDEX_SEARCH_REQ.expiresAfterNanos(), TimeUnit.NANOSECONDS)
+                .executor(ImmediateExecutor.INSTANCE)
+                .build();
+
+    /**
+     * @param indexes gives the reads of the document index of a table, null when it has none
+     * @param clock in nanoseconds, the approximate clock of the deadlines of the messages
+     */
+    @VisibleForTesting
+    NodeSearches(SearchExecutor executor, Function<ColumnFamilyStore, IndexReads> indexes, LongSupplier clock)
+    {
+        this.executor = executor;
+        this.indexes = indexes;
+        this.clock = clock;
+    }
+
+    /**
+     * Answers the messages of the coordinators from now on. Calls after the first one change nothing.
+     *
+     * @param indexes gives the reads of the document index of a table, null when it has none
+     */
+    public static void install(Function<ColumnFamilyStore, IndexReads> indexes)
+    {
+        Node.install(indexes);
+    }
+
+    private static final class Node
+    {
+        @Nullable
+        private static NodeSearches searches;
+
+        static synchronized void install(Function<ColumnFamilyStore, IndexReads> indexes)
+        {
+            if (searches != null)
+                return;
+            JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+            int threads = settings.search_threads;
+            SearchExecutor executor = new SearchExecutor(executorFactory().pooled("JsonIndexSearch", threads), threads,
+                                                         settings.search_max_concurrent);
+            NodeSearches installed = new NodeSearches(executor, indexes, approxTime::now);
+            JsonIndexVerbs.installSearch(SortRequest.serializer, SortAnswer.serializer, installed::receive);
+            JsonIndexVerbs.installCancel(TimeUUID.Serializer.instance, message -> installed.cancel(message.payload));
+            searches = installed;
+        }
+    }
+
+    /** Where the end of a search goes: one call at most, and none when it was cancelled or its time was over. */
+    interface Reply
+    {
+        void answer(SortAnswer answer);
+
+        void failure(RequestFailureReason reason);
+    }
+
+    private void receive(Message<SortRequest> message)
+    {
+        search(message.payload, message.expiresAtNanos(), new Reply()
+        {
+            @Override
+            public void answer(SortAnswer answer)
+            {
+                MessagingService.instance().send(message.responseWith(answer), message.respondTo());
+            }
+
+            @Override
+            public void failure(RequestFailureReason reason)
+            {
+                MessagingService.instance().send(message.failureResponse(reason), message.respondTo());
+            }
+        });
+    }
+
+    /**
+     * @param deadline after which nobody waits for the answer
+     */
+    void search(SortRequest request, long deadline, Reply reply)
+    {
+        Search search = new Search(request, deadline, reply);
+        searches.put(request.id, search);
+        // after the search can be found: a cancellation looks for it after it is remembered
+        if (cancelled.getIfPresent(request.id) != null)
+        {
+            searches.remove(request.id);
+            return;
+        }
+        search.start();
+    }
+
+    /**
+     * Ends the search if it is still there, or when it comes, as a large request can come after its cancellation; it
+     * gives no answer.
+     */
+    void cancel(TimeUUID id)
+    {
+        cancelled.put(id, Boolean.TRUE);
+        Search search = searches.get(id);
+        if (search != null)
+            search.cancel();
+    }
+
+    /** @return how many have not ended */
+    @VisibleForTesting
+    int size()
+    {
+        return searches.size();
+    }
+
+    private final class Search
+    {
+        private final SortRequest request;
+        private final long deadline;
+        private final Reply reply;
+        private volatile boolean isCancelled;
+        /** Whether it has waited for as long as it may; it goes on if it has a thread. */
+        private volatile boolean isOverdue;
+        /** Refuses it when it has waited too long. */
+        @Nullable
+        private volatile Future<?> timeout;
+        /** Set by the thread that prepares it. */
+        @Nullable
+        private volatile SortSearch search;
+        /** What it waits for: its preparation, then its tasks. */
+        @Nullable
+        private volatile SearchExecutor.Request submitted;
+
+        Search(SortRequest request, long deadline, Reply reply)
+        {
+            this.request = request;
+            this.deadline = deadline;
+            this.reply = reply;
+        }
+
+        private boolean isStopped()
+        {
+            return isCancelled || clock.getAsLong() >= deadline;
+        }
+
+        void start()
+        {
+            long wait = DatabaseDescriptor.getRawConfig().json_index.search_queue_timeout.toMilliseconds();
+            timeout = scheduledFastTasks.schedule(this::refuse, wait, TimeUnit.MILLISECONDS);
+            // it takes no slot until its cost is known
+            submit(0, List.of(this::prepare), refused -> {
+                if (refused != null)
+                    end(refused);
+            });
+        }
+
+        /**
+         * Locked, so that the preparation does not submit its tasks before its own request is known.
+         */
+        private synchronized void submit(long cost, List<Runnable> tasks, Consumer<Throwable> ended)
+        {
+            submitted = executor.submit(cost, tasks, ended);
+            // what came before could not withdraw it
+            if (isCancelled)
+                withdraw(new OperationStoppedException());
+            else if (isOverdue)
+                withdraw(overdue());
+        }
+
+        private void prepare()
+        {
+            try
+            {
+                if (isStopped())
+                    throw new OperationStoppedException();
+                ColumnFamilyStore table = ColumnFamilyStore.getIfExists(request.table);
+                IndexReads index = table == null ? null : indexes.apply(table);
+                if (index == null)
+                    throw new IndexExpressionUnavailableException("The table " + request.table +
+                                                                  " has no JSON index on this node");
+                SortSearch prepared = index.sortSearch(table, request, this::isStopped);
+                search = prepared;
+                List<Runnable> tasks = prepared.tasks();
+                if (tasks.isEmpty())
+                {
+                    finish(null);
+                    return;
+                }
+                long cost = Math.max(MIN_COST, Math.round(prepared.shareOfNode() * SearchExecutor.SLOT));
+                submit(cost, tasks, this::finish);
+                // one that has a thread sees it by itself
+                prepared.onEnd(() -> withdraw(prepared.ended()));
+            }
+            catch (Throwable t)
+            {
+                end(t);
+            }
+        }
+
+        private RuntimeException overdue()
+        {
+            return new IndexOverloadedException("A sorted query waited for the threads and the slots of the searches " +
+                                                "of this node longer than search_queue_timeout");
+        }
+
+        private void refuse()
+        {
+            isOverdue = true;
+            withdraw(overdue());
+        }
+
+        void cancel()
+        {
+            isCancelled = true;
+            withdraw(new OperationStoppedException());
+        }
+
+        /**
+         * Ends the search if it waits. One that runs ends by itself.
+         */
+        private void withdraw(RuntimeException reason)
+        {
+            SearchExecutor.Request request = submitted;
+            if (request != null && executor.withdraw(request))
+                end(reason);
+        }
+
+        /**
+         * @param refused why it had no thread for a task, or null
+         */
+        private void finish(@Nullable Throwable refused)
+        {
+            if (refused != null)
+            {
+                end(refused);
+                return;
+            }
+            SortAnswer answer;
+            try
+            {
+                answer = search.answer();
+            }
+            catch (Throwable t)
+            {
+                end(t);
+                return;
+            }
+            end(null);
+            try
+            {
+                reply.answer(answer);
+            }
+            catch (Throwable t)
+            {
+                // the coordinator does not have to wait for its deadline
+                fail(t);
+            }
+        }
+
+        /**
+         * @param failure to answer, null when there is an answer
+         */
+        private void end(@Nullable Throwable failure)
+        {
+            searches.remove(request.id, this);
+            Future<?> timeout = this.timeout;
+            if (timeout != null)
+                timeout.cancel(false);
+            if (search != null)
+                search.close();
+            if (failure != null && !(failure instanceof OperationStoppedException))
+                fail(failure);
+        }
+
+        private void fail(Throwable failure)
+        {
+            if (failure instanceof ExpectedReadFailure)
+            {
+                ExpectedReadFailure.logAtLimitedRate(failure);
+            }
+            else
+            {
+                JVMStabilityInspector.inspectThrowable(failure);
+                String place = search == null ? "the table " + request.table : search.place();
+                NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, place, 1, TimeUnit.MINUTES,
+                                 "A sorted search of the JSON index failed in {}", place, failure);
+            }
+            if (!isStopped())
+                reply.failure(RequestFailureReason.forException(failure));
+        }
+    }
+}

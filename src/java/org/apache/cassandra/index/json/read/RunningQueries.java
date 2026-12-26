@@ -152,6 +152,8 @@ public final class RunningQueries
         private long visited;
         @Nullable
         private volatile String endedBecause;
+        @Nullable
+        private Runnable onEnd;
 
         private Query(TableMetadata table, String kind, String expression, long startNanos)
         {
@@ -209,9 +211,40 @@ public final class RunningQueries
             documentsVisited.lazySet(++visited);
         }
 
+        /**
+         * For a query of several threads, which does not call {@link #visited()}.
+         */
+        void visited(long documents)
+        {
+            documentsVisited.addAndGet(documents);
+        }
+
         private void end(String reason)
         {
-            endedBecause = reason;
+            Runnable action;
+            synchronized (this)
+            {
+                endedBecause = reason;
+                action = onEnd;
+            }
+            if (action != null)
+                action.run();
+        }
+
+        /**
+         * @param action for a query that waits without looking at {@link #endedBecause()}: runs when the query is
+         * ended, at once if it was already
+         */
+        void onEnd(Runnable action)
+        {
+            boolean isEnded;
+            synchronized (this)
+            {
+                onEnd = action;
+                isEnded = endedBecause != null;
+            }
+            if (isEnded)
+                action.run();
         }
 
         /**

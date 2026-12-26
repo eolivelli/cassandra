@@ -131,8 +131,34 @@ final class JsonExpression extends RowFilter.CustomExpression
      */
     boolean matches(DecoratedKey partitionKey, @Nullable Row row, long nowInSec, BooleanSupplier stopped)
     {
-        Cell<?> cell = row == null ? null : row.getCell(column);
-        ByteBuffer document = cell == null || !cell.isLive(nowInSec) ? null : cell.buffer();
+        return matches(partitionKey, document(row, nowInSec), stopped);
+    }
+
+    /**
+     * @param document the text of the row, null when it has none
+     * @param stopped as {@link JsonMatcher#matches}
+     */
+    boolean matches(DecoratedKey partitionKey, @Nullable ByteBuffer document, BooleanSupplier stopped)
+    {
         return matcher.matches(partitionKey.getKey(), document, stopped);
+    }
+
+    /**
+     * @param row null when the key has none
+     * @return the text of the document, null when the row has none
+     */
+    @Nullable
+    ByteBuffer document(@Nullable Row row, long nowInSec)
+    {
+        Cell<?> cell = row == null ? null : row.getCell(column);
+        return cell == null || !cell.isLive(nowInSec) ? null : cell.buffer();
+    }
+
+    /**
+     * @return the column of the documents
+     */
+    ColumnMetadata documentColumn()
+    {
+        return column;
     }
 }

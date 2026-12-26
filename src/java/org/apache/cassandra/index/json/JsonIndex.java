@@ -55,6 +55,7 @@ import org.apache.cassandra.index.json.lifecycle.StatementRules;
 import org.apache.cassandra.index.json.lifecycle.TableIndexes;
 import org.apache.cassandra.index.json.lifecycle.TableRules;
 import org.apache.cassandra.index.json.read.IndexReads;
+import org.apache.cassandra.index.json.read.NodeSearches;
 import org.apache.cassandra.index.json.space.ParseSpace;
 import org.apache.cassandra.index.json.status.IndexStatus;
 import org.apache.cassandra.index.json.write.IndexWrites;
@@ -96,6 +97,22 @@ public class JsonIndex implements Index
         writes = new IndexWrites(this, lifecycle::view, inert, ParseSpace::validation);
         reads = new IndexReads(this, lifecycle::view, lifecycle::shards);
         builds = new IndexBuilds();
+        if (!inert)
+            NodeSearches.install(JsonIndex::readsOf);
+    }
+
+    /**
+     * @return the reads of the document index of the table, or {@code null}
+     */
+    @Nullable
+    private static IndexReads readsOf(ColumnFamilyStore table)
+    {
+        for (Index index : table.indexManager.listIndexes())
+        {
+            if (index instanceof JsonIndex && ((JsonIndex) index).view().handlesDocuments())
+                return ((JsonIndex) index).reads;
+        }
+        return null;
     }
 
     /**

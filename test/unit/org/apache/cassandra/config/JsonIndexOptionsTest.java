@@ -58,8 +58,8 @@ public class JsonIndexOptionsTest
 
     /** Documented settings that this release does not have. */
     private static final Pattern NOT_IN_THIS_RELEASE =
-        Pattern.compile("generation_build_.*|search_(?!space$|merge_space$|max_moved$).*|fetch_margin|fetch_min_time|" +
-                        "max_recheck_bytes|aggregation_.*|verify_max_rows|vector_.*|" +
+        Pattern.compile("generation_build_.*|search_(?!space$|merge_space$|max_moved$|queue_timeout$|threads$|" +
+                        "max_concurrent$).*|fetch_margin|fetch_min_time|aggregation_.*|verify_max_rows|vector_.*|" +
                         // patterns: the parser refuses them until their settings exist
                         "max_pattern_bytes|max_filter_patterns|max_pattern_terms");
 
@@ -106,6 +106,8 @@ public class JsonIndexOptionsTest
         described("bootstrap_index_wait", "0 (no wait)", 0, 0, 0);
         described("filter_max_concurrent", "half of `concurrent_reads`", 16, 16, 16);
         described("filter_read_space", "64 MiB, at most 1/256 of the heap", 16 * MIB, 64 * MIB, 64 * MIB);
+        described("search_threads", "cores / 2, at least 2, at most 32", 4, 8, 32);
+        described("search_max_concurrent", "2 × `search_threads`", 8, 16, 64);
         described("search_space", "1/32 of the heap", 128 * MIB, 992 * MIB, 992 * MIB);
         described("search_merge_space", "64 MiB, at most a quarter of `search_space`", 32 * MIB, 64 * MIB, 64 * MIB);
         DESCRIBED.put(MIN_FREE_SPACE, new Default("5% of the disk but at most 100 GiB, and never less than `max_segment_size` × `merge_threads`", null));
@@ -323,6 +325,9 @@ public class JsonIndexOptionsTest
         assertInvalid("admission_high_mark", 0, "json_index.admission_high_mark must be between 1 and 100, but was 0");
         assertInvalid("purge_max_clock_jump", "0s", "json_index.purge_max_clock_jump must be at least 1ms, but was 0s");
         assertInvalid("refresh_interval_ms", 5001, "json_index.refresh_max_interval_ms must be at least refresh_interval_ms (5001), but was 5000");
+        assertInvalid("max_recheck_bytes", "0MiB", "json_index.max_recheck_bytes must be positive, but was 0MiB");
+        assertInvalid("search_threads", 0, "json_index.search_threads must be at least 1, but was 0");
+        assertInvalid("search_max_concurrent", 0, "json_index.search_max_concurrent must be at least 1, but was 0");
         assertInvalid("indexer_threads", 0, "json_index.indexer_threads must be at least 1, but was 0");
         assertInvalid("queue_space", "0MiB", "json_index.queue_space must be positive, but was 0MiB");
         assertInvalid("flush_wait_timeout", "14s", "json_index.flush_wait_timeout must be at least 15s, but was 14s");

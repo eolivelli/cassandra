@@ -184,7 +184,7 @@ final class JsonSearcher implements Index.Searcher
                     if (!tokens.intervals().isEmpty())
                     {
                         if (!checked)
-                            checkFingerprint(shard, commit);
+                            IndexReads.checkDefinition(command.metadata(), expression, shard, commit);
                         checked = true;
                         parts.add(new Part(shard, tokens));
                     }
@@ -199,15 +199,6 @@ final class JsonSearcher implements Index.Searcher
             query.close();
             throw e;
         }
-    }
-
-    private void checkFingerprint(IndexShard shard, ShardCommitData commit)
-    {
-        if (!commit.nonce().equals(expression.documentIndexNonce())
-            || !commit.pathIndexes().values().containsAll(expression.pathIndexNonces()))
-            throw IndexReads.unavailable(command.metadata(), "the expression uses another definition of the index " +
-                                                             expression.getTargetIndex().name + " than the shard " +
-                                                             shard);
     }
 
     /**

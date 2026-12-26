@@ -1,0 +1,1167 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.read;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
+
+import org.awaitility.Awaitility;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+import org.apache.cassandra.config.Config;
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DataStorageSpec;
+import org.apache.cassandra.config.DurationSpec;
+import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.exceptions.IncompatibleSchemaException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.document.DocumentSort;
+import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.SortOrder;
+import org.apache.cassandra.index.json.engine.SortPosition;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.query.QuerySort;
+import org.apache.cassandra.index.json.write.RefreshScheduler;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.TimeUUID;
+
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The replica side of sorted queries, on the shards of a real index.
+ */
+public class SortSearchTest extends CQLTester
+{
+    private static final int ROWS = 200;
+    private static final long MIB = 1 << 20;
+    private static final long INTERVAL_MS = TimeUnit.HOURS.toMillis(1);
+    private static final String BY_AGE = "{\"sort\": {\"age\": 1}}";
+    /** The time of the last tick that the test made. */
+    private static long lastTick;
+
+    private StorageCompatibilityMode mode;
+    private boolean allowCreate;
+    private boolean skipValidation;
+    private int maxRecheckRows;
+    private DataStorageSpec.LongBytesBound maxRecheckBytes;
+    private DurationSpec.LongMillisecondsBound queueTimeout;
+
+    private JsonIndex index;
+    /** What the threads of {@link #searches} would run; the tests run it. */
+    private final Deque<Runnable> started = new ArrayDeque<>();
+    private NodeSearches searches;
+
+    @BeforeClass
+    public static void setUpClass()
+    {
+        DatabaseDescriptor.daemonInitialization(() -> {
+            Config config = DatabaseDescriptor.loadConfig();
+            config.json_index.refresh_interval_ms = (int) INTERVAL_MS;
+            config.json_index.refresh_max_interval_ms = (int) INTERVAL_MS;
+            return config;
+        });
+        CQLTester.setUpClass();
+    }
+
+    @Before
+    public void createTableAndIndex() throws Exception
+    {
+        mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        allowCreate = settings().allow_create;
+        skipValidation = settings().skip_validation;
+        maxRecheckRows = settings().max_recheck_rows;
+        maxRecheckBytes = settings().max_recheck_bytes;
+        queueTimeout = settings().search_queue_timeout;
+        settings().allow_create = true;
+
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        String name = createIndex("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex' " +
+                                  "WITH OPTIONS = {'sort_paths': 'age, name', 'max_document_bytes': '1000'}");
+        index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name);
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        searches = searches(4, 8);
+    }
+
+    @After
+    public void restore()
+    {
+        settings().allow_create = allowCreate;
+        settings().skip_validation = skipValidation;
+        settings().max_recheck_rows = maxRecheckRows;
+        settings().max_recheck_bytes = maxRecheckBytes;
+        settings().search_queue_timeout = queueTimeout;
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        assertThat(searches.size()).isZero();
+        assertThat(RunningQueries.node().running()).isEmpty();
+    }
+
+    private static JsonIndexOptions settings()
+    {
+        return DatabaseDescriptor.getRawConfig().json_index;
+    }
+
+    private NodeSearches searches(int threads, int slots)
+    {
+        return new NodeSearches(new SearchExecutor(started::add, threads, slots),
+                                table -> table == getCurrentColumnFamilyStore() ? index.reads() : null,
+                                approxTime::now);
+    }
+
+    /** Waits until the indexer threads have applied what the shards have queued, then refreshes every shard. */
+    private void refresh() throws Exception
+    {
+        for (ShardQueue queue : index.lifecycle().shards().queues().queues())
+            assertThat(queue.barrier().await(1, TimeUnit.MINUTES)).isTrue();
+        lastTick = Math.max(nanoTime(), lastTick) + TimeUnit.MILLISECONDS.toNanos(INTERVAL_MS);
+        RefreshScheduler.node().tick(lastTick).get(1, TimeUnit.MINUTES);
+    }
+
+    // rows
+
+    @Nullable
+    private static Integer age(int k)
+    {
+        return k % 7 == 0 ? null : k % 10;
+    }
+
+    private static String name(int k)
+    {
+        return "n" + k % 3;
+    }
+
+    private static String document(int k)
+    {
+        return "{\"name\": \"" + name(k) + '"' + (age(k) == null ? "" : ", \"age\": " + age(k)) + '}';
+    }
+
+    /** A document over max_document_bytes, whose values the index does not know. */
+    private static String large(int k)
+    {
+        return document(k).replace("{", "{\"pad\": \"" + "x".repeat(1000) + "\", ");
+    }
+
+    private void write(int k, String document) throws Throwable
+    {
+        settings().skip_validation = true;
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k, document);
+        settings().skip_validation = skipValidation;
+    }
+
+    private void writeRows() throws Throwable
+    {
+        for (int k = 0; k < ROWS; k++)
+            write(k, document(k));
+        refresh();
+    }
+
+    private static long token(int k)
+    {
+        return DatabaseDescriptor.getPartitioner().getToken(Int32Type.instance.decompose(k)).getLongValue();
+    }
+
+    /** Missing first, then the numbers. */
+    private static final Comparator<Integer> AGE =
+        Comparator.comparing(SortSearchTest::age, Comparator.nullsFirst(Comparator.naturalOrder()));
+    private static final Comparator<Integer> TOKEN = Comparator.comparing(SortSearchTest::token);
+
+    private static List<Integer> allRows(Comparator<Integer> order)
+    {
+        List<Integer> rows = new ArrayList<>();
+        for (int k = 0; k < ROWS; k++)
+            rows.add(k);
+        rows.sort(order);
+        return rows;
+    }
+
+    // requests
+
+    private static final class Outcome implements NodeSearches.Reply
+    {
+        private volatile SortAnswer answer;
+        private volatile RequestFailureReason failure;
+        private volatile int calls;
+
+        @Override
+        public void answer(SortAnswer answer)
+        {
+            this.answer = answer;
+            calls++;
+        }
+
+        @Override
+        public void failure(RequestFailureReason reason)
+        {
+            this.failure = reason;
+            calls++;
+        }
+    }
+
+    private SortRequest request(String expression, @Nullable SortPosition pageStart,
+                                @Nullable SortPosition continueAfter, int maxEntries, long maxBytes)
+    {
+        ByteBuffer value = index.reads()
+                                .parseStatement(currentTableMetadata(), ByteBufferUtil.bytes(expression))
+                                .getValue();
+        return new SortRequest(TimeUUID.Generator.nextTimeUUID(), currentTableMetadata().id, value, TokenIntervals.ALL,
+                               pageStart, continueAfter, maxEntries, maxBytes, FBUtilities.nowInSeconds());
+    }
+
+    private static SortRequest with(SortRequest request, TableId table, TokenIntervals tokens, long nowInSec)
+    {
+        return new SortRequest(request.id, table, request.expression, tokens, request.pageStart,
+                               request.continueAfter, request.maxEntries, request.maxBytes, nowInSec);
+    }
+
+    private Outcome start(SortRequest request, long deadline)
+    {
+        Outcome outcome = new Outcome();
+        searches.search(request, deadline, outcome);
+        return outcome;
+    }
+
+    private Outcome start(SortRequest request)
+    {
+        return start(request, Long.MAX_VALUE);
+    }
+
+    private void runAll()
+    {
+        while (!started.isEmpty())
+            started.poll().run();
+    }
+
+    private SortAnswer answer(SortRequest request)
+    {
+        Outcome outcome = start(request);
+        runAll();
+        assertThat(outcome.failure).isNull();
+        assertThat(outcome.calls).isEqualTo(1);
+        return outcome.answer;
+    }
+
+    private RequestFailureReason failure(SortRequest request)
+    {
+        Outcome outcome = start(request);
+        runAll();
+        assertThat(outcome.answer).isNull();
+        assertThat(outcome.calls).isEqualTo(1);
+        return outcome.failure;
+    }
+
+    private static List<Integer> keys(SortAnswer answer)
+    {
+        List<Integer> keys = new ArrayList<>();
+        for (SortAnswer.Entry entry : answer.entries)
+        {
+            int key = Int32Type.instance.compose(ByteBuffer.wrap(entry.position.key().array()));
+            assertThat(entry.position.token()).isEqualTo(token(key));
+            keys.add(key);
+        }
+        return keys;
+    }
+
+    /** All the rows of a sort, in answers of at most this many entries and bytes. */
+    private List<Integer> read(String expression, int maxEntries, long maxBytes)
+    {
+        List<Integer> keys = new ArrayList<>();
+        SortPosition continueAfter = null;
+        do
+        {
+            SortAnswer answer = answer(request(expression, null, continueAfter, maxEntries, maxBytes));
+            assertThat(answer.entries.size()).isLessThanOrEqualTo(maxEntries);
+            assertThat(answer.notIndexed.intervals()).isEmpty();
+            keys.addAll(keys(answer));
+            continueAfter = answer.bound;
+        }
+        while (continueAfter != null);
+        return keys;
+    }
+
+    @Test
+    public void rowsAreGivenInTheOrderOfTheSort() throws Throwable
+    {
+        writeRows();
+        Comparator<Integer> name = Comparator.comparing(SortSearchTest::name);
+        for (int maxEntries : new int[]{ 1000, 7, 1 })
+        {
+            assertThat(read(BY_AGE, maxEntries, MIB)).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
+            // the ties are ascending in both directions
+            assertThat(read("{\"sort\": {\"age\": -1}}", maxEntries, MIB))
+            .isEqualTo(allRows(AGE.reversed().thenComparing(TOKEN)));
+        }
+        assertThat(read("{\"sort\": [{\"name\": -1}, {\"age\": 1}]}", 30, MIB))
+        .isEqualTo(allRows(name.reversed().thenComparing(AGE).thenComparing(TOKEN)));
+        assertThat(read("{\"sort\": {\"_id\": -1}}", 30, MIB)).isEqualTo(allRows(Comparator.reverseOrder()));
+
+        List<Integer> filtered = allRows(AGE.thenComparing(TOKEN));
+        filtered.removeIf(k -> !name(k).equals("n1"));
+        assertThat(read("{\"filter\": {\"name\": \"n1\"}, \"sort\": {\"age\": 1}}", 10, MIB)).isEqualTo(filtered);
+    }
+
+    @Test
+    public void answersAreCutByTheirBytes() throws Throwable
+    {
+        writeRows();
+        SortAnswer answer = answer(request(BY_AGE, null, null, 1000, 2000));
+        assertThat(answer.entries.size()).isBetween(2, 20);
+        assertThat(answer.bound).isEqualTo(answer.entries.get(answer.entries.size() - 1).position);
+        assertThat(read(BY_AGE, 1000, 2000)).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
+    }
+
+    @Test
+    public void pageStartsAfterAPosition() throws Throwable
+    {
+        writeRows();
+        List<Integer> all = allRows(AGE.thenComparing(TOKEN));
+        SortAnswer first = answer(request(BY_AGE, null, null, 50, MIB));
+        SortPosition start = first.entries.get(49).position;
+        assertThat(keys(answer(request(BY_AGE, start, null, 1000, MIB)))).isEqualTo(all.subList(50, ROWS));
+
+        // before the first document with its sort keys and its token
+        SortPosition before = SortPosition.beforeToken(start.sortKeys(), start.token());
+        assertThat(keys(answer(request(BY_AGE, before, null, 1000, MIB)))).isEqualTo(all.subList(49, ROWS));
+
+        // the later one counts
+        SortPosition later = answer(request(BY_AGE, null, null, 80, MIB)).bound;
+        assertThat(keys(answer(request(BY_AGE, start, later, 1000, MIB)))).isEqualTo(all.subList(80, ROWS));
+        assertThat(keys(answer(request(BY_AGE, later, start, 1000, MIB)))).isEqualTo(all.subList(80, ROWS));
+    }
+
+    @Test
+    public void onlyTheTokensOfTheRequestAreSearched() throws Throwable
+    {
+        writeRows();
+        SortRequest all = request(BY_AGE, null, null, 1000, MIB);
+        TokenIntervals tokens = TokenIntervals.of(Arrays.asList(new TokenIntervals.Interval(token(3), token(3)),
+                                                                new TokenIntervals.Interval(0, Long.MAX_VALUE)));
+        List<Integer> expected = allRows(AGE.thenComparing(TOKEN));
+        expected.removeIf(k -> !tokens.contains(token(k)));
+        assertThat(keys(answer(with(all, all.table, tokens, all.nowInSec)))).isEqualTo(expected);
+    }
+
+    /** They are read from the table, for the first request only, whatever the limits of the answer. */
+    @Test
+    public void documentsThatTheIndexCannotSortAreReadApart() throws Throwable
+    {
+        writeRows();
+        List<Integer> large = List.of(3, 7, 58, 111, 112);
+        for (int k : large)
+            write(k, large(k));
+        // no filter accepts it
+        write(ROWS, "not json");
+        refresh();
+
+        SortAnswer first = answer(request(BY_AGE, null, null, 10, MIB));
+        List<Integer> outOfPlace = new ArrayList<>();
+        for (int i = 0; i < first.entries.size(); i++)
+        {
+            if (first.entries.get(i).isOutOfPlace)
+                outOfPlace.add(keys(first).get(i));
+        }
+        assertThat(outOfPlace).containsExactlyInAnyOrderElementsOf(large);
+        assertThat(first.entries).hasSize(10 + large.size());
+        List<Integer> sorted = keys(first);
+        sorted.sort(AGE.thenComparing(TOKEN));
+        assertThat(keys(first)).isEqualTo(sorted);
+
+        SortAnswer second = answer(request(BY_AGE, null, first.bound, 1000, MIB));
+        assertThat(second.entries).noneMatch(entry -> entry.isOutOfPlace);
+        List<Integer> read = keys(first);
+        read.addAll(keys(second));
+        assertThat(read).containsExactlyInAnyOrderElementsOf(allRows(TOKEN));
+
+        // those that do not match or are before the start of the page are left out
+        SortPosition start = answer(request("{\"filter\": {\"age\": 3}, \"sort\": {\"age\": 1}}", null, null, 1,
+                                            MIB)).bound;
+        assertThat(keys(answer(request(BY_AGE, start, null, 1, MIB)))).contains(58).doesNotContain(7, 111, 112);
+        SortAnswer filtered = answer(request("{\"filter\": {\"age\": 8}, \"sort\": {\"age\": 1}}", null, null, 1, MIB));
+        assertThat(keys(filtered)).contains(58).doesNotContain(3, 7, 111, 112);
+    }
+
+    @Test
+    public void tooManyDocumentsThatTheIndexCannotSort() throws Throwable
+    {
+        for (int k = 0; k < 3; k++)
+            write(k, large(k));
+        refresh();
+        SortRequest request = request(BY_AGE, null, null, 10, MIB);
+        settings().max_recheck_rows = 3;
+        settings().max_recheck_bytes = new DataStorageSpec.LongBytesBound(3L * large(1).length());
+        assertThat(answer(request).entries).hasSize(3);
+        settings().max_recheck_rows = 2;
+        assertThat(failure(request)).isEqualTo(RequestFailureReason.INDEX_RANGE_INCOMPLETE);
+        settings().max_recheck_rows = 3;
+        settings().max_recheck_bytes = new DataStorageSpec.LongBytesBound(2L * large(1).length());
+        assertThat(failure(request)).isEqualTo(RequestFailureReason.INDEX_RANGE_INCOMPLETE);
+    }
+
+    /** Its position was computed here from the row, and the next page starts after it. */
+    @Test
+    public void pageStartsAfterARowReadApart() throws Throwable
+    {
+        writeRows();
+        write(58, large(58));
+        refresh();
+        SortPosition start = null;
+        for (SortAnswer.Entry entry : answer(request(BY_AGE, null, null, 1, MIB)).entries)
+        {
+            if (entry.isOutOfPlace)
+                start = entry.position;
+        }
+        List<Integer> all = allRows(AGE.thenComparing(TOKEN));
+        assertThat(keys(answer(request(BY_AGE, start, null, 1000, MIB))))
+        .isEqualTo(all.subList(all.indexOf(58) + 1, ROWS));
+    }
+
+    /** Not parsed, they have the sort key of their id. */
+    @Test
+    public void largeDocumentsAreInPlaceInASortById() throws Throwable
+    {
+        writeRows();
+        for (int k = 0; k < 5; k++)
+            write(k, large(k));
+        refresh();
+        settings().max_recheck_rows = 1;
+        SortAnswer answer = answer(request("{\"sort\": {\"_id\": 1}}", null, null, 1000, MIB));
+        assertThat(keys(answer)).isEqualTo(allRows(Comparator.naturalOrder()));
+        assertThat(answer.entries).noneMatch(entry -> entry.isOutOfPlace);
+        assertThat(failure(request(BY_AGE, null, null, 10, MIB)))
+        .isEqualTo(RequestFailureReason.INDEX_RANGE_INCOMPLETE);
+    }
+
+    /** The first request found it sorted, after its bound; the next one leaves it out. */
+    @Test
+    public void rowThatGrowsOverTheLimitBetweenTwoRequestsIsInNoAnswer() throws Throwable
+    {
+        writeRows();
+        int k = allRows(AGE.thenComparing(TOKEN)).get(150);
+        SortAnswer first = answer(request(BY_AGE, null, null, 50, MIB));
+        write(k, large(k));
+        refresh();
+        List<Integer> read = keys(first);
+        read.addAll(keys(answer(request(BY_AGE, null, first.bound, 1000, MIB))));
+        assertThat(read).doesNotContain(k).hasSize(ROWS - 1);
+    }
+
+    @Test
+    public void replicaLowersTheBytesOfTheRequest() throws Throwable
+    {
+        writeRows();
+        DataStorageSpec.LongBytesBound mergeSpace = settings().search_merge_space;
+        try
+        {
+            settings().search_merge_space = new DataStorageSpec.LongBytesBound(2000);
+            SortAnswer answer = answer(request(BY_AGE, null, null, 1000, Long.MAX_VALUE));
+            assertThat(answer.entries.size()).isBetween(2, 20);
+            assertThat(answer.bound).isNotNull();
+        }
+        finally
+        {
+            settings().search_merge_space = mergeSpace;
+        }
+    }
+
+    @Test
+    public void expiredRowsTakeNoPlace() throws Throwable
+    {
+        write(1, document(1));
+        execute("INSERT INTO %s (k, doc) VALUES (2, ?) USING TTL 1000", document(2));
+        execute("INSERT INTO %s (k, doc) VALUES (3, ?) USING TTL 100000", document(3));
+        write(4, document(4));
+        execute("DELETE FROM %s WHERE k = 4");
+        refresh();
+        SortRequest now = request(BY_AGE, null, null, 2, MIB);
+        assertThat(keys(answer(now))).containsExactly(1, 2);
+        assertThat(keys(answer(with(now, now.table, now.tokens, now.nowInSec + 2000)))).containsExactly(1, 3);
+    }
+
+    @Test
+    public void requestsThatTheNodeCannotServe() throws Throwable
+    {
+        SortRequest valid = request(BY_AGE, null, null, 10, MIB);
+        assertThat(answer(valid).entries).isEmpty();
+        assertThat(failure(with(valid, TableId.generate(), valid.tokens, valid.nowInSec)))
+        .isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertThat(failure(request("{}", null, null, 10, MIB))).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+    }
+
+    @Test
+    public void searchEndsWithTheQueriesOfItsTable() throws Throwable
+    {
+        writeRows();
+        Outcome outcome = start(request(BY_AGE, null, null, 10, MIB));
+        started.poll().run();
+        assertThat(RunningQueries.node().running()).hasSize(1).allMatch(query -> query.kind().equals("sort"));
+        assertThat(RunningQueries.node().end(currentTableMetadata().id, "test")).isEqualTo(1);
+        runAll();
+        assertThat(outcome.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+    }
+
+    @Test
+    public void cancelledSearchGivesNoAnswerAndItsSlotBack() throws Throwable
+    {
+        writeRows();
+        searches = searches(4, 1);
+        SortRequest running = request(BY_AGE, null, null, 10, MIB);
+        SortRequest waiting = request(BY_AGE, null, null, 10, MIB);
+        SortRequest unprepared = request(BY_AGE, null, null, 10, MIB);
+        Outcome first = start(running);
+        started.poll().run();
+        assertThat(started).isNotEmpty();
+        Outcome second = start(waiting);
+        started.pollLast().run();
+        Outcome third = start(unprepared);
+
+        searches.cancel(waiting.id);
+        assertThat(searches.size()).isEqualTo(2);
+        searches.cancel(running.id);
+        searches.cancel(unprepared.id);
+        searches.cancel(TimeUUID.Generator.nextTimeUUID());
+        runAll();
+        assertThat(first.calls + second.calls + third.calls).isZero();
+        assertThat(searches.size()).isZero();
+        assertThat(answer(request(BY_AGE, null, null, 10, MIB)).entries).hasSize(10);
+    }
+
+    @Test
+    public void searchThatWaitsEndsWithTheQueriesOfItsTable() throws Throwable
+    {
+        writeRows();
+        searches = searches(4, 1);
+        Outcome running = start(request(BY_AGE, null, null, 10, MIB));
+        started.poll().run();
+        Outcome waiting = start(request(BY_AGE, null, null, 10, MIB));
+        started.pollLast().run();
+        assertThat(RunningQueries.node().end(currentTableMetadata().id, "test")).isEqualTo(2);
+        assertThat(waiting.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertThat(running.calls).isZero();
+        runAll();
+        assertThat(running.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertThat(waiting.calls).isEqualTo(1);
+    }
+
+    @Test
+    public void searchOfAnIndexDroppedWhileItRuns() throws Throwable
+    {
+        writeRows();
+        Outcome outcome = start(request(BY_AGE, null, null, 10, MIB));
+        started.poll().run();
+        execute("DROP INDEX " + KEYSPACE + '.' + index.getIndexMetadata().name);
+        runAll();
+        assertThat(outcome.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertThat(outcome.calls).isEqualTo(1);
+    }
+
+    @Test
+    public void unexpectedFailureIsAnswered() throws Throwable
+    {
+        SortRequest request = request(BY_AGE, null, null, 10, MIB);
+        searches = new NodeSearches(new SearchExecutor(started::add, 4, 8), table -> {
+            throw new IllegalStateException("test");
+        }, approxTime::now);
+        assertThat(failure(request)).isEqualTo(RequestFailureReason.UNKNOWN);
+    }
+
+    @Test
+    public void answerThatCannotBeSentIsAFailure() throws Throwable
+    {
+        writeRows();
+        List<RequestFailureReason> failures = new ArrayList<>();
+        searches.search(request(BY_AGE, null, null, 10, MIB), Long.MAX_VALUE, new NodeSearches.Reply()
+        {
+            @Override
+            public void answer(SortAnswer answer)
+            {
+                throw new IllegalStateException("too large");
+            }
+
+            @Override
+            public void failure(RequestFailureReason reason)
+            {
+                failures.add(reason);
+            }
+        });
+        runAll();
+        assertThat(failures).containsExactly(RequestFailureReason.UNKNOWN);
+    }
+
+    @Test
+    public void requestThatComesAfterItsCancellationIsDropped() throws Throwable
+    {
+        SortRequest request = request(BY_AGE, null, null, 10, MIB);
+        searches.cancel(request.id);
+        Outcome outcome = start(request);
+        assertThat(started).isEmpty();
+        assertThat(searches.size()).isZero();
+        assertThat(outcome.calls).isZero();
+    }
+
+    @Test
+    public void searchPastItsDeadlineGivesNoAnswer() throws Throwable
+    {
+        writeRows();
+        Outcome outcome = start(request(BY_AGE, null, null, 10, MIB), approxTime.now());
+        runAll();
+        assertThat(outcome.calls).isZero();
+        assertThat(searches.size()).isZero();
+    }
+
+    @Test
+    public void searchThatWaitsTooLongIsRefused() throws Throwable
+    {
+        writeRows();
+        settings().search_queue_timeout = new DurationSpec.LongMillisecondsBound("1ms");
+        searches = searches(4, 1);
+        Outcome running = start(request(BY_AGE, null, null, 10, MIB));
+        started.poll().run();
+        Outcome refused = start(request(BY_AGE, null, null, 10, MIB));
+        started.pollLast().run();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> searches.size() == 1);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> refused.calls == 1);
+        assertThat(refused.failure).isEqualTo(RequestFailureReason.INDEX_OVERLOADED);
+        runAll();
+        assertThat(running.answer.entries).hasSize(10);
+        assertThat(refused.calls).isEqualTo(1);
+    }
+
+    @Test
+    public void searchThatWaitsTooLongForAThreadIsRefused() throws Throwable
+    {
+        writeRows();
+        settings().search_queue_timeout = new DurationSpec.LongMillisecondsBound("1ms");
+        searches = searches(1, 8);
+        Outcome running = start(request(BY_AGE, null, null, 10, MIB));
+        started.poll().run();
+        // the only thread is in the task of a shard
+        assertThat(started).hasSize(1);
+        Outcome refused = start(request(BY_AGE, null, null, 10, MIB));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> refused.calls == 1);
+        assertThat(refused.failure).isEqualTo(RequestFailureReason.INDEX_OVERLOADED);
+        runAll();
+        assertThat(running.answer.entries).hasSize(10);
+        assertThat(refused.calls).isEqualTo(1);
+    }
+
+    // random documents
+
+    /** A value to sort by, with an order written apart from the code. */
+    private static final class Value implements Comparable<Value>
+    {
+        final int rank;
+        final double number;
+        final String text;
+        final String json;
+
+        Value(int rank, double number, String text, String json)
+        {
+            this.rank = rank;
+            this.number = number;
+            this.text = text;
+            this.json = json;
+        }
+
+        @Override
+        public int compareTo(Value other)
+        {
+            int order = Integer.compare(rank, other.rank);
+            if (order == 0)
+                order = Double.compare(number, other.number);
+            // ASCII only
+            return order != 0 ? order : cut(text).compareTo(cut(other.text));
+        }
+
+        static String cut(String text)
+        {
+            return text.length() > 256 ? text.substring(0, 256) : text;
+        }
+
+        static Value random(Random random)
+        {
+            switch (random.nextInt(9))
+            {
+                case 0:
+                    return new Value(0, 0, "", null);
+                case 1:
+                    return new Value(1, 0, "", "null");
+                case 2:
+                case 3:
+                    int i = random.nextInt(9) - 4;
+                    return new Value(2, i, "", random.nextBoolean() ? Integer.toString(i) : i + ".0");
+                case 4:
+                    String s = "s" + random.nextInt(4);
+                    return new Value(3, 0, s, '"' + s + '"');
+                case 5:
+                    // equal up to the cut, or not
+                    String prefix = (random.nextBoolean() ? "L" : "M") + "y".repeat(254 + random.nextInt(4));
+                    String text = prefix + random.nextInt(100);
+                    return new Value(3, 0, text, '"' + text + '"');
+                case 6:
+                    return new Value(4, 0, "", "{\"b\": " + random.nextInt(5) + '}');
+                case 7:
+                    return new Value(5, 0, "", "[" + random.nextInt(5) + ']');
+                default:
+                    boolean b = random.nextBoolean();
+                    return new Value(6, b ? 1 : 0, "", Boolean.toString(b));
+            }
+        }
+    }
+
+    private static final class Doc
+    {
+        Value age;
+        Value name;
+        boolean large;
+        boolean invalid;
+
+        static Doc random(Random random)
+        {
+            Doc doc = new Doc();
+            doc.age = Value.random(random);
+            doc.name = Value.random(random);
+            doc.large = random.nextInt(15) == 0;
+            doc.invalid = random.nextInt(30) == 0;
+            return doc;
+        }
+
+        String json()
+        {
+            if (invalid)
+                return "{oops";
+            StringBuilder json = new StringBuilder("{\"x\": 1");
+            if (large)
+                json.append(", \"pad\": \"").append("x".repeat(1100)).append('"');
+            if (age.json != null)
+                json.append(", \"age\": ").append(age.json);
+            if (name.json != null)
+                json.append(", \"name\": ").append(name.json);
+            return json.append('}').toString();
+        }
+    }
+
+    private SortAnswer ask(SortRequest request) throws Exception
+    {
+        CompletableFuture<SortAnswer> future = new CompletableFuture<>();
+        searches.search(request, Long.MAX_VALUE, new NodeSearches.Reply()
+        {
+            @Override
+            public void answer(SortAnswer answer)
+            {
+                future.complete(answer);
+            }
+
+            @Override
+            public void failure(RequestFailureReason reason)
+            {
+                future.completeExceptionally(new AssertionError("failed: " + reason));
+            }
+        });
+        return future.get(1, TimeUnit.MINUTES);
+    }
+
+    /**
+     * Pages of random sizes over several shards, with updates and refreshes between the requests, against a sort in
+     * memory.
+     */
+    @Test
+    public void answersAreThoseOfASortInMemory() throws Throwable
+    {
+        ExecutorService threads = Executors.newFixedThreadPool(4);
+        try
+        {
+            searches = new NodeSearches(new SearchExecutor(threads, 4, 8),
+                                        table -> table == getCurrentColumnFamilyStore() ? index.reads() : null,
+                                        approxTime::now);
+            assertThat(index.lifecycle().shards().shards().size()).isGreaterThan(1);
+            for (int seed = 0; seed < 25; seed++)
+            {
+                Random random = new Random(seed);
+                Map<Integer, Doc> model = new TreeMap<>();
+                execute("TRUNCATE %s");
+                int n = 1 + random.nextInt(250);
+                for (int k = 0; k < n; k++)
+                {
+                    Doc doc = Doc.random(random);
+                    model.put(k, doc);
+                    write(k, doc.json());
+                    if (random.nextInt(60) == 0)
+                        refresh();
+                }
+                for (int i = 0; i < n / 20; i++)
+                {
+                    int k = random.nextInt(n);
+                    if (random.nextBoolean())
+                    {
+                        execute("DELETE FROM %s WHERE k = ?", k);
+                        model.remove(k);
+                    }
+                    else
+                    {
+                        Doc doc = Doc.random(random);
+                        model.put(k, doc);
+                        write(k, doc.json());
+                    }
+                }
+                refresh();
+                for (int query = 0; query < 12; query++)
+                    checkQuery(random, model, n, "seed " + seed + " query " + query);
+            }
+        }
+        finally
+        {
+            threads.shutdown();
+        }
+    }
+
+    private void checkQuery(Random random, Map<Integer, Doc> model, int n, String description) throws Throwable
+    {
+        int kind = random.nextInt(4);
+        boolean down = random.nextBoolean();
+        boolean secondDown = random.nextBoolean();
+        String sort;
+        Comparator<Integer> order;
+        Map<Integer, Doc> before = new HashMap<>(model);
+        Comparator<Integer> age = Comparator.comparing((Integer k) -> before.get(k).age);
+        Comparator<Integer> name = Comparator.comparing((Integer k) -> before.get(k).name);
+        switch (kind)
+        {
+            case 0:
+                sort = "{\"_id\": " + (down ? -1 : 1) + '}';
+                order = down ? Comparator.reverseOrder() : Comparator.naturalOrder();
+                break;
+            case 1:
+            case 2:
+                sort = "{\"age\": " + (down ? -1 : 1) + '}';
+                order = down ? age.reversed() : age;
+                break;
+            default:
+                sort = "[{\"name\": " + (down ? -1 : 1) + "}, {\"age\": " + (secondDown ? -1 : 1) + "}]";
+                order = (down ? name.reversed() : name).thenComparing(secondDown ? age.reversed() : age);
+        }
+        order = order.thenComparing(TOKEN);
+        boolean filtered = random.nextInt(3) == 0;
+        String expression = filtered ? "{\"filter\": {\"name\": {\"$exists\": true}}, \"sort\": " + sort + '}'
+                                     : "{\"sort\": " + sort + '}';
+        // one or two disjoint sets of tokens
+        long middle = random.nextLong();
+        long last = middle / 2 - (1L << 62);
+        TokenIntervals tokens = TokenIntervals.ALL;
+        if (random.nextInt(3) == 0)
+            tokens = random.nextBoolean() ? TokenIntervals.of(Long.MIN_VALUE, middle)
+                                          : TokenIntervals.of(List.of(new TokenIntervals.Interval(Long.MIN_VALUE, last),
+                                                                      new TokenIntervals.Interval(middle,
+                                                                                                  Long.MAX_VALUE)));
+        List<Integer> expected = new ArrayList<>();
+        for (Map.Entry<Integer, Doc> entry : before.entrySet())
+        {
+            if (!entry.getValue().invalid && tokens.contains(token(entry.getKey()))
+                && (!filtered || entry.getValue().name.json != null))
+                expected.add(entry.getKey());
+        }
+        expected.sort(order);
+
+        boolean changes = random.nextInt(3) == 0;
+        Set<Integer> touched = new HashSet<>();
+        List<Integer> given = new ArrayList<>();
+        SortPosition pageStart = null;
+        int limit = random.nextBoolean() ? Integer.MAX_VALUE : 1 + random.nextInt(60);
+        QuerySort querySort = index.reads()
+                                   .parseStatement(currentTableMetadata(), ByteBufferUtil.bytes(expression))
+                                   .sort();
+        SortOrder positions = new DocumentSort(index.lifecycle().shards().documentSettings(), querySort).order();
+        while (true)
+        {
+            // a page of the client: requests until enough entries are up to the bound
+            TreeMap<SortPosition, Integer> page = new TreeMap<>(positions);
+            SortPosition bound = null;
+            boolean first = true;
+            boolean exhausted;
+            while (true)
+            {
+                int maxEntries = 1 + random.nextInt(random.nextBoolean() ? 5 : 100);
+                long maxBytes = random.nextInt(3) == 0 ? 1 + random.nextInt(4000) : MIB;
+                SortRequest request = request(expression, pageStart, bound, maxEntries, maxBytes);
+                SortAnswer answer = ask(with(request, request.table, tokens, request.nowInSec));
+                assertThat(answer.notIndexed.intervals()).as(description).isEmpty();
+                int inPlace = 0;
+                SortPosition lastInPlace = null;
+                for (SortAnswer.Entry entry : answer.entries)
+                {
+                    int k = Int32Type.instance.compose(ByteBuffer.wrap(entry.position.key().array()));
+                    if (!first)
+                        assertThat(entry.isOutOfPlace).isFalse();
+                    if (!entry.isOutOfPlace)
+                    {
+                        inPlace++;
+                        lastInPlace = entry.position;
+                    }
+                    Doc doc = before.get(k);
+                    if (!touched.contains(k) && filtered && doc.name.json == null)
+                    {
+                        // the index does not know whether it matches: the coordinator reads the row and drops it
+                        assertThat(doc.large && kind == 0).as(description + ": no match " + k).isTrue();
+                        continue;
+                    }
+                    Integer previous = page.put(entry.position, k);
+                    assertThat(previous == null || touched.contains(k)).as(description + ": twice " + k).isTrue();
+                }
+                assertThat(inPlace).as(description).isLessThanOrEqualTo(maxEntries);
+                if (answer.bound != null)
+                    assertThat(answer.bound).as(description).isEqualTo(lastInPlace);
+                first = false;
+                bound = answer.bound;
+                exhausted = bound == null;
+                if (changes && random.nextInt(4) == 0)
+                    change(random, model, n, touched);
+                if (exhausted || page.headMap(bound, true).size() >= limit)
+                    break;
+            }
+            Map<SortPosition, Integer> certain = exhausted ? page : page.headMap(bound, true);
+            List<Map.Entry<SortPosition, Integer>> usable = new ArrayList<>(certain.entrySet());
+            boolean more = !exhausted || usable.size() > limit;
+            if (usable.size() > limit)
+                usable = usable.subList(0, limit);
+            for (Map.Entry<SortPosition, Integer> entry : usable)
+                given.add(entry.getValue());
+            if (!more)
+                break;
+            pageStart = usable.get(usable.size() - 1).getKey();
+        }
+        given.removeIf(touched::contains);
+        expected.removeIf(touched::contains);
+        assertThat(given).as(description + ' ' + expression + " changes " + changes).isEqualTo(expected);
+    }
+
+    /** Rewrites rows as they are, updates and deletes others, and refreshes. */
+    private void change(Random random, Map<Integer, Doc> model, int n, Set<Integer> touched) throws Throwable
+    {
+        for (int i = random.nextInt(8); i >= 0; i--)
+        {
+            int k = random.nextInt(n);
+            Doc doc = model.get(k);
+            switch (random.nextInt(3))
+            {
+                case 0:
+                    // the same text: its position does not change
+                    if (doc != null)
+                        write(k, doc.json());
+                    break;
+                case 1:
+                    execute("DELETE FROM %s WHERE k = ?", k);
+                    model.remove(k);
+                    touched.add(k);
+                    break;
+                default:
+                    Doc changed = Doc.random(random);
+                    model.put(k, changed);
+                    write(k, changed.json());
+                    touched.add(k);
+            }
+        }
+        refresh();
+    }
+
+    /** From the verb to the message of the answer, on the threads of the node. */
+    @Test
+    public void nodeAnswersTheMessages() throws Throwable
+    {
+        writeRows();
+        BlockingQueue<Message<?>> sent = new LinkedBlockingQueue<>();
+        MessagingService.instance().outboundSink.add((message, to) -> {
+            if (message.verb() != Verb.JSON_INDEX_SEARCH_RSP && message.verb() != Verb.FAILURE_RSP)
+                return true;
+            sent.add(message);
+            return false;
+        });
+        try
+        {
+            Message<SortRequest> request = received(Message.out(Verb.JSON_INDEX_SEARCH_REQ,
+                                                                request(BY_AGE, null, null, 10, MIB)));
+            Verb.JSON_INDEX_SEARCH_REQ.handler().doVerb((Message) request);
+            Message<?> answer = received(sent.poll(1, TimeUnit.MINUTES));
+            assertThat(answer.id()).isEqualTo(request.id());
+            assertThat(keys((SortAnswer) answer.payload)).isEqualTo(allRows(AGE.thenComparing(TOKEN)).subList(0, 10));
+            assertThat(((SortAnswer) answer.payload).bound).isNotNull();
+
+            Message<SortRequest> unsorted = Message.out(Verb.JSON_INDEX_SEARCH_REQ,
+                                                        request("{}", null, null, 10, MIB));
+            Verb.JSON_INDEX_SEARCH_REQ.handler().doVerb((Message) unsorted);
+            Message<?> failure = sent.poll(1, TimeUnit.MINUTES);
+            assertThat(failure.verb()).isEqualTo(Verb.FAILURE_RSP);
+            assertThat(failure.payload).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+
+            // of a search that has ended
+            Verb.JSON_INDEX_CANCEL_REQ.handler().doVerb((Message) received(Message.out(Verb.JSON_INDEX_CANCEL_REQ,
+                                                                                      request.payload.id)));
+        }
+        finally
+        {
+            MessagingService.instance().outboundSink.clear();
+        }
+    }
+
+    // messages
+
+    @SuppressWarnings("unchecked")
+    private static <T> Message<T> received(Message<?> message) throws IOException
+    {
+        int version = MessagingService.current_version;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Message.serializer.serialize((Message<T>) message, out, version);
+            assertThat(out.getLength()).isEqualTo(message.serializedSize(version));
+            return Message.serializer.deserialize(new DataInputBuffer(out.toByteArray()),
+                                                  FBUtilities.getBroadcastAddressAndPort(), version);
+        }
+    }
+
+    @Test
+    public void messagesAreReadAsWritten() throws IOException
+    {
+        SortPosition position = new SortPosition(List.of(Bytes.wrap((byte) 1), Bytes.wrap(new byte[300])), -5,
+                                                 Bytes.wrap((byte) 2, (byte) 3));
+        SortPosition before = SortPosition.beforeToken(List.of(Bytes.wrap((byte) 1)), Long.MIN_VALUE);
+        TokenIntervals tokens = TokenIntervals.of(List.of(new TokenIntervals.Interval(Long.MIN_VALUE, -1),
+                                                          new TokenIntervals.Interval(1, Long.MAX_VALUE)));
+        SortRequest request = new SortRequest(TimeUUID.Generator.nextTimeUUID(), TableId.generate(),
+                                              ByteBufferUtil.bytes("expression"), tokens, before, position, 10,
+                                              MIB, 77);
+        SortRequest read = (SortRequest) received(Message.out(Verb.JSON_INDEX_SEARCH_REQ, request)).payload;
+        assertThat(read).usingRecursiveComparison().isEqualTo(request);
+
+        for (SortAnswer answer : List.of(new SortAnswer(List.of(new SortAnswer.Entry(before, false),
+                                                                new SortAnswer.Entry(position, true)), position,
+                                                        tokens),
+                                         new SortAnswer(List.of(), null, TokenIntervals.NONE)))
+        {
+            Message<?> message = Message.out(Verb.JSON_INDEX_SEARCH_REQ, request).responseWith(answer);
+            assertThat(received(message).payload).usingRecursiveComparison().isEqualTo(answer);
+        }
+    }
+
+    @Test
+    public void unknownLayoutIsRefused()
+    {
+        DataInputBuffer in = new DataInputBuffer(new byte[]{ 2 });
+        assertThatThrownBy(() -> SortRequest.serializer.deserialize(in, MessagingService.current_version))
+        .isInstanceOf(IncompatibleSchemaException.class);
+    }
+
+    /** Before anything is allocated for it. */
+    @Test
+    public void lengthOverTheLimitIsRefused() throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            out.writeByte(SortMessages.VERSION);
+            TimeUUID.Generator.nextTimeUUID().serialize(out);
+            TableId.generate().serialize(out);
+            out.writeUnsignedVInt32(Integer.MAX_VALUE);
+            DataInputBuffer in = new DataInputBuffer(out.toByteArray());
+            assertThatThrownBy(() -> SortRequest.serializer.deserialize(in, MessagingService.current_version))
+            .isInstanceOf(IOException.class)
+            .hasMessageContaining("over");
+        }
+    }
+
+    /** Random messages: read as written, and of the size announced. */
+    @Test
+    public void randomMessagesAreReadAsWritten() throws Throwable
+    {
+        Random random = new Random(1);
+        for (int i = 0; i < 2000; i++)
+        {
+            SortRequest request = new SortRequest(TimeUUID.Generator.nextTimeUUID(), TableId.generate(),
+                                                  ByteBuffer.wrap(bytes(random, 200)), tokens(random),
+                                                  random.nextBoolean() ? null : position(random),
+                                                  random.nextBoolean() ? null : position(random),
+                                                  1 + random.nextInt(Integer.MAX_VALUE), 1 + (random.nextLong() >>> 1),
+                                                  random.nextLong() >>> random.nextInt(63) >>> 1);
+            Message<SortRequest> message = Message.out(Verb.JSON_INDEX_SEARCH_REQ, request);
+            assertThat(received(message).payload).usingRecursiveComparison().isEqualTo(request);
+            List<SortAnswer.Entry> entries = new ArrayList<>();
+            for (int e = random.nextInt(5); e > 0; e--)
+                entries.add(new SortAnswer.Entry(position(random), random.nextBoolean()));
+            SortAnswer answer = new SortAnswer(entries, random.nextBoolean() ? null : position(random), tokens(random));
+            assertThat(received(message.responseWith(answer)).payload).usingRecursiveComparison().isEqualTo(answer);
+        }
+    }
+
+    private static byte[] bytes(Random random, int max)
+    {
+        byte[] bytes = new byte[random.nextInt(max)];
+        random.nextBytes(bytes);
+        return bytes;
+    }
+
+    private static SortPosition position(Random random)
+    {
+        List<Bytes> keys = new ArrayList<>();
+        for (int i = random.nextInt(4); i >= 0; i--)
+            keys.add(Bytes.wrap(bytes(random, 300)));
+        return new SortPosition(keys, random.nextLong(), Bytes.wrap(bytes(random, 100)));
+    }
+
+    private static TokenIntervals tokens(Random random)
+    {
+        List<TokenIntervals.Interval> intervals = new ArrayList<>();
+        for (int i = random.nextInt(4); i > 0; i--)
+        {
+            long a = random.nextLong();
+            long b = random.nextLong();
+            intervals.add(new TokenIntervals.Interval(Math.min(a, b), Math.max(a, b)));
+        }
+        return TokenIntervals.of(intervals);
+    }
+}

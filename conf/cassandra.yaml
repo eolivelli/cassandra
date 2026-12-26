@@ -1938,6 +1938,8 @@ transparent_data_encryption_options:
   # max_docs_visited: 10000000
   # max_rejected_candidates: 10000
   # max_recheck_rows: 1000
+  ## Size of the documents that one request of a sorted query to a replica reads again from the base table.
+  # max_recheck_bytes: 64MiB
   ## Matching rows read by an aggregate.
   # count_max_rows: 1000
   ## A slow replica is replaced for its ranges only while at most this many replicas owe an answer.
@@ -1948,6 +1950,14 @@ transparent_data_encryption_options:
   # search_space: 256MiB
   ## Memory of one coordinated request. Default: 64MiB, at most a quarter of search_space.
   # search_merge_space: 64MiB
+  ## How long a query waits for its first reservation in search_space, or a request of a sorted query for a thread
+  ## and a slot, before it is refused.
+  # search_queue_timeout: 250ms
+  ## Threads that run the requests of sorted queries. Default: half of the cores, at least 2 and at most 32.
+  # search_threads: 4
+  ## Requests for all the ranges of this node that run at once; one for a part of them counts as that part, at least
+  ## 1/8. Others wait for search_queue_timeout at most. Default: twice search_threads.
+  # search_max_concurrent: 8
   ## Serve filters from the replicas left when too few of them have a range indexed.
   # degraded_index_reads: false
   ## How long a coordinator remembers a range reported as not indexed or incomplete.

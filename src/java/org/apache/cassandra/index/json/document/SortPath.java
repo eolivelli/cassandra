@@ -109,6 +109,14 @@ public final class SortPath
     }
 
     /**
+     * @return the sort key of the value of the document, or that of a missing one
+     */
+    Bytes sortKey(ObjectValue root, int maxStringBytes)
+    {
+        return Bytes.wrap(Encodings.sortKey(find(root), maxStringBytes));
+    }
+
+    /**
      * An array on the way ends the path.
      */
     @Nullable
