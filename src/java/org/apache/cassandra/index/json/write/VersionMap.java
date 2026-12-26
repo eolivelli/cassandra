@@ -58,6 +58,8 @@ final class VersionMap
     /** The heap of a version, its hash included. */
     @VisibleForTesting
     static final long VERSION_BYTES = ObjectSizes.measureDeep(DocumentVersion.of(0, 0, 0, 0, null));
+    /** The least heap of the entry of a document with a version, beside the arrays of its key. */
+    static final long MIN_ENTRY_BYTES = ENTRY_BYTES + KEY_BYTES + VERSION_BYTES;
     /** The heap of the vector fields of an entry that has none: their empty collections are shared. */
     @VisibleForTesting
     static final long VECTORS_BYTES = ObjectSizes.measure(PathIndexValues.builder().build());
@@ -276,7 +278,7 @@ final class VersionMap
 
     /**
      * Called before the shard is refreshed: the keys put afterwards are kept until the next refresh. When a refresh
-     * failed, its keys stay with the new ones until a refresh returns.
+     * failed, its keys stay until a refresh returns, and those put since until the one after it.
      */
     void beforeRefresh()
     {

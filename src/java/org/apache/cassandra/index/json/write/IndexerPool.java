@@ -111,6 +111,12 @@ public final class IndexerPool implements IoListener
 
     /** The entries of a batch, at most. */
     static final int MAX_BATCH = 64;
+    /**
+     * The least share of {@code version_map_space} of a shard: the keys of a few batches, so that the shards of a node
+     * with thousands of them are not refreshed at every batch. The node can pass the space by that much per shard that
+     * takes writes.
+     */
+    static final long VERSION_MAP_FLOOR = 4 * MAX_BATCH * VersionMap.MIN_ENTRY_BYTES;
     /** The defaults of {@code refresh_share} and {@code build_share}. */
     private static final int DEFAULT_REFRESH_SHARE = new JsonIndexOptions().refresh_share;
     private static final int DEFAULT_BUILD_SHARE = new JsonIndexOptions().build_share;
@@ -504,11 +510,12 @@ public final class IndexerPool implements IoListener
     }
 
     /**
-     * @return the heap of the version map of a shard above which it is refreshed
+     * @return the heap of the version map of a shard above which it is refreshed: its part of
+     * {@code version_map_space}, and at least {@link #VERSION_MAP_FLOOR}
      */
     long versionMapShare()
     {
-        return settings.versionMapSpace() / Math.max(1, registeredShards);
+        return Math.max(settings.versionMapSpace() / Math.max(1, registeredShards), VERSION_MAP_FLOOR);
     }
 
     /**

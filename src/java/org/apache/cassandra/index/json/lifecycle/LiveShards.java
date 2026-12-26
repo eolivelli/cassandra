@@ -209,7 +209,7 @@ public final class LiveShards implements ReadShards
             queues.open(shardQueues, partitioner);
             flushes = new TableFlushes(queues, NodeFlushes.node(), BOOT_COUNTER, JOURNAL_SEQUENCE);
             writes.open(queues);
-            refreshes = RefreshScheduler.node().register(queues, failed);
+            refreshes = RefreshScheduler.node().register(queues, settings::maxBufferedBytes, failed);
         }
         catch (Throwable t)
         {

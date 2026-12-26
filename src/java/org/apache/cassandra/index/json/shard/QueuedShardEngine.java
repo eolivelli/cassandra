@@ -140,6 +140,12 @@ final class QueuedShardEngine implements ShardEngine
     }
 
     @Override
+    public boolean mergedSinceRefresh()
+    {
+        return engine.mergedSinceRefresh();
+    }
+
+    @Override
     public void expungeDeletes(BooleanSupplier stopped) throws IOException
     {
         engine.expungeDeletes(stopped);

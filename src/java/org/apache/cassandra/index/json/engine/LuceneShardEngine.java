@@ -123,6 +123,8 @@ final class LuceneShardEngine implements ShardEngine
     private volatile CommitData openedCommit;
     private volatile ShardRole role;
     private volatile View view;
+    /** The merges that had ended when the last refresh started. Written under the lock of the refreshes. */
+    private volatile long mergesAtRefresh;
     /** The view of the last refresh and the earlier ones that a reader still uses. */
     private final Set<View> openViews = ConcurrentHashMap.newKeySet();
     private volatile long bufferSetting;
@@ -709,16 +711,22 @@ final class LuceneShardEngine implements ShardEngine
         synchronized (refreshing)
         {
             checkUsable();
+            // read before the reader is opened, which then shows the segments of these merges
+            long ended = merges.ended();
             View before = view;
             // Lucene does not take the removal of a tombstone, which is deleted for it already, for a change
             DirectoryReader reader = removed.getAndSet(false) ? DirectoryReader.open(writer)
                                                               : DirectoryReader.openIfChanged(before.reader, writer);
             if (reader == null)
+            {
+                mergesAtRefresh = ended;
                 return false;
+            }
             View after = newView(reader, before);
             // a commit gives a new reader also when no document has changed
             boolean changed = !after.hasSegmentsOf(before);
             view = after;
+            mergesAtRefresh = ended;
             before.reader.decRef();
             return changed;
         }
@@ -859,6 +867,12 @@ final class LuceneShardEngine implements ShardEngine
     public boolean hasPendingMerges()
     {
         return isUsable() && merges.hasPending();
+    }
+
+    @Override
+    public boolean mergedSinceRefresh()
+    {
+        return isUsable() && merges.ended() != mergesAtRefresh;
     }
 
     @Override

@@ -634,32 +634,36 @@ public class ShardQueueVersionsTest
 
     /**
      * When the version map of a shard reaches its share of the heap, the shard is refreshed and the map forgets its
-     * keys.
+     * keys. The share is never below the keys of a few batches, however small the space.
      */
     @Test
     public void testVersionMapOverItsShareRefreshes() throws Exception
     {
         open();
+        fixture.versionMapSpace.set(1);
         offer(entry(1, value(10, "{}")), Lane.LIVE);
         drain(100);
         long entryBytes = queue.versions().bytes();
-        // room for two entries
-        fixture.versionMapSpace.set(3 * entryBytes - 1);
-        offer(entry(2, value(10, "{}")), Lane.LIVE);
-        drain(100);
-        assertThat(queue.versions().bytes()).isEqualTo(2 * entryBytes);
+        int below = Math.toIntExact((IndexerPool.VERSION_MAP_FLOOR - 1) / entryBytes);
+        assertThat(below).isGreaterThan(IndexerPool.MAX_BATCH);
+        for (int key = 2; key <= below; key++)
+        {
+            offer(entry(key, value(10, "{}")), Lane.LIVE);
+            drain(100);
+        }
+        assertThat(queue.versions().bytes()).isEqualTo(below * entryBytes);
         try (ShardReader reader = shard.shard.engine().acquireReader())
         {
             assertThat(stored(reader, 1)).isNull();
         }
 
-        offer(entry(3, value(10, "{}")), Lane.LIVE);
+        offer(entry(below + 1, value(10, "{}")), Lane.LIVE);
         drain(100);
         assertThat(queue.versions().bytes()).isZero();
         try (ShardReader reader = shard.shard.engine().acquireReader())
         {
             assertThat(stored(reader, 1)).isNotNull();
-            assertThat(stored(reader, 3)).isNotNull();
+            assertThat(stored(reader, below + 1)).isNotNull();
         }
     }
 

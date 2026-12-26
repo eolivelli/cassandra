@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -88,6 +89,8 @@ final class ShardMerges
     /** The merges that wait, and those that run, also after they were told to stop. */
     private final Set<Task> tasks = ConcurrentHashMap.newKeySet();
     private final Object taskEnded = new Object();
+
+    private final AtomicLong ended = new AtomicLong();
 
     /** The names of the segments that a split gave. The names of a shard are not used again. */
     private volatile Set<String> segmentsOfSplit = Collections.emptySet();
@@ -177,6 +180,14 @@ final class ShardMerges
             backlog = last;
         }
         return last.value;
+    }
+
+    /**
+     * @return the merges that the writer has run
+     */
+    long ended()
+    {
+        return ended.get();
     }
 
     boolean hasPending()
@@ -638,7 +649,11 @@ final class ShardMerges
             {
                 MergeScheduler.MergeSource from = ask(this::start);
                 if (from != null)
+                {
                     from.merge(merge);
+                    // also when it was told to stop, which may come too late for the writer
+                    ended.incrementAndGet();
+                }
                 if (from != null && !merge.isAborted() && state.compareAndSet(State.RUNNING, State.ENDED)
                     && engine.isUsable())
                 {

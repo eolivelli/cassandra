@@ -60,10 +60,11 @@ import com.google.common.base.Preconditions;
  * a write, a commit or a merge did not end, a file is damaged, or the shard cannot hold more documents. The files of
  * the last commit are untouched, unless they are what is damaged. The changes made since then are lost and may be
  * visible or not to the readers that are open. From then on every method throws the same exception, but
- * {@link #failure}, {@link #openedCommit}, {@link #hasPendingMerges}, {@link #statistics}, {@link #role},
- * {@link #setRole} and {@link #close}. The caller closes the engine, and {@link EngineFailedException#reason} tells
- * whether the shard can be opened again at its last commit or has to be replaced. A merge fails when no caller is there
- * to be told, so {@link #failure} must be asked too. Any other exception leaves the engine as it was.
+ * {@link #failure}, {@link #openedCommit}, {@link #hasPendingMerges}, {@link #mergedSinceRefresh},
+ * {@link #statistics}, {@link #role}, {@link #setRole} and {@link #close}. The caller closes the engine, and
+ * {@link EngineFailedException#reason} tells whether the shard can be opened again at its last commit or has to be
+ * replaced. A merge fails when no caller is there to be told, so {@link #failure} must be asked too. Any other
+ * exception leaves the engine as it was.
  * <p>
  * After {@link #close} the methods that throw this exception throw an {@link IllegalStateException}.
  */
@@ -284,6 +285,15 @@ public interface ShardEngine extends AutoCloseable
      * @return true while a merge of this shard is submitted or running, false when the engine is closed or has failed
      */
     boolean hasPendingMerges();
+
+    /**
+     * Never waits, as {@link #statistics}.
+     *
+     * @return true when a merge of this shard has ended since the last refresh started, false when the engine is closed
+     * or has failed. Until the next refresh, the readers acquired hold the files and the heap of the segments that were
+     * merged.
+     */
+    boolean mergedSinceRefresh();
 
     /**
      * Merges every segment that holds a replaced or removed document, however few they are, removed tombstones

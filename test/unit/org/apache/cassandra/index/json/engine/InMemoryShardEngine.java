@@ -89,6 +89,8 @@ public class InMemoryShardEngine implements ShardEngine
     private long generation;
     private long sequence;
     private long refreshedSequence;
+    /** Whether a merge has ended since the last refresh. */
+    private volatile boolean merged;
     private long committedSequence;
     private volatile boolean closed;
     private boolean committing;
@@ -537,6 +539,7 @@ public class InMemoryShardEngine implements ShardEngine
     private synchronized boolean refreshLocked() throws IOException
     {
         checkCanChange();
+        merged = false;
         if (refreshedSequence == sequence)
             return false;
         writeSegment();
@@ -653,6 +656,12 @@ public class InMemoryShardEngine implements ShardEngine
     public boolean hasPendingMerges()
     {
         return pendingMerge != null && !closed && failure == null;
+    }
+
+    @Override
+    public boolean mergedSinceRefresh()
+    {
+        return merged && !closed && failure == null;
     }
 
     @Override
@@ -783,6 +792,7 @@ public class InMemoryShardEngine implements ShardEngine
                     shards.listener.onCompletedIo(directory);
                     writtenBytes = estimatedBytes;
                     ended = true;
+                    merged = true;
                 }
                 pendingMerge = null;
             }

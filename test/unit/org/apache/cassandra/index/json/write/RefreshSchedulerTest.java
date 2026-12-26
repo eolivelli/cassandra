@@ -22,34 +22,55 @@ import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import org.junit.After;
+import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.slf4j.LoggerFactory;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.engine.CommitData;
 import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.EngineFailedException;
+import org.apache.cassandra.index.json.engine.InMemoryMergeExecutor;
 import org.apache.cassandra.index.json.engine.IoListener;
+import org.apache.cassandra.index.json.engine.LuceneShards;
+import org.apache.cassandra.index.json.engine.MergeGuard;
+import org.apache.cassandra.index.json.engine.MergeTask;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.io.FSWriteError;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 /**
  * The refreshes of the shards of a table, driven by the clock and the ticks of the test, on an executor that the test
- * runs.
+ * runs, over Lucene shards whose merges run at once when they are let start.
  */
 public class RefreshSchedulerTest
 {
@@ -58,15 +79,34 @@ public class RefreshSchedulerTest
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder();
 
-    /** Called before the engine of a shard refreshes. */
+    /** Called before or after the engine of a shard refreshes. */
     private interface Hook
     {
-        void beforeRefresh() throws Exception;
+        void run() throws Exception;
     }
 
     private final AtomicInteger refreshes = new AtomicInteger();
+    private final AtomicInteger mergeRequests = new AtomicInteger();
+    private final AtomicBoolean mergesStart = new AtomicBoolean(true);
     private final List<Runnable> pending = new ArrayList<>();
+    private long interval = INTERVAL;
+    private long maxInterval = 5 * INTERVAL;
+    private long minBytes;
+    private long bufferShare = Long.MAX_VALUE;
+    private Predicate<ShardQueue> full = RefreshScheduler.FULL_UNKNOWN;
+    private int written;
     private volatile Hook hook = () -> {};
+    private volatile Hook refreshed = () -> {};
+    private volatile Hook beforeMerge = () -> {};
+    /** What the engines of the shards of these directories tell as their failure. */
+    private final Map<Path, EngineFailedException> engineFailures = new ConcurrentHashMap<>();
+    private final BiConsumer<Throwable, Boolean> errorHandler = JVMStabilityInspector.getGlobalErrorHandler();
+    /** What the failure policies of the node were given. */
+    private final List<Throwable> inspected = new ArrayList<>();
+    /** What the failure policies throw for what they are given. */
+    private volatile Consumer<Throwable> policy = failure -> {};
+    /** What the work of the scheduler threw. */
+    private final List<Throwable> thrown = new ArrayList<>();
     private long now;
     private QueueFixture fixture;
     private RefreshScheduler scheduler;
@@ -81,24 +121,96 @@ public class RefreshSchedulerTest
         DatabaseDescriptor.daemonInitialization();
     }
 
+    @Before
+    public void recordFailures()
+    {
+        JVMStabilityInspector.setGlobalErrorHandler((failure, uncaught) -> {
+            inspected.add(failure);
+            policy.accept(failure);
+        });
+    }
+
     @After
     public void close() throws Exception
     {
+        JVMStabilityInspector.setGlobalErrorHandler(errorHandler);
+        assertThat(thrown).isEmpty();
         if (fixture != null)
             fixture.close();
     }
 
     /**
-     * Two shards of a table, registered at time 0. The refreshes run when the test runs {@link #pending}.
+     * Two shards of a table, in two data directories, registered at time 0. The work of the shards of each directory
+     * runs when the test runs {@link #pending}.
      */
     private void register() throws IOException
     {
-        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, Long.MAX_VALUE, 2, this::factory);
-        fixture.addShard("data", ShardRole.SERVING, 10);
-        fixture.addShard("data", ShardRole.SERVING, 10);
+        register(ShardRole.SERVING, "data1", "data2");
+    }
+
+    private void register(ShardRole role, String... dataDirectories) throws IOException
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, Long.MAX_VALUE, dataDirectories.length,
+                                   this::factory);
+        for (String directory : dataDirectories)
+            fixture.addShard(directory, role, 10);
         table = fixture.open();
-        scheduler = new RefreshScheduler(() -> now, () -> INTERVAL, pending::add);
-        registered = scheduler.register(table, failed::add);
+        scheduler = scheduler(pending::add);
+        registered = scheduler.register(table, () -> bufferShare, failed::add);
+    }
+
+    private RefreshScheduler scheduler(Executor executor)
+    {
+        RefreshScheduler.Settings settings = new RefreshScheduler.Settings()
+        {
+            @Override
+            public long intervalNanos()
+            {
+                return interval;
+            }
+
+            @Override
+            public long maxIntervalNanos()
+            {
+                return maxInterval;
+            }
+
+            @Override
+            public long minBytes()
+            {
+                return minBytes;
+            }
+        };
+        return new RefreshScheduler(() -> now, settings, executor, queue -> full.test(queue));
+    }
+
+    /** Applies a new document to each shard, which the shard does not show until it is refreshed. */
+    private void changeAll() throws IOException
+    {
+        for (QueueFixture.Shard shard : fixture.shards)
+            change(shard);
+    }
+
+    private void change(QueueFixture.Shard shard) throws IOException
+    {
+        change(fixture, shard);
+    }
+
+    private void change(QueueFixture of, QueueFixture.Shard shard) throws IOException
+    {
+        int key = shard.key(written);
+        written = key + 1;
+        of.write(key, "{\"a\":" + key + "}");
+        applyQueued(shard.queue);
+    }
+
+    private static void applyQueued(ShardQueue queue) throws IOException
+    {
+        for (int part = queue.claim(1, Long.MAX_VALUE); part >= 0; part = queue.claim(1, Long.MAX_VALUE))
+        {
+            List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+            queue.release(part, batch, queue.apply(batch));
+        }
     }
 
     /** @return the refreshes started by a tick at this time, which have run */
@@ -115,22 +227,767 @@ public class RefreshSchedulerTest
     {
         List<Runnable> tasks = new ArrayList<>(pending);
         pending.clear();
-        tasks.forEach(Runnable::run);
+        for (Runnable task : tasks)
+        {
+            try
+            {
+                task.run();
+            }
+            catch (Throwable t)
+            {
+                thrown.add(t);
+            }
+        }
     }
 
+    /**
+     * With {@code refresh_min_bytes} at 0, a shard with changes is refreshed every interval; one without is not.
+     */
     @Test
     public void testShardsAreRefreshedEveryInterval() throws Exception
     {
         register();
+        changeAll();
         assertThat(tick(INTERVAL - 1)).isZero();
         assertThat(tick(INTERVAL)).isEqualTo(2);
+        changeAll();
         assertThat(tick(2 * INTERVAL - 1)).isZero();
         assertThat(tick(2 * INTERVAL)).isEqualTo(2);
+        // nothing changed since
+        assertThat(tick(3 * INTERVAL)).isZero();
         // a late tick refreshes once, and the next interval counts from it
+        changeAll();
         assertThat(tick(10 * INTERVAL)).isEqualTo(2);
+        changeAll();
         assertThat(tick(11 * INTERVAL - 1)).isZero();
         assertThat(tick(11 * INTERVAL)).isEqualTo(2);
         assertThat(scheduler.failures()).isZero();
+    }
+
+    /**
+     * A serving shard is refreshed after an interval once {@code refresh_min_bytes} are pending, and after
+     * {@code refresh_max_interval_ms} with fewer; the bytes count from the last refresh.
+     */
+    @Test
+    public void testFewChangesWaitForTheMaxInterval() throws Exception
+    {
+        register();
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        change(shard);
+        long one = shard.queue.pendingBytes();
+        assertThat(one).isPositive();
+        minBytes = 2 * one;
+        assertThat(tick(INTERVAL)).isZero();
+        assertThat(tick(5 * INTERVAL - 1)).isZero();
+        assertThat(tick(5 * INTERVAL)).isEqualTo(1);
+        assertThat(shard.queue.pendingBytes()).isZero();
+
+        change(shard);
+        assertThat(tick(6 * INTERVAL)).isZero();
+        change(shard);
+        assertThat(shard.queue.pendingBytes()).isGreaterThanOrEqualTo(minBytes);
+        assertThat(tick(6 * INTERVAL)).isEqualTo(1);
+        maxInterval = Long.MAX_VALUE;
+        change(shard);
+        assertThat(tick(100 * INTERVAL)).isZero();
+    }
+
+    /**
+     * A shard being built is refreshed only by memory, when its changes in memory pass a quarter of its share of the
+     * buffer, read again at every tick: under a steady load, at every tick.
+     */
+    @Test
+    public void testShardBeingBuiltIsRefreshedByMemory() throws Exception
+    {
+        register(ShardRole.BUILDING, "data1");
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        change(shard);
+        assertThat(tick(100 * INTERVAL)).isZero();
+        long buffered = shard.shard.engine().statistics().bufferedBytes();
+        assertThat(buffered).isPositive();
+        bufferShare = 4 * buffered + 4;
+        assertThat(tick(101 * INTERVAL)).isZero();
+        // more shards open: a smaller share
+        bufferShare = 4 * buffered;
+        assertThat(tick(102 * INTERVAL)).isEqualTo(1);
+        for (int i = 0; i < 3; i++)
+        {
+            change(shard);
+            change(shard);
+            assertThat(tick((103 + i) * INTERVAL)).isEqualTo(1);
+        }
+        try (ShardReader reader = shard.shard.engine().acquireReader())
+        {
+            assertThat(reader.lookup(key(written - 1))).isNotNull();
+        }
+    }
+
+    /**
+     * A shard that has applied nothing since its last refresh moves its watermark at a tick, without a refresh, to its
+     * oldest entry queued; a refresh moves it to the oldest entry not applied when it started.
+     */
+    @Test
+    public void testWatermark() throws Exception
+    {
+        register();
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        ShardQueue queue = shard.queue;
+        long start = queue.visibleBefore();
+        long before = System.nanoTime();
+        assertThat(tick(INTERVAL)).isZero();
+        assertThat(queue.visibleBefore()).isGreaterThanOrEqualTo(before);
+
+        // applied, not refreshed: the watermark stays
+        change(shard);
+        long applied = queue.visibleBefore();
+        minBytes = Long.MAX_VALUE;
+        assertThat(tick(2 * INTERVAL)).isZero();
+        assertThat(queue.visibleBefore()).isEqualTo(applied);
+
+        // a queued entry holds it at its enqueue time
+        fixture.write(shard.key(written), "{}");
+        long queuedAt = queue.queuedEntries().get(0).enqueuedNanos();
+        queue.refresh();
+        assertThat(queue.visibleBefore()).isEqualTo(queuedAt);
+        assertThat(tick(3 * INTERVAL)).isZero();
+        assertThat(queue.visibleBefore()).isEqualTo(queuedAt);
+        applyQueued(queue);
+        long refreshedAt = System.nanoTime();
+        maxInterval = 0;
+        assertThat(tick(4 * INTERVAL)).isEqualTo(1);
+        assertThat(queue.visibleBefore()).isGreaterThan(refreshedAt).isGreaterThan(start);
+    }
+
+    /**
+     * A shard being built is refreshed at a tick when the keys of its version map reach their share of the heap, which
+     * shrinks as shards open, after its last batch was applied.
+     */
+    @Test
+    public void testShardBeingBuiltIsRefreshedByItsVersionMap() throws Exception
+    {
+        register(ShardRole.BUILDING, "data1");
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        VersionMap versions = shard.queue.versions();
+        while (versions.currentBytes() < IndexerPool.VERSION_MAP_FLOOR)
+            change(shard);
+        assertThat(tick(100 * INTERVAL)).isZero();
+
+        // more shards open: a smaller share, down to its floor
+        fixture.versionMapSpace.set(1);
+        assertThat(tick(101 * INTERVAL)).isEqualTo(1);
+        assertThat(versions.bytes()).isZero();
+        change(shard);
+        assertThat(tick(102 * INTERVAL)).isZero();
+    }
+
+    /**
+     * Until the engine has refreshed, the version map keeps the keys applied before and the watermark stays; then the
+     * watermark moves to the oldest entry not applied when the refresh started, not when it ended. A refresh that
+     * fails changes neither.
+     */
+    @Test
+    public void testNothingIsPublishedBeforeTheReader() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        ShardQueue queue = shard.queue;
+        change(shard);
+        DocumentKey first = key(written - 1);
+        long before = queue.visibleBefore();
+        fixture.write(shard.key(written), "{}");
+        QueueEntry queued = queue.queuedEntries().get(0);
+        assertThat(queued.enqueuedNanos()).isGreaterThan(before);
+
+        List<Object> seen = new ArrayList<>();
+        hook = () -> {
+            seen.add(queue.versions().get(first) != null);
+            seen.add(queue.visibleBefore());
+            throw new IllegalStateException("refresh failed");
+        };
+        assertThatThrownBy(queue::refresh).hasMessage("refresh failed");
+        assertThat(seen).containsExactly(true, before);
+        assertThat(queue.versions().get(first)).isNotNull();
+        assertThat(queue.visibleBefore()).isEqualTo(before);
+
+        seen.clear();
+        hook = () -> {};
+        refreshed = () -> {
+            seen.add(queue.versions().get(first) != null);
+            seen.add(queue.visibleBefore());
+            // applied while the shard is refreshed, whose reader is open already
+            applyQueued(queue);
+        };
+        queue.refresh();
+        assertThat(seen).containsExactly(true, before);
+        assertThat(queue.pending()).isZero();
+        assertThat(queue.versions().get(first)).isNull();
+        assertThat(queue.visibleBefore()).isEqualTo(queued.enqueuedNanos());
+        // the shard has a change that its reader does not show: it is not idle
+        try (ShardReader reader = shard.shard.engine().acquireReader())
+        {
+            assertThat(reader.lookup(DocumentBuilder.key(queued.key().getKey(),
+                                                         queued.key().getToken().getLongValue()))).isNull();
+        }
+        minBytes = Long.MAX_VALUE;
+        assertThat(tick(1)).isZero();
+        assertThat(queue.visibleBefore()).isEqualTo(queued.enqueuedNanos());
+    }
+
+    /**
+     * A batch applied while the watermark of the shard is moved without a refresh does not pass for visible.
+     */
+    @Test
+    public void testBatchAppliedDuringAnIdleTickIsNotVisible() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        ShardQueue queue = shard.queue;
+        fixture.write(shard.key(0), "{}");
+        long queuedAt = queue.queuedEntries().get(0).enqueuedNanos();
+        Thread idle = new Thread(queue::advanceIdleWatermark);
+        synchronized (queue)
+        {
+            idle.start();
+            await().atMost(1, TimeUnit.MINUTES).until(() -> idle.getState() == Thread.State.BLOCKED);
+            applyQueued(queue);
+        }
+        idle.join();
+        assertThat(queue.visibleBefore()).isLessThanOrEqualTo(queuedAt);
+        queue.refresh();
+        assertThat(queue.visibleBefore()).isGreaterThan(queuedAt);
+    }
+
+    /**
+     * An entry that is dropped does not hold the watermark: that its shard misses it is told by the gap for its epoch,
+     * or by the failure of the shard.
+     */
+    @Test
+    public void testDroppedEntryDoesNotHoldTheWatermark() throws Exception
+    {
+        register();
+        ShardQueue gap = fixture.shards.get(0).queue;
+        ShardQueue broken = fixture.shards.get(1).queue;
+        long epoch = 5;
+        DecoratedKey key = QueueFixture.decorated(fixture.shards.get(0).key(0));
+        table.enqueueRefresh(key, epoch);
+        fixture.write(fixture.shards.get(1).key(0), "{}");
+        long queuedAt = broken.queuedEntries().get(0).enqueuedNanos();
+        tick(INTERVAL);
+        assertThat(gap.visibleBefore()).isLessThan(queuedAt);
+        assertThat(broken.visibleBefore()).isEqualTo(queuedAt);
+
+        gap.gap(epoch);
+        broken.fail(new IllegalStateException("broken"));
+        tick(2 * INTERVAL);
+        assertThat(gap.visibleBefore()).isGreaterThan(queuedAt);
+        assertThat(gap.hasGap(epoch)).isTrue();
+        assertThat(broken.visibleBefore()).isGreaterThan(queuedAt);
+        assertThat(broken.hasFailed()).isTrue();
+        assertThat(failed).hasSize(1);
+    }
+
+    /**
+     * What a tick or a refresh throws, an error of the JVM included, keeps no other shard from its refresh.
+     */
+    @Test
+    public void testShardsBehindOneThatThrowsAreRefreshed() throws Exception
+    {
+        register(ShardRole.SERVING, "data1", "data1", "data1");
+        OutOfMemoryError error = new OutOfMemoryError("test");
+        AtomicInteger failing = new AtomicInteger(2);
+        hook = () -> {
+            if (failing.getAndDecrement() > 0)
+                throw error;
+        };
+        policy = failure -> {
+            if (failure instanceof OutOfMemoryError)
+                throw (OutOfMemoryError) failure;
+        };
+        changeAll();
+        assertThat(tick(INTERVAL)).isEqualTo(1);
+        assertThat(thrown).containsExactly(error);
+        thrown.clear();
+        assertThat(scheduler.failures()).isEqualTo(2);
+        assertThat(registered.isRunning()).isFalse();
+        assertThat(tick(2 * INTERVAL)).isEqualTo(2);
+        for (QueueFixture.Shard shard : fixture.shards)
+            assertThat(shard.queue.pendingBytes()).isZero();
+    }
+
+    /**
+     * A shard that cannot be looked at, at every tick, keeps neither the other shards of its table nor the other
+     * tables from their refreshes, whether they are looked at before it or after it.
+     */
+    @Test
+    public void testShardThatCannotBeLookedAtStopsNoOther() throws Exception
+    {
+        register(ShardRole.SERVING, "data1", "data1", "data2");
+        try (QueueFixture other = otherTable(failed::add))
+        {
+            IllegalStateException broken = new IllegalStateException("statistics");
+            fixture.shards.get(1).statisticsFailure = broken;
+            for (int i = 1; i <= 3; i++)
+            {
+                changeAll();
+                change(other, other.shards.get(0));
+                assertThat(tick(i * INTERVAL)).isEqualTo(3);
+                assertThat(scheduler.failures()).isEqualTo(i);
+                assertThat(inspected).hasSize(i).containsOnly(broken);
+            }
+            fixture.shards.get(1).statisticsFailure = null;
+            assertThat(tick(4 * INTERVAL)).isEqualTo(1);
+        }
+    }
+
+    /**
+     * A table that throws when it is told of its failure is told again at the next tick, and refreshed all the same,
+     * as the other tables are.
+     */
+    @Test
+    public void testTableThatThrowsWhenToldIsToldAgain() throws Exception
+    {
+        register();
+        AtomicInteger throwing = new AtomicInteger(1);
+        List<String> told = new ArrayList<>();
+        try (QueueFixture other = otherTable(reason -> {
+            if (throwing.getAndDecrement() > 0)
+                throw new IllegalStateException("status");
+            told.add(reason);
+        }))
+        {
+            changeAll();
+            change(other, other.shards.get(0));
+            other.table.drop(QueueEntry.refresh(QueueFixture.decorated(1), 0));
+            assertThat(tick(INTERVAL)).isEqualTo(3);
+            assertThat(told).isEmpty();
+            assertThat(scheduler.failures()).isEqualTo(1);
+            tick(2 * INTERVAL);
+            tick(3 * INTERVAL);
+            assertThat(told).hasSize(1);
+            assertThat(scheduler.failures()).isEqualTo(1);
+        }
+    }
+
+    /** @return another table with one shard, registered with the scheduler after the first one */
+    private QueueFixture otherTable(Consumer<String> told) throws IOException
+    {
+        QueueFixture other = new QueueFixture(folder.newFolder().toPath(), 1, 1L << 30, Long.MAX_VALUE, 1,
+                                              this::factory);
+        other.addShard("data1", ShardRole.SERVING, 10);
+        scheduler.register(other.open(), () -> bufferShare, told);
+        return other;
+    }
+
+    /**
+     * An engine that failed without a write or a refresh, as in a merge, is found by the next tick, also while the
+     * work of its directory is held: the shard fails, its table is told, and its watermark stays. The failure goes to
+     * the failure policies once, on the executor.
+     */
+    @Test
+    public void testFailedEngineOfAnIdleShardIsFound() throws Exception
+    {
+        register(ShardRole.SERVING, "data1", "data1");
+        QueueFixture.Shard held = fixture.shards.get(0);
+        QueueFixture.Shard idle = fixture.shards.get(1);
+        tick(1);
+        change(held);
+        scheduler.tick(INTERVAL);
+        assertThat(pending).hasSize(1);
+
+        IOException disk = new IOException("merge failed");
+        engineFailures.put(idle.directory,
+                           new EngineFailedException("failed", EngineFailedException.Reason.FAILED, disk));
+        long watermark = idle.queue.visibleBefore();
+        scheduler.tick(INTERVAL + 1);
+        assertThat(idle.queue.hasFailed()).isTrue();
+        assertThat(failed).containsExactly("The shard " + idle.queue + " failed and takes no entry any more");
+        assertThat(inspected).isEmpty();
+        assertThat(pending).hasSize(2);
+        runPending();
+        assertThat(inspected).hasSize(2);
+        assertThat(inspected.get(0)).isInstanceOf(FSWriteError.class);
+        assertThat(inspected.get(1)).isSameAs(disk);
+
+        change(held);
+        assertThat(tick(3 * INTERVAL)).isEqualTo(1);
+        assertThat(idle.queue.visibleBefore()).isEqualTo(watermark);
+        assertThat(held.queue.visibleBefore()).isGreaterThan(watermark);
+        assertThat(scheduler.failures()).isEqualTo(1);
+        assertThat(inspected).hasSize(2);
+        assertThat(failed).hasSize(1);
+    }
+
+    /**
+     * A shard without changes whose segments were merged since its last refresh is refreshed after
+     * {@code refresh_max_interval_ms}, also when it is being built: its reader gives back the segments merged.
+     */
+    @Test
+    public void testMergesReachTheReaderOfAnIdleShard() throws Exception
+    {
+        for (ShardRole role : new ShardRole[]{ ShardRole.SERVING, ShardRole.BUILDING })
+        {
+            if (fixture != null)
+                fixture.close();
+            folder.delete();
+            folder.create();
+            now = 0;
+            register(role, "data1");
+            QueueFixture.Shard shard = fixture.shards.get(0);
+            ShardEngine engine = shard.shard.engine();
+            mergesStart.set(false);
+            for (int i = 0; i < 30; i++)
+            {
+                change(shard);
+                shard.queue.refresh();
+            }
+            assertThat(tick(5 * INTERVAL)).as("nothing merged").isZero();
+            long heap = engine.statistics().readerStateBytes();
+            mergesStart.set(true);
+            engine.maybeMerge();
+            assertThat(engine.statistics().readerStateBytes()).isEqualTo(heap);
+
+            assertThat(tick(5 * INTERVAL - 1)).isZero();
+            assertThat(tick(5 * INTERVAL)).isEqualTo(1);
+            assertThat(engine.statistics().readerStateBytes()).isLessThan(heap);
+            // the refresh finds more merges, if any, until nothing is left
+            int refreshed = 1;
+            for (int i = 2; tick(5 * i * INTERVAL) > 0; i++)
+                assertThat(++refreshed).isLessThan(10);
+        }
+    }
+
+    /**
+     * A refresh that is blocked stalls its data directory, as a commit does, when nothing else progresses there; the
+     * stall ends with it. One that fails does not end the stall, and does not count as work any more.
+     */
+    @Test
+    public void testHeldRefreshStallsItsDirectory() throws Exception
+    {
+        register();
+        QueueFixture.Shard stuck = fixture.shards.get(0);
+        change(stuck);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean failing = new AtomicBoolean(true);
+        hook = () -> {
+            entered.countDown();
+            release.await();
+            if (failing.getAndSet(false))
+                throw new IllegalStateException("refresh failed");
+        };
+        scheduler.tick(INTERVAL);
+        assertThat(pending).hasSize(1);
+        Thread refresh = new Thread(pending.remove(0));
+        refresh.start();
+        entered.await();
+        fixture.pool.tick(1);
+        for (long second = 1; second < 10; second++)
+        {
+            fixture.pool.tick(1 + TimeUnit.SECONDS.toNanos(second));
+            assertThat(fixture.pool.isStalled(stuck.dataDirectory)).isFalse();
+        }
+        fixture.pool.tick(1 + IndexerPool.STALL_NANOS);
+        assertThat(fixture.pool.isStalled(stuck.dataDirectory)).isTrue();
+        assertThat(fixture.pool.isStalled(fixture.shards.get(1).dataDirectory)).isFalse();
+
+        release.countDown();
+        refresh.join();
+        fixture.pool.tick(2 + IndexerPool.STALL_NANOS);
+        assertThat(fixture.pool.isStalled(stuck.dataDirectory)).isTrue();
+        assertThat(tick(2 * INTERVAL)).isEqualTo(1);
+        fixture.pool.tick(3 + IndexerPool.STALL_NANOS);
+        assertThat(fixture.pool.isStalled(stuck.dataDirectory)).isFalse();
+        for (long second = 1; second <= 10; second++)
+            fixture.pool.tick(3 + IndexerPool.STALL_NANOS + TimeUnit.SECONDS.toNanos(second));
+        assertThat(fixture.pool.isStalled(stuck.dataDirectory)).isFalse();
+    }
+
+    /**
+     * A refresh that has run for more than 10 seconds is logged with its shard and its time, once a minute at most for
+     * a data directory; the time of a shard does not include that of the shards before it.
+     */
+    @Test
+    public void testSlowRefreshIsLogged() throws Exception
+    {
+        register(ShardRole.SERVING, "data1", "data1", "data2");
+        QueueFixture.Shard first = fixture.shards.get(0);
+        QueueFixture.Shard second = fixture.shards.get(1);
+        changeAll();
+        Logger logger = (Logger) LoggerFactory.getLogger(RefreshScheduler.class);
+        ListAppender<ILoggingEvent> log = new ListAppender<>();
+        log.start();
+        logger.addAppender(log);
+        try
+        {
+            long start = 5 * INTERVAL;
+            now = start;
+            AtomicInteger entered = new AtomicInteger();
+            hook = () -> {
+                if (entered.getAndIncrement() == 0)
+                {
+                    scheduler.tick(start + RefreshScheduler.SLOW_NANOS);
+                    now = start + RefreshScheduler.SLOW_NANOS;
+                }
+                else if (entered.get() == 2)
+                {
+                    scheduler.tick(now + RefreshScheduler.SLOW_NANOS);
+                    assertThat(log.list).isEmpty();
+                    scheduler.tick(now + RefreshScheduler.SLOW_NANOS + TimeUnit.SECONDS.toNanos(2));
+                    scheduler.tick(now + RefreshScheduler.SLOW_NANOS + TimeUnit.SECONDS.toNanos(3));
+                }
+            };
+            scheduler.tick(start);
+            pending.remove(0).run();
+            assertThat(log.list).hasSize(1);
+            assertThat(log.list.get(0).getFormattedMessage())
+                .startsWith("The refresh of the JSON index shard " + second.queue + " has run for 12 seconds")
+                .contains(second.dataDirectory.toString());
+            assertThat(first.queue.pendingBytes()).isZero();
+            scheduler.tick(now + 10 * RefreshScheduler.SLOW_NANOS);
+            assertThat(log.list).hasSize(1);
+        }
+        finally
+        {
+            logger.detachAppender(log);
+        }
+    }
+
+    /**
+     * A refresh that only opens the segments of a merge ends the stall of its directory too, without a write there.
+     */
+    @Test
+    public void testHeldRefreshAfterAMergeEndsTheStall() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        mergesStart.set(false);
+        for (int i = 0; i < 30; i++)
+        {
+            change(shard);
+            shard.queue.refresh();
+        }
+        mergesStart.set(true);
+        shard.shard.engine().maybeMerge();
+        mergesStart.set(false);
+        fixture.pool.tick(1);
+        hook = () -> {
+            for (long second = 1; second <= 10; second++)
+                fixture.pool.tick(1 + TimeUnit.SECONDS.toNanos(second));
+            assertThat(fixture.pool.isStalled(shard.dataDirectory)).isTrue();
+        };
+        assertThat(tick(5 * INTERVAL)).isEqualTo(1);
+        assertThat(scheduler.failures()).isZero();
+        fixture.pool.tick(2 + IndexerPool.STALL_NANOS);
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isFalse();
+    }
+
+    /**
+     * The failure of an engine that a tick finds while the refresh of the shard runs, and that ends this refresh too,
+     * is counted and goes to the failure policies once.
+     */
+    @Test
+    public void testEngineThatFailsDuringItsRefreshIsFoundOnce() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        EngineFailedException failure = new EngineFailedException("failed", EngineFailedException.Reason.FAILED, null);
+        hook = () -> {
+            engineFailures.put(shard.directory, failure);
+            scheduler.tick(INTERVAL + 1);
+            throw failure;
+        };
+        change(shard);
+        scheduler.tick(INTERVAL);
+        runPending();
+        assertThat(shard.queue.hasFailed()).isTrue();
+        assertThat(pending).hasSize(1);
+        runPending();
+        assertThat(inspected).containsExactly(failure);
+        assertThat(scheduler.failures()).isEqualTo(1);
+        assertThat(failed).hasSize(1);
+    }
+
+    /**
+     * The shards of a directory: those over their memory first, then the longest without a refresh. While their work
+     * runs, the watermark of an idle shard of the directory still moves.
+     */
+    @Test
+    public void testOrderOfTheShardsOfADirectory() throws Exception
+    {
+        register(ShardRole.SERVING, "data1", "data1", "data1", "data1");
+        QueueFixture.Shard recent = fixture.shards.get(0);
+        QueueFixture.Shard old = fixture.shards.get(1);
+        QueueFixture.Shard large = fixture.shards.get(2);
+        QueueFixture.Shard idle = fixture.shards.get(3);
+        change(recent);
+        change(large);
+        assertThat(tick(INTERVAL)).isEqualTo(2);
+        change(recent);
+        change(old);
+        long buffered = Math.max(recent.shard.engine().statistics().bufferedBytes(),
+                                 old.shard.engine().statistics().bufferedBytes());
+        while (large.shard.engine().statistics().bufferedBytes() <= buffered)
+            change(large);
+        bufferShare = 4 * large.shard.engine().statistics().bufferedBytes();
+
+        List<List<Boolean>> left = new ArrayList<>();
+        hook = () -> left.add(List.of(large.queue.pendingBytes() > 0, old.queue.pendingBytes() > 0,
+                                      recent.queue.pendingBytes() > 0));
+        scheduler.tick(2 * INTERVAL);
+        assertThat(pending).hasSize(1);
+        long before = System.nanoTime();
+        scheduler.tick(2 * INTERVAL + 1);
+        assertThat(pending).hasSize(1);
+        assertThat(idle.queue.visibleBefore()).isGreaterThanOrEqualTo(before);
+        assertThat(old.queue.visibleBefore()).isLessThan(before);
+        runPending();
+        assertThat(left).containsExactly(List.of(true, true, true), List.of(false, true, true),
+                                         List.of(false, false, true));
+    }
+
+    /**
+     * A shard that counts as full is not asked for its merges while one of them is submitted or running.
+     */
+    @Test
+    public void testFullShardWithAMergeIsNotAskedAgain() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        mergesStart.set(false);
+        for (int i = 0; i < 30; i++)
+        {
+            change(shard);
+            shard.queue.refresh();
+        }
+        full = queue -> true;
+        tick(1);
+        assertThat(mergeRequests.get()).isEqualTo(1);
+
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        beforeMerge = () -> {
+            entered.countDown();
+            release.await();
+        };
+        mergesStart.set(true);
+        Future<?> asked = scheduler.tick(2);
+        Thread merge = new Thread(pending.remove(0));
+        merge.start();
+        entered.await();
+        assertThat(mergeRequests.get()).isEqualTo(2);
+        // the request counts as work in the directory: a commit may wait for it
+        for (long second = 0; second <= 10; second++)
+            fixture.pool.tick(1 + TimeUnit.SECONDS.toNanos(second));
+        assertThat(fixture.pool.isStalled(shard.dataDirectory)).isTrue();
+        // from another scheduler, which does not know that the directory has work
+        RefreshScheduler second = scheduler(pending::add);
+        RefreshScheduler.Refreshes again = second.register(table, () -> bufferShare, failed::add);
+        assertThat(second.tick(3).isDone()).isTrue();
+        assertThat(pending).isEmpty();
+        beforeMerge = () -> {};
+        release.countDown();
+        merge.join();
+        assertThat(asked.isDone()).isTrue();
+        second.tick(4);
+        runPending();
+        assertThat(mergeRequests.get()).isEqualTo(3);
+        assertThat(again.close(0, TimeUnit.MILLISECONDS)).isTrue();
+    }
+
+    /**
+     * One shard at a time per data directory: while the refresh of a shard is held, the other shards of its directory
+     * are not started, those due at the tick nor those due later, and the shard of another directory is refreshed at
+     * every tick.
+     */
+    @Test
+    public void testOneShardAtATimePerDataDirectory() throws Exception
+    {
+        register(ShardRole.SERVING, "slow", "slow", "slow", "fast");
+        QueueFixture.Shard held = fixture.shards.get(0);
+        QueueFixture.Shard waiting = fixture.shards.get(1);
+        QueueFixture.Shard later = fixture.shards.get(2);
+        QueueFixture.Shard fast = fixture.shards.get(3);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger slowRefreshes = new AtomicInteger();
+        hook = () -> {
+            if (Thread.currentThread().getName().equals("held") && slowRefreshes.getAndIncrement() == 0)
+            {
+                entered.countDown();
+                release.await();
+            }
+        };
+        change(held);
+        change(waiting);
+        change(fast);
+        Future<?> first = scheduler.tick(INTERVAL);
+        assertThat(pending).hasSize(2);
+        Thread slow = new Thread(pending.remove(0), "held");
+        slow.start();
+        entered.await();
+        runPending();
+        assertThat(fast.queue.pendingBytes()).isZero();
+        assertThat(waiting.queue.pendingBytes()).isPositive();
+
+        for (int i = 2; i < 5; i++)
+        {
+            change(fast);
+            change(held);
+            change(later);
+            assertThat(tick(i * INTERVAL)).isEqualTo(1);
+            assertThat(fast.queue.pendingBytes()).isZero();
+        }
+        assertThat(slowRefreshes.get()).isEqualTo(1);
+        assertThat(waiting.queue.pendingBytes()).isPositive();
+        assertThat(later.queue.pendingBytes()).isPositive();
+
+        release.countDown();
+        slow.join();
+        assertThat(first.isDone()).isTrue();
+        // the work of the directory went on with its other shard
+        assertThat(waiting.queue.pendingBytes()).isZero();
+        assertThat(slowRefreshes.get()).isEqualTo(2);
+        // the held shard has the changes applied while it refreshed, and the later one is due
+        assertThat(tick(5 * INTERVAL)).isEqualTo(2);
+        assertThat(held.queue.pendingBytes()).isZero();
+        assertThat(later.queue.pendingBytes()).isZero();
+    }
+
+    /**
+     * A shard that counts as full and has no merge submitted or running is asked for its merges at every tick, and
+     * recovers without a write; one that does not count as full is not asked.
+     */
+    @Test
+    public void testFullShardMergesWithoutAWrite() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        mergesStart.set(false);
+        for (int i = 0; i < 30; i++)
+        {
+            change(shard);
+            shard.queue.refresh();
+        }
+        long segments = shard.shard.engine().statistics().segments();
+        assertThat(segments).isGreaterThan(10);
+        mergesStart.set(true);
+        assertThat(tick(INTERVAL)).isZero();
+        assertThat(mergeRequests.get()).isZero();
+
+        full = queue -> queue.shard().engine().statistics().segments() > 10;
+        tick(2 * INTERVAL);
+        assertThat(mergeRequests.get()).isEqualTo(1);
+        shard.queue.refresh();
+        assertThat(shard.shard.engine().statistics().segments()).isLessThan(segments);
+        while (full.test(shard.queue))
+        {
+            tick(3 * INTERVAL);
+            shard.queue.refresh();
+            assertThat(mergeRequests.get()).isLessThan(30);
+        }
+        int asked = mergeRequests.get();
+        tick(4 * INTERVAL);
+        assertThat(mergeRequests.get()).isEqualTo(asked);
     }
 
     /**
@@ -171,9 +1028,11 @@ public class RefreshSchedulerTest
     public void testSlowRefreshDoesNotPileUp() throws Exception
     {
         register();
+        changeAll();
         Future<?> first = scheduler.tick(INTERVAL);
         assertThat(pending).hasSize(2);
-        assertThat(registered.isRunning()).isTrue();
+        // queued, not started
+        assertThat(registered.isRunning()).isFalse();
         // the refreshes have not ended: later ticks start none
         assertThat(scheduler.tick(5 * INTERVAL).isDone()).isTrue();
         assertThat(scheduler.tick(9 * INTERVAL).isDone()).isTrue();
@@ -185,6 +1044,8 @@ public class RefreshSchedulerTest
         assertThat(refreshes.get()).isEqualTo(2);
         assertThat(registered.isRunning()).isFalse();
         // due one interval after the tick that started them
+        changeAll();
+        assertThat(tick(2 * INTERVAL - 1)).isZero();
         assertThat(tick(2 * INTERVAL)).isEqualTo(2);
     }
 
@@ -197,12 +1058,16 @@ public class RefreshSchedulerTest
             if (failing.getAndDecrement() > 0)
                 throw new IllegalStateException("refresh failed");
         };
+        changeAll();
         assertThat(tick(INTERVAL)).isEqualTo(1);
         assertThat(scheduler.failures()).isEqualTo(1);
         for (QueueFixture.Shard shard : fixture.shards)
             assertThat(shard.queue.hasFailed()).isFalse();
 
-        assertThat(tick(2 * INTERVAL)).isEqualTo(2);
+        // the failed one still has its changes
+        assertThat(tick(2 * INTERVAL)).isEqualTo(1);
+        changeAll();
+        assertThat(tick(3 * INTERVAL)).isEqualTo(2);
         assertThat(scheduler.failures()).isEqualTo(1);
     }
 
@@ -215,6 +1080,7 @@ public class RefreshSchedulerTest
             if (failing.getAndDecrement() > 0)
                 throw new EngineFailedException("damaged", EngineFailedException.Reason.CORRUPT, null);
         };
+        changeAll();
         assertThat(tick(INTERVAL)).isEqualTo(1);
         assertThat(scheduler.failures()).isEqualTo(1);
         List<Boolean> failed = new ArrayList<>();
@@ -223,8 +1089,13 @@ public class RefreshSchedulerTest
         assertThat(failed).containsExactlyInAnyOrder(true, false);
 
         // the shard whose engine failed takes no entry and is not refreshed; the other one goes on
+        for (QueueFixture.Shard shard : fixture.shards)
+        {
+            if (!shard.queue.hasFailed())
+                change(shard);
+        }
         assertThat(tick(2 * INTERVAL)).isEqualTo(1);
-        assertThat(tick(3 * INTERVAL)).isEqualTo(1);
+        assertThat(tick(3 * INTERVAL)).isZero();
         assertThat(scheduler.failures()).isEqualTo(1);
     }
 
@@ -238,6 +1109,7 @@ public class RefreshSchedulerTest
             entered.countDown();
             release.await();
         };
+        changeAll();
         Future<?> started = scheduler.tick(INTERVAL);
         assertThat(pending).hasSize(2);
         Runnable blocked = pending.remove(0);
@@ -259,6 +1131,7 @@ public class RefreshSchedulerTest
         assertThat(started.isDone()).isTrue();
 
         // closed: no tick refreshes the table again
+        changeAll();
         assertThat(tick(100 * INTERVAL)).isZero();
         assertThat(pending).isEmpty();
         assertThat(registered.close(0, TimeUnit.MILLISECONDS)).isTrue();
@@ -268,6 +1141,7 @@ public class RefreshSchedulerTest
     public void testFailedShardIsToldOnceBeforeTheRefreshes() throws Exception
     {
         register();
+        changeAll();
         assertThat(tick(INTERVAL)).isEqualTo(2);
         assertThat(failed).isEmpty();
 
@@ -310,10 +1184,11 @@ public class RefreshSchedulerTest
         fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 30, Long.MAX_VALUE, 1, this::factory);
         fixture.addShard("data", ShardRole.SERVING, 10);
         TableQueues queues = fixture.open();
-        scheduler = new RefreshScheduler(() -> now, () -> INTERVAL, task -> {
+        scheduler = scheduler(task -> {
             throw new RejectedExecutionException("shut down");
         });
-        RefreshScheduler.Refreshes refused = scheduler.register(queues, failed::add);
+        RefreshScheduler.Refreshes refused = scheduler.register(queues, () -> bufferShare, failed::add);
+        change(fixture.shards.get(0));
         Future<?> done = scheduler.tick(INTERVAL);
         assertThat(done.isDone()).isTrue();
         assertThat(scheduler.failures()).isEqualTo(1);
@@ -325,8 +1200,19 @@ public class RefreshSchedulerTest
     public void testInterruptedCloseReturnsAndKeepsTheInterrupt() throws Exception
     {
         register();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        hook = () -> {
+            entered.countDown();
+            release.await();
+        };
+        changeAll();
         scheduler.tick(INTERVAL);
         assertThat(pending).hasSize(2);
+        Thread refresh = new Thread(pending.remove(0));
+        refresh.start();
+        entered.await();
+        assertThat(registered.isRunning()).isTrue();
         Thread.currentThread().interrupt();
         try
         {
@@ -337,7 +1223,13 @@ public class RefreshSchedulerTest
         {
             Thread.interrupted();
         }
+        release.countDown();
+        refresh.join();
+        // the work that had not started does not run
+        hook = () -> {};
+        int before = refreshes.get();
         runPending();
+        assertThat(refreshes.get()).isEqualTo(before);
         assertThat(registered.close(0, TimeUnit.MILLISECONDS)).isTrue();
     }
 
@@ -366,7 +1258,26 @@ public class RefreshSchedulerTest
             if (clockFailures.getAndDecrement() > 0)
                 throw new IllegalStateException("no time");
             return now;
-        }, () -> INTERVAL, pending::add);
+        }, new RefreshScheduler.Settings()
+        {
+            @Override
+            public long intervalNanos()
+            {
+                return INTERVAL;
+            }
+
+            @Override
+            public long maxIntervalNanos()
+            {
+                return INTERVAL;
+            }
+
+            @Override
+            public long minBytes()
+            {
+                return 0;
+            }
+        }, pending::add, RefreshScheduler.FULL_UNKNOWN);
         failing.scheduleTick(timer);
         assertThat(ticks).hasSize(1);
         assertThat(delays).containsExactly(INTERVAL);
@@ -380,22 +1291,43 @@ public class RefreshSchedulerTest
         assertThat(ticks).isEmpty();
     }
 
-    /** @return in-memory shards whose engines call the hook before they refresh */
+    /** @return Lucene shards whose engines call the hook before they refresh, and count the requests for merges */
     private ShardEngine.Factory factory(IoListener listener)
     {
-        ShardEngine.Factory real = QueueFixture.factory(listener);
+        ShardEngine.Factory real = new LuceneShards(QueueFixture.settings(), listener, new InMemoryMergeExecutor(
+        new MergeGuard()
+        {
+            @Override
+            public boolean tryStart(MergeTask task)
+            {
+                try
+                {
+                    beforeMerge.run();
+                }
+                catch (Exception e)
+                {
+                    throw new AssertionError(e);
+                }
+                return mergesStart.get();
+            }
+
+            @Override
+            public void ended(MergeTask task)
+            {
+            }
+        }));
         return new ShardEngine.Factory()
         {
             @Override
             public ShardEngine create(Path directory, CommitData data, ShardRole role) throws IOException
             {
-                return hooked(real.create(directory, data, role));
+                return hooked(real.create(directory, data, role), directory);
             }
 
             @Override
             public ShardEngine open(Path directory, ShardRole role) throws IOException
             {
-                return hooked(real.open(directory, role));
+                return hooked(real.open(directory, role), directory);
             }
 
             @Override
@@ -406,18 +1338,25 @@ public class RefreshSchedulerTest
         };
     }
 
-    private ShardEngine hooked(ShardEngine engine)
+    private ShardEngine hooked(ShardEngine engine, Path directory)
     {
         return (ShardEngine) Proxy.newProxyInstance(ShardEngine.class.getClassLoader(),
                                                     new Class<?>[]{ ShardEngine.class }, (proxy, method, args) -> {
             if (method.getName().equals("refresh"))
             {
-                hook.beforeRefresh();
+                hook.run();
                 refreshes.incrementAndGet();
             }
+            if (method.getName().equals("maybeMerge"))
+                mergeRequests.incrementAndGet();
+            if (method.getName().equals("failure") && engineFailures.containsKey(directory))
+                return engineFailures.get(directory);
             try
             {
-                return method.invoke(engine, args);
+                Object result = method.invoke(engine, args);
+                if (method.getName().equals("refresh"))
+                    refreshed.run();
+                return result;
             }
             catch (InvocationTargetException e)
             {

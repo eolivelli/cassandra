@@ -525,14 +525,27 @@ executor runs the smallest merges first, with a slot reserved for them, under on
 ### 6.4 Visibility
 
 Near-real-time, as in OpenSearch. A shared scheduler refreshes each serving shard every `refresh_interval_ms` (default
-1000) when it has at least `refresh_min_bytes` pending, and in any case every `refresh_max_interval_ms` (default
-5000): a shard that receives a trickle does not produce a tiny segment per second. A shard that is being built is
-refreshed by memory only: when a quarter of its share of `indexing_buffer_space` or its share of `version_map_space` is
-used, which also refreshes a serving shard early. It is a quarter because the engine writes a segment itself, without a
-refresh, before the whole share of the buffer is used, and may do so from half of it on. A search never refreshes. A write becomes visible to index queries after its time in
-the queue, plus the refresh (one to five seconds with the defaults), on each replica independently. Metrics expose the
-queue delay and the refresh lag. Until the scheduler applies `refresh_min_bytes`, `refresh_max_interval_ms` and the
-trigger by memory, it refreshes every open shard every `refresh_interval_ms`.
+1000) when it has at least `refresh_min_bytes` pending, and in any case every `refresh_max_interval_ms` (default 5000):
+a shard that receives a trickle does not produce a tiny segment per second. A shard that is being built is refreshed by
+memory only: when a quarter of its share of `indexing_buffer_space` or its share of `version_map_space` is used, which
+also refreshes a serving shard early. It is a quarter because the engine writes a segment itself, without a refresh,
+before the whole share of the buffer is used, and may do so from half of it on. A merge that has ended since the last
+refresh counts as something pending after `refresh_max_interval_ms`, on any shard: until a refresh, the reader holds the
+files and the heap of the segments that were merged, up to twice the shard on a table that turned cold. A search never
+refreshes. A write becomes visible to index queries after its time in the queue, plus the refresh (one to five seconds
+with the defaults), on each replica independently. Metrics expose the queue delay and the refresh lag. The scheduler
+works on one shard at a time per data directory: the shards of a directory that a tick finds due are refreshed one after
+the other, those over their memory first, then the longest without a refresh, and those of a directory whose refresh
+still runs wait for a later tick. So no shard starves: one with few changes waits at most `refresh_max_interval_ms`, a
+tick, the rest of the round of its directory that runs, another tick and the shards before it in its own round. A round
+has no limit of its own: with 300 due shards at 50 ms each that is 5 + 1 + 15 + 1 + 15 = 37 seconds. A refresh on a
+stuck disk holds one thread and the other directories go on; it is logged once it has run for 10 seconds, and counts as
+work in its directory for the detector of stalls (section 6.3), as a commit does. It stalls the directory **only when
+nothing else progresses there**: a batch applied to any of its shards is progress of the whole directory, so with a
+trickle of writes only the log and the refresh lag tell of it, until the detector looks at each shard (row 3.5b of the
+plan). Every tick also asks each engine whether it has failed, since a merge fails without a caller. The version map
+share of a shard is never below the keys of four batches, about 55 KiB ([09](09-OPERATIONS.md)), so that the shards of a
+node with many of them are not refreshed at every batch.
 
 - A delete or update not visible yet: the stale hit is rejected by the matcher on the base row.
 - A new row, or a row that starts matching: missed until visible, even at `QUORUM` after a `QUORUM` write.
@@ -555,9 +568,10 @@ Two ways around the lag:
     beyond either the replica fails the read with `INDEX_OVERLOADED` and the coordinator tries another one. It gives
     an attempt that much more time before it moves it ([section 10.3](06-READ-PATH.md)). A parked request whose
     deadline expires times out as a read does, and `drain` fails the parked ones.
-  - **A shard with a gap** (section 6.5), its flushed sstables still pending included, has no entry for some
-    acknowledged writes, so its watermark proves nothing: for `wait_for` its range counts as not indexed. Another
-    replica is searched, and the query fails with its reason when none is left.
+  - **A shard with a gap** (section 6.5), its flushed sstables still pending included, **or a failed shard**, has no
+    entry for some acknowledged writes, which it dropped: a dropped entry does not hold the watermark. So its watermark
+    proves nothing: for `wait_for` its range counts as not indexed. Another replica is searched, and the query fails
+    with its reason when none is left.
 
   What it gives: for an **unsorted** filter at a level whose replicas overlap those of the write, a query sees the
   writes acknowledged before it started. For a search-verb query it waits on the one replica searched, which may not

@@ -182,6 +182,12 @@ public final class ShardQueue
     /** The changes that the last commit of {@link #commit} holds. Written under the commit lock. */
     private volatile long committedChanges;
     private final Object commitLock = new Object();
+    /** The bytes of the keys and values that the batches which changed the shard applied since the last refresh. */
+    private final AtomicLong pendingBytes = new AtomicLong();
+    /** {@link #appliedChanges} when the last refresh started. Written under the refresh lock. */
+    private volatile long appliedAtRefresh;
+    /** See {@link #visibleBefore()}. */
+    private final AtomicLong visibleBefore = new AtomicLong(nanoTime());
     /** The queues of the table, which take the refresh entries; set once they open, before the first entry. */
     private volatile TableQueues table;
 
@@ -271,7 +277,6 @@ public final class ShardQueue
     Placement place(QueueEntry entry, Lane lane)
     {
         boolean signal;
-        long now = nanoTime();
         List<QueueEntry> dropped = new ArrayList<>(0);
         synchronized (this)
         {
@@ -291,12 +296,12 @@ public final class ShardQueue
                 else
                 {
                     pendingRefreshes.put(entry.key(), entry);
-                    signal = enqueue(entry, lane, now);
+                    signal = enqueue(entry, lane);
                 }
             }
             else
             {
-                signal = enqueue(entry, lane, now);
+                signal = enqueue(entry, lane);
             }
         }
         for (QueueEntry gapped : dropped)
@@ -308,13 +313,16 @@ public final class ShardQueue
     }
 
     /**
+     * Queues an entry at the end of its lane: its enqueue time is read under the lock, so that the entries of a lane
+     * are in the order of their enqueue times as well as of their sequences, see {@link #oldestQueuedNanos}.
+     *
      * @return whether the pool is to be signalled. Guarded by this.
      */
-    private boolean enqueue(QueueEntry entry, Lane lane, long now)
+    private boolean enqueue(QueueEntry entry, Lane lane)
     {
         pendingEpochs.add(entry.epoch());
         entry.sequence = nextSequence++;
-        entry.enqueuedNanos = now;
+        entry.enqueuedNanos = nanoTime();
         entry.lane = laneOf(entry, lane);
         lane(bucketOf(entry), entry.lane).addLast(entry);
         queuedCount++;
@@ -1291,6 +1299,7 @@ public final class ShardQueue
         long[] entries = new long[Served.values().length];
         Map<DocumentKey, Change> changes = new LinkedHashMap<>();
         List<QueueEntry> refreshes = new ArrayList<>();
+        long written = 0;
         try (Lookup lookup = new Lookup())
         {
             for (QueueEntry entry : batch)
@@ -1299,6 +1308,9 @@ public final class ShardQueue
                 if (entry.kind() == QueueEntry.Kind.REFRESH && read == null)
                     continue;
                 entries[servedOf(entry).ordinal()]++;
+                written += entry.key().getKey().remaining() + (read != null && read.row != null
+                                                               ? read.row.valueBytes()
+                                                               : entry.valueBytes());
                 DocumentKey key = keyOf(entry);
                 Change previous = changes.get(key);
                 VersionMap.Entry stored = previous == null ? lookup.find(key) : previous.stored();
@@ -1328,6 +1340,7 @@ public final class ShardQueue
         if (!changes.isEmpty())
         {
             applyChanges(changes);
+            pendingBytes.addAndGet(written);
             appliedChanges.incrementAndGet();
         }
         // the placeholder is durable: these refresh entries belong to no write, and no flush waits for them
@@ -1647,6 +1660,23 @@ public final class ShardQueue
     }
 
     /**
+     * Asks for the merges of the shard, as {@link org.apache.cassandra.index.json.engine.ShardEngine#maybeMerge}. It
+     * counts as work in the data directory of the shard, as {@link #refresh} does.
+     */
+    public void maybeMerge() throws IOException
+    {
+        IndexerPool.DirectoryWork work = pool.workStarted(dataDirectory);
+        try
+        {
+            shard.engine().maybeMerge();
+        }
+        finally
+        {
+            work.ended(false);
+        }
+    }
+
+    /**
      * Refreshes the shard when the keys of its version map put since the last refresh take at least these bytes, after
      * the refresh that runs, if any.
      */
@@ -1697,10 +1727,91 @@ public final class ShardQueue
     /** Guarded by {@link #refreshLock}. */
     private boolean refreshLocked() throws IOException
     {
+        // read before the refresh starts: what these count was applied before it, so it is visible after it
+        long applied = appliedChanges.get();
+        long oldest = oldestQueuedNanos();
+        long pending = pendingBytes.get();
         versions.beforeRefresh();
         boolean changed = shard.engine().refresh();
         versions.afterRefresh();
+        pendingBytes.addAndGet(-pending);
+        appliedAtRefresh = applied;
+        visibleBefore.accumulateAndGet(oldest, Math::max);
         return changed;
+    }
+
+    /**
+     * @return the bytes of the keys and values that the batches which changed the shard applied since the last
+     * refresh, as far as their entries tell: the bytes of the documents that a refresh would make visible
+     */
+    public long pendingBytes()
+    {
+        return pendingBytes.get();
+    }
+
+    /**
+     * @param bufferShare the share of {@code indexing_buffer_space} of the shard, read by the caller
+     * @return whether the shard is to be refreshed for its memory: the keys put in its version map since the last
+     * refresh take their share of the heap, or the changes not written to a segment a quarter of the buffer share,
+     * as the engine writes segments itself from half of it on. Never waits for the engine.
+     */
+    public boolean isOverMemoryShare(long bufferShare)
+    {
+        return versions.currentBytes() >= pool.versionMapShare()
+               || shard.engine().statistics().bufferedBytes() >= bufferShare / 4;
+    }
+
+    /**
+     * @return the visibility watermark of the shard, in the time of {@code Clock.Global.nanoTime()}: every entry
+     * queued before it was applied before the last refresh, so a reader acquired since shows it, or was
+     * dropped. It never goes back. A dropped entry leaves its shard failed or with a gap, which the watermark does not
+     * tell.
+     */
+    public long visibleBefore()
+    {
+        return visibleBefore.get();
+    }
+
+    /**
+     * Moves the watermark of a shard that has applied no change since the last refresh to the oldest entry queued, or
+     * to now when there is none, without a refresh: what was applied before is visible already. Never waits for the
+     * engine.
+     */
+    public void advanceIdleWatermark()
+    {
+        long oldest = oldestQueuedNanos();
+        // read after: a batch applied before the oldest entry was read is counted
+        if (appliedChanges.get() == appliedAtRefresh)
+            visibleBefore.accumulateAndGet(oldest, Math::max);
+    }
+
+    /**
+     * @return the enqueue time of the oldest entry queued, taken or waiting for its read, now when there is none
+     */
+    private synchronized long oldestQueuedNanos()
+    {
+        long oldest = nanoTime();
+        for (ArrayDeque<QueueEntry>[] lanes : queued)
+        {
+            if (lanes == null)
+                continue;
+            for (ArrayDeque<QueueEntry> lane : lanes)
+            {
+                QueueEntry head = lane == null ? null : lane.peekFirst();
+                if (head != null)
+                    oldest = Math.min(oldest, head.enqueuedNanos);
+            }
+        }
+        for (List<QueueEntry> batch : takenEntries)
+        {
+            if (batch == null)
+                continue;
+            for (QueueEntry entry : batch)
+                oldest = Math.min(oldest, entry.enqueuedNanos);
+        }
+        for (QueueEntry entry : waitingReads)
+            oldest = Math.min(oldest, entry.enqueuedNanos);
+        return oldest;
     }
 
     @VisibleForTesting

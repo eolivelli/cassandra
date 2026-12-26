@@ -1780,6 +1780,33 @@ public abstract class ShardEngineTester
         }
     }
 
+    /**
+     * A merge that ends after a refresh is told until the next one, also when no document changes in between.
+     */
+    @Test(timeout = 60_000)
+    public void testMergedSinceRefresh() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        assertThat(engine.mergedSinceRefresh()).isFalse();
+        guard.decision = task -> false;
+        writeUntilAMergeIsAsked(engine);
+        assertThat(engine.mergedSinceRefresh()).as("no merge ran").isFalse();
+        guard.decision = task -> true;
+        writeUntilAMergeIsAsked(engine);
+        assertThat(engine.mergedSinceRefresh()).isTrue();
+        // a refresh may find other merges
+        for (int round = 0; engine.mergedSinceRefresh(); round++)
+        {
+            assertThat(round).isLessThan(100);
+            engine.refresh();
+            awaitMerges(engine);
+        }
+        writeUntilAMergeIsAsked(engine);
+        assertThat(engine.mergedSinceRefresh()).isTrue();
+        engine.close();
+        assertThat(engine.mergedSinceRefresh()).isFalse();
+    }
+
     @Test(timeout = 60_000)
     public void testMergesAreGivenToTheExecutor() throws Exception
     {
