@@ -87,6 +87,7 @@ public class JsonMaskedKeyTest extends CQLTester
             return config;
         });
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        DatabaseDescriptor.setDynamicDataMaskingEnabled(true);
         DatabaseDescriptor.setPermissionsValidity(0);
         DatabaseDescriptor.setRolesValidity(0);
         prePrepareServer();
@@ -100,7 +101,7 @@ public class JsonMaskedKeyTest extends CQLTester
     {
         allowCreate = DatabaseDescriptor.getRawConfig().json_index.allow_create;
         DatabaseDescriptor.getRawConfig().json_index.allow_create = true;
-        superUser();
+        useSuperUser();
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
         JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
@@ -121,7 +122,7 @@ public class JsonMaskedKeyTest extends CQLTester
     public void dropUser() throws Throwable
     {
         DatabaseDescriptor.getRawConfig().json_index.allow_create = allowCreate;
-        superUser();
+        useSuperUser();
         executeNet("DROP USER IF EXISTS " + USER);
     }
 
@@ -132,19 +133,6 @@ public class JsonMaskedKeyTest extends CQLTester
             assertThat(queue.barrier().await(1, TimeUnit.MINUTES)).isTrue();
         lastTick = Math.max(nanoTime(), lastTick) + TimeUnit.MILLISECONDS.toNanos(INTERVAL_MS);
         RefreshScheduler.node().tick(lastTick).get(1, TimeUnit.MINUTES);
-    }
-
-    /** Switching the user resets the masking. */
-    private void superUser()
-    {
-        useSuperUser();
-        DatabaseDescriptor.setDynamicDataMaskingEnabled(true);
-    }
-
-    private void restrictedUser()
-    {
-        useUser(USER, PASSWORD);
-        DatabaseDescriptor.setDynamicDataMaskingEnabled(true);
     }
 
     private String literal(String filter)
@@ -160,7 +148,7 @@ public class JsonMaskedKeyTest extends CQLTester
     @Test
     public void testUserWithSelectOnly() throws Throwable
     {
-        restrictedUser();
+        useUser(USER, PASSWORD);
         PreparedStatement prepared = sessionNet().prepare(formatQuery("SELECT doc FROM %s WHERE expr(" + indexName +
                                                                       ", ?)"));
         String message = format("User %s has no UNMASK nor SELECT_MASKED permission on table %s.%s, cannot query " +
@@ -189,15 +177,15 @@ public class JsonMaskedKeyTest extends CQLTester
         for (String permission : new String[]{ "SELECT_MASKED", "UNMASK" })
         {
             executeNet(format("GRANT %s ON ALL KEYSPACES TO %s", permission, USER));
-            restrictedUser();
+            useUser(USER, PASSWORD);
             for (String filter : USING_ID)
                 executeNet(literal(filter));
             assertThat(executeNet(literal(USING_ID[0])).all()).as(permission).hasSize(1);
-            superUser();
+            useSuperUser();
             executeNet(format("REVOKE %s ON ALL KEYSPACES FROM %s", permission, USER));
         }
         assertThat(executeNet(literal(USING_ID[0])).all()).hasSize(1);
-        restrictedUser();
+        useUser(USER, PASSWORD);
         assertThatThrownBy(() -> executeNet(literal(USING_ID[0]))).isInstanceOf(UnauthorizedException.class);
     }
 }

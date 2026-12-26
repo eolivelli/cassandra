@@ -351,8 +351,9 @@ public final class IndexReads
         int maxRows = DatabaseDescriptor.getRawConfig().json_index.count_max_rows;
         return new Index.AggregateBound(maxRows, "The aggregates read more than " + maxRows + " rows that match the " +
                                                  "expression of the JSON index " + index.getIndexMetadata().name +
-                                                 " (count_max_rows). The bound holds for each page of a GROUP BY " +
-                                                 "without OFFSET: read smaller pages");
+                                                 " (count_max_rows). Restrict the filter; a GROUP BY without " +
+                                                 "OFFSET can also read smaller pages, since the bound holds for each " +
+                                                 "page");
     }
 
     /**
