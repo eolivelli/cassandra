@@ -58,7 +58,6 @@ import org.apache.cassandra.index.json.engine.SearchRequest;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
-import org.apache.cassandra.index.json.model.InvalidJsonException;
 import org.apache.cassandra.index.json.read.SortAnswer.Reason;
 import org.apache.cassandra.index.json.read.SortAnswer.Scope;
 import org.apache.cassandra.index.json.shard.IndexShard;
@@ -619,15 +618,9 @@ final class SortSearch implements AutoCloseable
     {
         if (document == null || !expression.matches(key, document, stopped))
             return null;
-        SortPosition position;
-        try
-        {
-            position = sort.position(key.getKey(), key.getToken().getLongValue(), document);
-        }
-        catch (InvalidJsonException e)
-        {
-            throw new IllegalStateException("A document that matches is not valid", e);
-        }
+        SortPosition position = expression.position(sort, key, document);
+        if (position == null)
+            return null;
         boolean isAfterStart = request.pageStart == null || sort.order().compare(position, request.pageStart) > 0;
         return isAfterStart ? position : null;
     }

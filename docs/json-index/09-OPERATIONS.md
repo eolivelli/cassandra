@@ -465,7 +465,7 @@ then `keyspace` and `table` for a table metric, then `name`.
 | `WritesRefusedByCoordinator` | meter | table | writes refused by the admission, and those that found no space for their validation in time | any sustained |
 | `ValidationSkipped` | gauge, 0 or 1 | node | `skip_validation` is true | 1 for 1 hour |
 | `RejectedDocuments` | gauge, total | table | documents that could not be made or that Lucene rejected: every query reads their rows | growing |
-| `MatchFailures` | meter | table | rows left out of an answer because their test against the filter failed unexpectedly: the log names the key | any |
+| `MatchFailures` | meter | table | rows left out of an answer because their test against the filter, or the making of their sort key, failed unexpectedly: the log names the key | any |
 | `TruncatedDocuments`, `LateDocuments`, `AnalysisCutDocuments` | gauge | table | documents cut at a limit; applied after the purge of their tombstone; with a text cut by the analysis | no alert |
 | `EntriesDropped` | gauge, total | table | entries dropped without being indexed: the index fails | over 0 at once |
 | `Gaps` | gauge, shards | table | shards that have a gap for an epoch that has not ended | over 0 for 15 minutes |

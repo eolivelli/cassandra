@@ -107,6 +107,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @RunWith(BMUnitRunner.class)
 public class SortSearchTest extends CQLTester
 {
+    private static volatile boolean failsToSort;
     /** Set for the threads that read a row to wait, once there is one. */
     @Nullable
     private static volatile CountDownLatch rowsWait;
@@ -469,6 +470,40 @@ public class SortSearchTest extends CQLTester
         List<Integer> expected = allRows(AGE.thenComparing(TOKEN));
         expected.removeIf(k -> !tokens.contains(token(k)));
         assertThat(keys(answer(with(all, all.table, tokens, all.nowInSec)))).isEqualTo(expected);
+    }
+
+    /** Called by a rule. */
+    public static boolean failsToSort(ByteBuffer key)
+    {
+        return failsToSort && Int32Type.instance.compose(key) == 7;
+    }
+
+    /** It is left out, as one on which the filter fails, and does not fail every search that reads it. */
+    @Test
+    @BMRule(name = "sort key of a bad row",
+            targetClass = "org.apache.cassandra.index.json.document.DocumentSort",
+            targetMethod = "position",
+            targetLocation = "AT ENTRY",
+            condition = "org.apache.cassandra.index.json.read.SortSearchTest.failsToSort($1)",
+            action = "throw new java.lang.IllegalStateException(\"injected\")")
+    public void rowWhoseSortKeyCannotBeMadeIsLeftOut() throws Throwable
+    {
+        writeRows();
+        for (int k : List.of(3, 7))
+            write(k, large(k));
+        refresh();
+        failsToSort = true;
+        try
+        {
+            assertThat(keys(answer(request(BY_AGE, null, null, 1000, MIB)))).hasSize(ROWS - 1).contains(3)
+                                                                             .doesNotContain(7);
+        }
+        finally
+        {
+            failsToSort = false;
+        }
+        assertThat(index.reads().metrics().matchFailures.getCount()).isEqualTo(1);
+        assertThat(answer(request(BY_AGE, null, null, 1000, MIB)).entries).hasSize(ROWS);
     }
 
     /** Called by a rule. */

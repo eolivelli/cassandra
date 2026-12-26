@@ -29,9 +29,12 @@ import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
+import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.matcher.JsonMatcher;
 import org.apache.cassandra.index.json.metrics.ReadMetrics;
+import org.apache.cassandra.index.json.model.InvalidJsonException;
 import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.QuerySort;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -167,13 +170,36 @@ final class JsonExpression extends RowFilter.CustomExpression
         }
         catch (RuntimeException e)
         {
-            metrics.matchFailures.mark();
-            // the message may have a value of the document
-            noSpamLogger.error("A query of the JSON index {} leaves out the row of {}, on which its filter failed: {}",
-                               getTargetIndex().name, partitionKey, e.getClass().getName());
-            logger.debug("A filter failed on a row", e);
+            leaveOut(partitionKey, e);
             return false;
         }
+    }
+
+    /**
+     * @param document that matches
+     * @return the position of the row in a sort, null when it has none because its document made the code fail
+     */
+    @Nullable
+    SortPosition position(DocumentSort sort, DecoratedKey partitionKey, ByteBuffer document)
+    {
+        try
+        {
+            return sort.position(partitionKey.getKey(), partitionKey.getToken().getLongValue(), document);
+        }
+        catch (InvalidJsonException | RuntimeException e)
+        {
+            leaveOut(partitionKey, e);
+            return null;
+        }
+    }
+
+    private void leaveOut(DecoratedKey partitionKey, Exception e)
+    {
+        metrics.matchFailures.mark();
+        // the message may have a value of the document
+        noSpamLogger.error("A query of the JSON index {} leaves out the row of {}, on which its filter or its sort " +
+                           "failed: {}", getTargetIndex().name, partitionKey, e.getClass().getName());
+        logger.debug("A filter or a sort failed on a row", e);
     }
 
     /**
