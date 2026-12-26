@@ -215,12 +215,16 @@ commit by the build, no resume where it ended and no report by range.
 | :--- | :--- | :--- |
 | bootstrap, replace | the new node | served at `QUORUM` with RF 3 when the other replicas are up |
 | `nodetool rebuild` | the node that runs it; every node of a new datacenter when all run it | `LOCAL_QUORUM` fails in that datacenter |
-| `decommission` | every node that takes a range | **fail at every level** when every replica of a range takes one, as from 4 nodes to 3 with RF 3 |
+| `decommission` | every node that takes a range | **fail at every level, whatever the size of the cluster** (RF 3) |
 | `removenode` | the same, with one node already dead | the same |
 | `move` | the nodes that take a range | the same |
 | `sstableloader`, or an import on each replica | every replica of the rows | **fail at every level** |
 | restart | the restarted node | fail at `LOCAL_QUORUM` when a second replica restarts before the first one is built |
 | a large repair | every replica that it writes that many rows to | fail when too few of the others are left |
+
+  With RF 3 and one token per node, the three nodes after the leaving one take a range each, and together they are all
+  the replicas of a range; with vnodes nearly every node takes one. `QUORUM` fails as soon as two replicas of any range
+  that the query reads are building, `ONE` when all three are. A query without a partition key reads every range.
 
   So restart one node at a time, and wait until every JSON index of the cluster is built before the next restart or
   topology operation. The nodes that take the ranges of a leaving one do not answer without them: until it leaves the
@@ -398,7 +402,9 @@ happens when a record cannot be made durable.
     file holds: the command says that it will not survive a restart); *refused*, nothing was written; or *undone*.
     **After *undone* it deletes nothing before `sync()` returns true**: neither the files that the switch was to
     replace, nor its new ones. Until every copy in use has written its next file, the previous ones may hold the
-    switch, and a crash brings it back. What deletes files of shards checks it first (`checkNoUndoneSwitchOnDisk`).
+    switch, and a crash brings it back. What deletes files of shards checks it first (`checkNoUndoneSwitchOnDisk`). The
+    drop of the index does not: it deletes the journal with the shards, and the index is no longer in the schema, so no
+    start reads the switch; and with an unavailable journal the check would never pass, and the files would stay.
   - **While a switch waits, the marks of the gaps are kept twice**: for the targets as they were before it, and as they
     are after it. A write dropped meanwhile marks both, and a `flush`, `pending` or `drop` record written meanwhile
     lists both, for the shards that are not open too. Otherwise a `flush` applied again after an undo would lack the gap
@@ -940,10 +946,14 @@ If no shard can be read, the index is discarded and built.
 record explains: the ranges are not indexed until a build of about the whole node ends. The online
 `nodetool upgradesstables` and `scrub` are recorded as any rewrite.
 
-**Before the journal exists.** Until this startup is built, no journal names the shards, and their commits, made by
-the flushes with generation 0 and boot counter 1, are not enough for a restart: opening the index deletes the
-`json_index/<nonce>/` left by an earlier start and creates empty shards. The startup removes that deletion: a shard
-directory that no journal record names is deleted, never adopted.
+**Before the startup is built.** The creation of an index writes its journal, whose first checkpoint names its shards,
+of generation 1, that generation as *building* and the whole ring as pending. Until the journal records the flushes, the
+builds and the other changes of the table, this is not enough for a restart: opening the index deletes the
+`json_index/<nonce>/` left by an earlier start, its journal included, and creates empty shards. The startup removes that
+deletion: a shard directory that no journal record names is deleted, never adopted. Whether the index is queryable does
+not depend on the state of the generation in the journal: the index of an empty table is, once its shards are open and
+the writes that started before have ended. An unavailable journal does not stop the queries yet either: it is only
+logged.
 
 ### 9.4 Path indexes and generations
 
