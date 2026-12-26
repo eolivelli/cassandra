@@ -230,7 +230,7 @@ public class EndpointStateIndexStatusTest
      * Parses the index status like HCD 1.2 does in {@code SecondaryIndexManager.receivePeerIndexStatus}.
      */
     @SuppressWarnings("unchecked")
-    private static Map<String, Index.Status> parseAsHcd12(String value) throws Exception
+    public static Map<String, Index.Status> parseAsHcd12(String value) throws Exception
     {
         Map<String, String> peerStatus = (Map<String, String>) JSONValue.parseWithException(value);
         Map<String, Index.Status> indexStatus = new HashMap<>();

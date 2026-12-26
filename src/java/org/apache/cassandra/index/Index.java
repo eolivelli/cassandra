@@ -478,7 +478,8 @@ public interface Index
      * while another build of it runs.
      * <p>
      * A report made before the index is registered is ignored, so the index reports building from
-     * {@link #register(IndexRegistry)}. The answer must never change. The default of {@link #isQueryable(Status)}
+     * {@link #register(IndexRegistry)}: a node with such an index gossips the statuses of all its indexes from its
+     * start. The answer must never change. The default of {@link #isQueryable(Status)}
      * accepts only a built index, or one whose status is unknown, when this method answers true.
      *
      * @return true if the index reports its build status, false if the index manager derives it from its tasks

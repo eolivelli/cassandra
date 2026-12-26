@@ -47,9 +47,15 @@ public final class IndexStatusFormat
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
 
     /**
-     * The longest gossiped value, in modified UTF-8 bytes, that {@link java.io.DataOutput#writeUTF(String)} can write.
+     * The longest gossiped value, in modified UTF-8 bytes, of which {@link TypeSizes#sizeof(String)} accepts to compute
+     * the size. This is done for every message with the state of a node, also by the peers that relay it.
      */
-    private static final int MAX_GOSSIP_VALUE_LENGTH = 0xFFFF;
+    private static final int MAX_GOSSIP_VALUE_LENGTH = Short.MAX_VALUE;
+
+    /**
+     * The longest string, in modified UTF-8 bytes, that {@link java.io.DataOutput#writeUTF(String)} can write.
+     */
+    private static final int MAX_WRITABLE_LENGTH = 0xFFFF;
 
     private IndexStatusFormat() {}
 
@@ -71,6 +77,14 @@ public final class IndexStatusFormat
     {
         return shouldWriteLegacyStatusFormat(minVersion) ? toLegacySerializedFormat(indexStatusMap)
                                                          : toSerializedFormat(indexStatusMap);
+    }
+
+    /**
+     * Whether a value in any of the formats is short enough to be gossiped.
+     */
+    static boolean fitsInGossip(String serialized)
+    {
+        return TypeSizes.encodedUTF8Length(serialized) <= MAX_GOSSIP_VALUE_LENGTH;
     }
 
     private static boolean shouldWriteLegacyStatusFormat(@Nullable CassandraVersion minVersion)
@@ -150,7 +164,7 @@ public final class IndexStatusFormat
      * would not be able to read it in any format.
      * <p>
      * The compact format exists because the legacy one may not fit in a gossiped value: if the legacy rewrite is longer
-     * than {@link #MAX_GOSSIP_VALUE_LENGTH} the value is also returned unchanged, so that gossip with the peer keeps
+     * than {@link #MAX_WRITABLE_LENGTH} the value is also returned unchanged, so that gossip with the peer keeps
      * working even if the peer cannot read the index status.
      */
     public static String toLegacySerializedFormat(String serialized)
@@ -167,7 +181,7 @@ public final class IndexStatusFormat
                 return serialized;
 
             String legacy = toLegacySerializedFormat(fromParsedFormat(parsed));
-            if (TypeSizes.encodedUTF8Length(legacy) > MAX_GOSSIP_VALUE_LENGTH)
+            if (TypeSizes.encodedUTF8Length(legacy) > MAX_WRITABLE_LENGTH)
             {
                 noSpamLogger.warn("The index status in the legacy format is too long to be gossiped ({} characters), " +
                                   "peers older than HCD 2.0 will receive it in the compact format they cannot parse",

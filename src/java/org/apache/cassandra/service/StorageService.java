@@ -631,6 +631,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             Gossiper.instance.forceNewerGeneration();
             Gossiper.instance.start((int) (currentTimeMillis() / 1000));
             gossipActive = true;
+            IndexStatusManager.instance.publishLocalIndexStatus();
         }
     }
 
@@ -1282,12 +1283,16 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             appStates.put(ApplicationState.RPC_ADDRESS, valueFactory.rpcaddress(FBUtilities.getJustBroadcastNativeAddress()));
             appStates.put(ApplicationState.RELEASE_VERSION, valueFactory.releaseVersion());
             appStates.put(ApplicationState.SSTABLE_VERSIONS, valueFactory.sstableVersions(sstablesTracker.versionsInUse()));
+            VersionedValue indexStatus = IndexStatusManager.instance.initialLocalIndexStatus();
+            if (indexStatus != null)
+                appStates.put(ApplicationState.INDEX_STATUS, indexStatus);
             DseCompat.addDseState(appStates, valueFactory);
 
             logger.debug("Starting up server gossip");
             Gossiper.instance.register(this);
             Gossiper.instance.start(SystemKeyspace.incrementAndGetGeneration(), appStates); // needed for node-ring gathering.
             gossipActive = true;
+            IndexStatusManager.instance.publishLocalIndexStatus();
 
             sstablesTracker.register((notification, o) -> {
                 if (!(notification instanceof SSTablesVersionsInUseChangeNotification))

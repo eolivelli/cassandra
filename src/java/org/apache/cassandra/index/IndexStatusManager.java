@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -33,6 +34,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.concurrent.ExecutorPlus;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.exceptions.ReadFailureException;
@@ -43,9 +45,11 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.Endpoints;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.NoSpamLogger;
 
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 
@@ -60,6 +64,7 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
 public class IndexStatusManager
 {
     private static final Logger logger = LoggerFactory.getLogger(IndexStatusManager.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
 
     public static final IndexStatusManager instance = new IndexStatusManager();
 
@@ -183,17 +188,115 @@ public class IndexStatusManager
      */
     public synchronized void propagateLocalIndexStatus(String keyspace, String index, Index.Status status)
     {
+        Map<String, Index.Status> statusMap = peerIndexStatus.computeIfAbsent(FBUtilities.getBroadcastAddressAndPort(),
+                                                                              k -> new HashMap<>());
+        String keyspaceIndex = identifier(keyspace, index);
+
+        if (status == Index.Status.DROPPED)
+            statusMap.remove(keyspaceIndex);
+        else
+            statusMap.put(keyspaceIndex, status);
+
+        publish(statusMap, false);
+    }
+
+    /**
+     * The statuses of the local indexes for the gossip state that this node starts with, so that the peers replace
+     * those of before the restart in the same step in which they see it restarted. The minimum version of the cluster
+     * is not known yet, so the value is in the legacy format, unless the compact one is forced.
+     *
+     * @return null if no index of this node {@linkplain Index#managesOwnBuildStatus() manages its own build status},
+     * or if the value is too long to be gossiped or cannot be computed
+     */
+    @Nullable
+    public VersionedValue initialLocalIndexStatus()
+    {
         try
         {
-            Map<String, Index.Status> statusMap = peerIndexStatus.computeIfAbsent(FBUtilities.getBroadcastAddressAndPort(),
-                                                                               k -> new HashMap<>());
-            String keyspaceIndex = identifier(keyspace, index);
+            if (!hasIndexWithOwnBuildStatus())
+                return null;
 
-            if (status == Index.Status.DROPPED)
-                statusMap.remove(keyspaceIndex);
-            else
-                statusMap.put(keyspaceIndex, status);
+            String serialized;
+            synchronized (this)
+            {
+                serialized = IndexStatusFormat.toSerializedFormat(null, localIndexStatus());
+            }
+            return fitsInGossip(serialized) ? StorageService.instance.valueFactory.indexStatus(serialized) : null;
+        }
+        catch (Exception e)
+        {
+            logger.warn("The first gossip state has no index status", e);
+            return null;
+        }
+    }
 
+    /**
+     * Sends the statuses of the local indexes to the ring, for the changes made while the gossiper was not enabled.
+     * Does nothing if no index of this node {@linkplain Index#managesOwnBuildStatus() manages its own build status},
+     * also when the last one was dropped meanwhile: the peers keep the status of the dropped index until the next
+     * change. A value too long to be gossiped is not sent.
+     */
+    public void publishLocalIndexStatus()
+    {
+        try
+        {
+            if (!hasIndexWithOwnBuildStatus())
+                return;
+
+            synchronized (this)
+            {
+                publish(localIndexStatus(), true);
+            }
+        }
+        catch (Exception e)
+        {
+            logger.warn("Unable to publish the index status", e);
+        }
+    }
+
+    private static boolean fitsInGossip(String serialized)
+    {
+        if (IndexStatusFormat.fitsInGossip(serialized))
+            return true;
+
+        noSpamLogger.warn("The index status is too long to be gossiped ({} characters): it is not sent, and the " +
+                          "peers use the last one they received until the next status change", serialized.length());
+        return false;
+    }
+
+    private Map<String, Index.Status> localIndexStatus()
+    {
+        return peerIndexStatus.getOrDefault(FBUtilities.getBroadcastAddressAndPort(), Collections.emptyMap());
+    }
+
+    private static boolean hasIndexWithOwnBuildStatus()
+    {
+        for (String name : Schema.instance.getKeyspaces())
+        {
+            // opens nothing: the keyspace may be dropped meanwhile
+            Keyspace keyspace = Schema.instance.getKeyspaceInstance(name);
+            if (keyspace == null)
+                continue;
+
+            for (ColumnFamilyStore cfs : keyspace.getColumnFamilyStores())
+            {
+                for (Index index : cfs.indexManager.listIndexes())
+                {
+                    if (index.managesOwnBuildStatus())
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @param onlyIfItFits whether not to send a value too long to be gossiped
+     */
+    private void publish(Map<String, Index.Status> statusMap, boolean onlyIfItFits)
+    {
+        try
+        {
             // Don't try and propagate if the gossiper isn't enabled. This is primarily for tests where the
             // Gossiper has not been started. If we attempt to propagate when not started an exception is
             // logged and this causes a number of dtests to fail.
@@ -201,6 +304,8 @@ public class IndexStatusManager
             {
                 CassandraVersion minVersion = Gossiper.instance.getMinVersion();
                 String newSerializedStatusMap = IndexStatusFormat.toSerializedFormat(minVersion, statusMap);
+                if (onlyIfItFits && !fitsInGossip(newSerializedStatusMap))
+                    return;
 
                 statusPropagationExecutor.submit(() -> {
                     // schedule gossiper update asynchronously to avoid potential deadlock when another thread is holding
