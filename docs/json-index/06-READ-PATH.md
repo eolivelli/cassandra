@@ -810,6 +810,10 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   cause of the table above are not counted: with 4 shards on a node, or one disk of two lost, the node keeps serving
   the rest.
 
+- **Until the journal exists** no range is reported: the index of a node is building, so not queryable, while it builds
+  the rows of a first build, a restart or any stream or import, except those of a small repair, during which it answers
+  without them ([section 9.1](05-BUILDS-LIFECYCLE.md)).
+
 **Remembered ranges.** A coordinator remembers the ranges reported by each peer, with their kind, intersected with
 the ranges it asked of that peer (a report may be wider, section 10.3), for `range_status_ttl` (default 10 s), in the JSON index group of the table; at most 10,000 ranges per table, the oldest
 dropped first. A report is kept with its scope (all queries, sorts by path, one vector index) and only queries of that

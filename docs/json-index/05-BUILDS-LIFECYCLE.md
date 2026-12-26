@@ -189,6 +189,58 @@ the shares only guarantee a minimum to each side.
 
 For a slice that is not indexed the guaranteed share of indexer time is 50% ([section 6.3](04-WRITE-PATH.md)), not 20%.
 
+**Until the journal exists**, the shards of a table start empty at each start of the node, and the index refuses its
+queries until a build has read every row. That build waits for the writes that found no open queue, flushes the table,
+then scans its live sstables once per shard, merged, on the pool of `build_threads` (`JsonIndexBuild`), and queues the
+rows in the build lane: it waits while the shard is full or under pressure, so alone it makes no client write refused.
+The sstables that a stream or an import adds are scanned the same way, each under a reference from the moment it enters
+the table; when the references pass `build_threads` × `build_window_bytes` they are given back and the whole table is
+scanned, which does not see a deletion that a compaction purged meanwhile: the document it deleted stays in the shard,
+and the read of the base row leaves it out of the answers. One build of a table runs at a time. There are no windows, no
+commit by the build, no resume where it ended and no report by range.
+
+- **Cost.** A scan selects the sstables that meet the slice of its shard and references them until it ends, so those
+  compacted meanwhile stay on disk. It takes the bytes it reads from the limit of the compactions
+  (`compaction_throughput`). As an indication, about 9,000 rows/s were measured for documents of 21 fields on a loaded
+  development machine: 1 million rows take about 2 minutes, 100 million about 3 hours.
+- **Failures.** A failed build starts again from zero after `shard_rebuild_backoff`, doubled at each failure in a row up
+  to 1 hour, with no limit of attempts; `BuildFailures` counts them. A truncate ends the wait. One stopped with
+  `nodetool stop INDEX_MAINTENANCE`, which stops the builds of every table, leaves the index building until `nodetool
+  rebuild_index`, a truncate or a restart. `nodetool rebuild_index` builds the whole table and waits for the end of the
+  build, or for its first failure; an index that is built goes on answering meanwhile.
+- **Which queries are refused.** The index of a node refuses **all** its queries from the commit of a stream or an
+  import until it has built its sstables, whatever their ranges:
+
+| Operation | Nodes that refuse while they build | Index queries |
+| :--- | :--- | :--- |
+| bootstrap, replace | the new node | served at `QUORUM` with RF 3 when the other replicas are up |
+| `nodetool rebuild` | the node that runs it; every node of a new datacenter when all run it | `LOCAL_QUORUM` fails in that datacenter |
+| `decommission` | every node that takes a range | **fail at every level** when every replica of a range takes one, as from 4 nodes to 3 with RF 3 |
+| `removenode` | the same, with one node already dead | the same |
+| `move` | the nodes that take a range | the same |
+| `sstableloader`, or an import on each replica | every replica of the rows | **fail at every level** |
+| restart | the restarted node | fail at `LOCAL_QUORUM` when a second replica restarts before the first one is built |
+| a large repair | every replica that it writes that many rows to | fail when too few of the others are left |
+
+  So restart one node at a time, and wait until every JSON index of the cluster is built before the next restart or
+  topology operation. The nodes that take the ranges of a leaving one do not answer without them: until it leaves the
+  ring the reads go to the leaving node, but it leaves right after the end of the streams, before the end of the builds.
+  A query at `ONE` would then miss every row of those ranges on such a node, and one at `QUORUM` the rows that were
+  written on the leaving node and not on the other replica that is asked. The report by range of 9.2 is what removes
+  these refusals.
+- **The exception: a small repair** (`REPAIR`, `REGION_REPAIR`), of at most `large_repair_percent` of the keys of the
+  sstables of the table on that node, counted with the repairs before it that are not built. The index goes on
+  answering: this replica lacked those rows, or had older versions of them, before the repair too, and otherwise all the
+  replicas that one repair writes to would refuse at once. The estimate counts at least one interval of the partition
+  index for each sstable, so a repair of a table of a few hundred keys passes for large. The first failure of its build
+  ends the exception.
+  - At `QUORUM`, `LOCAL_QUORUM` and `ALL` nothing is missed: the coordinator reads from every replica it asked the rows
+    that one of them returned.
+  - **At `ONE` and `LOCAL_ONE`** a query can miss, until the end of the build, rows that a base read on this replica
+    finds, up to all those of the repair. Nothing reports it.
+  - Top-K reads skip that completion, so the exception has to be looked at again before sorts are served
+    ([section 10.4](06-READ-PATH.md)).
+
 ### 9.2 Streaming, repair, import
 
 Sstables added without a memtable are **pending**: known to the journal, not indexed yet. The base table never waits
@@ -1057,14 +1109,14 @@ is, or undone. A `settings` switch holds nothing back. The wait for the marker c
 finds the marker not durable changes nothing and returns, and steps 2 to 4 run together, with the compactions of the
 table stopped again, when the marker is durable, or at the next start.
 
-**Until the builds and the journal exist**, a truncate only empties the open shards, in its task: it drops what is
-queued, waits for the batches that run, deletes, refreshes and commits. While a truncate runs, a query may miss rows
-written since it began. When it returns, the index is built only if it holds every row of the table. A truncate that
-leaves a row in the table leaves the index building, until a truncate that leaves none; one that cannot empty a shard
-leaves the index failed. What touches a file runs on a node-wide pool of at most 32 threads (`JsonIndexTruncate`), and
-the task returns after `flush_wait_timeout` at the latest, so that the table saves its truncation record: the shards not
-emptied by then are failed. The thread that a stuck disk holds goes on until the disk answers, one per table at most: a
-truncate sent meanwhile fails the shards at once and takes no thread, as does one that finds all the threads taken.
+**Until the journal exists**, a truncate only empties the open shards, in its task: it drops what is queued, waits for
+the batches that run, deletes, refreshes and commits. While a truncate runs, a query may miss rows written since it
+began. When it returns, the index is built if the table holds no row, else it is building until a build has read the
+rows left; a truncate that cannot empty a shard leaves the index failed. What touches a file runs on a node-wide pool of
+at most 32 threads (`JsonIndexTruncate`), and the task returns after `flush_wait_timeout` at the latest, so that the
+table saves its truncation record: the shards not emptied by then are failed. The thread that a stuck disk holds goes on
+until the disk answers, one per table at most: a truncate sent meanwhile fails the shards at once and takes no thread,
+as does one that finds all the threads taken.
 
 **The way out of a failed index**: it refuses its queries and takes no part in the writes of the table. Drop it and
 create it again, which works also while a thread is still held, once new files can be written in every data directory.

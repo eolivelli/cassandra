@@ -81,11 +81,12 @@ version of the entry and the version the document stores in `_ver`. Applied in t
    - a version that loses or ties, or a placeholder that keeps no version: the placeholder stays, and a refresh entry
      is enqueued. During commit log replay none is: the background task of section 6.5 covers it.
 7. **The index may hold a deletion longer than the base table.** The base row decides, through a refresh entry, when:
-   - a write or scan entry loses to a `_late` document, or to a tombstone or expired document whose `_ldt` is older
-     than `now − gc_grace_seconds` (the table's current value): the base table may have purged that deletion and
-     accepted the write;
-   - a scan entry that is itself a deletion older than `now − gc_grace_seconds` would replace a live document: the
-     sstable read by the build may already be compacted away, with the deletion purged.
+   - a write or scan entry loses to a `_late` document, or to a tombstone whose `_ldt` is older than
+     `now − gc_grace_seconds` (the table's current value), or to an expired document written before that time: the base
+     table may have purged that deletion and accepted the write. A compaction turns an expired value into a deletion of
+     the time of its write, so a TTL longer than `gc_grace_seconds` leaves no grace after the expiration;
+   - an entry that is itself such a deletion, or such an expired value, would replace a document that is not one: the
+     sstable read by a build may already be compacted away, with the deletion purged.
 
 Rules 2 to 6 end with the same document whatever the order of arrival. Rule 1 does not: it can leave a stale live
 document, which the matcher rejects, but aggregations can differ between replicas because of it.
