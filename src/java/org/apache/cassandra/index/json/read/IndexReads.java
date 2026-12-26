@@ -357,6 +357,15 @@ public final class IndexReads
     }
 
     /**
+     * @return {@code logged_expression_max_bytes}, read when a statement is logged
+     * @see Index#loggedExpressionMaxBytes()
+     */
+    public int loggedExpressionMaxBytes()
+    {
+        return DatabaseDescriptor.getRawConfig().json_index.logged_expression_max_bytes;
+    }
+
+    /**
      * @param expression of a statement, made by {@link #customExpressionFor}
      * @return whether its filter has an operator on {@code _id} as it is written, wherever it is
      * @see Index#expressionUsesPartitionKey(RowFilter.CustomExpression)

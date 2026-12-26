@@ -533,6 +533,12 @@ public class JsonIndex implements Index
     }
 
     @Override
+    public int loggedExpressionMaxBytes()
+    {
+        return reads.loggedExpressionMaxBytes();
+    }
+
+    @Override
     public boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
     {
         return reads.expressionUsesPartitionKey(expression);

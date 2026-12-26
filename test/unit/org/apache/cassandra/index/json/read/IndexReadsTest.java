@@ -1303,6 +1303,22 @@ public class IndexReadsTest extends CQLTester
     }
 
     @Test
+    public void testLoggedExpressionMaxBytes()
+    {
+        int maxBytes = settings().logged_expression_max_bytes;
+        assertThat(index.loggedExpressionMaxBytes()).isEqualTo(maxBytes);
+        try
+        {
+            settings().logged_expression_max_bytes = 7;
+            assertThat(index.loggedExpressionMaxBytes()).isEqualTo(7);
+        }
+        finally
+        {
+            settings().logged_expression_max_bytes = maxBytes;
+        }
+    }
+
+    @Test
     public void testAggregateBound()
     {
         int maxRows = settings().count_max_rows;
