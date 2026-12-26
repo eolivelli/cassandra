@@ -88,6 +88,7 @@ import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.SecondaryIndexBuilder;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
@@ -271,7 +272,7 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
                             //table exists so keep the file
                             Schema.instance.getKeyspaceInstance(names[0]).getColumnFamilyStore(names[1]);
                         }
-                        catch (NullPointerException | IllegalArgumentException e)
+                        catch (NullPointerException | IllegalArgumentException | TableNotFoundException e)
                         {
                             //table does not exist so delete the file
                             logger.debug("Removing {} because it does not correspond to an existing table", file);

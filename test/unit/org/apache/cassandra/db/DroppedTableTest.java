@@ -16,8 +16,10 @@
 package org.apache.cassandra.db;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.function.Function;
 
+import org.apache.commons.lang3.SerializationUtils;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.Test;
 
@@ -27,6 +29,8 @@ import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.db.compaction.unified.Controller;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.FilteredPartition;
 import org.apache.cassandra.db.partitions.PartitionIterator;
@@ -43,9 +47,13 @@ import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.index.StubIndexGroup;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaProvider;
+import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.CASRequest;
 import org.apache.cassandra.service.ClientState;
@@ -230,6 +238,41 @@ public class DroppedTableTest extends CQLTester
             assertThat(request.proposals).as(variant.toString()).isEqualTo(2);
             assertThat(ColumnFamilyStore.metricsForIfPresent(table.id)).isNull();
         }
+    }
+
+    /**
+     * The store of a dropped table goes before its metadata.
+     */
+    @Test
+    public void testCleanupOfTheControllerConfigDuringTheDrop() throws IOException
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        TableMetadata table = currentTableMetadata();
+        File config = Controller.getControllerConfigPath(table);
+        config.parent().createDirectoriesIfNotExists();
+        FileUtils.write(config, Collections.singletonList("{}"));
+        Keyspace keyspace = Keyspace.open(KEYSPACE);
+        keyspace.dropCf(table.id, false);
+        try
+        {
+            assertThat(Schema.instance.getTableMetadata(table.id)).isNotNull();
+            CompactionManager.cleanupControllerConfig();
+            assertThat(config.exists()).isFalse();
+        }
+        finally
+        {
+            keyspace.initCf(Schema.instance.getTableMetadataRef(table.id), false);
+        }
+    }
+
+    /**
+     * JMX sends the exceptions to its clients.
+     */
+    @Test
+    public void testSerializable()
+    {
+        TableNotFoundException e = new TableNotFoundException(TableId.generate());
+        assertThat(((Exception) SerializationUtils.roundtrip(e))).hasMessage(e.getMessage());
     }
 
     private static void withPaxos(Config.PaxosVariant variant, Runnable action)

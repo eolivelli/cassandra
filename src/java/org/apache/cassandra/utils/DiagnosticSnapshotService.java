@@ -34,6 +34,8 @@ import org.apache.cassandra.db.*;
 import org.apache.cassandra.dht.Bounds;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.TableNotFoundException;
+import org.apache.cassandra.exceptions.UnknownKeyspaceException;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
@@ -160,7 +162,8 @@ public class DiagnosticSnapshotService
         executor.execute(new DiagnosticSnapshotTask(command, ranges, initiator));
     }
 
-    private static class DiagnosticSnapshotTask implements Runnable
+    @VisibleForTesting
+    static class DiagnosticSnapshotTask implements Runnable
     {
         final SnapshotCommand command;
         final InetAddressAndPort from;
@@ -215,7 +218,7 @@ public class DiagnosticSnapshotService
                                  false, false);
                 }
             }
-            catch (IllegalArgumentException e)
+            catch (IllegalArgumentException | TableNotFoundException | UnknownKeyspaceException e)
             {
                 logger.warn("Snapshot request received from {} for {}.{} but CFS not found",
                             from,

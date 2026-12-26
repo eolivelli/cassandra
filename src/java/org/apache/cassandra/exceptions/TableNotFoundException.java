@@ -24,12 +24,19 @@ import org.apache.cassandra.schema.TableId;
  */
 public class TableNotFoundException extends InvalidRequestException implements ExpectedReadFailure
 {
-    public final TableId id;
+    /** Not serialized: JMX sends exceptions, and the message has the id. */
+    public final transient TableId id;
 
     public TableNotFoundException(TableId id)
     {
-        super("Cannot find table, it may have been dropped. Table id " + id);
+        super("Cannot find table, it may have been dropped or not be created yet. Table id " + id);
         this.id = id;
+    }
+
+    @Override
+    public String logKey()
+    {
+        return getMessage();
     }
 
     @Override
