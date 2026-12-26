@@ -23,6 +23,9 @@ import java.util.function.Function;
 import com.google.common.collect.Iterables;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.exceptions.TableNotFoundException;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 
 import org.junit.AfterClass;
@@ -96,6 +99,32 @@ public class PaxosStateTest
         Commit afterTruncate = newProposal(timestamp, update);
         PaxosState.commitDirect(afterTruncate);
         assertDataPresent(cfs, Util.dk(key), "val", value);
+    }
+
+    /**
+     * The table is dropped between the read and the answer of a prepare: the coordinator is told that it is unknown.
+     */
+    @Test
+    public void testPrepareOfDroppedTable()
+    {
+        Keyspace keyspace = Keyspace.open("PaxosStateTestKeyspace1");
+        TableMetadata table = keyspace.getColumnFamilyStore("Standard2").metadata();
+        DecoratedKey key = Util.dk("key" + System.nanoTime());
+        Ballot ballot = BallotGenerator.Global.nextBallot(Ballot.Flag.GLOBAL);
+        SinglePartitionReadCommand read = SinglePartitionReadCommand.fullPartitionRead(table, 0, key);
+        Paxos.Electorate electorate = Paxos.Electorate.get(table, key, ConsistencyLevel.SERIAL);
+        PaxosPrepare.Request request = new PaxosPrepare.Request(ballot, electorate, read, true).withoutRead();
+        keyspace.dropCf(table.id, false);
+        try (PaxosState state = PaxosState.get(key, table))
+        {
+            TableNotFoundException e = assertThrows(TableNotFoundException.class,
+                                                    () -> PaxosPrepare.RequestHandler.execute(request, state));
+            assertEquals(RequestFailureReason.UNKNOWN_TABLE, e.getReason());
+        }
+        finally
+        {
+            keyspace.initCf(Schema.instance.getTableMetadataRef(table.id), false);
+        }
     }
 
     @Test

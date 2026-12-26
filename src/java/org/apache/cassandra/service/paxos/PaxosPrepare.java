@@ -1170,7 +1170,7 @@ public class PaxosPrepare extends PaxosRequestCallback<PaxosPrepare.Response> im
                     Accepted acceptedButNotCommitted = result.after.accepted;
                     Committed committed = result.after.committed;
 
-                    ColumnFamilyStore cfs = Schema.instance.getColumnFamilyStoreInstance(request.table.id);
+                    ColumnFamilyStore cfs = Keyspace.openAndGetStore(request.table);
                     long lowBound = cfs.getPaxosRepairLowBound(request.partitionKey).uuidTimestamp();
                     return new Permitted(result.outcome, lowBound, acceptedButNotCommitted, committed, readResponse, hasProposalStability, gossipInfo, supersededBy);
 
