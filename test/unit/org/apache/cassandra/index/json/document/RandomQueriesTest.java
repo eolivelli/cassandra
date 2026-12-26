@@ -112,6 +112,7 @@ public class RandomQueriesTest
                                               "2.5e-3" };
     private static final String[] DATES = { "{\"$date\":0}", "{\"$date\":5}", "{\"$date\":-5}",
                                             "{\"$date\":9223372036854775807}", "{\"$date\":-9223372036854775808}" };
+    private static final String[] RANGES = { "$gt", "$gte", "$lt", "$lte" };
     private static final String[] OTHERS = { "true", "false", "null" };
     private static final String[] CONTAINERS = { "[]", "{}", "[1]", "[5,\"x\"]", "[null]", "[[1]]", "{\"x\":1}",
                                                  "[1,[null]]", "{\"x\":{\"y\":[{}]}}", "[\"x\",5]" };
@@ -637,7 +638,12 @@ public class RandomQueriesTest
 
         private String ordered(Random random)
         {
-            switch (random.nextInt(4))
+            return ordered(random, random.nextInt(4));
+        }
+
+        private String ordered(Random random, int type)
+        {
+            switch (type)
             {
                 case 0:
                     return NUMBERS[random.nextInt(NUMBERS.length)];
@@ -686,7 +692,7 @@ public class RandomQueriesTest
             if (random.nextInt(10) == 0)
                 return idCondition(random);
             String path = quote(PATHS[random.nextInt(PATHS.length)]);
-            switch (random.nextInt(13))
+            switch (random.nextInt(15))
             {
                 case 0:
                     return path + ':' + literal(random);
@@ -696,9 +702,19 @@ public class RandomQueriesTest
                     return path + ":{\"$ne\":" + literal(random) + '}';
                 case 3:
                 case 4:
+                    return path + ":{\"" + RANGES[random.nextInt(4)] + "\":" + ordered(random) + '}';
+                case 13:
+                case 14:
                 {
-                    String[] operators = { "$gt", "$gte", "$lt", "$lte" };
-                    return path + ":{\"" + operators[random.nextInt(4)] + "\":" + ordered(random) + '}';
+                    // two bounds on one path, three times out of four of one type
+                    int type = random.nextInt(4);
+                    int other = random.nextInt(4) == 0 ? random.nextInt(4) : type;
+                    String first = "{\"" + RANGES[random.nextInt(4)] + "\":" + ordered(random, type);
+                    String second = '"' + RANGES[random.nextInt(4)] + "\":" + ordered(random, other) + '}';
+                    // a name twice in one operand is an error
+                    return random.nextBoolean() && !second.startsWith(first.substring(1, first.indexOf(':')))
+                           ? path + ':' + first + ',' + second
+                           : "\"$and\":[{" + path + ':' + first + "}},{" + path + ":{" + second + "}]";
                 }
                 case 5:
                     return path + ":{\"$in\":" + list(random) + '}';
@@ -725,6 +741,11 @@ public class RandomQueriesTest
         {
             String[] operators = { "$eq", "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$nin" };
             String operator = operators[random.nextInt(operators.length)];
+            if (operator.startsWith("$g") && random.nextBoolean())
+            {
+                return "\"_id\":{\"" + operator + "\":" + keyLiteral(random) + ",\"" + RANGES[2 + random.nextInt(2)]
+                       + "\":" + keyLiteral(random) + '}';
+            }
             if (!operator.equals("$in") && !operator.equals("$nin"))
                 return "\"_id\":{\"" + operator + "\":" + keyLiteral(random) + '}';
             StringBuilder list = new StringBuilder("[");

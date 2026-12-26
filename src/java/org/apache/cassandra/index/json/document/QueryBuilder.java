@@ -19,6 +19,8 @@ package org.apache.cassandra.index.json.document;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -157,22 +159,88 @@ public final class QueryBuilder
         switch (filter.kind())
         {
             case AND:
+                return conjunction(((Filter.Group) filter).members(), ids);
             case OR:
             {
                 List<Filter> members = ((Filter.Group) filter).members();
                 List<Node> nodes = new ArrayList<>(members.size());
                 for (Filter member : members)
                     nodes.add(node(member, ids));
-                return new Group(filter.kind() == Filter.Kind.AND, nodes);
+                return new Group(false, nodes);
             }
             case CONDITION:
             {
                 Filter.Condition condition = (Filter.Condition) filter;
-                return isId(condition) ? new Fixed(idCondition(condition, ids)) : new PathNode(condition);
+                return isId(condition) ? new Fixed(idCondition(condition, ids))
+                                       : new PathNode(Collections.singletonList(condition));
             }
             default:
                 throw new IllegalArgumentException("A constant inside a filter: " + filter);
         }
+    }
+
+    /**
+     * The ranges on one path with bounds of one type are one range, the intersection of theirs. No match is lost: a
+     * document has one value at a path, and a range compares that value and never the elements of an array, so what
+     * all of them accept is one value that is in each. Bounds of two types stay apart.
+     */
+    private Node conjunction(List<Filter> members, IdConditions ids)
+    {
+        List<Node> nodes = new ArrayList<>(members.size());
+        // by path and type; the position of the first one is kept
+        Map<List<Object>, List<Filter.Condition>> ranges = new HashMap<>();
+        Map<List<Object>, Integer> positions = new HashMap<>();
+        for (Filter member : members)
+        {
+            if (!isRange(member))
+            {
+                nodes.add(node(member, ids));
+                continue;
+            }
+            Filter.Condition condition = (Filter.Condition) member;
+            List<Object> key = List.of(condition.path(), boundType(condition, ids));
+            List<Filter.Condition> same = ranges.computeIfAbsent(key, k -> new ArrayList<>(2));
+            same.add(condition);
+            if (same.size() == 1)
+            {
+                positions.put(key, nodes.size());
+                nodes.add(null);
+            }
+        }
+        for (Map.Entry<List<Object>, List<Filter.Condition>> entry : ranges.entrySet())
+        {
+            List<Filter.Condition> same = entry.getValue();
+            nodes.set(positions.get(entry.getKey()), isId(same.get(0)) ? new Fixed(idRange(same, ids))
+                                                                       : new PathNode(same));
+        }
+        return nodes.size() == 1 ? nodes.get(0) : new Group(true, nodes);
+    }
+
+    private static boolean isRange(Filter filter)
+    {
+        if (filter.kind() != Filter.Kind.CONDITION)
+            return false;
+        switch (((Filter.Condition) filter).operator())
+        {
+            case GT:
+            case GTE:
+            case LT:
+            case LTE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * @return what tells the types of the bounds of ranges apart
+     */
+    private static Object boundType(Filter.Condition condition, IdConditions ids)
+    {
+        if (isId(condition))
+            return ids.bound(condition).kind();
+        Kind kind = condition.literals().get(0).kind();
+        return kind == Kind.UUID || kind == Kind.OBJECT_ID ? Kind.STRING : kind;
     }
 
     private abstract static class Node
@@ -221,13 +289,16 @@ public final class QueryBuilder
     }
 
     /**
-     * A condition on a path: its query for each way a shard holds the path, made at the first shard that needs it. The
-     * query depends on the dedicated path only through {@link DedicatedPath#isBoth}: an attribute that changes it must
-     * become part of the key of {@link #queries}.
+     * A condition on a path, or several ranges with bounds of one type: its query for each way a shard holds the path,
+     * made at the first shard that needs it. The query depends on the dedicated path only through
+     * {@link DedicatedPath#isBoth}: an attribute that changes it must become part of the key of {@link #queries}.
      */
     private final class PathNode extends Node
     {
+        /** The first of {@link #conditions}. */
         private final Filter.Condition condition;
+        /** More than one only when all are ranges. */
+        private final List<Filter.Condition> conditions;
         /** Whether a shard can have the path among its dedicated ones. */
         private final boolean mayBeDedicated;
         /** {@code null} when the operator reads no mark. */
@@ -236,9 +307,10 @@ public final class QueryBuilder
         private final AtomicReferenceArray<QueryDescription> queries = new AtomicReferenceArray<>(3);
         private volatile byte[] hash;
 
-        private PathNode(Filter.Condition condition)
+        private PathNode(List<Filter.Condition> conditions)
         {
-            this.condition = condition;
+            this.condition = conditions.get(0);
+            this.conditions = conditions;
             // as in the document builder: such a path is never dedicated
             this.mayBeDedicated = !hasAllDigitSegment(condition.segments());
             this.cuts = cuts(condition);
@@ -334,7 +406,7 @@ public final class QueryBuilder
             case LTE:
             {
                 Union union = new Union();
-                if (!addRange(union, target, condition.operator(), literals.get(0)))
+                if (!addRange(union, target, target.node.conditions))
                     return QueryDescription.noDocument();
                 union.add(target.cuts());
                 return union.build();
@@ -484,16 +556,28 @@ public final class QueryBuilder
     }
 
     /**
-     * @return false when the range has no value at all
+     * The values in all the ranges.
+     *
+     * @param ranges with bounds of one type
+     * @return false when there is no value in all of them
      */
-    private boolean addRange(Union union, Target target, Operator operator, JsonValue literal)
+    private boolean addRange(Union union, Target target, List<Filter.Condition> ranges)
     {
         DedicatedPath dedicated = target.dedicated;
-        switch (literal.kind())
+        switch (ranges.get(0).literals().get(0).kind())
         {
             case NUMBER:
             {
-                NumberRange range = new NumberRange(operator, ((NumberValue) literal).canonical());
+                NumberRange range = new NumberRange();
+                List<Bytes> excluded = new ArrayList<>();
+                for (Filter.Condition condition : ranges)
+                {
+                    JsonValue literal = condition.literals().get(0);
+                    if (range.restrict(condition.operator(), ((NumberValue) literal).canonical()) && target.isCatchAll)
+                        excluded.add(Bytes.wrap(encoder.catchAllValue(target.hash(), literal)));
+                }
+                if (range.isEmpty())
+                    return false;
                 if (dedicated != null)
                     union.add(range.on(dedicated.numbers, dedicated.largeLongs));
                 if (target.isCatchAll)
@@ -503,17 +587,18 @@ public final class QueryBuilder
                     Bytes lower = point(Encodings.numberPoint(hash, range.lower));
                     Bytes upper = point(Encodings.numberPoint(hash, range.upper));
                     QueryDescription points = QueryDescription.pointRange(Fields.CATCH_ALL_POINTS, lower, upper);
-                    if (range.excludesBound)
-                        points = QueryDescription.andNot(points, term(Fields.CATCH_ALL,
-                                                                      encoder.catchAllValue(hash, literal)));
+                    if (!excluded.isEmpty())
+                        points = QueryDescription.andNot(points, QueryDescription.terms(Fields.CATCH_ALL, excluded));
                     union.add(points);
                 }
                 return true;
             }
             case DATE:
             {
-                LongRange range = LongRange.of(operator, ((DateValue) literal).millis());
-                if (range == null)
+                LongRange range = new LongRange();
+                for (Filter.Condition condition : ranges)
+                    range.restrict(condition.operator(), ((DateValue) condition.literals().get(0)).millis());
+                if (range.isEmpty())
                     return false;
                 if (dedicated != null)
                     union.add(QueryDescription.longRange(dedicated.dates, range.lower, range.upper));
@@ -530,21 +615,38 @@ public final class QueryBuilder
             case UUID:
             case OBJECT_ID:
             {
-                String text = ((TextValue) literal).text();
-                boolean isCapped = isCapped(literal);
+                TermRange range = new TermRange(null, null);
+                for (Filter.Condition condition : ranges)
+                {
+                    JsonValue literal = condition.literals().get(0);
+                    range.restrict(condition.operator(),
+                                   Encodings.stringTerm(((TextValue) literal).text(), maxExactBytes),
+                                   isCapped(literal));
+                }
+                if (range.isEmpty())
+                    return false;
                 if (dedicated != null)
-                    union.add(stringRange(dedicated.strings, operator, Encodings.stringTerm(text, maxExactBytes),
-                                          isCapped));
+                    union.add(range.on(dedicated.strings));
                 if (target.isCatchAll)
                 {
-                    byte[] term = encoder.catchAllValue(target.hash(), literal);
-                    union.add(catchAllStringRange(target.hash(), operator, term, isCapped));
+                    // inside the terms of the strings of the path, which come one after the other
+                    byte[] hash = target.hash();
+                    TermRange terms = new TermRange(TypedValueEncoder.catchAllStringsStart(hash),
+                                                    TypedValueEncoder.catchAllStringsEnd(hash));
+                    for (Filter.Condition condition : ranges)
+                    {
+                        JsonValue literal = condition.literals().get(0);
+                        terms.restrict(condition.operator(), encoder.catchAllValue(hash, literal), isCapped(literal));
+                    }
+                    union.add(terms.on(Fields.CATCH_ALL));
                 }
                 return true;
             }
             case BOOLEAN:
             {
-                List<Boolean> values = booleans(operator, ((BooleanValue) literal).value());
+                List<Boolean> values = booleans();
+                for (Filter.Condition condition : ranges)
+                    restrict(values, condition.operator(), ((BooleanValue) condition.literals().get(0)).value());
                 if (values.isEmpty())
                     return false;
                 if (dedicated != null)
@@ -560,7 +662,8 @@ public final class QueryBuilder
                 return true;
             }
             default:
-                throw new IllegalArgumentException("No range on a value of the kind " + literal.kind());
+                throw new IllegalArgumentException("No range on a value of the kind "
+                                                   + ranges.get(0).literals().get(0).kind());
         }
     }
 
@@ -641,27 +744,46 @@ public final class QueryBuilder
             case GTE:
             case LT:
             case LTE:
-                return idRange(condition.operator(), ids.bound(condition));
+                return idRange(Collections.singletonList(condition), ids);
             default:
                 throw new IllegalArgumentException("No operator " + condition.operator() + " on _id");
         }
     }
 
-    private QueryDescription idRange(Operator operator, IdValue bound)
+    /**
+     * The keys in all the ranges.
+     *
+     * @param ranges with bounds of one type
+     */
+    private QueryDescription idRange(List<Filter.Condition> ranges, IdConditions ids)
     {
-        switch (bound.kind())
+        Kind kind = ids.bound(ranges.get(0)).kind();
+        switch (kind)
         {
             case STRING:
             {
-                byte[] key = bound.utf8();
-                return stringRange(Fields.ID_STRING, operator, Encodings.stringTerm(key, maxExactBytes),
+                TermRange range = new TermRange(null, null);
+                for (Filter.Condition condition : ranges)
+                {
+                    byte[] key = ids.bound(condition).utf8();
+                    range.restrict(condition.operator(), Encodings.stringTerm(key, maxExactBytes),
                                    key.length >= maxExactBytes);
+                }
+                return range.isEmpty() ? QueryDescription.noDocument() : range.on(Fields.ID_STRING);
             }
             case NUMBER:
-                return new NumberRange(operator, bound.number()).on(Fields.ID_NUMBER, Fields.ID_LARGE_LONG);
+            {
+                NumberRange range = new NumberRange();
+                for (Filter.Condition condition : ranges)
+                    range.restrict(condition.operator(), ids.bound(condition).number());
+                return range.isEmpty() ? QueryDescription.noDocument()
+                                       : range.on(Fields.ID_NUMBER, Fields.ID_LARGE_LONG);
+            }
             case BOOLEAN:
             {
-                List<Boolean> values = booleans(operator, bound.bool());
+                List<Boolean> values = booleans();
+                for (Filter.Condition condition : ranges)
+                    restrict(values, condition.operator(), ids.bound(condition).bool());
                 if (values.isEmpty())
                     return QueryDescription.noDocument();
                 List<Bytes> terms = new ArrayList<>(values.size());
@@ -671,12 +793,14 @@ public final class QueryBuilder
             }
             case DATE:
             {
-                LongRange range = LongRange.of(operator, bound.millis());
-                return range == null ? QueryDescription.noDocument()
-                                     : QueryDescription.longRange(Fields.ID_DATE, range.lower, range.upper);
+                LongRange range = new LongRange();
+                for (Filter.Condition condition : ranges)
+                    range.restrict(condition.operator(), ids.bound(condition).millis());
+                return range.isEmpty() ? QueryDescription.noDocument()
+                                       : QueryDescription.longRange(Fields.ID_DATE, range.lower, range.upper);
             }
             default:
-                throw new IllegalArgumentException("No range on a key of the kind " + bound.kind());
+                throw new IllegalArgumentException("No range on a key of the kind " + kind);
         }
     }
 
@@ -700,18 +824,20 @@ public final class QueryBuilder
     }
 
     /**
-     * A number in a range, by the bounds of {@link Numbers}: the {@code double} nearest to the bound when it is exact,
-     * else an inclusive bound that loses nothing.
+     * The numbers in one or more ranges, by the bounds of {@link Numbers}: the {@code double} nearest to a bound when
+     * it is exact, else an inclusive bound that loses nothing.
      */
     private static final class NumberRange
     {
-        private final double lower;
-        private final double upper;
-        /** For a large {@code long} as an exclusive bound: the values equal to it are left out. */
-        private final boolean excludesBound;
-        private final long bound;
+        private double lower = Double.NEGATIVE_INFINITY;
+        private double upper = Double.POSITIVE_INFINITY;
+        /** The large {@code long}s that are exclusive bounds: the values equal to them are left out. */
+        private final List<Long> excluded = new ArrayList<>();
 
-        private NumberRange(Operator operator, Number canonical)
+        /**
+         * @return whether the values equal to the bound are left out apart, being inside the bounds
+         */
+        private boolean restrict(Operator operator, Number canonical)
         {
             double nearest = canonical.doubleValue();
             boolean isLargeLong = Numbers.isLargeLong(canonical);
@@ -721,17 +847,26 @@ public final class QueryBuilder
             boolean isLower = operator == Operator.GT || operator == Operator.GTE;
             double atBound = isRounded || isInclusive ? nearest
                                                       : isLower ? Math.nextUp(nearest) : Math.nextDown(nearest);
-            lower = isLower ? atBound : Double.NEGATIVE_INFINITY;
-            upper = isLower ? Double.POSITIVE_INFINITY : atBound;
-            excludesBound = isLargeLong && !isInclusive;
-            bound = isLargeLong ? canonical.longValue() : 0;
+            if (isLower)
+                lower = Math.max(lower, atBound);
+            else
+                upper = Math.min(upper, atBound);
+            if (!isLargeLong || isInclusive)
+                return false;
+            excluded.add(canonical.longValue());
+            return true;
+        }
+
+        private boolean isEmpty()
+        {
+            return lower > upper;
         }
 
         private QueryDescription on(FieldDescription numbers, FieldDescription largeLongs)
         {
             QueryDescription range = QueryDescription.doubleRange(numbers, lower, upper);
-            return excludesBound ? QueryDescription.andNot(range, QueryDescription.longs(largeLongs, List.of(bound)))
-                                 : range;
+            return excluded.isEmpty() ? range
+                                      : QueryDescription.andNot(range, QueryDescription.longs(largeLongs, excluded));
         }
     }
 
@@ -802,39 +937,6 @@ public final class QueryBuilder
     }
 
     /**
-     * @param isCapped whether longer strings have the term too, so that the bound must be inclusive
-     */
-    private static QueryDescription stringRange(FieldDescription field,
-                                                Operator operator,
-                                                byte[] term,
-                                                boolean isCapped)
-    {
-        Bytes bound = Bytes.wrap(term);
-        boolean isInclusive = isCapped || operator == Operator.GTE || operator == Operator.LTE;
-        boolean isLower = operator == Operator.GT || operator == Operator.GTE;
-        return isLower ? QueryDescription.termRange(field, bound, isInclusive, null, false)
-                       : QueryDescription.termRange(field, null, false, bound, isInclusive);
-    }
-
-    /**
-     * Inside the terms of the strings of the path, which come one after the other.
-     */
-    private static QueryDescription catchAllStringRange(byte[] pathHash,
-                                                        Operator operator,
-                                                        byte[] term,
-                                                        boolean isCapped)
-    {
-        Bytes bound = Bytes.wrap(term);
-        boolean isInclusive = isCapped || operator == Operator.GTE || operator == Operator.LTE;
-        boolean isLower = operator == Operator.GT || operator == Operator.GTE;
-        return isLower ? QueryDescription.termRange(Fields.CATCH_ALL, bound, isInclusive,
-                                                    Bytes.wrap(TypedValueEncoder.catchAllStringsEnd(pathHash)), false)
-                       : QueryDescription.termRange(Fields.CATCH_ALL,
-                                                    Bytes.wrap(TypedValueEncoder.catchAllStringsStart(pathHash)), true,
-                                                    bound, isInclusive);
-    }
-
-    /**
      * The documents with a string that begins with a literal. When the literal is at least as long as the strings in
      * the terms, they are those with a string that has its term.
      *
@@ -850,20 +952,25 @@ public final class QueryBuilder
     }
 
     /**
-     * @return the booleans in the range, false before true
+     * @return both, false before true, in a list to {@link #restrict}
      */
-    private static List<Boolean> booleans(Operator operator, boolean bound)
+    private static List<Boolean> booleans()
     {
-        List<Boolean> values = new ArrayList<>(2);
-        for (boolean value : new boolean[]{ false, true })
-        {
+        return new ArrayList<>(List.of(false, true));
+    }
+
+    /**
+     * Leaves in the list the booleans in the range.
+     */
+    private static void restrict(List<Boolean> values, Operator operator, boolean bound)
+    {
+        values.removeIf(value -> {
             int order = Boolean.compare(value, bound);
-            if (operator == Operator.GT ? order > 0
-                                        : operator == Operator.GTE ? order >= 0
-                                                                   : operator == Operator.LT ? order < 0 : order <= 0)
-                values.add(value);
-        }
-        return values;
+            return operator == Operator.GT ? order <= 0
+                                           : operator == Operator.GTE ? order < 0
+                                                                      : operator == Operator.LT ? order >= 0
+                                                                                                : order > 0;
+        });
     }
 
     private static Bytes cut(Cut cut)
@@ -876,45 +983,109 @@ public final class QueryBuilder
         return Bytes.wrap(point);
     }
 
-    private static QueryDescription term(FieldDescription field, byte[] term)
-    {
-        return QueryDescription.term(field, Bytes.wrap(term));
-    }
-
     /**
-     * An inclusive range of {@code long}s.
+     * The terms of the strings in one or more ranges.
      */
-    private static final class LongRange
+    private static final class TermRange
     {
-        private final long lower;
-        private final long upper;
+        /** {@code null} when there is no lower bound. */
+        @Nullable
+        private Bytes lower;
+        private boolean lowerInclusive;
+        /** {@code null} when there is no upper bound. */
+        @Nullable
+        private Bytes upper;
+        private boolean upperInclusive;
 
-        private LongRange(long lower, long upper)
+        /**
+         * @param start the lowest term, or {@code null}
+         * @param end above every term, or {@code null}
+         */
+        private TermRange(@Nullable byte[] start, @Nullable byte[] end)
         {
-            this.lower = lower;
-            this.upper = upper;
+            this.lower = start == null ? null : Bytes.wrap(start);
+            this.lowerInclusive = start != null;
+            this.upper = end == null ? null : Bytes.wrap(end);
         }
 
         /**
-         * @return {@code null} when no value is in the range: above {@code Long.MAX_VALUE} or below
-         * {@code Long.MIN_VALUE}
+         * @param isCapped whether longer strings have the term too, so that the bound must be inclusive
          */
-        @Nullable
-        private static LongRange of(Operator operator, long bound)
+        private void restrict(Operator operator, byte[] term, boolean isCapped)
         {
+            Bytes bound = Bytes.wrap(term);
+            boolean isInclusive = isCapped || operator == Operator.GTE || operator == Operator.LTE;
+            if (operator == Operator.GT || operator == Operator.GTE)
+            {
+                int order = lower == null ? 1 : bound.compareTo(lower);
+                // of two equal bounds the exclusive one is narrower
+                lowerInclusive = order > 0 ? isInclusive : order < 0 ? lowerInclusive : lowerInclusive && isInclusive;
+                lower = order > 0 ? bound : lower;
+            }
+            else
+            {
+                int order = upper == null ? -1 : bound.compareTo(upper);
+                upperInclusive = order < 0 ? isInclusive : order > 0 ? upperInclusive : upperInclusive && isInclusive;
+                upper = order < 0 ? bound : upper;
+            }
+        }
+
+        private boolean isEmpty()
+        {
+            if (lower == null || upper == null)
+                return false;
+            int order = lower.compareTo(upper);
+            return order > 0 || (order == 0 && !(lowerInclusive && upperInclusive));
+        }
+
+        private QueryDescription on(FieldDescription field)
+        {
+            return QueryDescription.termRange(field, lower, lowerInclusive, upper, upperInclusive);
+        }
+    }
+
+    /**
+     * The {@code long}s in one or more ranges, by inclusive bounds.
+     */
+    private static final class LongRange
+    {
+        private long lower = Long.MIN_VALUE;
+        private long upper = Long.MAX_VALUE;
+
+        /**
+         * No value is above {@code Long.MAX_VALUE} or below {@code Long.MIN_VALUE}: such a range is empty.
+         */
+        private void restrict(Operator operator, long bound)
+        {
+            if (bound == (operator == Operator.GT ? Long.MAX_VALUE : Long.MIN_VALUE)
+                && (operator == Operator.GT || operator == Operator.LT))
+            {
+                lower = Long.MAX_VALUE;
+                upper = Long.MIN_VALUE;
+                return;
+            }
             switch (operator)
             {
                 case GT:
-                    return bound == Long.MAX_VALUE ? null : new LongRange(bound + 1, Long.MAX_VALUE);
+                    lower = Math.max(lower, bound + 1);
+                    break;
                 case GTE:
-                    return new LongRange(bound, Long.MAX_VALUE);
+                    lower = Math.max(lower, bound);
+                    break;
                 case LT:
-                    return bound == Long.MIN_VALUE ? null : new LongRange(Long.MIN_VALUE, bound - 1);
+                    upper = Math.min(upper, bound - 1);
+                    break;
                 case LTE:
-                    return new LongRange(Long.MIN_VALUE, bound);
+                    upper = Math.min(upper, bound);
+                    break;
                 default:
                     throw new IllegalArgumentException("Not a range: " + operator);
             }
+        }
+
+        private boolean isEmpty()
+        {
+            return lower > upper;
         }
     }
 

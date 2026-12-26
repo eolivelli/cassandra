@@ -33,6 +33,7 @@ import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.FieldDescription;
 import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.QueryDescription;
+import org.apache.cassandra.index.json.matcher.JsonMatcher;
 import org.apache.cassandra.index.json.model.Cut;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentParser;
@@ -386,6 +387,159 @@ public class QueryBuilderTest
         }
     }
 
+    /**
+     * The bounds of one type on one path of a conjunction are one range, however the filter is written.
+     */
+    @Test
+    public void testRangesOnOnePath() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            QueryDescription numbers = numbers(kind, 1, Math.nextDown(5.0));
+            for (String filter : new String[]{ "{\"a\":{\"$gte\":1,\"$lt\":5}}",
+                                               "{\"$and\":[{\"a\":{\"$gte\":1}},{\"a\":{\"$lt\":5}}]}",
+                                               "{\"$not\":{\"$or\":[{\"a\":{\"$lt\":1}},{\"a\":{\"$gte\":5}}]}}",
+                                               "{\"$and\":[{\"a\":{\"$gte\":0}},{\"a\":{\"$gte\":1}}," +
+                                               "{\"a\":{\"$lte\":9}},{\"a\":{\"$lt\":5}}]}" })
+                expect(anyOf(numbers, kind.hasCatchAll() ? numberPoints(1, Math.nextDown(5.0)) : null, CUT))
+                .check(filter, kind);
+
+            // exclusive bounds that are large longs
+            long low = 9007199254740993L;
+            long high = 9007199254740999L;
+            expect(anyOf(kind.hasDedicated() ? andNot(numbers(kind, low, high), longs(A.largeLongs, List.of(low, high)))
+                                             : null,
+                         kind.hasCatchAll() ? andNot(numberPoints(low, high),
+                                                     terms(Fields.CATCH_ALL, value(Long.toString(low)),
+                                                           value(Long.toString(high))))
+                                            : null,
+                         CUT))
+            .check("{\"a\":{\"$gt\":" + low + ",\"$lt\":" + high + "}}", kind);
+
+            expect(anyOf(kind.hasDedicated() ? longRange(A.dates, 6, 9) : null,
+                         kind.hasCatchAll() ? pointRange(Fields.CATCH_ALL_POINTS,
+                                                         Bytes.wrap(Encodings.datePoint(HASH, 6)),
+                                                         Bytes.wrap(Encodings.datePoint(HASH, 9)))
+                                            : null,
+                         CUT))
+            .check("{\"a\":{\"$gt\":{\"$date\":5},\"$lte\":{\"$date\":9}}}", kind);
+            assertQuery("{\"a\":{\"$gte\":false,\"$lt\":true}}", kind,
+                        anyOf(kind.hasDedicated() ? terms(A.booleans, FieldValue.ZERO) : null,
+                              catchAll(kind, value("false")), CUT));
+
+            assertStrings(kind, "\"$gte\":\"x\",\"$lt\":\"y\"", "x", true, "y", false);
+            // the narrower of two equal bounds
+            assertStrings(kind, "\"$gte\":\"x\",\"$gt\":\"x\",\"$lte\":\"y\"", "x", false, "y", true);
+            // a capped bound is inclusive, on each side
+            assertStrings(kind, "\"$gt\":\"abcdefghij\",\"$lt\":\"abcdefghzz\"", "abcdefgh", true, "abcdefgh", true);
+            assertStrings(kind, "\"$gt\":\"abc\",\"$lt\":\"abcdefghzz\"", "abc", false, "abcdefgh", true);
+
+            // no value is in both
+            for (String bounds : new String[]{ "\"$gte\":5,\"$lt\":5", "\"$gt\":6,\"$lt\":5",
+                                               "\"$gt\":\"x\",\"$lte\":\"x\"",
+                                               "\"$gt\":false,\"$lt\":true",
+                                               "\"$gt\":{\"$date\":9223372036854775807},\"$lt\":{\"$date\":5}",
+                                               "\"$gte\":{\"$date\":5},\"$lt\":{\"$date\":5}" })
+                assertQuery("{\"a\":{" + bounds + "}}", kind, noDocument());
+        }
+    }
+
+    private static void assertStrings(Kind kind, String bounds, String lower, boolean lowerInclusive, String upper,
+                                      boolean upperInclusive) throws Exception
+    {
+        expect(anyOf(kind.hasDedicated() ? termRange(A.strings, utf8(lower), lowerInclusive, utf8(upper),
+                                                     upperInclusive)
+                                         : null,
+                     kind.hasCatchAll() ? termRange(Fields.CATCH_ALL, Bytes.wrap(value('"' + lower + '"')),
+                                                    lowerInclusive, Bytes.wrap(value('"' + upper + '"')),
+                                                    upperInclusive)
+                                        : null,
+                     CUT))
+        .check("{\"a\":{" + bounds + "}}", kind);
+    }
+
+    private static QueryDescription numbers(Kind kind, double lower, double upper)
+    {
+        return kind.hasDedicated() ? doubleRange(A.numbers, lower, upper) : null;
+    }
+
+    /**
+     * Ranges in a disjunction or in two groups, and with bounds of two types, stay apart.
+     */
+    @Test
+    public void testRangesThatAreNotOne() throws Exception
+    {
+        QueryDescription atLeast = or(List.of(numbers(Kind.DEDICATED, 1, Double.POSITIVE_INFINITY), CUT));
+        QueryDescription below = or(List.of(numbers(Kind.DEDICATED, Double.NEGATIVE_INFINITY, Math.nextDown(5.0)),
+                                            CUT));
+        assertQuery("{\"$or\":[{\"a\":{\"$gte\":1}},{\"a\":{\"$lt\":5}}]}", Kind.DEDICATED,
+                    or(List.of(atLeast, below)));
+        assertQuery("{\"$not\":{\"a\":{\"$lt\":1,\"$gte\":5}}}", Kind.DEDICATED, or(List.of(atLeast, below)));
+        QueryDescription string = or(List.of(termRange(A.strings, null, false, utf8("x"), false), CUT));
+        assertQuery("{\"a\":{\"$gte\":1,\"$lt\":\"x\"}}", Kind.DEDICATED, and(List.of(atLeast, string)));
+        assertQuery("{\"$and\":[{\"a\":{\"$gte\":1,\"$lt\":5}},{\"a\":{\"$gte\":1}}]}", Kind.DEDICATED,
+                    and(List.of(or(List.of(numbers(Kind.DEDICATED, 1, Math.nextDown(5.0)), CUT)), atLeast)));
+        // the range takes the place of its first bound
+        QueryDescription exists = or(List.of(term(Fields.EXISTS, Encodings.pathTerm("a")), CUT));
+        assertQuery("{\"$and\":[{\"a\":{\"$gte\":1}},{\"a\":{\"$exists\":true}},{\"a\":{\"$lt\":\"x\"}}," +
+                    "{\"a\":{\"$lt\":5}}]}", Kind.DEDICATED,
+                    and(List.of(or(List.of(numbers(Kind.DEDICATED, 1, Math.nextDown(5.0)), CUT)), exists, string)));
+    }
+
+    /**
+     * A range compares the one value at the path, and never the elements of an array: so a document that passes two
+     * ranges has a value that is in both. An array with an element for each bound passes neither.
+     */
+    @Test
+    public void testMatchesOfRangesOnOnePath() throws Exception
+    {
+        String between = "{\"a\":{\"$gte\":1,\"$lt\":5}}";
+        assertMatches(between, "{\"a\":3}", "{\"a\":1}", "{\"a\":4.999}", "{\"a\":[0,10],\"a\":3}");
+        assertMatches("{\"$and\":[{\"a\":{\"$gte\":1}},{\"a\":{\"$lt\":5}}]}", "{\"a\":3}", "{\"a\":1}",
+                      "{\"a\":4.999}", "{\"a\":[0,10],\"a\":3}");
+        assertMatches("{\"$not\":{\"$or\":[{\"a\":{\"$lt\":1}},{\"a\":{\"$gte\":5}}]}}", "{\"a\":3}", "{\"a\":1}",
+                      "{\"a\":4.999}", "{\"a\":[0,10],\"a\":3}");
+        // outside, not between
+        assertMatches("{\"$not\":" + between + '}', "{\"a\":0}", "{\"a\":5}");
+        assertMatches("{\"a\":{\"$gte\":1,\"$lt\":\"x\"}}");
+        assertMatches("{\"a\":{\"$gte\":\"3\",\"$lt\":\"x\"}}", "{\"a\":\"3\"}", "{\"a\":\"abcdefghm\"}");
+        assertMatches("{\"a\":{\"$gt\":\"abcdefghj\",\"$lt\":\"abcdefghz\"}}", "{\"a\":\"abcdefghm\"}");
+        assertMatches("{\"a\":{\"$gt\":{\"$date\":2},\"$lt\":{\"$date\":4}}}", "{\"a\":{\"$date\":3}}");
+        assertMatches("{\"a\":{\"$gte\":false,\"$lte\":true}}", "{\"a\":true}");
+        // an element at a known position is the value of its own path
+        assertMatches("{\"a.1\":{\"$gte\":1,\"$lt\":5}}", "{\"a\":[9,3]}");
+    }
+
+    /** The filter accepts exactly these of the documents, and the query of each kind of path selects them. */
+    private static void assertMatches(String filter, String... accepted) throws Exception
+    {
+        String[] documents = { "{\"a\":3}", "{\"a\":1}", "{\"a\":4.999}", "{\"a\":0}", "{\"a\":5}", "{\"a\":[0,10]}",
+                               "{\"a\":[3]}", "{\"a\":[9,3]}", "{\"a\":[]}", "{\"a\":[0,\"b\"]}",
+                               "{\"a\":[0,10],\"a\":3}", "{\"a\":3,\"a\":[0,10]}", "{\"a\":\"3\"}", "{\"a\":\"x\"}",
+                               "{\"a\":\"abcdefghm\"}",
+                               "{\"a\":true}", "{\"a\":null}", "{\"a\":{\"b\":3}}", "{\"a\":{\"$date\":3}}",
+                               "{\"b\":3}", "{}" };
+        QueryExpression expression = parse(filter);
+        List<String> matches = new ArrayList<>();
+        for (String json : documents)
+        {
+            boolean isAccepted = new JsonMatcher(ids(expression)).matches(utf8Buffer("k"), utf8Buffer(json),
+                                                                          () -> false);
+            if (isAccepted)
+                matches.add(json);
+            for (Kind kind : Kind.values())
+            {
+                DocumentBuilder builder = new DocumentBuilder(settings(), paths(kind));
+                boolean isSelected = DescriptionMatcher.matches(build(filter, kind),
+                                                                RandomQueriesTest.document(builder, "k", 1, json));
+                // strings with the same first eight bytes are candidates too
+                if (isAccepted || !json.contains("abcdefgh"))
+                    assertThat(isSelected).as(filter + " on " + json + ", " + kind).isEqualTo(isAccepted);
+            }
+        }
+        assertThat(matches).as(filter).containsExactlyInAnyOrder(accepted);
+    }
+
     @Test
     public void testExistsAndSize() throws Exception
     {
@@ -654,6 +808,11 @@ public class QueryBuilderTest
                     termRange(Fields.ID_STRING, utf8("k1"), true, null, false));
         assertQuery("{\"_id\":{\"$lt\":\"abcdefghij\"}}", Kind.DEDICATED,
                       termRange(Fields.ID_STRING, null, false, utf8("abcdefgh"), true));
+        assertQuery("{\"_id\":{\"$gte\":\"k1\",\"$lt\":\"k5\"}}", Kind.DEDICATED,
+                    termRange(Fields.ID_STRING, utf8("k1"), true, utf8("k5"), false));
+        assertQuery("{\"_id\":{\"$gt\":\"abcdefghij\",\"$lt\":\"abcdefghzz\"}}", Kind.DEDICATED,
+                    termRange(Fields.ID_STRING, utf8("abcdefgh"), true, utf8("abcdefgh"), true));
+        assertQuery("{\"_id\":{\"$gte\":\"k5\",\"$lt\":\"k5\"}}", Kind.DEDICATED, noDocument());
         // a key over 1024 bytes has the hash of its bytes as its term
         String longKey = Strings.repeat("k", 2_000);
         assertQuery("{\"_id\":\"" + longKey + "\"}", Kind.DEDICATED,
@@ -684,6 +843,14 @@ public class QueryBuilderTest
         // a range reads the field of the type of its bound
         assertThat(idQuery(ids, "{\"_id\":{\"$gt\":\"(1, 'a')\"}}"))
         .isEqualTo(termRange(Fields.ID_STRING, utf8("a"), false, null, false));
+        // bounds of one type are one range
+        assertThat(idQuery(ids, "{\"_id\":{\"$gte\":\"(2, '1')\",\"$lte\":\"(2, '5')\"}}"))
+        .isEqualTo(doubleRange(Fields.ID_NUMBER, 1, 5));
+        assertThat(idQuery(ids, "{\"_id\":{\"$gt\":\"(5, '2')\",\"$lt\":\"(5, '5')\"}}"))
+        .isEqualTo(longRange(Fields.ID_DATE, 3, 4));
+        assertThat(idQuery(ids, "{\"_id\":{\"$gt\":\"(1, 'a')\",\"$lt\":\"(2, '5')\"}}"))
+        .isEqualTo(and(List.of(termRange(Fields.ID_STRING, utf8("a"), false, null, false),
+                               doubleRange(Fields.ID_NUMBER, Double.NEGATIVE_INFINITY, Math.nextDown(5.0)))));
     }
 
     private static QueryDescription idQuery(IdType ids, String filter) throws Exception
