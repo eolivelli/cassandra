@@ -130,6 +130,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = "AT INVOKE publish" + FaultPointRule.COMPILE,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.PUBLISH + "\")"),
+                   @BMRule(name = "a truncate of the open shards",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.LiveShards",
+                           targetMethod = "truncate",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.EMPTY_SHARDS + "\")"),
                    @BMRule(name = "a truncate given to its thread",
                            targetClass = "org.apache.cassandra.concurrent.ThreadPoolExecutorPlus",
                            targetMethod = "submit(java.util.concurrent.Callable)",
@@ -189,6 +195,7 @@ public class LiveShardsFailureTest extends CQLTester
     static final String CHECKED = "check that looked at the rows";
     static final String DELETE_FILES = "deletion of the files";
     static final String PUBLISH = "publication of the shards";
+    static final String EMPTY_SHARDS = "truncate of the open shards";
     static final String START_TRUNCATE = "start of a truncate";
     static final String DELETE_ALL = "deletion of every document";
     static final String TRUNCATE_COMMIT = "commit of a truncate";
@@ -1562,8 +1569,8 @@ public class LiveShardsFailureTest extends CQLTester
     }
 
     /**
-     * A truncate after the writes are queued and before the shards are published empties nothing: the index is not
-     * reported as built with the documents of the truncated rows, until a truncate that empties the shards.
+     * A truncate after the writes are queued and before the shards are published finds no shard to empty: they are
+     * emptied once published, and the index is built without the documents of the truncated rows.
      */
     @Test
     public void testTruncateDuringTheOpening() throws Throwable
@@ -1579,10 +1586,93 @@ public class LiveShardsFailureTest extends CQLTester
             assertReturns(publish, () -> execute("TRUNCATE %s"));
         }
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
-        assertThat(index.lifecycle().shards()).isNotNull();
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        for (ShardQueue queue : index.lifecycle().shards().queues().queues())
+            queue.refresh();
+        assertThat(liveDocuments(index)).isZero();
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"a\":2}");
+        getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        assertThat(liveDocuments(index)).isEqualTo(1);
+    }
+
+    /**
+     * The failure of a truncate that the opening makes in place of one that found no shards leaves the index building,
+     * as that of any other truncate, and does not fail the initialization.
+     */
+    @Test
+    public void testFailureOfTheTruncateOfTheOpening() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index;
+        try (Fault truncate = FaultPoints.fail(EMPTY_SHARDS, () -> new IllegalStateException("cannot truncate")))
+        {
+            try (Fault publish = FaultPoints.stop(PUBLISH))
+            {
+                createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+                index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+                publish.awaitHit();
+                assertReturns(publish, () -> execute("TRUNCATE %s"));
+            }
+            truncate.awaitHit();
+        }
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertThat(index.status().failure()).isNull();
         assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
         execute("TRUNCATE %s");
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+    }
+
+    /**
+     * A drop beside a truncate that the opening makes in place of one that found no shards ends the opening.
+     */
+    @Test
+    public void testDropDuringTheTruncateOfTheOpening() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index;
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            try (Fault publish = FaultPoints.stop(PUBLISH))
+            {
+                createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+                index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+                publish.awaitHit();
+                // the truncate of the opening waits for this batch
+                execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+                apply.awaitHit();
+                assertReturns(publish, () -> execute("TRUNCATE %s"));
+            }
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> index.lifecycle().shards() != null);
+            assertReturns(apply, () -> dropIndex("DROP INDEX %s.docs"));
+        }
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertThat(index.lifecycle().shards()).isNull();
+        assertNoFiles(index);
+    }
+
+    /**
+     * The table is looked at before the opening ends, so a write that comes right after it starts no build of the rows
+     * that the shards may miss.
+     */
+    @Test
+    public void testWriteRightAfterTheOpening() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index;
+        try (Fault fault = FaultPoints.fail(SECOND_SHARD, () -> new IOException("broken disk")))
+        {
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            assertThatThrownBy(() -> index.lifecycle().initialization().get(1, TimeUnit.MINUTES))
+            .isInstanceOf(ExecutionException.class);
+        }
+        // nothing else writes to the node meanwhile, so no earlier write is waited for
+        index.lifecycle().getInitializationTask().call();
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
         assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+        assertThat(getCurrentColumnFamilyStore().getLiveSSTables()).isEmpty();
     }
 
     /**

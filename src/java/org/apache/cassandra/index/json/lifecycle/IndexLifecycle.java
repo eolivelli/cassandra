@@ -307,7 +307,7 @@ public final class IndexLifecycle
             initializedWith(current.role());
             if (!current.handlesDocuments() || !awaitEarlierCloses(current.nonce()))
                 return false;
-            // before the writes are queued: a truncate that comes before the shards are published empties nothing
+            // before the writes are queued: a truncate that comes before the shards are published finds none
             long voids = voids();
             LiveShards opened = LiveShards.open(table, current, writes.get(), this::shardsFailed, this::reportCoverage);
             if (!publish(opened))
@@ -315,7 +315,12 @@ public final class IndexLifecycle
                 opened.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, false);
                 return false;
             }
-            new WritesCheck(opened, voids, checked).start();
+            if (voids == voids())
+                // at once: a row written after the opening is queued, but the look at the table takes it for missed
+                new WritesCheck(opened, voids, checked).run();
+            else
+                // a truncate that found no shards to empty
+                truncateOrVoid(opened, voidChecks(), checked);
             return true;
         }
     }
@@ -388,13 +393,8 @@ public final class IndexLifecycle
             this.opened = opened;
             this.voids = voids;
             this.checked = checked;
-        }
-
-        void start()
-        {
             barrier.issue();
             deadline = nanoTime() + DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.NANOSECONDS);
-            schedule();
         }
 
         private void schedule()
@@ -889,16 +889,7 @@ public final class IndexLifecycle
         if (inert)
             return null;
         return () -> {
-            try
-            {
-                truncate();
-            }
-            catch (Throwable t)
-            {
-                logger.error("The truncate of JSON index {} on {} failed", view.metadata().name, table.metadata(), t);
-                voidChecks();
-                reportCoverage();
-            }
+            truncate();
             return null;
         };
     }
@@ -908,24 +899,58 @@ public final class IndexLifecycle
      */
     private void truncate()
     {
-        // before the look at the shards: the check of those that are opening then does not report them as built
+        // before the look at the shards: those that are opening are then truncated once they are published
         long voids = voidChecks();
         LiveShards open = shards;
-        if (open == null)
-            return;
+        if (open != null)
+            truncateOrVoid(open, voids, new AsyncPromise<>());
+    }
+
+    /**
+     * As {@link #truncate(LiveShards, long, AsyncPromise)}, but a failure is logged and leaves the index building.
+     */
+    private void truncateOrVoid(LiveShards open, long voids, AsyncPromise<Void> checked)
+    {
+        try
+        {
+            truncate(open, voids, checked);
+        }
+        catch (Throwable t)
+        {
+            logger.error("The truncate of JSON index {} on {} failed", view.metadata().name, table.metadata(), t);
+            voidChecks();
+            reportCoverage();
+            checked.trySuccess(null);
+        }
+    }
+
+    /**
+     * @param checked completed once the check of the table after the truncate, if any, has ended
+     */
+    private void truncate(LiveShards open, long voids, AsyncPromise<Void> checked)
+    {
         long timeout = DatabaseDescriptor.getRawConfig().json_index.flush_wait_timeout.toMilliseconds();
         open.truncate(timeout, TimeUnit.MILLISECONDS);
-        // dropped meanwhile
-        if (shards != open)
-            return;
-        // not left to the next tick of the refreshes, until which the index would be reported as built
-        String failure = open.queues().failure();
-        if (failure != null)
-            shardsFailed(failure);
-        else if (haveEarlierWritesEnded())
-            checked(open, voids, holdsNoRow(table));
-        else
-            new WritesCheck(open, voids, new AsyncPromise<>()).start();
+        // else dropped meanwhile
+        if (shards == open)
+        {
+            // not left to the next tick of the refreshes, until which the index would be reported as built
+            String failure = open.queues().failure();
+            if (failure != null)
+            {
+                shardsFailed(failure);
+            }
+            else if (haveEarlierWritesEnded())
+            {
+                checked(open, voids, holdsNoRow(table));
+            }
+            else
+            {
+                new WritesCheck(open, voids, checked).schedule();
+                return;
+            }
+        }
+        checked.trySuccess(null);
     }
 
     /** @see Index#getPreJoinTask(boolean) */
