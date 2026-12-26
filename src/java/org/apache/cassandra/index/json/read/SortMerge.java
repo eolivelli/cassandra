@@ -22,7 +22,6 @@ import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -176,7 +175,7 @@ final class SortMerge<R>
     private final SortMemory memory;
     private final List<Replica> states = new ArrayList<>();
     /** The entries that the bounds of the replicas do not cover. */
-    private final PriorityQueue<SortPosition> outOfPlace;
+    private final TreeSet<SortPosition> outOfPlace;
     /** The keys of the entries used. */
     private final Set<Bytes> seen = new HashSet<>();
     private final TreeMap<SortPosition, R> verified;
@@ -220,7 +219,7 @@ final class SortMerge<R>
         this.skip = Ints.checkedCast(skip);
         this.wanted = Ints.checkedCast(skip + pageSize);
         this.maxReads = maxRequest + (long) MAX_READS_PER_ROW * wanted;
-        this.outOfPlace = new PriorityQueue<>(order);
+        this.outOfPlace = new TreeSet<>(order);
         this.verified = new TreeMap<>(order);
         this.passed = new TreeSet<>(order);
         shares.forEach(this::add);
@@ -314,9 +313,7 @@ final class SortMerge<R>
         // only to read fewer rows: the page does not end before the bounds pass its last row
         if (isHeldBack(next))
             return null;
-        if (next == outOfPlace.peek())
-            return outOfPlace.poll();
-        return first.entries.poll();
+        return outOfPlace.remove(next) ? next : first.entries.poll();
     }
 
     /** Whether a replica can have an entry before the position that it has not sent. */
@@ -351,7 +348,7 @@ final class SortMerge<R>
     @Nullable
     private SortPosition firstEntry(@Nullable Replica first)
     {
-        SortPosition apart = outOfPlace.peek();
+        SortPosition apart = outOfPlace.isEmpty() ? null : outOfPlace.first();
         if (first == null)
             return apart;
         SortPosition inPlace = first.entries.peek();
@@ -441,12 +438,13 @@ final class SortMerge<R>
             }
             for (SortAnswer.Entry entry : answer.entries)
             {
+                // a replica sends those out of place again with each answer
+                if (seen.contains(entry.position.key()) || entry.isOutOfPlace && !outOfPlace.add(entry.position))
+                    continue;
+                if (!entry.isOutOfPlace)
+                    replica.entries.add(entry.position);
                 // until the end of the page, as its key is kept
                 memory.add(entry.position.bytes());
-                if (entry.isOutOfPlace)
-                    outOfPlace.add(entry.position);
-                else
-                    replica.entries.add(entry.position);
             }
             if (answer.bound == null)
                 replica.isExhausted = true;

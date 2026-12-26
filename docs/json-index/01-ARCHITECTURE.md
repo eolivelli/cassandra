@@ -279,7 +279,7 @@ applied to the row as stored.
 | :--- | :--- |
 | Partition key or top-level `_id` equality | the base table: nothing can be missed |
 | Unsorted filter (range read) | the index of **every replica of the consistency level**, merged |
-| Sort, BM25, vector, `json_index_count`, aggregations (search verb) | the index of **one replica per range**, at every consistency level. The rows returned are read at the requested level, and the replica searched is always one of the replicas read; the set of candidates has the consistency of one replica |
+| Sort, BM25, vector, `json_index_count`, aggregations (search verb) | the index of **one replica per range**, at every consistency level. The rows returned are read at the requested level, and the replica searched is always one of the replicas read; the set of candidates has the consistency of one replica. **A sort at a quorum level can miss a row acknowledged at quorum until the searched replica has it indexed**, and with `"refresh": "wait_for"` it gives read-your-writes only on one node; with `sort_searches_quorum`, off by default, it searches as many replicas as the level reads: only the refresh lag is left, and `wait_for` avoids it |
 
 **What a replica knows about its own gaps.** Everything a node knows to be missing from its index is in its set of
 pending entries, by token range, with a report level ([section 9.3](05-BUILDS-LIFECYCLE.md)):

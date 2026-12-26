@@ -1717,9 +1717,11 @@ Differences from the Data API:
 - **Visibility**
   - writes are visible to index queries after the indexing and refresh delay, except point reads and `_id`
     equality; `"refresh": "wait_for"` covers unsorted filters ([section 6.4](04-WRITE-PATH.md));
-  - sorted queries, counts and vector search find rows through one replica per range (sorts through as many as the
-    level reads with `sort_searches_quorum`)
-    ([section 3.2](01-ARCHITECTURE.md)).
+  - sorted queries, counts and vector search find rows through one replica per range ([section
+    3.2](01-ARCHITECTURE.md)). A sorted find at `LOCAL_QUORUM` can thus miss a row acknowledged at `LOCAL_QUORUM` until
+    the searched replica has it indexed, and `"refresh": "wait_for"` with a sort gives read-your-writes only on one
+    node. With `sort_searches_quorum`, off by default, a sort searches as many replicas as the level reads: only
+    the refresh delay is left, and `"wait_for"` avoids it.
 - **Filters**
   - `{"a": {}}` is equality with the empty object; the Data API adds no condition for it;
   - `{"a": [1, 2]}`, an array as an implicit `$eq`, is accepted; the Data API asks for `$eq`;

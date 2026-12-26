@@ -315,8 +315,9 @@ public class JsonIndexOptions
     public volatile Integer search_max_statements;
 
     /**
-     * Searches for a sorted query as many replicas of each row as its consistency level reads, instead of one: a row
-     * that a replica did not receive is then found, for about that many times the work.
+     * Searches for a sorted query as many replicas of each row as its consistency level reads, for about that many
+     * times the work. When false one is searched: a query at a quorum level can then miss a row that was acknowledged
+     * at quorum until that replica has it indexed, also when it waits for a refresh.
      */
     public volatile boolean sort_searches_quorum = false;
 

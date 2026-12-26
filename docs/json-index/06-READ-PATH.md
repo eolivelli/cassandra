@@ -497,8 +497,8 @@ such entry, and a count reads no row.
   one of them did not receive, or has not shown yet, is found on the other. A sort then has the guarantee of an
   unsorted filter, for about twice the searches; it fails when fewer replicas than that can search a range.
 - **Incomplete ranges.** The first requests leave them out. Another replica of the range is preferred; when each has
-  left it out, one is asked again and accepts it, and the client gets a warning. A page does not remember what the one before
-  learned.
+  left it out, one is asked again and accepts it, and the client gets a warning. A page does not remember what the one
+  before learned.
 - **`"refresh": "wait_for"`.** Each replica waits before its first search of a page until its index shows the writes
   that it received before the statement; the request says how long ago that was. On one node a sort then sees every write
   acknowledged before it. On several nodes only with `sort_searches_quorum`, at a level that overlaps that of the write:
@@ -854,8 +854,13 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
 | `SERIAL`, `LOCAL_SERIAL` | runs as `QUORUM` / `LOCAL_QUORUM` without Paxos | linearizable, one key | rejected |
 | `NODE_LOCAL` (debugging only, behind a system property) | rejected: it runs without a coordinator, so nothing would continue a search from its stop position | as a base read | rejected |
 
-- The **search** of a search-verb query reads one replica per range at every level (guarantee 2), unless
-  `sort_searches_quorum` is set for sorts ([section 10.4](#104-search-verb-search-then-fetch)).
+- The **search** of a search-verb query reads one replica per range at every level (guarantee 2). So a sorted find at a
+  quorum level can miss a row acknowledged at quorum until the searched replica has it indexed: when it did not receive
+  the write, until a hint or a repair brings it.
+- **`sort_searches_quorum`**, off by default, searches for a sort as many replicas as the level reads ([section
+  10.4](#104-search-verb-search-then-fetch)): a row acknowledged at a level that overlaps it is then in the index of one
+  of them, after the refresh. `"refresh": "wait_for"` with a sort gives read-your-writes only on one node or with this
+  setting on.
 - **Until the fetch from the supplier exists** a sort is refused at `ONE`, `LOCAL_ONE`, `TWO` and `THREE` when a range
   has several replicas: the row could be read from replicas that do not have it.
 - When too few replicas have a queryable index the read fails with `INDEX_NOT_AVAILABLE` or

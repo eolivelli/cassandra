@@ -129,6 +129,8 @@ final class SortReplicas implements SortMerge.Replicas
         /** Whether it took the place of a replica that had no room. */
         final boolean isAfterOverload;
         final boolean acceptIncomplete;
+        /** The documents that it could not sort: each answer counts them again. */
+        long leftOut;
 
         Attempt(InetAddressAndPort endpoint, TokenIntervals tokens, boolean isAfterOverload, boolean acceptIncomplete)
         {
@@ -150,7 +152,6 @@ final class SortReplicas implements SortMerge.Replicas
     private final Set<InetAddressAndPort> used = new LinkedHashSet<>();
     private final Map<InetAddressAndPort, RequestFailureReason> failures = new HashMap<>();
     private boolean hasIncomplete;
-    private long leftOut;
 
     /**
      * @param ranges the whole ring
@@ -243,7 +244,7 @@ final class SortReplicas implements SortMerge.Replicas
         return new ArrayList<>(ordered);
     }
 
-    private static TokenIntervals union(TokenIntervals a, TokenIntervals b)
+    static TokenIntervals union(TokenIntervals a, TokenIntervals b)
     {
         List<TokenIntervals.Interval> all = new ArrayList<>(a.intervals());
         all.addAll(b.intervals());
@@ -314,7 +315,8 @@ final class SortReplicas implements SortMerge.Replicas
                 continue;
             }
             hasIncomplete |= !answer.incomplete.isEmpty();
-            leftOut += answer.notes.getOrDefault(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, 0L);
+            attempt.leftOut = Math.max(attempt.leftOut,
+                                       answer.notes.getOrDefault(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, 0L));
             added.addAll(replaceExcluded(attempt, answer));
             answers.add(attempt.tokens.intervals().isEmpty() ? null : answer);
         }
@@ -366,10 +368,13 @@ final class SortReplicas implements SortMerge.Replicas
     }
 
     /**
-     * @return how many documents the replicas could not sort and left out
+     * @return how many documents the replicas could not sort and left out at most: two replicas can count the same one
      */
     long leftOut()
     {
+        long leftOut = 0;
+        for (Attempt attempt : attempts)
+            leftOut += attempt.leftOut;
         return leftOut;
     }
 

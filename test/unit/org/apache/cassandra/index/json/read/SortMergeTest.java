@@ -47,7 +47,7 @@ public class SortMergeTest
     private long rowBytes = 10;
     /** The entries of the index of each replica, in order: sort key by key. */
     private final List<List<SortPosition>> indexes = new ArrayList<>();
-    /** The entries that each replica gives apart, with its first answer. */
+    /** The entries that each replica gives apart, with each answer, those after its start. */
     private final Map<Integer, List<SortPosition>> apart = new HashMap<>();
     /** Where the rows are now, when it is not where the index has them; null for one that does not match. */
     private final Map<Bytes, SortPosition> moved = new HashMap<>();
@@ -96,9 +96,8 @@ public class SortMergeTest
         };
         try (SortMemory memory = new SortMemory(space))
         {
-            return new SortMerge<>(ORDER, asked -> new SortMerge.Answers(search(pageStart, asked), List.of()), rows, shares,
-                                   pageStart, skip, wanted,
-                                   128, maxRequest, memory).run();
+            return new SortMerge<>(ORDER, asked -> new SortMerge.Answers(search(pageStart, asked), List.of()), rows,
+                                   shares, pageStart, skip, wanted, 128, maxRequest, memory).run();
         }
         finally
         {
@@ -127,9 +126,9 @@ public class SortMergeTest
                 entries.add(new SortAnswer.Entry(entry, false));
             }
             SortPosition bound = isLast ? null : entries.get(entries.size() - 1).position;
-            if (request.continueAfter == null)
+            for (SortPosition entry : apart.getOrDefault(request.replica, List.of()))
             {
-                for (SortPosition entry : apart.getOrDefault(request.replica, List.of()))
+                if (request.continueAfter == null || ORDER.compare(entry, request.continueAfter) > 0)
                     entries.add(new SortAnswer.Entry(entry, true));
             }
             answers.add(SortReplicasTest.answer(entries, bound, List.of(), List.of()));
@@ -278,6 +277,23 @@ public class SortMergeTest
         apart.put(0, entries(3, 9));
         apart.put(1, entries(1));
         assertThat(page(null, 0, 7, 1).rows).containsExactly(1, 2, 3, 4, 5, 6, 9);
+    }
+
+    /** They come with every answer, and take memory once. */
+    @Test
+    public void testRepeatedEntriesOutOfPlace()
+    {
+        int[] sortKeys = new int[100];
+        List<SortPosition> repeated = new ArrayList<>();
+        for (int i = 0; i < sortKeys.length; i++)
+        {
+            sortKeys[i] = i + 1;
+            repeated.add(position(200, 101 + i));
+        }
+        replica(sortKeys);
+        apart.put(0, repeated);
+        assertThat(page(null, 0, 100, 1).rows).hasSize(100).startsWith(1, 2, 3).endsWith(99, 100);
+        assertThat(requests).hasSize(100);
     }
 
     @Test

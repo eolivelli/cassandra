@@ -284,6 +284,22 @@ public class SortReplicasTest
         assertThat(sent).hasSize(2);
     }
 
+    /** Every answer of a replica counts them. */
+    @Test
+    public void documentsLeftOutAreCountedOnce()
+    {
+        SortReplicas replicas = replicas(List.of(range(0, 99, 1, A)), request -> {
+            boolean isLast = request.continueAfter != null;
+            return new SortReplicas.Answer(new SortAnswer(List.of(), isLast ? null : row(1, 5, new Random(1)), List.of(),
+                                                          List.of(),
+                                                          Map.of(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, 7L),
+                                                          SortAnswer.Counters.NONE), null);
+        });
+        run(replicas);
+        assertThat(sent).hasSize(2);
+        assertThat(replicas.leftOut()).isEqualTo(7);
+    }
+
     // whole queries
 
     /** The rows that match, by key, and where they are. */
@@ -331,48 +347,70 @@ public class SortReplicasTest
         /** The keys that it gives apart. */
         final Set<Bytes> unsorted = new HashSet<>();
         TokenIntervals notIndexed = TokenIntervals.NONE;
+        /** The answers without a word of those not indexed. */
+        int answersBeforeExcluding;
+        /** Those that it has left out: it must not be asked for them again. */
+        TokenIntervals reported = TokenIntervals.NONE;
         TokenIntervals incomplete = TokenIntervals.NONE;
         @Nullable
         RequestFailureReason failure;
         /** The requests that it answers before it fails. */
         int answersBefore;
 
-        SortReplicas.Answer search(SortReplicas.Request request, @Nullable SortPosition pageStart, Random random)
+        /** The rows written since the last refresh are read: they leave fewer entries before the bound. */
+        boolean isReadingRows;
+
+        SortReplicas.Answer search(SortReplicas.Request request, @Nullable SortPosition pageStart, Database database,
+                                   Random random)
         {
             if (failure != null && answersBefore-- <= 0)
                 return failed(failure);
-            TokenIntervals searched = ReadRanges.difference(request.tokens, notIndexed);
-            TokenIntervals reported = ReadRanges.intersection(searched, incomplete);
+            assertThat(ReadRanges.intersection(request.tokens, reported)).isEqualTo(TokenIntervals.NONE);
+            TokenIntervals left = answersBeforeExcluding-- > 0
+                                  ? TokenIntervals.NONE
+                                  : ReadRanges.intersection(request.tokens, notIndexed);
+            reported = SortReplicas.union(reported, left);
+            TokenIntervals searched = ReadRanges.difference(request.tokens, left);
+            TokenIntervals lacking = ReadRanges.intersection(searched, incomplete);
             if (!request.acceptIncomplete)
-                searched = ReadRanges.difference(searched, reported);
+                searched = ReadRanges.difference(searched, lacking);
             TreeMap<SortPosition, Boolean> sorted = new TreeMap<>(ORDER);
             TreeMap<SortPosition, Boolean> apart = new TreeMap<>(ORDER);
             for (SortPosition entry : index.values())
             {
                 if (!searched.contains(entry.token()) || pageStart != null && ORDER.compare(entry, pageStart) <= 0)
                     continue;
+                if (request.continueAfter != null && ORDER.compare(entry, request.continueAfter) <= 0)
+                    continue;
                 if (unsorted.contains(entry.key()))
                     apart.put(entry, true);
-                else if (request.continueAfter == null || ORDER.compare(entry, request.continueAfter) > 0)
+                else
                     sorted.put(entry, true);
             }
             // cut by its bytes
             int max = random.nextInt(3) == 0 ? 1 + random.nextInt(request.maxEntries) : request.maxEntries;
             List<SortAnswer.Entry> entries = new ArrayList<>();
             SortPosition last = null;
+            int examined = 0;
             for (SortPosition entry : sorted.keySet())
             {
-                if (entries.size() == max)
+                if (examined == max)
                     break;
-                entries.add(new SortAnswer.Entry(entry, false));
+                examined++;
                 last = entry;
+                if (!isReadingRows)
+                {
+                    entries.add(new SortAnswer.Entry(entry, false));
+                    continue;
+                }
+                SortPosition now = database.rows.get(entry.key());
+                if (now != null && (pageStart == null || ORDER.compare(now, pageStart) > 0))
+                    entries.add(new SortAnswer.Entry(now, !now.equals(entry)));
             }
-            SortPosition bound = entries.size() == sorted.size() ? null : last;
-            if (request.continueAfter == null)
-                apart.keySet().forEach(entry -> entries.add(new SortAnswer.Entry(entry, true)));
-            TokenIntervals left = ReadRanges.intersection(request.tokens, notIndexed);
+            SortPosition bound = examined == sorted.size() ? null : last;
+            apart.keySet().forEach(entry -> entries.add(new SortAnswer.Entry(entry, true)));
             List<SortAnswer.Report> excluded = new ArrayList<>(reports(left, SortAnswer.Reason.NOT_INDEXED));
-            List<SortAnswer.Report> incompletes = reports(reported, SortAnswer.Reason.INCOMPLETE);
+            List<SortAnswer.Report> incompletes = reports(lacking, SortAnswer.Reason.INCOMPLETE);
             if (!request.acceptIncomplete)
                 excluded.addAll(incompletes);
             return new SortReplicas.Answer(answer(entries, bound, excluded,
@@ -391,7 +429,8 @@ public class SortReplicasTest
      * With one replica searched for each token, the indexes know every row, and rows that are gone. When all is in one
      * page they also have rows that moved to a later place, which the next page would not find. With two of three, one
      * replica of each row can know anything of it. One node fails, or has ranges
-     * that are not indexed or incomplete. The pages have the rows of a sort in memory.
+     * that are not indexed or incomplete, which it says with any answer. Some nodes read the rows of their entries, so
+     * their answers have fewer. The pages have the rows of a sort in memory.
      */
     @Test
     public void pagesAreThoseOfASortInMemory()
@@ -415,6 +454,8 @@ public class SortReplicasTest
             for (int key = 0; key < rows; key++)
                 addRow(row(key, random.nextLong(), random), ring, nodes, database, isQuorum,
                        isOnePage, random);
+            for (Node node : nodes.values())
+                node.isReadingRows = random.nextInt(3) == 0;
             Node faulty = nodes.get(endpoints.get(random.nextInt(endpoints.size())));
             RequestFailureReason[] reasons = { INDEX_BUILD_IN_PROGRESS, INDEX_NOT_AVAILABLE, INDEX_OVERLOADED,
                                                INDEX_RANGE_INCOMPLETE };
@@ -426,6 +467,7 @@ public class SortReplicasTest
             else if (random.nextBoolean())
             {
                 faulty.notIndexed = TokenIntervals.of(Math.min(0, random.nextLong()), Math.max(0, random.nextLong()));
+                faulty.answersBeforeExcluding = random.nextInt(4);
             }
             if (random.nextInt(4) == 0)
             {
@@ -512,12 +554,13 @@ public class SortReplicasTest
             ring.forEach((tokens, candidates) -> ranges.add(new SortReplicas.RingRange(tokens, candidates, copies)));
             SortPosition start = pageStart;
             int[] requests = new int[1];
+            nodes.values().forEach(node -> node.reported = TokenIntervals.NONE);
             SortReplicas replicas = new SortReplicas(ranges, ORDER, ConsistencyLevel.QUORUM, self, e -> true, asked -> {
                 List<SortReplicas.Answer> answers = new ArrayList<>();
                 for (SortReplicas.Request request : asked)
                 {
                     requests[0] += request.continueAfter == null ? 1 : 0;
-                    answers.add(nodes.get(request.endpoint).search(request, start, random));
+                    answers.add(nodes.get(request.endpoint).search(request, start, database, random));
                 }
                 return answers;
             });
