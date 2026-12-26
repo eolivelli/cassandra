@@ -656,6 +656,8 @@ public final class IndexReads
      * @param stopped whether the request was cancelled or its time is over
      * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression or sort by its paths, or
      * if no shard is open
+     * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when the index
+     * is not queryable on this node
      */
     SortSearch sortSearch(ColumnFamilyStore table,
                           SortRequest request,
@@ -668,8 +670,11 @@ public final class IndexReads
         if (expression.sort() == null)
             throw unavailable(metadata, "the expression of the index " + index.getIndexMetadata().name +
                                         " has no sort");
-        return new SortSearch(table, request, expression, openShards(metadata), replicated.get(table.keyspace), queries,
-                              space, maxTasks, stopped);
+        TokenIntervals tokens = replicated.get(table.keyspace);
+        // after the tokens: a node that gets those of another one has an index to build, and coordinators may not know
+        table.indexManager.checkQueryability(index);
+        return new SortSearch(table, request, expression, openShards(metadata), tokens, queries, space, maxTasks,
+                              stopped);
     }
 
     /**

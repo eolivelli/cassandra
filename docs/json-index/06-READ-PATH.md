@@ -633,6 +633,11 @@ coordinator gives an excluded range to another replica:
   fails with `INDEX_RANGE_INCOMPLETE` instead;
 - a range that no replica has indexed fails the query with `INDEX_NOT_AVAILABLE`.
 
+The replica checks that its index is queryable, as for a read, once it knows which ranges it replicates, and else fails
+with `INDEX_BUILD_IN_PROGRESS` or `INDEX_NOT_AVAILABLE`. The coordinator does not know yet of a build that has just
+started. A node that takes the ranges of a leaving one replicates them before it has built their rows, and without the
+check it would answer as if it had them all.
+
 **Fetch.** Point reads by key at the consistency level of the statement, with everything a point read has:
 freshness, read repair, speculative retry. The reads carry no row filter: the matcher runs on the coordinator
 after reconciliation, so replica filtering protection is not involved.

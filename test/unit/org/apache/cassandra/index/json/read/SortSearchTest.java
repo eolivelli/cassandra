@@ -61,6 +61,7 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.exceptions.IncompatibleSchemaException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.document.DocumentSort;
@@ -195,6 +196,24 @@ public class SortSearchTest extends CQLTester
         return new NodeSearches(new SearchExecutor(started::add, threads, slots),
                                 table -> table == getCurrentColumnFamilyStore() ? index.reads() : null,
                                 SearchSpace.node(), approxTime::now);
+    }
+
+    /**
+     * The coordinators may not know yet that the index is being built, as when this node takes the ranges of another
+     * one: the rows are in the table and not in the index.
+     */
+    @Test
+    public void testIndexNotBuilt() throws Throwable
+    {
+        writeRows();
+        SecondaryIndexManager indexes = getCurrentColumnFamilyStore().indexManager;
+        indexes.reportIndexBuilding(index);
+        assertThat(failure(request(BY_AGE, null, null, 10, MIB)))
+            .isEqualTo(RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
+        indexes.reportIndexFailed(index);
+        assertThat(failure(request(BY_AGE, null, null, 10, MIB))).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        indexes.reportIndexBuilt(index);
+        assertThat(answer(request(BY_AGE, null, null, 10, MIB)).entries).hasSize(10);
     }
 
     /** Waits until the indexer threads have applied what the shards have queued, which no reader shows yet. */
