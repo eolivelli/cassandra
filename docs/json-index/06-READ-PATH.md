@@ -442,7 +442,7 @@ then its key bytes. Positions are total: two entries never tie.
 
 1. **Every range of the query is searched by exactly one attempt**, or with `sort_searches_quorum` by one on each of
    as many replicas as the level reads, checked before sending. A range with no
-   assignable replica fails the query with `INDEX_NOT_AVAILABLE`.
+   assignable replica fails the query, with the reason of each replica that did not search it.
 2. **Every answer states its bound**: "exhausted", or the position up to which it is complete. All that the replica's
    index holds for the ranges of the attempt, up to the bound, is in the entries sent so far; nothing is known after it.
    **In a sort by path, a bound that is not "exhausted" lies strictly after the position the request started from**, so
@@ -462,15 +462,15 @@ such entry, and a count reads no row.
    one rack of 16 nodes and `LIMIT 10000` that is about 1,030 entries per node, 16,500 in all, instead of 11,000 per
    node.
 2. **Merge** the entries by position and compute the frontier.
-3. **Verify** the entries up to the frontier in order, in windows of the rows still missing plus `fetch_margin`, at most
-   `fetch_window` (default 128) keys; the window doubles, up to that maximum, after one that dropped more than half of
-   its rows. For each key: fetch the row, apply the matcher, recompute the sort keys from the row. A row that does not
-   match is dropped. A row that matches is **verified** at its recomputed position; one that lies before the start of
-   the page is dropped. Only the best `skip + LIMIT` verified rows are kept (below, `LIMIT` stands for that sum), and
-   those to skip only until no entry can precede them: of these the position alone is kept, and one that turns out to be
-   of the page, since a row read later precedes it, is read again. Whatever lies after the `LIMIT`-th one, a verified
-   row or an entry, is dropped at once, since that row can only move earlier. The key of a verified row stays among the
-   keys seen.
+3. **Verify** the entries up to the frontier in order, in windows of the rows still missing, plus `fetch_margin` once an
+   entry had no row that matches, at most `fetch_window` (default 128) keys; the window doubles, up to that maximum,
+   after one that dropped more than half of its rows. For each key: fetch the row, apply the matcher, recompute the sort
+   keys from the row. A row that does not match is dropped. A row that matches is **verified** at its recomputed
+   position; one that lies before the start of the page is dropped. Only the best `skip + LIMIT` verified rows are kept
+   (below, `LIMIT` stands for that sum), and those to skip only until no entry can precede them: of these the position
+   alone is kept, and one that turns out to be of the page, since a row read later precedes it, is read again. Whatever
+   lies after the `LIMIT`-th one, a verified row or an entry, is dropped at once, since that row can only move earlier.
+   The key of a verified row stays among the keys seen.
 4. **Stop** when `LIMIT` rows are verified and neither the frontier nor any entry still to verify lies before the
    `LIMIT`-th verified row; or when every attempt is exhausted and every entry verified. The first `LIMIT` verified
    rows, in order of recomputed position and without the first `skip`, are the answer.
@@ -492,17 +492,35 @@ such entry, and a count reads no row.
   request, which every replica would give for the documents that they all have. But a request of this verb concerns
   ranges, and the documents that one replica cannot sort differ after a crash or an import, so the coordinator of a sort
   has this rule of its own. When no replica is left the query fails with the reason of each, never with a short page.
-- **Several replicas of each range.** With `sort_searches_quorum` (default false) as many replicas search each range as
-  the level reads: 2 of 3 at `LOCAL_QUORUM`. Their entries are merged by key, so each row is read once, and a row that
-  one of them did not receive, or has not shown yet, is found on the other. A sort then has the guarantee of an
-  unsorted filter, for about twice the searches; it fails when fewer replicas than that can search a range.
+  The replicas that fail in one round are all known before their ranges move, and one that failed for other ranges is
+  asked last.
+- **A replica that does not answer**, as built: when the failure detector marks it down, or after half of the time that
+  the statement has left, its search is cancelled and its ranges move, once if it is only slow. When no other replica has
+  the ranges the coordinator waits for it until the deadline. Meanwhile the statement holds its thread and its place in
+  `search_max_statements`. Row 9.6b of the plan brings the rule of slow attempts of the table below, which acts much
+  earlier and leaves the slow attempt open.
+- **What a page can miss.** Every row returned matches and is what a read at the level gives.
+  - *One replica of each range*, the default: a page has the rows that the index of the replica searched shows. An
+    acknowledged write can be missing at any level, `ALL` included, until that replica has it refreshed; when it did not
+    receive the write, until a hint, a read repair or a repair brings it.
+  - *Several*, with `sort_searches_quorum`: as many replicas search each range as the level reads, 2 of 3 at
+    `LOCAL_QUORUM`, and at `EACH_QUORUM` a quorum of each datacenter. Their entries are merged by key, so each row is
+    read once. An acknowledged write is found when the levels of the write and of the read overlap and a replica in the
+    overlap has it refreshed. It costs about as many times the searches, and fails when fewer replicas can search a
+    range.
+  - *Several, with `"refresh": "wait_for"`*: read-your-writes.
+  - *Across pages*, in all these cases: a page starts after the position of the last row of the one before, so a row
+    whose index is behind can be missed by both. One that moved before that position between two pages is on none, and
+    one that moved after it is missed when the index searched still has it before. An unsorted filter, whose order never
+    changes, has no such case.
 - **Incomplete ranges.** The first requests leave them out. Another replica of the range is preferred; when each has
   left it out, one is asked again and accepts it, and the client gets a warning. A page does not remember what the one
   before learned.
 - **`"refresh": "wait_for"`.** Each replica waits before its first search of a page until its index shows the writes
-  that it received before the statement; the request says how long ago that was. On one node a sort then sees every write
-  acknowledged before it. On several nodes only with `sort_searches_quorum`, at a level that overlaps that of the write:
-  the one replica searched otherwise may not have received the write.
+  that it received before the statement; the request says how long ago that was. One that takes the place of another waits
+  too. On one node a sort then sees every write acknowledged before it. On several nodes only with
+  `sort_searches_quorum`, at a level that overlaps that of the write: the one replica searched otherwise may not have
+  received the write.
 - **A row on which the filter or the computation of its place fails** is left out and counted (`MatchFailures`), as in a
   query without a sort.
 - **By score.** Scores differ between replicas and refreshes, so a continuation of a BM25 or vector search asks the
@@ -599,7 +617,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | :--- | :--- |
 | Threads | never the read stage. The verb handler only admits the request; its segments run on the search executor (`search_threads`, half of the cores by default), and the last one sends the answer. Segments of different requests take turns, and one request holds at most half of the threads. Segments of a vector search run on their own executor (`vector_search_threads`) |
 | Admission on the replica | `search_max_concurrent` slots; a request costs the part of the node's ranges it covers, at least an eighth of a slot. A request without a slot or a thread `search_queue_timeout` (default 250 ms) after it came is answered with `INDEX_OVERLOADED`. A vector request takes no slot: it is admitted by its estimated cost ([section 14.2](07-SEARCH.md)) |
-| Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once** per statement; a second overload fails it with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which a driver retries on another coordinator when the statement is marked idempotent. A filter or a sort whose coordinator cannot make its first reservation in `search_space`, and a statement refused by the limits below, get that error instead: another coordinator may have room (section 10.3) |
+| Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once**: when a replica that took such a range is overloaded too, the statement fails with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which a driver retries on another coordinator when the statement is marked idempotent. A filter or a sort whose coordinator cannot make its first reservation in `search_space`, and a statement refused by the limits below, get that error instead: another coordinator may have room (section 10.3) |
 | Admission at the coordinator | a statement holds a thread of the native request stage until it ends, so their number is limited: `search_max_statements` (default a quarter of `native_transport_max_threads`, 32) sorted, BM25 and vector statements, and `aggregation_max_statements` (default 8, at most an eighth of those threads and at least 1) counts and aggregations. Beyond, the statement fails at once with the protocol's overloaded error, which names the setting. The sum of the two is at most half of `native_transport_max_threads`: at startup larger values are lowered to fit, neither below 1, with a warning; `nodetool json_index set` refuses them |
 | Slow attempts | the rule of section 10.3, with the same `search_max_moved`; the unit of choice is the whole attempt: either its own answer or those of all its substitutes, whichever is complete first |
 | Not supported | `NODE_LOCAL`, `SERIAL` and `LOCAL_SERIAL`, transient replicas: rejected |

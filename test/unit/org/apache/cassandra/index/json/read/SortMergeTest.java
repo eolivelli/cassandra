@@ -208,8 +208,8 @@ public class SortMergeTest
         replica(sortKeys);
         assertThat(page(null, 0, 2, 40).rows).containsExactly(41, 42);
         assertThat(requests).extracting(request -> request.maxEntries).containsExactly(12, 40);
-        // each window is twice the one before, as none of its rows matched, up to the entries that are there
-        assertThat(readSizes).containsExactly(12, 24, 16);
+        // each window is twice the one before at least, as none of its rows matched, up to the entries that are there
+        assertThat(readSizes).containsExactly(2, 10, 20, 20);
     }
 
     @Test
@@ -318,7 +318,14 @@ public class SortMergeTest
             sortKeys[i] = i + 1;
         replica(sortKeys);
         assertThat(page(null, 0, 5, 1000).rows).containsExactly(1, 2, 3, 4, 5);
-        assertThat(readSizes).containsExactly(15);
+        assertThat(readSizes).containsExactly(5);
+
+        // a margin is read once a row does not match
+        read.clear();
+        readSizes.clear();
+        moved.put(Bytes.wrap((byte) 3), null);
+        assertThat(page(null, 0, 5, 1000).rows).containsExactly(1, 2, 4, 5, 6);
+        assertThat(readSizes).containsExactly(5, 10);
     }
 
     /** The entries that do not match any more end the page before its time does. */

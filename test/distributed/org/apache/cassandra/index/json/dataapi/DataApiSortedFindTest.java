@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.dataapi;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -25,7 +26,10 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import com.datastax.driver.core.ProtocolVersion;
 import com.datastax.driver.core.Row;
+import com.datastax.driver.core.TypeCodec;
+import com.datastax.driver.core.utils.Bytes;
 import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.Before;
@@ -33,21 +37,26 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.Cluster;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.FBUtilities;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Sorted finds in pages against a sort in memory, with one replica searched for each row and with as many as
- * {@code LOCAL_QUORUM} reads.
+ * {@code LOCAL_QUORUM} reads. There are more nodes than copies: no node has every row.
  */
 public class DataApiSortedFindTest extends DataApiClusterTester
 {
-    private static final String CREATE_SORTED_INDEX = CREATE_INDEX + " WITH OPTIONS = {'sort_paths': 'n'}";
+    private static final String CREATE_SORTED_INDEX = CREATE_INDEX + " WITH OPTIONS = {'sort_paths': 'n', " +
+                                                      "'max_document_bytes': '20000'}";
     private static final String INSERT_ANY = "INSERT INTO " + TABLE + " (key, tx_id, doc_json) VALUES (?, now(), ?)";
     private static final String SCAN = "SELECT key, token(key), doc_json FROM " + TABLE;
-    private static final int ROWS = 400;
+    private static final int NODES = 4;
+    private static final int ROWS = 300;
     private static final int LIMIT = 1000;
 
     private Cluster cluster;
@@ -57,8 +66,11 @@ public class DataApiSortedFindTest extends DataApiClusterTester
     public void startCollection() throws Throwable
     {
         // the replicas that miss a write must stay behind
-        cluster = startCluster(config -> config.set("hinted_handoff_enabled", false));
+        cluster = startCluster(Cluster.build(NODES).withTokenCount(8),
+                               config -> config.set("hinted_handoff_enabled", false)
+                                               .set("range_request_timeout", "10s"));
         clients = connect(cluster);
+        clients.add(new Client(cluster, NODES));
         clients.get(0).session.execute(CREATE_TABLE);
         clients.get(0).session.execute(CREATE_SORTED_INDEX);
         clients.forEach(Client::awaitServing);
@@ -133,14 +145,10 @@ public class DataApiSortedFindTest extends DataApiClusterTester
         for (int direction : new int[]{ 1, -1 })
         {
             List<String> expected = sorted(clients.get(0), direction);
-            for (int first = 0; first < clients.size(); first++)
-            {
-                assertThat(find(first, direction, first == 0 ? 15 : 90)).isEqualTo(expected);
-                assertThat(clients.get(first).session.execute(clients.get(first).bind(FIND + " LIMIT 25",
-                                                                                      sort(direction)))
-                                                     .all()).extracting(DataApiClusterTester::id)
-                                                            .isEqualTo(expected.subList(0, 25));
-            }
+            // a page through each node in turn
+            assertThat(find(0, direction, 15)).isEqualTo(expected);
+            for (Client client : clients)
+                assertThat(ids(client.execute(FIND + " LIMIT 25", sort(direction)))).isEqualTo(expected.subList(0, 25));
         }
     }
 
@@ -185,7 +193,7 @@ public class DataApiSortedFindTest extends DataApiClusterTester
         // the others search for it until its index is built
         cluster.get(3).startup();
         awaitSeen(cluster, 3, "Up");
-        clients.add(new Client(cluster, 3));
+        clients.add(2, new Client(cluster, 3));
         assertSortedFindsInBothModes();
         assertThat(indexStatus(cluster.get(3))).isEqualTo("FULL_REBUILD_STARTED");
         endBuild(cluster.get(3));
@@ -264,14 +272,81 @@ public class DataApiSortedFindTest extends DataApiClusterTester
         awaitShown();
         cluster.filters().verbs(Verb.MUTATION_REQ.id).to(3).drop().on();
         cluster.filters().verbs(Verb.READ_REPAIR_REQ.id).to(3).drop().on();
-        write(clients.get(0), "missed", -5);
+        String missed = idOnNodesButTheLast();
+        write(clients.get(0), missed, -5);
         searchQuorum(true);
         for (Client client : clients)
-            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> firstId(client).equals("missed"));
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> firstId(client).equals(missed));
         searchQuorum(false);
-        assertThat(firstId(clients.get(2))).isNotEqualTo("missed");
-        assertThat(firstId(clients.get(0))).isEqualTo("missed");
-        assertThat(clients.get(2).version("missed")).isNotNull();
+        assertThat(firstId(clients.get(2))).isNotEqualTo(missed);
+        assertThat(firstId(clients.get(0))).isEqualTo(missed);
+        assertThat(clients.get(2).version(missed)).isNotNull();
+    }
+
+    /** @return the id of a row that the first three nodes replicate: each of them searches its own index for it */
+    private String idOnNodesButTheLast()
+    {
+        for (int i = 0; ; i++)
+        {
+            String id = "missed" + i;
+            byte[] key = Bytes.getArray(TypeCodec.tuple(clients.get(0).key(id).getType())
+                                                 .serialize(clients.get(0).key(id), ProtocolVersion.NEWEST_SUPPORTED));
+            if (!cluster.get(NODES).callOnInstance(
+                () -> StorageService.instance.getNaturalReplicasForToken(KEYSPACE, ByteBuffer.wrap(key))
+                                             .endpoints().contains(FBUtilities.getBroadcastAddressAndPort())))
+                return id;
+        }
+    }
+
+    /** Its ranges are searched on the others once half of the time is over. */
+    @Test
+    public void testReplicaThatDoesNotAnswer()
+    {
+        awaitShown();
+        cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_REQ.id).to(2).drop().on();
+        for (boolean isQuorum : new boolean[]{ false, true })
+        {
+            searchQuorum(isQuorum);
+            assertThat(ids(clients.get(0).execute(FIND + " LIMIT 25", sort(1))))
+                .isEqualTo(sorted(clients.get(0), 1).subList(0, 25));
+        }
+    }
+
+    /**
+     * Its index has too many documents without a sort key, so it leaves out their ranges, which others search. When all
+     * have too many, one searches them and the client is told.
+     */
+    @Test
+    public void testReplicaThatLeavesOutRanges()
+    {
+        cluster.forEach(node -> node.runOnInstance(
+            () -> DatabaseDescriptor.getRawConfig().json_index.skip_validation = true));
+        String pad = "x".repeat(20_000);
+        for (int i = 0; i < 20; i++)
+            clients.get(0).execute(INSERT_ANY, clients.get(0).key("large" + i),
+                                   document("large" + i, "'n': " + i + ", 'pad': '" + pad + '\''));
+        awaitShown();
+        rereadNoRow(cluster.get(2));
+        assertSortedFindsInBothModes();
+        assertThat(warnings(1)).isEmpty();
+
+        cluster.forEach(DataApiSortedFindTest::rereadNoRow);
+        searchQuorum(false);
+        List<String> found = find(1, 1, LIMIT);
+        assertThat(sorted(clients.get(0), 1)).containsSubsequence(found).hasSizeGreaterThan(found.size());
+        assertThat(warnings(1)).anyMatch(warning -> warning.contains("may lack a few rows"))
+                               .anyMatch(warning -> warning.contains("leaves out up to"));
+        assertNoErrorLogged(cluster);
+    }
+
+    private static void rereadNoRow(IInvokableInstance node)
+    {
+        node.runOnInstance(() -> DatabaseDescriptor.getRawConfig().json_index.max_recheck_rows = 0);
+    }
+
+    private List<String> warnings(int client)
+    {
+        return clients.get(client).execute(FIND + " LIMIT " + LIMIT, sort(1)).getExecutionInfo().getWarnings();
     }
 
     /** A search of two replicas waits for the refresh on one that has the write at least. */

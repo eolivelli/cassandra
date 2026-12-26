@@ -146,6 +146,7 @@ public class SortedQueryTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(mode);
         assertThat(NodeSearches.node().size()).isZero();
         assertThat(SearchSpace.node().reserved()).isZero();
+        assertThat(SortStatements.node().running()).isZero();
     }
 
     private static JsonIndexOptions settings()

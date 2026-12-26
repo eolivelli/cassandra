@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
@@ -48,6 +49,7 @@ import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.document.DocumentSettings;
@@ -56,8 +58,10 @@ import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.locator.AbstractReplicationStrategy;
+import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InOurDc;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.NetworkTopologyStrategy;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.locator.ReplicaPlan;
 import org.apache.cassandra.locator.ReplicaPlans;
@@ -86,7 +90,7 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.preciseTime;
  * The rows are read by key at the consistency level of the statement and matched here, so a page has no row that a
  * read at that level would not give. The keys are those that the index of one replica of each range has: the page
  * lacks, without a sign, a row that this replica did not receive or has not shown yet. With {@code sort_searches_quorum} as
- * many replicas are searched as the level reads, so one of them has every row written at a level that overlaps it.
+ * many replicas are searched as the level reads, so each row written at a level that overlaps it is on one of them.
  */
 final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<FilteredPartition>
 {
@@ -107,6 +111,8 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     }
 
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
+    /** How often a search that lasts is checked against the state of its node. */
+    private static final long LIVENESS_CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
     private final TableMetadata table;
     private final PartitionRangeReadQuery range;
@@ -222,6 +228,7 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     {
         Keyspace keyspace = Keyspace.open(table.keyspace);
         AbstractReplicationStrategy strategy = keyspace.getReplicationStrategy();
+        IEndpointSnitch snitch = DatabaseDescriptor.getEndpointSnitch();
         Map<InetAddressAndPort, Boolean> knownVerbs = new HashMap<>();
         List<SortReplicas.RingRange> ranges = new ArrayList<>();
         for (Range<Token> part : ringParts(strategy.getTokenMetadata().sortedTokens()))
@@ -240,9 +247,16 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
                 if (knownVerbs.computeIfAbsent(replica.endpoint(), JsonIndexVerbs::isKnownBy))
                     candidates.add(replica.endpoint());
             }
-            int copies = settings.sort_searches_quorum ? plan.contacts().size() : 1;
+            boolean isQuorum = settings.sort_searches_quorum;
             for (TokenIntervals tokens : ReadRanges.sliceParts(part))
-                ranges.add(new SortReplicas.RingRange(tokens, candidates, copies));
+            {
+                if (isQuorum && consistency == ConsistencyLevel.EACH_QUORUM
+                    && strategy instanceof NetworkTopologyStrategy)
+                    ranges.addAll(SortReplicas.RingRange.ofDatacenters(tokens, candidates, plan.contacts().endpoints(),
+                                                                       snitch::getDatacenter));
+                else
+                    ranges.add(new SortReplicas.RingRange(tokens, candidates, isQuorum ? plan.contacts().size() : 1));
+            }
         }
         return ranges;
     }
@@ -276,7 +290,7 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     {
         long deadline = deadline();
         long elapsedNanos = Math.max(0, preciseTime.now() - requestTime.startedAtNanos());
-        List<Search> searches = new ArrayList<>(requests.size());
+        List<Search> started = new ArrayList<>(requests.size());
         List<SortReplicas.Answer> answers = new ArrayList<>(requests.size());
         try
         {
@@ -289,20 +303,28 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
                                                       request.continueAfter, request.maxEntries, maxBytes,
                                                       request.acceptIncomplete, range.nowInSec(), elapsedNanos);
                 Search search = new Search(request.endpoint, message);
-                searches.add(search);
+                started.add(search);
                 search.start(deadline);
             }
-            for (Search search : searches)
+            // the other half is for the replicas that take the place of slow ones
+            long now = preciseTime.now();
+            long moveAt = now + (deadline - now) / 2;
+            for (int i = 0; i < started.size(); i++)
             {
-                if (!search.ended.awaitUntilThrowUncheckedOnInterrupt(deadline))
-                    throw new ReadTimeoutException(consistency, answers.size(), searches.size(), false);
-                answers.add(new SortReplicas.Answer(search.answer, search.failure));
+                Search search = started.get(i);
+                if (search.awaitEnd(moveAt)
+                    || !requests.get(i).canMove() && search.awaitEnd(deadline))
+                    answers.add(new SortReplicas.Answer(search.answer, search.failure));
+                else if (preciseTime.now() < deadline)
+                    answers.add(new SortReplicas.Answer(null, RequestFailureReason.TIMEOUT));
+                else
+                    throw new ReadTimeoutException(consistency, answers.size(), started.size(), false);
             }
             return answers;
         }
         finally
         {
-            for (Search search : searches)
+            for (Search search : started)
                 search.cancelIfRunning();
         }
     }
@@ -404,6 +426,21 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
             Message<SortRequest> message = Message.out(Verb.JSON_INDEX_SEARCH_REQ, request, deadline)
                                                   .withFlag(MessageFlag.CALL_BACK_ON_FAILURE);
             MessagingService.instance().sendWithCallback(message, endpoint, this);
+        }
+
+        /**
+         * @return false when the search has not ended by then, or cannot, since its node is down
+         */
+        boolean awaitEnd(long until)
+        {
+            while (true)
+            {
+                long now = preciseTime.now();
+                if (ended.awaitUntilThrowUncheckedOnInterrupt(Math.min(until, now + LIVENESS_CHECK_NANOS)))
+                    return true;
+                if (now >= until || !FailureDetector.instance.isAlive(endpoint))
+                    return false;
+            }
         }
 
         void cancelIfRunning()

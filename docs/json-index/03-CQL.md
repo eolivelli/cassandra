@@ -1799,11 +1799,10 @@ document as one JSON column, with one document index, created with the option `'
   `{"_id": {"$gt": "(2, '9')"}}`, `{"_id": "(1, 'it''s')"}`. The types are those of the key: 1 string, `$uuid` and
   `$objectId`, 2 number, 3 boolean, 4 null, 5 date in milliseconds. A range on null is refused by the Data API itself.
 - **Sort paths.** `createCollection` takes an optional list `options.sort.paths`, which becomes the option `sort_paths`.
-  A sort whose every path is in the list goes to the index, at `LOCAL_QUORUM`, the level of the Data API. While nodes
-  join or leave, until row 9.5b of the plan, a sort can lack the rows of a range that moves. A sort on another path is
-  always done in memory by the Data API, over the rows of the filter, as with super shredding. The list cannot change
-  after the creation in the first release. The text of the expression must be the same on every page of the driver: a
-  paging state is refused with another text, one that only formats the JSON differently included.
+  A sort whose every path is in the list goes to the index, at `LOCAL_QUORUM`, the level of the Data API. A sort on
+  another path is always done in memory by the Data API, over the rows of the filter, as with super shredding. The list
+  cannot change after the creation in the first release. The text of the expression must be the same on every page of the
+  driver: a paging state is refused with another text, one that only formats the JSON differently included.
 - **`countDocuments`** with a limit of n reads the keys of the filter with `LIMIT n + 1`: a row more than n means that
   there is more.
 - **Errors.** It recognises a refused document and a refused filter by the two beginnings of section 5.2. It speaks

@@ -33,6 +33,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.exceptions.ReadFailureException;
+import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.engine.Bytes;
@@ -46,6 +47,7 @@ import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_NOT_AVA
 import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_OVERLOADED;
 import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_RANGE_INCOMPLETE;
 import static org.apache.cassandra.exceptions.RequestFailureReason.READ_TOO_MANY_TOMBSTONES;
+import static org.apache.cassandra.exceptions.RequestFailureReason.TIMEOUT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -59,6 +61,8 @@ public class SortReplicasTest
     private static final InetAddressAndPort A = endpoint(1);
     private static final InetAddressAndPort B = endpoint(2);
     private static final InetAddressAndPort C = endpoint(3);
+    private static final InetAddressAndPort D = endpoint(4);
+    private static final InetAddressAndPort E = endpoint(5);
 
     private static InetAddressAndPort endpoint(int number)
     {
@@ -241,6 +245,104 @@ public class SortReplicasTest
         assertThat(sent).hasSize(2);
     }
 
+    /** The tokens of one do not go to the other, which has just refused. */
+    @Test
+    public void replicasThatFailTogether()
+    {
+        List<SortReplicas.RingRange> ranges = List.of(range(0, 9, 1, A, B, C), range(10, 19, 1, B, D, E));
+        run(replicas(ranges, request -> request.endpoint.equals(A) || request.endpoint.equals(B)
+                                        ? failed(INDEX_OVERLOADED)
+                                        : null));
+        assertThat(sent).hasSize(2);
+        assertThat(sent(1)).isEqualTo(Map.of(C, TokenIntervals.of(0, 9), D, TokenIntervals.of(10, 19)));
+
+        // one that failed for other tokens is better than none
+        sent.clear();
+        run(replicas(List.of(range(0, 9, 1, A, B), range(10, 19, 1, B, C)), request -> {
+            if (sent.size() > 1)
+                return null;
+            return request.endpoint.equals(A) || request.endpoint.equals(B) ? failed(INDEX_NOT_AVAILABLE) : null;
+        }));
+        assertThat(sent(1)).isEqualTo(Map.of(B, TokenIntervals.of(0, 9), C, TokenIntervals.of(10, 19)));
+    }
+
+    /** The coordinator gives up a slow one early only when another can take its place, and once. */
+    @Test
+    public void slowReplicaIsReplacedOnce()
+    {
+        Map<InetAddressAndPort, Boolean> canMove = new HashMap<>();
+        Function<SortReplicas.Request, SortReplicas.Answer> firstIsSlow = request -> {
+            canMove.put(request.endpoint, request.canMove());
+            return request.endpoint.equals(A) ? failed(TIMEOUT) : null;
+        };
+        run(replicas(List.of(range(0, 9, 1, A, B, C), range(10, 19, 1, D)), firstIsSlow));
+        assertThat(canMove).isEqualTo(Map.of(A, true, B, false, D, false));
+        assertThat(sent(1)).isEqualTo(Map.of(B, TokenIntervals.of(0, 9)));
+
+        // the last reason counts
+        assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 1, A, B)), request ->
+            failed(request.endpoint.equals(A) ? TIMEOUT : INDEX_NOT_AVAILABLE))))
+        .isInstanceOf(ReadFailureException.class);
+        assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 1, A, B)), request ->
+            failed(request.endpoint.equals(A) ? INDEX_NOT_AVAILABLE : TIMEOUT))))
+        .isInstanceOf(ReadTimeoutException.class);
+    }
+
+    /** As many copies in each datacenter as the level reads there, whichever replica is near, also after a failure. */
+    @Test
+    public void copiesOfEachDatacenter()
+    {
+        InetAddressAndPort f = endpoint(6);
+        TokenIntervals tokens = TokenIntervals.of(0, 9);
+        List<InetAddressAndPort> candidates = List.of(A, B, C, D, E, f);
+        List<SortReplicas.RingRange> ranges =
+            SortReplicas.RingRange.ofDatacenters(tokens, candidates, List.of(A, B, D, E),
+                                                 endpoint -> List.of(A, B, C).contains(endpoint) ? "near" : "far");
+        run(replicas(ranges, request -> request.endpoint.equals(D) ? failed(INDEX_NOT_AVAILABLE) : null));
+        assertThat(sent(0)).isEqualTo(Map.of(A, tokens, B, tokens, D, tokens, E, tokens));
+        assertThat(sent(1)).isEqualTo(Map.of(f, tokens));
+    }
+
+    /**
+     * A has the row 9 where it was, sends its entries up to 40, and fails. B has the row where it is now, before that:
+     * it is asked from the start of the page.
+     */
+    @Test
+    public void replacementStartsFromTheStartOfThePage()
+    {
+        Database database = new Database();
+        List<SortPosition> old = new ArrayList<>();
+        for (int key = 1; key <= 8; key++)
+            old.add(position(10 * key, key));
+        List<SortPosition> current = new ArrayList<>(old);
+        current.add(2, position(20, 9));
+        old.add(position(90, 9));
+        current.forEach(row -> database.rows.put(row.key(), row));
+        SortReplicas replicas = replicas(List.of(range(0, 9, 1, A, B)), request -> {
+            boolean isFirst = request.endpoint.equals(A);
+            if (isFirst && sent.size() > 1)
+                return failed(INDEX_NOT_AVAILABLE);
+            List<SortAnswer.Entry> entries = new ArrayList<>();
+            for (SortPosition entry : isFirst ? old.subList(0, 4) : current)
+            {
+                if (request.continueAfter == null || ORDER.compare(entry, request.continueAfter) > 0)
+                    entries.add(new SortAnswer.Entry(entry, false));
+            }
+            return new SortReplicas.Answer(answer(entries, isFirst ? position(40, 4) : null, List.of(), List.of()),
+                                           null);
+        });
+        try (SortMemory memory = memory())
+        {
+            assertThat(new SortMerge<>(ORDER, replicas, database, replicas.start(), null, 0, 6, 128, 1000, memory)
+                       .run().rows).isEqualTo(current.subList(0, 6));
+        }
+    }
+
+    private static SortPosition position(int sortKey, int key)
+    {
+        return new SortPosition(List.of(Bytes.wrap((byte) sortKey)), 5, Bytes.wrap((byte) key));
+    }
+
     /** A replica that does not advance would be asked for ever. */
     @Test
     public void replicaThatStaysAtItsStartIsReplaced()
@@ -356,7 +458,6 @@ public class SortReplicasTest
         RequestFailureReason failure;
         /** The requests that it answers before it fails. */
         int answersBefore;
-
         /** The rows written since the last refresh are read: they leave fewer entries before the bound. */
         boolean isReadingRows;
 
@@ -427,7 +528,7 @@ public class SortReplicasTest
 
     /**
      * With one replica searched for each token, the indexes know every row, and rows that are gone. When all is in one
-     * page they also have rows that moved to a later place, which the next page would not find. With two of three, one
+     * page each also has some rows at another place, which the next page would not find. With two of three, one
      * replica of each row can know anything of it. One node fails, or has ranges
      * that are not indexed or incomplete, which it says with any answer. Some nodes read the rows of their entries, so
      * their answers have fewer. The pages have the rows of a sort in memory.
@@ -458,7 +559,7 @@ public class SortReplicasTest
                 node.isReadingRows = random.nextInt(3) == 0;
             Node faulty = nodes.get(endpoints.get(random.nextInt(endpoints.size())));
             RequestFailureReason[] reasons = { INDEX_BUILD_IN_PROGRESS, INDEX_NOT_AVAILABLE, INDEX_OVERLOADED,
-                                               INDEX_RANGE_INCOMPLETE };
+                                               INDEX_RANGE_INCOMPLETE, TIMEOUT };
             if (random.nextBoolean())
             {
                 faulty.failure = reasons[random.nextInt(reasons.length)];
@@ -529,7 +630,9 @@ public class SortReplicasTest
             SortPosition entry = row;
             if (isQuorum && i == 0 && isBehind)
                 entry = random.nextBoolean() ? null : other;
-            else if (isBehind && isOnePage && ORDER.compare(other, row) < 0)
+            else if (!isQuorum && isOnePage && random.nextInt(4) == 0)
+                entry = new SortPosition(List.of(Bytes.wrap((byte) random.nextInt(20))), row.token(), row.key());
+            else if (isQuorum && isBehind && isOnePage && ORDER.compare(other, row) < 0)
                 entry = other;
             if (entry != null)
                 node.index.put(row.key(), entry);

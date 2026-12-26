@@ -185,6 +185,8 @@ final class SortMerge<R>
     private final TreeSet<SortPosition> passed;
     /** The least rows to read at once: twice the last ones, when most of these did not match. */
     private int minWindow;
+    /** Whether an entry had no row that matches: more are then read than the rows still to find. */
+    private boolean hasMissed;
     /** Whether a row that matches was left out because the page was full. */
     private boolean hasDropped;
 
@@ -278,7 +280,8 @@ final class SortMerge<R>
      */
     private List<SortPosition> nextEntries()
     {
-        int size = Math.min(window(), Math.max(minWindow, wanted - verified.size() + margin()));
+        int missing = wanted - verified.size();
+        int size = Math.min(window(), Math.max(minWindow, hasMissed || missing == 0 ? missing + margin() : missing));
         List<SortPosition> entries = new ArrayList<>();
         while (entries.size() < size)
         {
@@ -370,6 +373,7 @@ final class SortMerge<R>
         memory.add(expected);
         Map<SortPosition, R> read = rows.read(entries);
         memory.remove(expected);
+        hasMissed |= read.size() < entries.size();
         minWindow = read.size() * 2 < entries.size() ? Ints.saturatedCast(entries.size() * 2L) : 0;
         for (Map.Entry<SortPosition, R> row : read.entrySet())
         {

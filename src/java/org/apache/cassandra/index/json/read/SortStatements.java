@@ -62,6 +62,12 @@ final class SortStatements
         return this::end;
     }
 
+    @VisibleForTesting
+    synchronized int running()
+    {
+        return running;
+    }
+
     private synchronized void end()
     {
         running--;
