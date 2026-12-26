@@ -312,20 +312,21 @@ too few are left for the level. The search verb is never sent to a node that doe
 | full partition key `=` / `IN` | point read: no Lucene ([section 10.2](06-READ-PATH.md)) |
 | part of a composite partition key | rejected with `expr`: restrict the whole key or none |
 | `token()` range | intersected with `_token` |
-| restrictions on other columns, with `ALLOW FILTERING` | accepted at `ONE` and `LOCAL_ONE`, as a filter after the matcher. **Rejected at every other level**, point reads included, and with `sort` |
+| restrictions on columns outside the primary key, with `ALLOW FILTERING` | accepted at `ONE` and `LOCAL_ONE`, as a filter after the matcher. **Rejected at every other level**, point reads included, and with `sort` |
 | `LIMIT` | page or top-K size; required with `sort`, where `LIMIT + skip` is at most `search_max_limit` |
 | page size with `sort` | ignored: all `LIMIT` rows return in one page, which is what the memory bounds of [section 10.4](06-READ-PATH.md) cover |
 | `PER PARTITION LIMIT` | no effect |
 | `SELECT DISTINCT` | rejected with `expr` |
-| `expr` under a CQL `OR`, CQL `ORDER BY` with `expr` | rejected |
-| `SELECT count(*)` and every other aggregate, `GROUP BY`, user-defined aggregates | computed on the row path over at most `count_max_rows` (default 1000) matching rows: the read asks for one more, and the query fails beyond it, pointing to `json_index_count` ([section 11](06-READ-PATH.md)). Rejected with `sort`. Point reads are not bounded |
+| `expr` under a CQL `OR`, at any depth and at every consistency level; CQL `ORDER BY` with `expr` | rejected: the index would select the rows of one branch only. `$or` in the filter is the way to write it |
+| `SELECT count(*)` and every other aggregate, `GROUP BY`, user-defined aggregates | computed on the row path over at most `count_max_rows` (default 1000) matching rows, in the whole statement; for a paged `GROUP BY` without `OFFSET`, on each client page, so smaller pages get past the bound. The read asks for one more, and the query fails beyond it; once `json_index_count` exists ([section 11](06-READ-PATH.md)) the message points to it for a plain count, which it can replace, not for a `GROUP BY`. Rejected with `sort`. Point reads, the reads of the keys of `_id` included, are not bounded |
 | `json_index_count(doc)`, `json_index_aggs(doc)` | [section 11](06-READ-PATH.md) |
 | `json_index_similarity(doc)`, `json_index_score(doc)` | a `float` per row, beside any other selected column: the similarity of a vector sort, the score of a BM25 sort ([section 14](07-SEARCH.md)). An error with any other query, and on any column but the indexed one. Phase 6 |
 | any projection | allowed: the expression adds the JSON column to the columns the replicas read |
 
 **Why other columns are rejected above `ONE`.** The JSON that matches may be on replica A only and `other = 1` on
 replica B only. The merged row matches, but A drops it for the other column, and B's index does not select the key:
-the row would be missing without a sign. The level is known at execution, so the check runs there.
+the row would be missing without a sign. The replicas cannot disagree on the primary key of a row, so clustering columns
+can be restricted at every level. The level is known at execution, so the check runs there.
 
 **Permissions.** `expr` and the `json_index_*` functions need `SELECT` on the table (and `EXECUTE` on the functions).
 The column cannot be masked ([section 2](01-ARCHITECTURE.md)), so a filter or an aggregation cannot probe masked data.
