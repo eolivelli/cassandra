@@ -60,6 +60,7 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.db.lifecycle.LifecycleNewTracker;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.dht.Range;
@@ -69,6 +70,8 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.io.FSReadError;
+import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.SSTableFlushObserver;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
@@ -940,6 +943,33 @@ public class SecondaryIndexManagerTest extends CQLTester
         assertNotMarkedAsBuilt("failed");
     }
 
+    /**
+     * A flush takes the groups of the indexes, then asks each one for its observer. The index asked first removes the
+     * other one, whatever their order.
+     */
+    @Test
+    public void flushSucceedsWhenAnIndexIsRemovedMeanwhile() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        for (String name : List.of("removed1", "removed2"))
+        {
+            pullIndex(customIndex(name, RemovingIndex.class.getName()));
+            waitForIndexQueryable(name);
+        }
+        flush();
+        assertEquals(2, cfs.indexManager.listIndexGroups().size());
+
+        execute("INSERT INTO %s (a, b, c) VALUES (1, 2, 3)");
+        for (Index index : cfs.indexManager.listIndexes())
+            ((RemovingIndex) index).removesTheOthers = true;
+        flush();
+
+        assertEquals(1, cfs.indexManager.listIndexGroups().size());
+        assertEquals(1, cfs.getLiveSSTables().size());
+        assertTrue(cfs.getTracker().getView().flushingMemtables.isEmpty());
+    }
+
     private static IndexMetadata customIndex(String name, String className, String... namesAndValues)
     {
         Map<String, String> options = new HashMap<>();
@@ -988,6 +1018,33 @@ public class SecondaryIndexManagerTest extends CQLTester
                 invalidations++;
                 return null;
             };
+        }
+    }
+
+    /** Removes the other indexes of its table, once asked to, when a flush takes its observer. */
+    public static class RemovingIndex extends StubIndex
+    {
+        private final SecondaryIndexManager manager;
+        private volatile boolean removesTheOthers;
+
+        public RemovingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+            manager = baseCfs.indexManager;
+        }
+
+        @Override
+        public SSTableFlushObserver getFlushObserver(Descriptor descriptor, LifecycleNewTracker tracker)
+        {
+            if (removesTheOthers)
+            {
+                for (Index index : manager.listIndexes())
+                {
+                    if (index != this)
+                        index.unregister(manager);
+                }
+            }
+            return null;
         }
     }
 

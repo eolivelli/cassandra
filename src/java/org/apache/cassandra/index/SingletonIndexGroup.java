@@ -44,6 +44,10 @@ import org.apache.cassandra.schema.TableMetadata;
 
 /**
  * An {@link Index.Group} containing a single {@link Index}, to which it just delegates the calls.
+ * <p>
+ * The writes, the flushes, the compactions and the queries take the groups of a table without a lock. They can reach
+ * one whose index is not added yet, or has just been removed: it answers {@code null}, as for an index that is not
+ * interested, so that creating or dropping an index does not fail them.
  */
 public class SingletonIndexGroup implements Index.Group
 {
@@ -100,26 +104,25 @@ public class SingletonIndexGroup implements Index.Group
                                     IndexTransaction.Type transactionType,
                                     Memtable memtable)
     {
-        Preconditions.checkNotNull(delegate);
-        return indexSelector.test(delegate)
-               ? delegate.indexerFor(key, columns, nowInSec, ctx, transactionType, memtable)
+        Index index = delegate;
+        return index != null && indexSelector.test(index)
+               ? index.indexerFor(key, columns, nowInSec, ctx, transactionType, memtable)
                : null;
     }
 
     @Override
     public Index.QueryPlan queryPlanFor(RowFilter rowFilter)
     {
-        Preconditions.checkNotNull(delegate);
-
-        if (rowFilter.indexHints.excludes(delegate))
+        Index index = delegate;
+        if (index == null || rowFilter.indexHints.excludes(index))
             return null;
 
         // Indexes using a singleton group don't support disjunctions,
         // so we only consider the top-level AND expressions for index selection.
         for (RowFilter.Expression e : rowFilter.withoutDisjunctions().expressions())
         {
-            if (delegate.supportsExpression(e))
-                return new SingletonIndexQueryPlan(delegate, delegate.getPostIndexQueryFilter(rowFilter));
+            if (index.supportsExpression(e))
+                return new SingletonIndexQueryPlan(index, index.getPostIndexQueryFilter(rowFilter));
         }
 
         return null;
@@ -128,8 +131,8 @@ public class SingletonIndexGroup implements Index.Group
     @Override
     public SSTableFlushObserver getFlushObserver(Descriptor descriptor, LifecycleNewTracker tracker, TableMetadata tableMetadata, long keyCount)
     {
-        Preconditions.checkNotNull(delegate);
-        return delegate.getFlushObserver(descriptor, tracker);
+        Index index = delegate;
+        return index == null ? null : index.getFlushObserver(descriptor, tracker);
     }
 
     @Override
