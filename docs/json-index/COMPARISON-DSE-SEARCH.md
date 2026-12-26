@@ -272,7 +272,7 @@ The index has no spatial type. A point kept as two numbers can be filtered by a 
 | Consistency level | `ONE` or `LOCAL_ONE` | a filter runs at any level but `NODE_LOCAL`; a sort finds its rows through one replica and reads them at the level asked ([10.5](06-READ-PATH.md)) | different on purpose |
 | Choice of the replica | `shard.shuffling.strategy` | internal to the coordinator; no effect on the meaning of a query ([10.4](06-READ-PATH.md)) | not applicable |
 | Delay of a write | soft commit, 10 s by default | a refresh, one to five seconds after the time in the queue ([6.4](04-WRITE-PATH.md)) | done |
-| See the writes made before the query | `"commit": true` | `"refresh": "wait_for"`: the query waits for the refresh. The key is accepted today and has no effect yet ([6.4](04-WRITE-PATH.md)) | designed, phase 1 |
+| See the writes made before the query | `"commit": true` | `"refresh": "wait_for"`: the query waits for the refresh ([6.4](04-WRITE-PATH.md)) | done |
 | Deleted and expired rows | dropped after a commit or a purge | never returned and never in `count(*)`: each row is read and checked ([3.2](01-ARCHITECTURE.md), [7](04-WRITE-PATH.md)) | done |
 | Name of a query for the metrics | `"query.name": "home"` | no effect on the rows; the metrics are per table ([21.1](09-OPERATIONS.md)) | not applicable |
 | Field cache | `"useFieldCache": true` | a detail of execution: a sort needs a declared path, and nothing is loaded in memory for a request ([10.4](06-READ-PATH.md)) | not applicable |
