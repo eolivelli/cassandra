@@ -28,9 +28,9 @@ import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.utils.FBUtilities;
 
 /**
- * The tokens of a table that this node replicates now, as it knows the ring: a node that leaves has its own until it has
- * left, and one that joins has none before it has joined. They are computed again when the ring or the replication of
- * the keyspace has changed.
+ * The tokens of a table that this node replicates now, as it knows the ring: a node that leaves has its own until it
+ * has left, and one that joins has none before it has joined. They are computed again when the ring or the replication
+ * of the keyspace has changed.
  */
 final class ReplicatedTokens
 {

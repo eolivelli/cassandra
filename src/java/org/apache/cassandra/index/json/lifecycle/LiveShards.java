@@ -838,6 +838,18 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         return notIndexed().intervals().size();
     }
 
+    @Override
+    public WrittenKeys writtenSinceRefresh(IndexShard shard)
+    {
+        for (ShardQueue queue : queues.queues())
+        {
+            if (queue.shard() == shard)
+                return queue::isWrittenSinceRefresh;
+        }
+        // it is not open any more
+        return (key, token) -> false;
+    }
+
     @VisibleForTesting
     public TableQueues queues()
     {

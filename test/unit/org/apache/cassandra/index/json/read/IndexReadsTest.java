@@ -270,6 +270,12 @@ public class IndexReadsTest extends CQLTester
             }
 
             @Override
+            public WrittenKeys writtenSinceRefresh(IndexShard shard)
+            {
+                return (key, token) -> false;
+            }
+
+            @Override
             public Future<?> awaitVisible(Predicate<IndexShard> read, long sinceNanos, long deadlineNanos)
             {
                 return null;
@@ -798,6 +804,12 @@ public class IndexReadsTest extends CQLTester
             public DocumentSettings documentSettings()
             {
                 return documents;
+            }
+
+            @Override
+            public WrittenKeys writtenSinceRefresh(IndexShard shard)
+            {
+                return (key, token) -> false;
             }
 
             @Override

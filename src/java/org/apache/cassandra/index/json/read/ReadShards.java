@@ -21,6 +21,7 @@ import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.document.DocumentSettings;
+import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.utils.concurrent.Future;
@@ -50,11 +51,24 @@ public interface ReadShards
     DocumentSettings documentSettings();
 
     /**
+     * @return the keys written to a shard since its last refresh, whose document its readers do not show. The end of a
+     * refresh removes the keys that it shows, also when an older reader is still in use
+     */
+    WrittenKeys writtenSinceRefresh(IndexShard shard);
+
+    /** Thread-safe. */
+    interface WrittenKeys
+    {
+        boolean contains(Bytes key, long token);
+    }
+
+    /**
      * @param read tells the shards that a read uses
      * @param sinceNanos a time of {@code Clock.Global.nanoTime()}, not after now
      * @param deadlineNanos of the read, in the same time: the future is done by then
      * @return {@code null} when a reader of these shards acquired from now on shows every write that reached them
-     * before {@code sinceNanos}; otherwise a future that succeeds once it does, or fails with the reason why the read is refused
+     * before {@code sinceNanos}; otherwise a future that succeeds once it does, or fails with the reason why the read
+     * is refused
      * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when the read
      * is refused at once
      */

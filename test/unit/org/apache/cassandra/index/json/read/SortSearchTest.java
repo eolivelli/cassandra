@@ -182,11 +182,17 @@ public class SortSearchTest extends CQLTester
                                 approxTime::now);
     }
 
-    /** Waits until the indexer threads have applied what the shards have queued, then refreshes every shard. */
-    private void refresh() throws Exception
+    /** Waits until the indexer threads have applied what the shards have queued, which no reader shows yet. */
+    private void applyWrites() throws Exception
     {
         for (ShardQueue queue : index.lifecycle().shards().queues().queues())
             assertThat(queue.barrier().await(1, TimeUnit.MINUTES)).isTrue();
+    }
+
+    /** Then refreshes every shard. */
+    private void refresh() throws Exception
+    {
+        applyWrites();
         lastTick = Math.max(nanoTime(), lastTick) + TimeUnit.MILLISECONDS.toNanos(INTERVAL_MS);
         RefreshScheduler.node().tick(lastTick).get(1, TimeUnit.MINUTES);
     }
@@ -488,6 +494,77 @@ public class SortSearchTest extends CQLTester
         assertThat(keys(answer(request(BY_AGE, start, null, 1, MIB)))).contains(58).doesNotContain(7, 111, 112);
         SortAnswer filtered = answer(request("{\"filter\": {\"age\": 8}, \"sort\": {\"age\": 1}}", null, null, 1, MIB));
         assertThat(keys(filtered)).contains(58).doesNotContain(3, 7, 111, 112);
+    }
+
+    /** A row of the index that was written since the last refresh is given as it is now, or not at all. */
+    @Test
+    public void rowsWrittenSinceTheRefreshAreRead() throws Throwable
+    {
+        writeRows();
+        List<Integer> all = allRows(AGE.thenComparing(TOKEN));
+        int deleted = all.get(0);
+        int rewritten = all.get(1);
+        int moved = all.get(2);
+        execute("DELETE FROM %s WHERE k = ?", deleted);
+        write(rewritten, document(rewritten));
+        write(moved, "{\"age\": 100}");
+        write(ROWS, document(ROWS));
+        applyWrites();
+
+        SortAnswer answer = answer(request(BY_AGE, null, null, 4, MIB));
+        // the one that moved after the bound is given too, and the new one is not in the index yet
+        assertThat(keys(answer)).containsExactly(rewritten, all.get(3), moved);
+        assertThat(answer.entries).extracting(entry -> entry.isOutOfPlace).containsExactly(false, false, true);
+        SortAnswer last = answer(request(BY_AGE, null, null, 1000, MIB));
+        assertThat(last.entries.get(last.entries.size() - 1).position).isEqualTo(answer.entries.get(2).position);
+        assertThat(keys(last)).hasSize(ROWS - 1);
+
+        // the next request starts after the documents examined
+        SortAnswer next = answer(request(BY_AGE, null, answer.bound, 1000, MIB));
+        assertThat(keys(next)).isEqualTo(all.subList(4, ROWS));
+        assertThat(next.bound).isNull();
+
+        // a row whose position is before the start of the page now is not of this page
+        SortPosition start = answer(request(BY_AGE, null, null, 100, MIB)).bound;
+        int back = all.get(150);
+        write(back, document(all.get(0)));
+        applyWrites();
+        assertThat(keys(answer(request(BY_AGE, start, null, 1000, MIB)))).doesNotContain(back)
+                                                                         .hasSize(ROWS - 100 - 1);
+        // for a filter the row counts as it is
+        SortAnswer filtered = answer(request("{\"filter\": {\"age\": 100}, \"sort\": {\"age\": 1}}", null, null, 1000,
+                                             MIB));
+        assertThat(keys(filtered)).isEmpty();
+        refresh();
+        assertThat(keys(answer(request(BY_AGE, null, null, 1000, MIB)))).hasSize(ROWS).contains(ROWS, moved, back);
+    }
+
+    /** The answer ends before the first row that it may not read, and always goes further than the start. */
+    @Test
+    public void headOfTheSortIsDeletedSinceTheRefresh() throws Throwable
+    {
+        writeRows();
+        List<Integer> all = allRows(AGE.thenComparing(TOKEN));
+        for (int k : all.subList(0, 25))
+            execute("DELETE FROM %s WHERE k = ?", k);
+        applyWrites();
+        for (int limit : new int[]{ 1000, 10, 1, 0 })
+        {
+            settings().max_recheck_rows = limit;
+            int perRequest = Math.min(20, Math.max(1, limit));
+            List<Integer> read = new ArrayList<>();
+            SortPosition bound = null;
+            int requests = 0;
+            while (read.isEmpty())
+            {
+                SortAnswer answer = answer(request(BY_AGE, null, bound, 20, MIB));
+                read.addAll(keys(answer));
+                bound = answer.bound;
+                requests++;
+            }
+            assertThat(requests).as("limit " + limit).isEqualTo((25 + perRequest - 1) / perRequest);
+            assertThat(read.get(0)).isEqualTo(all.get(25));
+        }
     }
 
     /** On every replica: the coordinator is told, and can accept to have some of them only. */
@@ -1266,8 +1343,8 @@ public class SortSearchTest extends CQLTester
                 for (SortAnswer.Entry entry : answer.entries)
                 {
                     int k = Int32Type.instance.compose(ByteBuffer.wrap(entry.position.key().array()));
-                    if (!first)
-                        assertThat(entry.isOutOfPlace).isFalse();
+                    if (!first && entry.isOutOfPlace)
+                        assertThat(touched).as(description).contains(k);
                     if (!entry.isOutOfPlace)
                     {
                         inPlace++;
@@ -1284,8 +1361,10 @@ public class SortSearchTest extends CQLTester
                     assertThat(previous == null || touched.contains(k)).as(description + ": twice " + k).isTrue();
                 }
                 assertThat(inPlace).as(description).isLessThanOrEqualTo(maxEntries);
-                if (answer.bound != null)
+                if (answer.bound != null && touched.isEmpty())
                     assertThat(answer.bound).as(description).isEqualTo(lastInPlace);
+                else if (answer.bound != null && lastInPlace != null)
+                    assertThat(positions.compare(answer.bound, lastInPlace)).as(description).isNotNegative();
                 first = false;
                 bound = answer.bound;
                 exhausted = bound == null;
@@ -1305,12 +1384,13 @@ public class SortSearchTest extends CQLTester
                 break;
             pageStart = usable.get(usable.size() - 1).getKey();
         }
+        refresh();
         given.removeIf(touched::contains);
         expected.removeIf(touched::contains);
         assertThat(given).as(description + ' ' + expression + " changes " + changes).isEqualTo(expected);
     }
 
-    /** Rewrites rows as they are, updates and deletes others, and refreshes. */
+    /** Rewrites rows as they are, updates and deletes others, and refreshes or not. */
     private void change(Random random, Map<Integer, Doc> model, int n, Set<Integer> touched) throws Throwable
     {
         for (int i = random.nextInt(8); i >= 0; i--)
@@ -1336,7 +1416,10 @@ public class SortSearchTest extends CQLTester
                     touched.add(k);
             }
         }
-        refresh();
+        if (random.nextBoolean())
+            refresh();
+        else
+            applyWrites();
     }
 
     /** From the verb to the message of the answer, on the threads of the node. */

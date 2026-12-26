@@ -50,6 +50,7 @@ import org.apache.cassandra.index.json.document.DocumentStamp;
 import org.apache.cassandra.index.json.document.PathIndexValues;
 import org.apache.cassandra.index.json.document.PathIndexer;
 import org.apache.cassandra.index.json.engine.AppliedBatch;
+import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
@@ -2113,6 +2114,15 @@ public final class ShardQueue
         for (QueueEntry entry : waitingReads)
             oldest = Math.min(oldest, entry.enqueuedNanos);
         return oldest;
+    }
+
+    /**
+     * @return whether the key was written since the last refresh of the shard, which its readers may not show
+     */
+    public boolean isWrittenSinceRefresh(Bytes key, long token)
+    {
+        // keys are equal whatever their terms
+        return versions.get(DocumentKey.of(key, key, token)) != null;
     }
 
     @VisibleForTesting

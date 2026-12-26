@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
@@ -67,7 +68,8 @@ import org.apache.cassandra.utils.Throwables;
  * same time, then the {@link #answer}. The creator closes it.
  * <p>
  * The entries are those of the index at its last refresh: whether a row still matches at its position is for the
- * coordinator, which reads it. Only the rows of the documents that the index cannot sort are read here.
+ * coordinator, which reads it. Only the rows of the documents that the index cannot sort are read here, and those of
+ * the entries written since that refresh.
  * <p>
  * Beside what the engine takes for a search it holds {@link SortRequest#maxBytes} of entries, at most
  * {@code search_merge_space}, as much again for each task that runs, the positions of the rows read here, and one of
@@ -99,6 +101,13 @@ final class SortSearch implements AutoCloseable
     private final BestEntries best;
     private final List<Part> parts = new ArrayList<>();
     private final double shareOfNode;
+    /** The tasks whose shard is not searched to its end. */
+    private final AtomicInteger unfinished;
+    /** Set by the last task: the best documents, at the positions that their rows have. */
+    private List<SortAnswer.Entry> bestEntries = List.of();
+    /** Set by the last task. */
+    @Nullable
+    private SortPosition bound;
     private final int maxRows;
     private final long maxRowBytes;
 
@@ -150,6 +159,7 @@ final class SortSearch implements AutoCloseable
         exclude(addParts(shards, ReadRanges.intersection(request.tokens, replicated)), Reason.NOT_INDEXED,
                 Scope.ALL_QUERIES);
         this.shareOfNode = shareOf(replicated);
+        this.unfinished = new AtomicInteger(parts.size());
         this.registered = queries.register(table, KIND, expression.text());
         this.stopped = () -> stopped.getAsBoolean() || registered.endedBecause() != null || failure != null;
     }
@@ -197,7 +207,7 @@ final class SortSearch implements AutoCloseable
                 continue;
             IndexReads.checkDefinition(table, expression, shard, commit);
             TokenIntervals tokens = TokenIntervals.of(intervals);
-            parts.add(new Part(shard, tokens));
+            parts.add(new Part(shard, shards.writtenSinceRefresh(shard), tokens));
             left = ReadRanges.difference(left, tokens);
         }
         List<TokenIntervals.Interval> notIndexed = new ArrayList<>(left.intervals());
@@ -211,11 +221,13 @@ final class SortSearch implements AutoCloseable
     private static final class Part
     {
         final IndexShard shard;
+        final ReadShards.WrittenKeys written;
         final TokenIntervals tokens;
 
-        Part(IndexShard shard, TokenIntervals tokens)
+        Part(IndexShard shard, ReadShards.WrittenKeys written, TokenIntervals tokens)
         {
             this.shard = shard;
+            this.written = written;
             this.tokens = tokens;
         }
     }
@@ -259,15 +271,12 @@ final class SortSearch implements AutoCloseable
     {
         if (stopped.getAsBoolean())
             return;
-        try (ShardReader reader = acquireReader(part.shard))
+        try
         {
-            // the paths are read after the reader, so that they cover every document it sees
-            QueryDescription matches = QueryDescription.and(List.of(query.bind(part.shard.dedicatedPaths()),
-                                                                    notExpired));
-            // first: once the others are among the best entries the part cannot be left out
-            if (request.continueAfter == null && !addUnsorted(reader, matches, part.tokens))
-                return;
-            registered.visited(reader.findBest(matches, sort.unsortedDocuments(), part.tokens, best, stopped));
+            searchShard(part);
+            // the answer needs every shard: a task that ends otherwise does not count
+            if (unfinished.decrementAndGet() == 0)
+                readSuperseded();
         }
         catch (OperationStoppedException e)
         {
@@ -283,6 +292,67 @@ final class SortSearch implements AutoCloseable
         {
             fail(part, t);
         }
+    }
+
+    private void searchShard(Part part) throws IOException
+    {
+        try (ShardReader reader = acquireReader(part.shard))
+        {
+            // the paths are read after the reader, so that they cover every document it sees
+            QueryDescription matches = QueryDescription.and(List.of(query.bind(part.shard.dedicatedPaths()),
+                                                                    notExpired));
+            // first: once the others are among the best entries the part cannot be left out
+            if (request.continueAfter == null && !addUnsorted(reader, matches, part.tokens))
+                return;
+            registered.visited(reader.findBest(matches, sort.unsortedDocuments(), part.tokens, best, stopped));
+        }
+    }
+
+    /**
+     * Makes the entries of the best documents. The rows written since the last refresh are read, as the index shows
+     * them as they were: those that do not match any more are left out, and the others get the position they have. So
+     * the coordinator does not have to read the rows of a bulk delete or of a queue consumed at its head. A row that a
+     * refresh shows meanwhile is not read here.
+     * <p>
+     * The answer ends before a row that is over the limit.
+     */
+    private void readSuperseded()
+    {
+        List<SortPosition> found = best.entries();
+        bestEntries = new ArrayList<>(found.size());
+        bound = best.isExhausted() ? null : found.get(found.size() - 1);
+        registered.phase(RunningQueries.Phase.READING);
+        int superseded = 0;
+        for (int i = 0; i < found.size(); i++)
+        {
+            SortPosition position = found.get(i);
+            if (!isSuperseded(position))
+            {
+                bestEntries.add(new SortAnswer.Entry(position, false));
+                continue;
+            }
+            // one at least, so that every answer goes further than the one before
+            if (superseded >= Math.max(1, maxRows))
+            {
+                bound = found.get(i - 1);
+                return;
+            }
+            superseded++;
+            DecoratedKey key = table.partitioner.decorateKey(ByteBuffer.wrap(position.key().array()));
+            SortPosition current = position(key, read(key));
+            if (current != null)
+                bestEntries.add(new SortAnswer.Entry(current, sort.order().compare(current, position) != 0));
+        }
+    }
+
+    private boolean isSuperseded(SortPosition position)
+    {
+        for (Part part : parts)
+        {
+            if (part.tokens.contains(position.token()))
+                return part.written.contains(position.key(), position.token());
+        }
+        return false;
     }
 
     private ShardReader acquireReader(IndexShard shard) throws IOException
@@ -418,15 +488,24 @@ final class SortSearch implements AutoCloseable
 
     private void readRow(DecoratedKey key, List<SortAnswer.Entry> found)
     {
-        if (stopped.getAsBoolean())
-            throw new OperationStoppedException();
         rows++;
         ByteBuffer document = read(key);
-        if (document == null)
-            return;
-        rowBytes += document.remaining();
-        if (!expression.matches(key, document, stopped))
-            return;
+        if (document != null)
+            rowBytes += document.remaining();
+        SortPosition position = position(key, document);
+        if (position != null)
+            found.add(new SortAnswer.Entry(position, true));
+    }
+
+    /**
+     * @return the position of a row with this document, null when it does not match or is not after the start of the
+     * page
+     */
+    @Nullable
+    private SortPosition position(DecoratedKey key, @Nullable ByteBuffer document)
+    {
+        if (document == null || !expression.matches(key, document, stopped))
+            return null;
         SortPosition position;
         try
         {
@@ -436,8 +515,8 @@ final class SortSearch implements AutoCloseable
         {
             throw new IllegalStateException("A document that matches is not valid", e);
         }
-        if (request.pageStart == null || sort.order().compare(position, request.pageStart) > 0)
-            found.add(new SortAnswer.Entry(position, true));
+        boolean isAfterStart = request.pageStart == null || sort.order().compare(position, request.pageStart) > 0;
+        return isAfterStart ? position : null;
     }
 
     /**
@@ -446,6 +525,8 @@ final class SortSearch implements AutoCloseable
     @Nullable
     private ByteBuffer read(DecoratedKey key)
     {
+        if (stopped.getAsBoolean())
+            throw new OperationStoppedException();
         ColumnFilter columns = ColumnFilter.selection(RegularAndStaticColumns.of(expression.documentColumn()));
         SinglePartitionReadCommand read = SinglePartitionReadCommand.create(table, request.nowInSec, key, columns,
                                                                             WHOLE_PARTITION);
@@ -471,13 +552,9 @@ final class SortSearch implements AutoCloseable
         if (stopped.getAsBoolean())
             throw new OperationStoppedException();
 
-        List<SortPosition> found = best.entries();
-        List<SortAnswer.Entry> entries = new ArrayList<>(found.size() + outOfPlace.size());
-        for (SortPosition position : found)
-            entries.add(new SortAnswer.Entry(position, false));
+        List<SortAnswer.Entry> entries = new ArrayList<>(bestEntries);
         entries.addAll(outOfPlace);
         entries.sort((a, b) -> sort.order().compare(a.position, b.position));
-        SortPosition bound = best.isExhausted() ? null : found.get(found.size() - 1);
         Map<SortAnswer.Note, Long> notes = leftOut == 0
                                            ? Map.of()
                                            : Map.of(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, leftOut);
