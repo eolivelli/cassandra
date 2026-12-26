@@ -44,9 +44,12 @@ import net.openhft.chronicle.queue.impl.single.SingleChronicleQueueBuilder;
 import net.openhft.chronicle.wire.ValueIn;
 import net.openhft.chronicle.wire.WireOut;
 import org.apache.cassandra.Util;
+import org.apache.cassandra.audit.AuditLoggerTest;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryOptions;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.statements.BatchStatement;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.fql.FullQueryLogger.Query;
@@ -417,6 +420,22 @@ public class FullQueryLoggerTest extends CQLTester
         logQuery("foo");
         Util.spinAssertEquals(true, () -> checkForQueries(Arrays.asList("foo")), 60);
         assertRoundTripQuery(null);
+    }
+
+    /**
+     * The log is replayed: it keeps the whole value of a custom index expression that the audit log cuts.
+     */
+    @Test
+    public void testCustomExpressionIsNotCut() throws Exception
+    {
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        createIndex(String.format("CREATE CUSTOM INDEX %s_custom ON %%s (v) USING '%s'",
+                                  table, AuditLoggerTest.CuttingIndex.class.getName()));
+        String query = String.format("SELECT * FROM %s.%s WHERE expr(%s_custom, '0123456789')", KEYSPACE, table, table);
+        CQLStatement statement = QueryProcessor.parseStatement(query, ClientState.forInternalCalls());
+        configureFQL();
+        FullQueryLogger.instance.querySuccess(statement, query, QueryOptions.DEFAULT, queryState(), 1, null);
+        Util.spinAssertEquals(true, () -> checkForQueries(Arrays.asList(query)), 60);
     }
 
     @Test

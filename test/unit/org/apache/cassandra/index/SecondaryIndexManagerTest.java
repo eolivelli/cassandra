@@ -885,10 +885,23 @@ public class SecondaryIndexManagerTest extends CQLTester
         assertEquals(0, index.invalidations);
         assertTrue(isQueryable("kept"));
 
-        pullIndex(customIndex("alias", "StorageAttachedIndex"));
+        pullIndex(customIndex("alias", "sai"));
+        pullIndex(IndexMetadata.fromSchemaMetadata("legacy",
+                                                   IndexMetadata.Kind.COMPOSITES,
+                                                   Map.of(IndexTarget.TARGET_OPTION_NAME, "b")));
         Index sai = manager.getIndexByName("alias");
-        pullIndex(customIndex("alias", StorageAttachedIndex.class.getName()));
+        Index legacy = manager.getIndexByName("legacy");
+        for (String className : List.of("SAI", "StorageAttachedIndex", StorageAttachedIndex.class.getName(),
+                                        IndexMetadata.DSE_STORAGE_ATTACHED_INDEX))
+        {
+            pullIndex(customIndex("alias", className));
+            assertSame(className, sai, manager.getIndexByName("alias"));
+        }
+        schemaChange(formatQuery("ALTER TABLE %s WITH comment = 'unrelated'"));
+        schemaChange(formatQuery("ALTER TABLE %s ADD d int"));
         assertSame(sai, manager.getIndexByName("alias"));
+        assertSame(legacy, manager.getIndexByName("legacy"));
+        assertSame(index, manager.getIndexByName("kept"));
     }
 
     /**

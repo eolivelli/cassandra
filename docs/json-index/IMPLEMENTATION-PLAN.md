@@ -310,12 +310,13 @@ and what it lacks is built, also after the loss of a shard or of the journal.
 | 3.22 | **C49**: the registry, `SIM.registerShutdownTask`, which returns a handle that removes the task, and `SIM.runShutdownTasks(timeout, unit)`, run by `Instance.shutdown` with the timeout of its other steps before it waits for the compactions and by `SIM.shutdownAndWait` before it stops its executors. Tests: a test index leaves no task after a create and a drop; each task runs once, a failing one does not stop the others, their time counts against the timeout Shuts down the commit executors of `NodeFlushes` (2.7) with the other executors of the index. The shutdown task of the index also ends the threads of `JsonIndexCloser` and `JsonIndexTruncate`, with a timeout, so that none outlives an instance of an in-JVM cluster | F | 0.2 | S | 12, 13 |
 | 3.23 | **C47**: `SIM.reload` removes and creates the index when the class of a known name changed. Test: a schema pulled at run time in which `JsonIndex` replaced a SAI index of the same name, and the reverse | F | 0.2 | S | 9.3, 13 |
 | 3.24 | **Background verification after a restart**: the full checksums of the key and version files (terms and doc values of `_pk`, doc values of the version fields, found through the format attributes of the field infos) of every segment of the last commit of each shard, rate-limited like merges; a mismatch fails the shard as corrupt, and it is rebuilt; segments written since the start are left to the checks of their merges. Tests: a flipped byte in each of those files is found and the shard rebuilt; the rate limit holds | E | 1.11, 3.5b | M | 6.6 |
+| 3.25 | **Late end of the initialization of a removed index** (existing bug of the fork, without a JSON index; also with `DROP INDEX` then `CREATE INDEX` of one name). `SIM.markIndexBuilt` and `markIndexFailed` keep the build counter, `needsFullRebuild`, the queryable and writable indexes and the built marker by **name**, so the end of the initialization of the removed instance is counted for the new one of its name. When the old one fails late, the new index is queryable, but with `needsFullRebuild` and without a built marker, and `markIndexBuilt` breaks its assertion `counter.get() > 0`; when it succeeds late, the new one is marked built in `system."IndexInfo"` before its own build ends, and a crash in between leaves it taken for built. A JSON index is not affected: it owns its status. Fix: both methods return at once when another instance is registered under the name (`indexes.get(name)` is neither null nor the index; null goes on, for an index that did not register itself). Test: a stub whose initialization is held until the new instance is registered, failing and succeeding, for a change of class and for a drop and a creation | F | 3.23 | S | 13 |
 
 | Set | Tasks | Files | After |
 | :--- | :--- | :--- | :--- |
 | C, first | 3.1, 3.2, 3.3, 3.4, 3.5a, 3.5b, 3.21 | `write`, `shard`, `lifecycle` | |
 | C, second | 3.6, 3.7, 3.20 | `builds`, `journal` | |
-| F | 3.10, 3.11, 3.22, 3.23, 3.12, 3.13, 3.14, 3.15, 3.16, 3.17, 3.18 | `OperationType`, `IndexOperation`, `SecondaryIndexManager`, `db`, `locator`, `gms`, `service`, `audit`, `tools` | |
+| F | 3.10, 3.11, 3.22, 3.23, 3.25, 3.12, 3.13, 3.14, 3.15, 3.16, 3.17, 3.18 | `OperationType`, `IndexOperation`, `SecondaryIndexManager`, `db`, `locator`, `gms`, `service`, `audit`, `tools` | |
 | T | 3.9, 3.19 | `test/distributed`, `test/simulator` | |
 | E | 3.24 | `engine` | |
 
@@ -464,11 +465,12 @@ Goal: an operator can run it, the format is frozen, and nothing broke during day
 | 7.10 | **Soak**, at least a week at production density: load with kills, stuck and full disks, compaction, repair, bootstrap, splits, snapshots, kill switch; comparison with a full scan at the end | T | 7.3a, 7.3b, 7.8, 7.9 | L | 16 |
 | 7.11 | Operator documentation: sizing from the numbers of 7.7, settings, alerts, incidents, rollback | T | 7.3a, 7.3b, 7.4, 7.7 | M | 21 |
 | 7.12 | **Vector prototype**, the only check of the two reserved vector fields before the freeze: score function over mapped codes, record read in one positional read, `View` with visit limit and deadline, 1% of identical vectors, `_vord` and `_vvh` on the documents of a shard. Whether jvector needs a private copy is decided from it. It can start as soon as 0.3 is in | T | 0.3 | L | 14.2 |
+| 7.13 | **The value of an expression in traces, prepared statements and the queries view**. These keep the whole text today (section 21). `system_traces.sessions`: `EXECUTE` has its statement and can cut the text as the audit log does; `QUERY` and `PREPARE` begin the session before they parse, so the text would be written, cut, after the parse, and whole when it does not parse. `system_views.queries`: the text of a `QUERY` or `PREPARE` comes from the message, on the thread that reads the view: the message would keep its statement once parsed, and the view cut with it. `system.prepared_statements`: the text cannot be cut, since the node prepares it again after a restart and its id is the hash of it; a statement with a value above the maximum would not be stored, so that its clients prepare it again after a restart. Decide each before its code, with a row of section 13; the cut of 3.17 moves out of `audit` | F | 3.17 | S | 13, 21 |
 
 | Set | Tasks | Files | After |
 | :--- | :--- | :--- | :--- |
 | C | 7.1, 7.2, 7.4, 7.5 | `lifecycle`, `write`, `status`, `metrics` | |
-| F | 7.3a, 7.3b | `tools`, `db/virtual` | |
+| F | 7.3a, 7.3b, 7.13 | `tools`, `db/virtual`, `transport`, `cql3` | |
 | T, prototype | 7.12 | `test/unit` (prototype) | |
 | T | 7.6, 7.9, 7.7, 7.10 | `test/distributed`, `test/microbench` | |
 | T, documentation | 7.11 | `doc` | |

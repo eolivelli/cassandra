@@ -23,6 +23,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.Assert;
 import org.junit.Before;
@@ -43,7 +44,10 @@ import org.apache.cassandra.config.ParameterizedClass;
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryEvents;
+import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.cql3.restrictions.ExternalRestriction;
+import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.exceptions.ConfigurationException;
@@ -53,7 +57,9 @@ import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.transport.Message;
 
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.instanceOf;
@@ -880,6 +886,76 @@ public class AuditLoggerTest extends CQLTester
         assertEquals(text.replace("0123456789", "01234567..."), LoggedExpressions.cut(statement, text));
     }
 
+    /**
+     * A request is logged, whole, and the listeners after the audit log are told, when the index of its expression
+     * fails to answer.
+     */
+    @Test
+    public void testExpressionIsLoggedAsWrittenWhenItsIndexFails() throws Throwable
+    {
+        String cql = createExpressionTable(CuttingIndex.class) + "'0123456789')";
+        AtomicInteger told = new AtomicInteger();
+        QueryEvents.Listener next = new QueryEvents.Listener()
+        {
+            @Override
+            public void querySuccess(CQLStatement statement, String query, QueryOptions options, QueryState state,
+                                     long queryTime, Message.Response response)
+            {
+                told.incrementAndGet();
+            }
+        };
+        QueryEvents.instance.registerListener(next);
+        CuttingIndex.maxBytesFailure = new IllegalStateException("broken index");
+        try
+        {
+            assertLogged(cql, cql);
+            assertEquals(1, told.get());
+        }
+        finally
+        {
+            CuttingIndex.maxBytesFailure = null;
+            QueryEvents.instance.unregisterListener(next);
+        }
+    }
+
+    /**
+     * No message gives the statement of a failed prepare today, but the listeners accept one.
+     */
+    @Test
+    public void testLongExpressionIsCutInAFailedPrepareWithItsStatement()
+    {
+        String cql = createExpressionTable(CuttingIndex.class) + "'0123456789')";
+        CQLStatement statement = QueryProcessor.parseStatement(cql, ClientState.forInternalCalls());
+        QueryEvents.instance.notifyPrepareFailure(statement, cql, new QueryState(ClientState.forInternalCalls()),
+                                                  new InvalidRequestException("refused"));
+        assertEquals(cql.replace("0123456789", "01234567...") + "; refused", pollLogEntry().getOperation());
+    }
+
+    /**
+     * A query handler can add restrictions that are not custom expressions.
+     */
+    @Test
+    public void testExpressionNextToAnotherExternalRestriction()
+    {
+        String cql = createExpressionTable(CuttingIndex.class) + "'0123456789')";
+        ExternalRestriction other = new ExternalRestriction()
+        {
+            @Override
+            public void addToRowFilter(RowFilter.Builder filter, TableMetadata table, QueryOptions options)
+            {
+            }
+
+            @Override
+            public boolean needsFiltering(Index.Group indexGroup)
+            {
+                return false;
+            }
+        };
+        CQLStatement parsed = QueryProcessor.parseStatement(cql, ClientState.forInternalCalls());
+        CQLStatement statement = ((SelectStatement) parsed).addIndexRestrictions(Collections.singletonList(other));
+        assertEquals(cql.replace("0123456789", "01234567..."), LoggedExpressions.cut(statement, cql));
+    }
+
     @Test
     public void testExpressionOfADroppedIndexIsLoggedAsWritten()
     {
@@ -919,6 +995,7 @@ public class AuditLoggerTest extends CQLTester
     {
         private static volatile int maxBytes = 8;
         private static volatile String failure;
+        private static volatile RuntimeException maxBytesFailure;
 
         public CuttingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
         {
@@ -928,6 +1005,8 @@ public class AuditLoggerTest extends CQLTester
         @Override
         public int loggedExpressionMaxBytes()
         {
+            if (maxBytesFailure != null)
+                throw maxBytesFailure;
             return maxBytes;
         }
 

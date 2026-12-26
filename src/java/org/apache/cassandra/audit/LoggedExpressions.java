@@ -16,7 +16,11 @@
 
 package org.apache.cassandra.audit;
 
+import java.util.concurrent.TimeUnit;
+
 import javax.annotation.Nullable;
+
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.Constants;
@@ -26,6 +30,7 @@ import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.utils.NoSpamLogger;
 
 /**
  * Cuts the long values of the custom index expressions in the text of a statement, for an index that asks for it
@@ -38,6 +43,9 @@ import org.apache.cassandra.index.Index;
  */
 final class LoggedExpressions
 {
+    private static final NoSpamLogger noSpam1m =
+        NoSpamLogger.getLogger(LoggerFactory.getLogger(LoggedExpressions.class), 1, TimeUnit.MINUTES);
+
     private static final String CUT = "...";
 
     private LoggedExpressions()
@@ -47,7 +55,7 @@ final class LoggedExpressions
     /**
      * @param statement null when the text did not parse or was not valid: it is then returned whole
      * @param text of the statement, null when it is not known
-     * @return the text to log
+     * @return the text to log, whole when an index fails to answer: the request must not lose its entry
      */
     static String cut(@Nullable CQLStatement statement, @Nullable String text)
     {
@@ -56,7 +64,18 @@ final class LoggedExpressions
 
         SelectStatement select = (SelectStatement) statement;
         StatementRestrictions restrictions = select.getRestrictions();
-        return restrictions.hasExternalRestrictions() ? cut(select, restrictions, text) : text;
+        if (!restrictions.hasExternalRestrictions())
+            return text;
+
+        try
+        {
+            return cut(select, restrictions, text);
+        }
+        catch (RuntimeException e)
+        {
+            noSpam1m.warn("The custom index expression of a statement on {} is logged whole", select.table, e);
+            return text;
+        }
     }
 
     private static String cut(SelectStatement select, StatementRestrictions restrictions, String text)
