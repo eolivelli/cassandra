@@ -225,6 +225,28 @@ commit by the build and no resume where it ended.
 
   So restart one node at a time, and wait until every JSON index of the cluster is built before the next restart or
   topology operation.
+- **Import, then wait for the build.** Bulk loads and imports bring the same rows to every replica, so no replica is
+  left for the queries of the ranges they touch, and with random keys these are most of the ring: also once they are
+  reported by range (below) a large import fails most queries at every level. Import when the queries can stop, one
+  table at a time, and send them again once the log of every node says `Built the JSON index of` the table and
+  `nodetool compactionstats` lists no build of it.
+- **Target, once the reads take what is reported from the entries of the journal** (section 9.2), with one rule for each
+  source and none in memory only:
+
+| Source | Until then | Target |
+| :--- | :--- | :--- |
+| bootstrap, replace | by node | by node: nearly all the ranges of the node are missing, and reporting them would only add a round to each query |
+| `nodetool rebuild` | by node | by range; by node above `max_unindexed_percent` |
+| `decommission`, `removenode`, `move` | by range, in memory | by range |
+| `sstableloader`, import | by node | up to `large_import_percent`: the index answers, and reports the ranges incomplete; above: by range |
+| repair | by size, on the whole table; nothing is reported below the limit | by size in each range: incomplete below `large_repair_percent`, by range above |
+| restart | by node | by node, until the startup reads the journal |
+
+  An import goes on refusing, whatever its size, until an incomplete answer gives the client a warning
+  ([section 10.6](06-READ-PATH.md)): every replica can lack the same rows, which a query then misses at every level,
+  `ALL` included. The reads need three things of the journal: the tokens not indexed and incomplete, kept ready and not
+  copied by each query; a sign that a record was not written, for which the index refuses by node; and the end, by a
+  rebuild that the operator asks for, of the ranges to check of an sstable that was compacted before its build.
 - **Reported by range: the streams of a node that leaves or moves** (`DECOMMISSION`, `REGION_DECOMMISSION`,
   `RESTORE_REPLICA_COUNT`, `RELOCATION`). The nodes that take the ranges of a leaving one do not answer for them without
   their rows: until it leaves the ring the reads go to the leaving node, but it leaves right after the end of the
