@@ -119,6 +119,7 @@ import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
 import org.apache.cassandra.metrics.DenylistMetrics;
 import org.apache.cassandra.metrics.ReadRepairMetrics;
 import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.net.ForwardingInfo;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessageFlag;
@@ -728,7 +729,10 @@ public class StorageProxy implements StorageProxyMBean
             metrics.casWriteMetrics.serviceTimeMetrics.addNano(latency);
             metrics.writeMetricsForLevel(consistencyForPaxos).executionTimeMetrics.addNano(latency);
             metrics.writeMetricsForLevel(consistencyForPaxos).serviceTimeMetrics.addNano(latency);
-            Keyspace.openAndGetStore(metadata).metric.coordinatorCasWriteLatency.update(latency, NANOSECONDS);
+            // the table can be dropped during the request
+            TableMetrics tableMetrics = ColumnFamilyStore.metricsForIfPresent(metadata.id);
+            if (tableMetrics != null)
+                tableMetrics.coordinatorCasWriteLatency.update(latency, NANOSECONDS);
             CostCalculator.populateCostSensors(sensors);
         }
     }
@@ -2635,9 +2639,13 @@ public class StorageProxy implements StorageProxyMBean
             metrics.casReadMetrics.serviceTimeMetrics.addNano(serviceLatency);
             metrics.readMetricsForLevel(consistencyLevel).executionTimeMetrics.addNano(latency);
             metrics.readMetricsForLevel(consistencyLevel).serviceTimeMetrics.addNano(serviceLatency);
-            ColumnFamilyStore cfs = Keyspace.open(metadata.keyspace).getColumnFamilyStore(metadata.name);
-            cfs.metric.coordinatorReadLatency.update(latency, TimeUnit.NANOSECONDS);
-            cfs.metric.coordinatorCasReadLatency.update(latency, TimeUnit.NANOSECONDS);
+            // the table can be dropped during the read
+            TableMetrics tableMetrics = ColumnFamilyStore.metricsForIfPresent(metadata.id);
+            if (tableMetrics != null)
+            {
+                tableMetrics.coordinatorReadLatency.update(latency, TimeUnit.NANOSECONDS);
+                tableMetrics.coordinatorCasReadLatency.update(latency, TimeUnit.NANOSECONDS);
+            }
         }
         return result;
     }
@@ -2709,8 +2717,11 @@ public class StorageProxy implements StorageProxyMBean
             metrics.readMetricsForLevel(consistencyLevel).executionTimeMetrics.addNano(latency);
             metrics.readMetricsForLevel(consistencyLevel).serviceTimeMetrics.addNano(serviceLatency);
             // TODO avoid giving every command the same latency number.  Can fix this in CASSADRA-5329
-            for (ReadCommand command : group.queries)
-                Keyspace.openAndGetStore(command.metadata()).metric.coordinatorReadLatency.update(latency, TimeUnit.NANOSECONDS);
+            // the table can be dropped during the read
+            TableMetrics tableMetrics = ColumnFamilyStore.metricsForIfPresent(group.metadata().id);
+            if (tableMetrics != null)
+                for (int i = 0; i < group.queries.size(); i++)
+                    tableMetrics.coordinatorReadLatency.update(latency, TimeUnit.NANOSECONDS);
         }
     }
 

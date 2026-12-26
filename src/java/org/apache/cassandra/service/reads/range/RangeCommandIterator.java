@@ -25,7 +25,7 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.DataLimits;
@@ -41,6 +41,7 @@ import org.apache.cassandra.metrics.ClientRangeRequestMetrics;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
+import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.service.QueryInfoTracker;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.Dispatcher;
@@ -262,7 +263,10 @@ public abstract class RangeCommandIterator extends AbstractIterator<RowIterator>
             long latency = nanoTime() - requestTime.startedAtNanos();
             rangeMetrics.executionTimeMetrics.addNano(latency);
             rangeMetrics.serviceTimeMetrics.addNano(latency);
-            Keyspace.openAndGetStore(command.metadata()).metric.coordinatorScanLatency.update(latency, TimeUnit.NANOSECONDS);
+            // the table can be dropped during the read
+            TableMetrics tableMetrics = ColumnFamilyStore.metricsForIfPresent(command.metadata().id);
+            if (tableMetrics != null)
+                tableMetrics.coordinatorScanLatency.update(latency, TimeUnit.NANOSECONDS);
         }
     }
 

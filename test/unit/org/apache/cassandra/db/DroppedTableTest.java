@@ -16,6 +16,7 @@
 package org.apache.cassandra.db;
 
 import java.io.IOException;
+import java.util.function.Function;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.Test;
@@ -24,17 +25,26 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.statements.SelectStatement;
+import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.exceptions.UnknownTableException;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.SingletonIndexQueryPlan;
 import org.apache.cassandra.index.StubIndex;
+import org.apache.cassandra.index.StubIndexGroup;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.SchemaProvider;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.QueryInfoTracker;
+import org.apache.cassandra.service.reads.range.RangeCommands;
+import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -104,11 +114,50 @@ public class DroppedTableTest extends CQLTester
         }
     }
 
+    /**
+     * The read has its rows when the table is dropped: only its latency is not recorded for the table.
+     */
+    @Test
+    public void testPointReadThatEndsAfterTheDrop()
+    {
+        requireNetwork(); // the coordinator needs the ring to find the local replica
+        createIndexedTable();
+        String query = format("SELECT * FROM %s WHERE k = 0 AND expr(%s, 'x')");
+        DroppingIndex.drop = this::drop;
+        try
+        {
+            assertThat(QueryProcessor.execute(query, ConsistencyLevel.ONE)).hasSize(1);
+            assertThat(DroppingIndex.drop).isNull();
+        }
+        finally
+        {
+            DroppingIndex.drop = null;
+        }
+    }
+
+    @Test
+    public void testRangeReadThatEndsAfterTheDrop()
+    {
+        requireNetwork();
+        createIndexedTable();
+        PartitionRangeReadCommand command =
+            (PartitionRangeReadCommand) select("SELECT * FROM %s").getQuery(QueryOptions.DEFAULT, 0);
+        try (PartitionIterator rows = RangeCommands.partitions(command, ConsistencyLevel.ONE,
+                                                               Dispatcher.RequestTime.forImmediateExecution(),
+                                                               QueryInfoTracker.ReadTracker.NOOP))
+        {
+            assertThat(rows.hasNext()).isTrue();
+            rows.next().close();
+            assertThat(rows.hasNext()).isFalse();
+            drop();
+        }
+    }
+
     private void createIndexedTable()
     {
         createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
         createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(v) USING '%s'",
-                                  indexName(), StubIndex.class.getName()));
+                                  indexName(), DroppingIndex.class.getName()));
         execute("INSERT INTO %s (k, c, v) VALUES (0, 0, 1)");
     }
 
@@ -144,5 +193,57 @@ public class DroppedTableTest extends CQLTester
     {
         assertThatThrownBy(request).isInstanceOfSatisfying(TableNotFoundException.class,
                                                            e -> assertThat(e.id).isEqualTo(table.id));
+    }
+
+    /**
+     * Runs an action on the coordinator when a read has its rows.
+     */
+    public static final class DroppingIndex extends StubIndex
+    {
+        private static volatile Runnable drop;
+
+        public DroppingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public void register(IndexRegistry registry)
+        {
+            registry.registerIndex(this, new Index.Group.Key(this), DroppingGroup::new);
+        }
+    }
+
+    private static final class DroppingGroup extends StubIndexGroup
+    {
+        @Override
+        public Index.QueryPlan queryPlanFor(RowFilter filter)
+        {
+            Index index = getIndexes().iterator().next();
+            for (RowFilter.Expression expression : filter.expressions())
+            {
+                if (index.supportsExpression(expression))
+                    return new DroppingPlan(index, index.getPostIndexQueryFilter(filter));
+            }
+            return null;
+        }
+    }
+
+    private static final class DroppingPlan extends SingletonIndexQueryPlan
+    {
+        private DroppingPlan(Index index, RowFilter postIndexFilter)
+        {
+            super(index, postIndexFilter);
+        }
+
+        @Override
+        public Function<PartitionIterator, PartitionIterator> postProcessor(ReadCommand command)
+        {
+            Runnable action = DroppingIndex.drop;
+            DroppingIndex.drop = null;
+            if (action != null)
+                action.run();
+            return rows -> rows;
+        }
     }
 }
