@@ -289,7 +289,8 @@ in phase 2.
    flush and commit, the journal, **the commit hook, pending and covered sstables, gaps, and a minimal scan of pending
    sstables** (by token window, without resume or a guaranteed share), **the plain and the checked range build**, with
    the repair above, restart, also after a compaction, clean shutdown, the `_pk` bloom filter, filter queries with
-   `expr` at any consistency level, `$wildcard` on the terms of any path, point reads and `_id` equality, `"refresh": "wait_for"`, token paging, status with
+   `expr` at any consistency level, `$wildcard` on the terms of any path, point reads and `_id` equality,
+   `"refresh": "wait_for"`, token paging, status with
    per-range reporting, the build status owned by the index, the inert instance outside daemon mode, a minimal
    truncate, the kill switch with its `nodetool` commands, the switch of write validation, drop, the version header and
    the unreadable-format check, and the phase 1 changes of section 13.
@@ -298,7 +299,8 @@ in phase 2.
    cleanup, expiration and purge of TTLs and tombstones, `_late`, index compaction, resource accounting, snapshots on
    request, the rest of `nodetool json_index` except `builds`, virtual tables, metrics and alerts,
    `degraded_index_reads`, `rebuild_marks_index_building`.
-3. Path indexes: analyzers, sortable paths, wildcard indexes (3-grams), generations, the build record and the `builds` commands.
+3. Path indexes: analyzers, sortable paths, wildcard indexes (3-grams), generations, the build record and the
+   `builds` commands.
 4. The search verb: sorted queries with search-then-fetch and the cursor, `json_index_count`.
 5. Aggregations.
 6. Vector search with jvector ([section 14.2](07-SEARCH.md)), BM25, similarity and score functions.
