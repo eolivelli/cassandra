@@ -207,7 +207,7 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 | :--- | :--- | :--- | :--- | :--- |
 | `v` | integer | all | grammar version: 1, the default | 1 |
 | `filter` | object | all | the filter below. Absent or `{}`: every valid document | 1 |
-| `refresh` | `"wait_for"` | all | [section 6.4](04-WRITE-PATH.md) | 1 |
+| `refresh` | `"wait_for"` | all, but with a `sort` it is refused until row 9.5b of the plan | [section 6.4](04-WRITE-PATH.md) | 1 |
 | `strict` | boolean, default false | all | fail with `INDEX_RANGE_INCOMPLETE` instead of using a range that is not completely indexed ([section 10.6](06-READ-PATH.md)). Refused until row 4.3 of the plan | 1 |
 | `degraded` | boolean, default false | unsorted filters | [section 10.5](06-READ-PATH.md); an error together with `"strict": true` | 2 |
 | `sort` | object or array | rows | below | 4 |
@@ -361,6 +361,9 @@ index is for people and can change.
 | `Invalid document for the JSON index ` | the document of a write is refused ([section 4.5](02-DOCUMENT-MODEL.md)) |
 | `The expression of the JSON index ` | the JSON of `expr` is refused, a null, unset or empty value included |
 
+A refused sort goes on with the name of the index and ` has a sort: `; a client that can sort the rows itself does so
+for any message that has both.
+
 A read that fails on a replica is a `ReadFailure`. **Version 4 of the native protocol carries the number of failures and
 no reason**: a client sees that the read failed, not that an index was building or overloaded. Version 5 carries a code
 for each replica: `INDEX_NOT_AVAILABLE` 6, `INDEX_BUILD_IN_PROGRESS` 503, `INDEX_OVERLOADED` 505,
@@ -385,7 +388,7 @@ too few are left for the level. The search verb is never sent to a node that doe
 | restrictions on columns outside the primary key, with `ALLOW FILTERING` | accepted at `ONE` and `LOCAL_ONE`, as a filter after the matcher. **Rejected at every other level**, point reads included, and with `sort` |
 | `LIMIT` | page or top-K size; required with `sort`, where `LIMIT + skip` is at most `search_max_limit` |
 | page size without `sort` | native paging. The paging state holds the last key and what is left of `LIMIT`, nothing of the index or of the coordinator: the next page can be asked of another node, with the same statement and values. A row that starts to match behind that key is not returned |
-| page size with `sort` | ignored: all `LIMIT` rows return in one page, which is what the memory bounds of [section 10.4](06-READ-PATH.md) cover |
+| page size with `sort` | the rows of a page, in rows only; the paging state of the driver continues after its last row ([section 10.4](06-READ-PATH.md)). Without one all `LIMIT` rows return in one page. BM25 and vector sorts have one page |
 | `PER PARTITION LIMIT` | no effect |
 | `SELECT DISTINCT` | rejected with `expr` |
 | `expr` under a CQL `OR`, at any depth and at every consistency level; CQL `ORDER BY` with `expr` | rejected: the index would select the rows of one branch only. `$or` in the filter is the way to write it |
@@ -1783,10 +1786,12 @@ document as one JSON column, with one document index, created with the option `'
   `{"_id": {"$gt": "(2, '9')"}}`, `{"_id": "(1, 'it''s')"}`. The types are those of the key: 1 string, `$uuid` and
   `$objectId`, 2 number, 3 boolean, 4 null, 5 date in milliseconds. A range on null is refused by the Data API itself.
 - **Sort paths.** `createCollection` takes an optional list `options.sort.paths`, which becomes the option `sort_paths`.
-  A sort whose every path is in the list goes to the index, once it executes sorted queries (phase 4): until then
-  `CREATE INDEX` accepts the paths and the documents have their fields, but a query with a sort is refused, on a declared
-  path too, and the Data API does every sort itself. A sort on another path is always done in memory by the Data API,
-  over the rows of the filter, as with super shredding. The list cannot change after the creation in the first release.
+  A sort whose every path is in the list goes to the index, where the index executes it: until rows 9.5b and 9.7 of the
+  plan, only when the node that receives the statement is the only replica of all the rows of the keyspace, as the node
+  of a cluster of one. Elsewhere the statement is refused, and the Data API does the sort itself. `"refresh": "wait_for"`,
+  which its reads send, must be left out of a sorted find, or the statement is refused; the find then does not see the
+  writes of the last refresh interval. A sort on another path is always done in memory by the Data API, over the rows of
+  the filter, as with super shredding. The list cannot change after the creation in the first release.
 - **`countDocuments`** with a limit of n reads the keys of the filter with `LIMIT n + 1`: a row more than n means that
   there is more.
 - **Errors.** It recognises a refused document and a refused filter by the two beginnings of section 5.2. It speaks

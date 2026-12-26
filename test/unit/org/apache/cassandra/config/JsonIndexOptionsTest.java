@@ -59,7 +59,8 @@ public class JsonIndexOptionsTest
     /** Documented settings that this release does not have. */
     private static final Pattern NOT_IN_THIS_RELEASE =
         Pattern.compile("generation_build_.*|search_(?!space$|merge_space$|max_moved$|queue_timeout$|threads$|" +
-                        "max_concurrent$).*|fetch_margin|fetch_min_time|aggregation_.*|verify_max_rows|vector_.*|" +
+                        "max_concurrent$|max_limit$|max_statements$).*|fetch_margin|fetch_min_time|aggregation_.*|verify_max_rows|" +
+                        "vector_.*|" +
                         // patterns: the parser refuses them until their settings exist
                         "max_pattern_bytes|max_filter_patterns|max_pattern_terms");
 
@@ -109,6 +110,7 @@ public class JsonIndexOptionsTest
         described("filter_read_space", "64 MiB, at most 1/256 of the heap", 16 * MIB, 64 * MIB, 64 * MIB);
         described("search_threads", "cores / 2, at least 2, at most 32", 4, 8, 32);
         described("search_max_concurrent", "2 × `search_threads`", 8, 16, 64);
+        described("search_max_statements", "a quarter of `native_transport_max_threads` (32), at least 1", 32, 32, 32);
         described("search_space", "1/32 of the heap", 128 * MIB, 992 * MIB, 992 * MIB);
         described("search_merge_space", "64 MiB, at most a quarter of `search_space`", 32 * MIB, 64 * MIB, 64 * MIB);
         DESCRIBED.put(MIN_FREE_SPACE, new Default("5% of the disk but at most 100 GiB, and never less than `max_segment_size` × `merge_threads`", null));
@@ -330,6 +332,8 @@ public class JsonIndexOptionsTest
         assertInvalid("max_recheck_bytes", "0MiB", "json_index.max_recheck_bytes must be positive, but was 0MiB");
         assertInvalid("search_threads", 0, "json_index.search_threads must be at least 1, but was 0");
         assertInvalid("search_max_concurrent", 0, "json_index.search_max_concurrent must be at least 1, but was 0");
+        assertInvalid("search_max_limit", 0, "json_index.search_max_limit must be at least 1, but was 0");
+        assertInvalid("search_max_statements", 0, "json_index.search_max_statements must be at least 1, but was 0");
         assertInvalid("indexer_threads", 0, "json_index.indexer_threads must be at least 1, but was 0");
         assertInvalid("queue_space", "0MiB", "json_index.queue_space must be positive, but was 0MiB");
         assertInvalid("search_space", "63KiB", "json_index.search_space must be at least 64KiB, but was 63KiB");

@@ -1961,6 +1961,11 @@ transparent_data_encryption_options:
   ## Requests for all the ranges of this node that run at once; one for a part of them counts as that part, at least
   ## 1/8. Others wait for search_queue_timeout at most. Default: twice search_threads.
   # search_max_concurrent: 8
+  ## Largest sum of the LIMIT and the skip of a sorted query, and largest request to a replica.
+  # search_max_limit: 10000
+  ## Sorted queries that this node coordinates at once; each holds a thread of the client requests. Default: a quarter
+  ## of native_transport_max_threads, and at most half of them.
+  # search_max_statements: 32
   ## Serve filters from the replicas left when too few of them have a range indexed.
   # degraded_index_reads: false
   ## How long a coordinator remembers a range reported as not indexed or incomplete.

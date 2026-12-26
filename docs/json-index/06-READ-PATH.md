@@ -453,18 +453,19 @@ such entry, and a count reads no row.
 1. **Share.** Each replica is first asked for `max(32, 1.5 × W × its part of the ring)` entries, at most `W`. With
    one rack of 16 nodes and `LIMIT 10000` that is about 1,030 entries per node, 16,500 in all, instead of 11,000 per
    node.
-2. **Merge** the entries by position and compute the frontier. The first `skip` entries up to the frontier are passed
-   over without reading their rows; the page then starts after the last of them.
+2. **Merge** the entries by position and compute the frontier.
 3. **Verify** the entries up to the frontier in order, in windows of the rows still missing plus `fetch_margin`, at most
    `fetch_window` (default 128) keys; the window doubles, up to that maximum, after one that dropped more than half of
    its rows. For each key: fetch the row, apply the matcher, recompute the sort keys from the row. A row that does not
    match is dropped. A row that matches is **verified** at its recomputed position; one that lies before the start of
-   the page is dropped. Only the best `LIMIT` verified rows are kept: whatever lies after the `LIMIT`-th one, a verified
+   the page is dropped. Only the best `skip + LIMIT` verified rows are kept (below, `LIMIT` stands for that sum), and
+   those to skip only until no entry can precede them: of these the position alone is kept, and one that turns out to be
+   of the page, since a row read later precedes it, is read again. Whatever lies after the `LIMIT`-th one, a verified
    row or an entry, is dropped at once, since that row can only move earlier. The key of a verified row stays among the
    keys seen.
 4. **Stop** when `LIMIT` rows are verified and neither the frontier nor any entry still to verify lies before the
    `LIMIT`-th verified row; or when every attempt is exhausted and every entry verified. The first `LIMIT` verified
-   rows, in order of recomputed position, are the answer.
+   rows, in order of recomputed position and without the first `skip`, are the answer.
 5. **Continue.** While the frontier holds the result back, the coordinator takes the position of the last entry it needs
    among those it has, and asks each attempt whose bound lies before it, or every truncated attempt when there are too
    few entries, to continue **from its own bound**. Each request to the same attempt asks for four times the previous
@@ -482,8 +483,15 @@ such entry, and a count reads no row.
   request is `search_max_limit` entries, for a vector search `vector_max_limit` plus its margin: when that is not
   enough the rows verified are returned, with a warning. A BM25 row is verified at the score of its entry, a vector
   row at its recomputed similarity ([section 14](07-SEARCH.md)).
-- **There is no limit on the number of rounds.** Stale entries at the head of a sort cost rounds, not a failure: the
-  loop ends at the statement's deadline, with a timeout.
+- **There is no limit on the number of rounds, but one on the rows read**: `search_max_limit` and ten for each row
+  wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there; beyond it the query
+  fails with `INDEX_RESULT_TOO_LARGE`. The statement's deadline ends the loop too, with a timeout.
+
+**Memory of a sort by path, as built.** A page reserves from `search_space`, and may hold `search_merge_space`: its
+entries, the rows kept, and the window being read, at the size of the largest row so far. The first window, of 32 rows
+at most, is read before any size is known. A window has as many rows as fit. Without room for its first bytes after
+`search_queue_timeout` the statement gets the overloaded error; later `INDEX_OVERLOADED`; and `INDEX_RESULT_TOO_LARGE`
+when the page itself is too large, whose message names the setting. What follows is the design for the rest.
 
 **Memory of the coordinator**, per statement. "The space" is `search_merge_space` (default 64 MiB), not the amount
 reserved. A sort reserves from `search_space`, node-wide, what it expects to need (entries × entry size), after a wait
@@ -594,7 +602,9 @@ after reconciliation, so replica filtering protection is not involved.
   path updates the index. A stale entry is therefore paid for until the supplier has refreshed, not by every
   query. The exception is a table with `read_repair = 'NONE'`: there the older version of the supplier stays, and every
   query pays for the entry until a hint or a repair brings the write. A metric counts these entries.
-- **Time.** The statement has one budget, the range timeout; the first fetch must start with at least `fetch_min_time`
+- **Time.** The statement has one budget, the range timeout, which ends the searches and is checked before each window
+  of rows. The reads of a window have the read timeout from their own start: counted from the start of the statement, as
+  usual, a search longer than that would leave them no time; the first fetch must start with at least `fetch_min_time`
   left or the query fails early with a timeout.
 
 **Search on the replica.** The replica returns entries, never rows, but reads some rows of its own:
@@ -689,12 +699,21 @@ Measured on 2 million documents in one segment, no filter, one sort path; both r
 
 There is no limit on the documents a search may visit: the deadline interrupts it, as in section 10.3.
 
-**`LIMIT`, `skip`, cursor.** Top-K queries are not pageable by the native protocol: all the rows return in one page.
+**`LIMIT`, `skip`, pages, cursor.** A sort by path is paged by the driver; a BM25 or vector sort returns all its rows in
+one page.
 
 - `LIMIT` is required, and `LIMIT + skip` may not exceed `search_max_limit` (default 10,000).
-- `skip` counts index entries, not verified rows, so stale entries inside the skipped part shift the page.
-- **Deep paging is explicit**: `"after": [<sort key of each path>, <key>]`, from the last row of the previous page.
-  It is the start position of the search.
+- `skip` counts verified rows: the rows passed over are read too, since stale entries among them, or large documents
+  that do not match, would otherwise shift the page.
+- **Pages of the driver.** With a page size below `LIMIT` the coordinator runs the algorithm above once for each page,
+  with the size of the page as `K`. The paging state has the position of the last row returned, at the sort keys that its
+  document had when it was read, the rows left of `LIMIT`, the nonce of the document index, and a hash of the text
+  of the expression: a state of an index created meanwhile, or of any other text (another sort, filter or `skip`), is
+  refused. The next page starts after that position. `skip` and `after` of the
+  expression apply to the first page only. A page size in bytes is refused.
+- **`after` is the same position, written by the client**: `"after": [<sort key of each path>, <key>]`, from the last
+  row of a page. It starts a statement where a paging state cannot: beyond the `LIMIT` of the statement before, whose
+  rows and `skip` do not pass `search_max_limit`, or when no state was kept. A row gives the same next rows by either.
 
 | Element | Form |
 | :--- | :--- |
@@ -965,7 +984,7 @@ round trip, not included below.
 | Sort, filter absent or dense | the term walk: a seek per segment, then about entries wanted / filter density | as a selective filter, on several threads; the same for few distinct values |
 | Sort, selective filter | the matches of the filter | 1 million matches: tens of milliseconds |
 | Sort with `LIMIT` up to 10,000 | entries: 1.5 × K in all; then K point reads in windows of 128 | the fetch dominates: 80 windows, a few hundred milliseconds |
-| `skip` | as a sort with `LIMIT + skip`, without the reads of the skipped rows | |
+| `skip` | as a sort with `LIMIT + skip`, the reads of the skipped rows included | |
 | `count(*)` | as its filter, at most `count_max_rows` rows | |
 | `json_index_count` without a filter | per-segment statistics | milliseconds |
 | `json_index_count` with a filter, aggregations | the matches, on `aggregation_threads`; `aggregation_timeout` | 1 billion matches: at least 15 s of CPU, 2 s on 8 threads; reading values costs more |

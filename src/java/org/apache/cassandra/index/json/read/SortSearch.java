@@ -82,7 +82,7 @@ final class SortSearch implements AutoCloseable
     /** The kind of query in the registry. */
     static final String KIND = "sort";
 
-    private static final ClusteringIndexSliceFilter WHOLE_PARTITION = new ClusteringIndexSliceFilter(Slices.ALL, false);
+    static final ClusteringIndexSliceFilter WHOLE_PARTITION = new ClusteringIndexSliceFilter(Slices.ALL, false);
 
     /** The matches a window of the engine aims at when it gives the documents to read apart, which are few. */
     private static final int UNSORTED_WINDOW_MATCHES = 128;

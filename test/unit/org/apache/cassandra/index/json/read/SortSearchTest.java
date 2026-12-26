@@ -50,6 +50,7 @@ import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.exceptions.IncompatibleSchemaException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
@@ -252,7 +253,7 @@ public class SortSearchTest extends CQLTester
                                 @Nullable SortPosition continueAfter, int maxEntries, long maxBytes)
     {
         ByteBuffer value = index.reads()
-                                .parseStatement(currentTableMetadata(), ByteBufferUtil.bytes(expression))
+                                .customExpressionFor(currentTableMetadata(), ByteBufferUtil.bytes(expression))
                                 .getValue();
         return new SortRequest(TimeUUID.Generator.nextTimeUUID(), currentTableMetadata().id, value, TokenIntervals.ALL,
                                pageStart, continueAfter, maxEntries, maxBytes, FBUtilities.nowInSeconds());
@@ -919,9 +920,9 @@ public class SortSearchTest extends CQLTester
         List<Integer> given = new ArrayList<>();
         SortPosition pageStart = null;
         int limit = random.nextBoolean() ? Integer.MAX_VALUE : 1 + random.nextInt(60);
-        QuerySort querySort = index.reads()
-                                   .parseStatement(currentTableMetadata(), ByteBufferUtil.bytes(expression))
-                                   .sort();
+        RowFilter.CustomExpression parsed = index.reads().customExpressionFor(currentTableMetadata(),
+                                                                              ByteBufferUtil.bytes(expression));
+        QuerySort querySort = ((JsonExpression) parsed).sort();
         SortOrder positions = new DocumentSort(index.lifecycle().shards().documentSettings(), querySort).order();
         while (true)
         {

@@ -301,6 +301,16 @@ public class JsonIndexOptions
     @Nullable
     public Integer search_max_concurrent;
 
+    /** Largest sum of the {@code LIMIT} and the {@code skip} of a sorted query, and largest request to a replica. */
+    public volatile int search_max_limit = 10_000;
+
+    /**
+     * Sorted queries that this node coordinates at once; each holds a thread of the client requests. Default: a quarter
+     * of {@link Config#native_transport_max_threads}, and at most half of them.
+     */
+    @Nullable
+    public volatile Integer search_max_statements;
+
     /** Serves filters from the replicas left when too few of them have a range indexed. */
     public volatile boolean degraded_index_reads = false;
 
@@ -367,6 +377,10 @@ public class JsonIndexOptions
             search_threads = clamp(cores / 2, 2, 32);
         if (search_max_concurrent == null)
             search_max_concurrent = Ints.saturatedCast(2L * search_threads);
+
+        if (search_max_statements == null)
+            search_max_statements = Math.max(1, conf.native_transport_max_threads / 4);
+        lowerMaxStatements(Math.max(1, conf.native_transport_max_threads / 2));
 
         if (filter_max_concurrent == null)
             filter_max_concurrent = conf.concurrent_reads / 2;
@@ -450,6 +464,8 @@ public class JsonIndexOptions
         checkPositive("search_merge_space", search_merge_space);
         checkRange("search_threads", search_threads, 1, Integer.MAX_VALUE);
         checkRange("search_max_concurrent", search_max_concurrent, 1, Integer.MAX_VALUE);
+        checkRange("search_max_limit", search_max_limit, 1, Integer.MAX_VALUE);
+        checkRange("search_max_statements", search_max_statements, 1, Integer.MAX_VALUE);
         checkRange("gossip_status_max_bytes", gossip_status_max_bytes, 0, Short.MAX_VALUE);
     }
 
@@ -485,6 +501,15 @@ public class JsonIndexOptions
         DataStorageSpec.LongBytesBound raised = bytes(minimum);
         logger.warn("json_index.min_free_space of {} is lower than max_segment_size * merge_threads, using {}", min_free_space, raised);
         min_free_space = raised;
+    }
+
+    private void lowerMaxStatements(int max)
+    {
+        if (search_max_statements <= max)
+            return;
+        logger.warn("json_index.search_max_statements of {} is more than half of native_transport_max_threads, using {}",
+                    search_max_statements, max);
+        search_max_statements = max;
     }
 
     private static int clamp(int value, int min, int max)

@@ -1,0 +1,438 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.read;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import javax.annotation.Nullable;
+
+import com.google.common.primitives.Ints;
+
+import org.apache.cassandra.index.IndexResultTooLargeException;
+import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.SortOrder;
+import org.apache.cassandra.index.json.engine.SortPosition;
+
+/**
+ * Finds the rows of one page of a sorted query. The replicas give the positions that their indexes have, in parts of
+ * the ring that do not overlap. An entry is used once no replica can have one before it that it has not sent. The row
+ * of each entry is then read: it takes the position that its document has now, or none when it does not match any more.
+ * The page is complete when no entry that is left, sent or not, can precede its last row.
+ * <p>
+ * A row written since the last refresh of its index has the place that it had before in the entries: when that is after
+ * the end of the page, or when it has none, the page does not have it.
+ * <p>
+ * It holds the entries of one answer of each replica at most, since a replica is asked for more once those that it
+ * sent are used.
+ *
+ * @param <R> a row
+ */
+final class SortMerge<R>
+{
+    /** The least entries of the first request to a replica, unless the page needs fewer in all. */
+    private static final int MIN_SHARE = 32;
+    /** What the first request to a replica asks for, relative to its part of the ring. */
+    private static final double SHARE_FACTOR = 1.5;
+    private static final int GROWTH = 4;
+    private static final int MIN_MARGIN = 10;
+    /** The most rows read at once before the size of a row is known. */
+    private static final int FIRST_WINDOW = 32;
+    /** The rows that a page may read for each one that it needs, beside the largest request. */
+    private static final int MAX_READS_PER_ROW = 10;
+
+    interface Replicas
+    {
+        /**
+         * Searches several replicas and waits for all.
+         *
+         * @return the answer to each request, in the same order
+         */
+        List<SortAnswer> search(List<Request> requests);
+    }
+
+    interface Rows<R>
+    {
+        /**
+         * @return the rows of these entries that match, by the positions that their documents have now
+         */
+        Map<SortPosition, R> read(List<SortPosition> entries);
+
+        /**
+         * @return the bytes that the row holds
+         */
+        long size(R row);
+
+        /**
+         * @return the bytes of the largest row read, one that did not match included, 0 before the first
+         */
+        long largest();
+    }
+
+    static final class Request
+    {
+        /** The replica, as its place in the list of the shares. */
+        final int replica;
+        @Nullable
+        final SortPosition continueAfter;
+        final int maxEntries;
+
+        private Request(int replica, @Nullable SortPosition continueAfter, int maxEntries)
+        {
+            this.replica = replica;
+            this.continueAfter = continueAfter;
+            this.maxEntries = maxEntries;
+        }
+    }
+
+    static final class Page<R>
+    {
+        final List<R> rows;
+        /** The position of the last row, null when the page has none. */
+        @Nullable
+        final SortPosition end;
+        /** Whether no row is known to be left, nor can be. */
+        final boolean isLast;
+
+        private Page(TreeMap<SortPosition, R> rows, int skip, boolean isLast)
+        {
+            List<R> all = new ArrayList<>(rows.values());
+            this.rows = all.subList(Math.min(skip, all.size()), all.size());
+            this.end = this.rows.isEmpty() ? null : rows.lastKey();
+            this.isLast = isLast;
+        }
+    }
+
+    private static final class Replica
+    {
+        final int number;
+        int asked;
+        /** Up to which it has sent its entries; not changed after the last answer. */
+        @Nullable
+        SortPosition bound;
+        boolean isExhausted;
+        final Deque<SortPosition> entries = new ArrayDeque<>();
+
+        Replica(int number, int asked)
+        {
+            this.number = number;
+            this.asked = asked;
+        }
+
+        /** Whether an entry that it has not sent can be the next one. */
+        boolean isHoldingBack()
+        {
+            return entries.isEmpty() && !isExhausted;
+        }
+    }
+
+    private final SortOrder order;
+    private final Replicas replicas;
+    private final Rows<R> rows;
+    /** The rows still to pass over. */
+    private int skip;
+    /** The rows to find, those to skip included. */
+    private int wanted;
+    private final int maxWindow;
+    private final int maxRequest;
+    private final long maxReads;
+    private final SortMemory memory;
+    private final List<Replica> states = new ArrayList<>();
+    /** The entries that the bounds of the replicas do not cover. */
+    private final PriorityQueue<SortPosition> outOfPlace;
+    /** The keys of the entries used. */
+    private final Set<Bytes> seen = new HashSet<>();
+    private final TreeMap<SortPosition, R> verified;
+    @Nullable
+    private final SortPosition pageStart;
+    /** Where the rows passed over are. */
+    private final TreeSet<SortPosition> passed;
+    /** The least rows to read at once: twice the last ones, when most of these did not match. */
+    private int minWindow;
+    /** Whether a row that matches was left out because the page was full. */
+    private boolean hasDropped;
+
+    /**
+     * @param shares the part of the ring of each replica
+     * @param pageStart only the rows after it are wanted, null for all
+     * @param skip how many rows are passed over first; they are read too, since only then is it known that they match
+     * and where they are
+     * @param pageSize the rows of the page, at least 1
+     * @param maxWindow the most rows read at once
+     * @param maxRequest the most entries asked of a replica at once
+     * @param memory for the entries and the rows
+     */
+    SortMerge(SortOrder order,
+              Replicas replicas,
+              Rows<R> rows,
+              List<Double> shares,
+              @Nullable SortPosition pageStart,
+              long skip,
+              int pageSize,
+              int maxWindow,
+              int maxRequest,
+              SortMemory memory)
+    {
+        this.order = order;
+        this.replicas = replicas;
+        this.rows = rows;
+        this.maxWindow = maxWindow;
+        this.maxRequest = maxRequest;
+        this.memory = memory;
+        this.pageStart = pageStart;
+        this.skip = Ints.checkedCast(skip);
+        this.wanted = Ints.checkedCast(skip + pageSize);
+        this.maxReads = maxRequest + (long) MAX_READS_PER_ROW * wanted;
+        this.outOfPlace = new PriorityQueue<>(order);
+        this.verified = new TreeMap<>(order);
+        this.passed = new TreeSet<>(order);
+        double needed = (double) wanted + margin();
+        for (double share : shares)
+        {
+            double first = Math.min(needed, Math.max(MIN_SHARE, Math.ceil(SHARE_FACTOR * needed * share)));
+            states.add(new Replica(states.size(), Ints.saturatedCast((long) Math.min(first, maxRequest))));
+        }
+    }
+
+    private int margin()
+    {
+        return Math.max(MIN_MARGIN, wanted / 10);
+    }
+
+    /**
+     * @throws IndexResultTooLargeException if the page needs too much memory, or if too many of the rows read are not
+     * in it
+     */
+    Page<R> run()
+    {
+        ask(states);
+        while (true)
+        {
+            passOver();
+            List<SortPosition> entries = nextEntries();
+            if (!entries.isEmpty())
+                verify(entries);
+            else if (!askForMore())
+                return new Page<>(verified, skip, isExhausted() && !hasDropped);
+        }
+    }
+
+    /**
+     * Drops the first rows that are to skip once no entry can precede them.
+     */
+    private void passOver()
+    {
+        while (skip > 0 && !verified.isEmpty())
+        {
+            SortPosition first = verified.firstKey();
+            SortPosition next = firstEntry(firstWithEntries());
+            if (next != null && order.compare(next, first) <= 0 || isHeldBack(first))
+                return;
+            memory.remove(rows.size(verified.pollFirstEntry().getValue()));
+            passed.add(first);
+            skip--;
+            wanted--;
+        }
+    }
+
+    /**
+     * @return the first entries whose rows were not read and that no other can precede, empty when there is none or
+     * when none can be in the page
+     */
+    private List<SortPosition> nextEntries()
+    {
+        int size = Math.min(window(), Math.max(minWindow, wanted - verified.size() + margin()));
+        List<SortPosition> entries = new ArrayList<>();
+        while (entries.size() < size)
+        {
+            SortPosition entry = nextEntry();
+            if (entry == null)
+                break;
+            // one that comes back at another place, since its document changed between two requests, is used once
+            if (!seen.add(entry.key()))
+                continue;
+            entries.add(entry);
+        }
+        return entries;
+    }
+
+    /**
+     * @return the most rows to read at once: those that fit beside the ones kept if each is as large as the largest one
+     */
+    private int window()
+    {
+        if (rows.largest() == 0)
+            return Math.min(maxWindow, FIRST_WINDOW);
+        return Ints.constrainToRange(Ints.saturatedCast(memory.free() / rows.largest()), 1, maxWindow);
+    }
+
+    @Nullable
+    private SortPosition nextEntry()
+    {
+        Replica first = firstWithEntries();
+        SortPosition next = firstEntry(first);
+        if (next == null || isAfterPage(next))
+            return null;
+        // only to read fewer rows: the page does not end before the bounds pass its last row
+        if (isHeldBack(next))
+            return null;
+        if (next == outOfPlace.peek())
+            return outOfPlace.poll();
+        return first.entries.poll();
+    }
+
+    /** Whether a replica can have an entry before the position that it has not sent. */
+    private boolean isHeldBack(SortPosition position)
+    {
+        for (Replica replica : states)
+        {
+            if (replica.isHoldingBack() && order.compare(replica.bound, position) < 0)
+                return true;
+        }
+        return false;
+    }
+
+    @Nullable
+    private Replica firstWithEntries()
+    {
+        Replica first = null;
+        for (Replica replica : states)
+        {
+            if (!replica.entries.isEmpty()
+                && (first == null || order.compare(replica.entries.peek(), first.entries.peek()) < 0))
+                first = replica;
+        }
+        return first;
+    }
+
+    @Nullable
+    private SortPosition firstEntry(@Nullable Replica first)
+    {
+        SortPosition apart = outOfPlace.peek();
+        if (first == null)
+            return apart;
+        SortPosition inPlace = first.entries.peek();
+        return apart == null || order.compare(inPlace, apart) < 0 ? inPlace : apart;
+    }
+
+    private boolean isAfterPage(SortPosition position)
+    {
+        return verified.size() == wanted && order.compare(position, verified.lastKey()) > 0;
+    }
+
+    private void verify(List<SortPosition> entries)
+    {
+        if (seen.size() > maxReads)
+            throw new IndexResultTooLargeException("more than " + maxReads + " rows were read for " + wanted +
+                                                   ": most of those that the index gives do not match any more");
+        // the rows that are being read
+        long expected = Math.min(memory.free(), rows.largest() * entries.size());
+        memory.add(expected);
+        Map<SortPosition, R> read = rows.read(entries);
+        memory.remove(expected);
+        minWindow = read.size() * 2 < entries.size() ? Ints.saturatedCast(entries.size() * 2L) : 0;
+        for (Map.Entry<SortPosition, R> row : read.entrySet())
+        {
+            // a row that moved before the start of the page belongs to an earlier one
+            if (pageStart != null && order.compare(row.getKey(), pageStart) <= 0)
+                continue;
+            if (!passed.isEmpty() && order.compare(row.getKey(), passed.last()) < 0)
+            {
+                // it is one of those to skip in place of the last one, which is read again
+                passed.add(row.getKey());
+                SortPosition last = passed.pollLast();
+                seen.remove(last.key());
+                outOfPlace.add(last);
+                continue;
+            }
+            memory.add(rows.size(row.getValue()));
+            verified.put(row.getKey(), row.getValue());
+            if (verified.size() > wanted)
+            {
+                memory.remove(rows.size(verified.pollLastEntry().getValue()));
+                hasDropped = true;
+            }
+        }
+    }
+
+    /**
+     * Asks the replicas that hold the next entry back.
+     *
+     * @return false when there is none: the page is complete
+     */
+    private boolean askForMore()
+    {
+        SortPosition next = firstEntry(firstWithEntries());
+        List<Replica> asked = new ArrayList<>();
+        for (Replica replica : states)
+        {
+            if (!replica.isHoldingBack()
+                || verified.size() == wanted && order.compare(replica.bound, verified.lastKey()) >= 0
+                || next != null && order.compare(replica.bound, next) >= 0)
+                continue;
+            replica.asked = Ints.saturatedCast(Math.min((long) replica.asked * GROWTH, maxRequest));
+            asked.add(replica);
+        }
+        if (asked.isEmpty())
+            return false;
+        ask(asked);
+        return true;
+    }
+
+    private void ask(List<Replica> asked)
+    {
+        List<Request> requests = new ArrayList<>(asked.size());
+        for (Replica replica : asked)
+            requests.add(new Request(replica.number, replica.bound, replica.asked));
+        List<SortAnswer> answers = replicas.search(requests);
+        for (int i = 0; i < asked.size(); i++)
+        {
+            Replica replica = asked.get(i);
+            SortAnswer answer = answers.get(i);
+            for (SortAnswer.Entry entry : answer.entries)
+            {
+                // until the end of the page, as its key is kept
+                memory.add(entry.position.bytes());
+                if (entry.isOutOfPlace)
+                    outOfPlace.add(entry.position);
+                else
+                    replica.entries.add(entry.position);
+            }
+            if (answer.bound == null)
+                replica.isExhausted = true;
+            else
+                replica.bound = answer.bound;
+        }
+    }
+
+    private boolean isExhausted()
+    {
+        for (Replica replica : states)
+        {
+            if (!replica.isExhausted || !replica.entries.isEmpty())
+                return false;
+        }
+        return outOfPlace.isEmpty();
+    }
+}

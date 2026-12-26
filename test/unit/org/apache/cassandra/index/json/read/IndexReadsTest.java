@@ -966,11 +966,11 @@ public class IndexReadsTest extends CQLTester
     }
 
     /**
-     * The sort of a statement reaches the replicas with the nonces of the indexes that declare its paths, and is not
-     * executed: neither with the statement, nor by a replica that receives it.
+     * The sort of a statement reaches the replicas with the nonces of the indexes that declare its paths. A
+     * range read cannot give the order.
      */
     @Test
-    public void testSortIsReadAndNotExecuted() throws Exception
+    public void testSortOfAnExpression() throws Exception
     {
         String nonce = index.lifecycle().view().nonce();
         String pathNonce = injectPathIndex("p", "a");
@@ -979,7 +979,7 @@ public class IndexReadsTest extends CQLTester
         IndexReads sorting = new IndexReads(index, () -> view, this::openShards, approxTime::now, queries);
         String sorted = "{\"filter\": {\"b\": 1}, \"sort\": {\"a\": -1}, \"after\": [5, 7]}";
 
-        JsonExpression statement = sorting.parseStatement(table, text(sorted));
+        JsonExpression statement = (JsonExpression) sorting.customExpressionFor(table, text(sorted));
         assertThat(statement.pathIndexNonces()).containsExactly(pathNonce);
         ByteBuffer value = statement.getValue();
         assertThat(value).isEqualTo(ReplicaExpression.encode(nonce, List.of(pathNonce), text(sorted)));
@@ -992,12 +992,14 @@ public class IndexReadsTest extends CQLTester
             assertThat(expression.sort().keys().get(0).nonce()).isEqualTo(pathNonce);
             assertThat(expression.sort().after().key()).isEqualTo(Int32Type.instance.decompose(7));
         }
-        assertThat(sorting.parseStatement(table, text("{}")).sort()).isNull();
-
-        for (String filter : List.of(sorted, "{\"filter\": {\"_id\": 1}, \"sort\": {\"a\": 1}}"))
-            assertThatThrownBy(() -> sorting.customExpressionFor(table, text(filter)))
-            .isInstanceOf(InvalidRequestException.class)
-            .hasMessageContaining("does not execute sorted queries yet");
+        assertThat(sorting.ordersRows(statement)).isTrue();
+        RowFilter.CustomExpression unsorted = sorting.customExpressionFor(table, text("{\"filter\": {\"_id\": 1}}"));
+        assertThat(sorting.ordersRows(unsorted)).isFalse();
+        assertThat(sorting.partitionKeysFor(unsorted)).hasSize(1);
+        // its keys would be read in token order
+        RowFilter.CustomExpression sortedKeys =
+            sorting.customExpressionFor(table, text("{\"filter\": {\"_id\": 1}, \"sort\": {\"a\": 1}}"));
+        assertThat(sorting.partitionKeysFor(sortedKeys)).isNull();
         assertUnavailable(() -> searchWith(sorting, command("{}"), replica), "cannot sort");
 
         assertThatThrownBy(() -> sorting.customExpressionFor(table, text("{\"sort\": {\"b\": 1}}")))
@@ -1444,11 +1446,9 @@ public class IndexReadsTest extends CQLTester
             RowFilter.CustomExpression expression = index.customExpressionFor(currentTableMetadata(), text(filter));
             assertThat(index.expressionUsesPartitionKey(expression)).as(filter).isFalse();
         }
-        // a sort is refused before it could use the key
-        assertThatThrownBy(() -> index.customExpressionFor(currentTableMetadata(),
-                                                           text("{\"filter\": {}, \"sort\": {\"_id\": 1}}")))
-        .isInstanceOf(InvalidRequestException.class)
-        .hasMessageContaining("sorted queries");
+        RowFilter.CustomExpression sorted = index.customExpressionFor(currentTableMetadata(),
+                                                                      text("{\"sort\": {\"_id\": 1}}"));
+        assertThat(index.expressionUsesPartitionKey(sorted)).isTrue();
         RowFilter.CustomExpression received = expressionOf(received(command("{\"filter\": {\"_id\": 7}}")));
         assertThatThrownBy(() -> index.expressionUsesPartitionKey(received))
         .isInstanceOf(IllegalArgumentException.class);

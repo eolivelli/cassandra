@@ -1,0 +1,343 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.read;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import javax.annotation.Nullable;
+
+import org.junit.Test;
+
+import org.apache.cassandra.index.IndexResultTooLargeException;
+import org.apache.cassandra.index.json.document.Fields;
+import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.SortOrder;
+import org.apache.cassandra.index.json.engine.SortPosition;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The merge of the entries of simulated replicas. A row is a number, its key; it has one sort key, a byte.
+ */
+public class SortMergeTest
+{
+    private static final SortOrder ORDER = SortOrder.of(List.of(SortOrder.Field.ascending(Fields.ID_SORT_KEY)));
+
+    private final SortMemoryTest.Space space = new SortMemoryTest.Space(1 << 20, 1 << 20);
+    private long rowBytes = 10;
+    /** The entries of the index of each replica, in order: sort key by key. */
+    private final List<List<SortPosition>> indexes = new ArrayList<>();
+    /** The entries that each replica gives apart, with its first answer. */
+    private final Map<Integer, List<SortPosition>> apart = new HashMap<>();
+    /** Where the rows are now, when it is not where the index has them; null for one that does not match. */
+    private final Map<Bytes, SortPosition> moved = new HashMap<>();
+
+    private final List<SortMerge.Request> requests = new ArrayList<>();
+    private final List<Integer> readSizes = new ArrayList<>();
+    private final Set<Bytes> read = new HashSet<>();
+    @Nullable
+    private Bytes readAgain;
+
+    private static SortPosition position(int sortKey, int key)
+    {
+        return new SortPosition(List.of(Bytes.wrap((byte) sortKey)), key, Bytes.wrap((byte) key));
+    }
+
+    private static List<SortPosition> entries(int... sortKeys)
+    {
+        List<SortPosition> entries = new ArrayList<>();
+        for (int sortKey : sortKeys)
+            entries.add(position(sortKey, sortKey));
+        return entries;
+    }
+
+    private SortMerge.Page<Integer> page(@Nullable SortPosition pageStart, long skip, int wanted, int maxRequest)
+    {
+        List<Double> shares = Collections.nCopies(indexes.size(), 1.0 / indexes.size());
+        SortMerge.Rows<Integer> rows = new SortMerge.Rows<Integer>()
+        {
+            @Override
+            public Map<SortPosition, Integer> read(List<SortPosition> entries)
+            {
+                return SortMergeTest.this.read(entries);
+            }
+
+            @Override
+            public long size(Integer row)
+            {
+                return rowBytes;
+            }
+
+            @Override
+            public long largest()
+            {
+                return read.isEmpty() ? 0 : rowBytes;
+            }
+        };
+        try (SortMemory memory = new SortMemory(space))
+        {
+            return new SortMerge<>(ORDER, asked -> search(pageStart, asked), rows, shares, pageStart, skip, wanted,
+                                   128, maxRequest, memory).run();
+        }
+        finally
+        {
+            assertThat(space.reserved).isZero();
+        }
+    }
+
+    private List<SortAnswer> search(@Nullable SortPosition pageStart, List<SortMerge.Request> asked)
+    {
+        List<SortAnswer> answers = new ArrayList<>();
+        for (SortMerge.Request request : asked)
+        {
+            requests.add(request);
+            List<SortAnswer.Entry> entries = new ArrayList<>();
+            boolean isLast = true;
+            for (SortPosition entry : indexes.get(request.replica))
+            {
+                if (pageStart != null && ORDER.compare(entry, pageStart) <= 0
+                    || request.continueAfter != null && ORDER.compare(entry, request.continueAfter) <= 0)
+                    continue;
+                if (entries.size() == request.maxEntries)
+                {
+                    isLast = false;
+                    break;
+                }
+                entries.add(new SortAnswer.Entry(entry, false));
+            }
+            SortPosition bound = isLast ? null : entries.get(entries.size() - 1).position;
+            if (request.continueAfter == null)
+            {
+                for (SortPosition entry : apart.getOrDefault(request.replica, List.of()))
+                    entries.add(new SortAnswer.Entry(entry, true));
+            }
+            answers.add(new SortAnswer(entries, bound, TokenIntervals.NONE));
+        }
+        return answers;
+    }
+
+    private Map<SortPosition, Integer> read(List<SortPosition> entries)
+    {
+        readSizes.add(entries.size());
+        Map<SortPosition, Integer> rows = new HashMap<>();
+        for (SortPosition entry : entries)
+        {
+            assertThat(read.add(entry.key()) || entry.key().equals(readAgain)).as("read once").isTrue();
+            SortPosition now = moved.getOrDefault(entry.key(), entry);
+            if (now != null)
+                rows.put(now, (int) now.key().array()[0]);
+        }
+        return rows;
+    }
+
+    private void replica(int... sortKeys)
+    {
+        indexes.add(entries(sortKeys));
+    }
+
+    @Test
+    public void testMergeOfReplicas()
+    {
+        replica(1, 4, 7);
+        replica(2, 3, 9);
+        replica();
+        SortMerge.Page<Integer> page = page(null, 0, 10, 1000);
+        assertThat(page.rows).containsExactly(1, 2, 3, 4, 7, 9);
+        assertThat(page.end).isEqualTo(position(9, 9));
+        assertThat(page.isLast).isTrue();
+        assertThat(requests).hasSize(3);
+    }
+
+    /** The rows of the page are those of one replica, and only that one is asked again. */
+    @Test
+    public void testAnswersThatAreCut()
+    {
+        replica(1, 2, 3, 4, 5, 6, 7, 8);
+        replica(20, 21, 22, 23, 24);
+        SortMerge.Page<Integer> page = page(null, 0, 6, 2);
+        assertThat(page.rows).containsExactly(1, 2, 3, 4, 5, 6);
+        assertThat(page.isLast).isFalse();
+        // the bound of the second replica holds nothing back
+        assertThat(requests).extracting(request -> request.replica).containsExactly(0, 1, 0, 0);
+        assertThat(requests.get(2).continueAfter).isEqualTo(position(2, 2));
+        assertThat(requests.get(3).continueAfter).isEqualTo(position(4, 4));
+    }
+
+    /** An entry after the bound of a replica waits for the rest of that replica. */
+    @Test
+    public void testBoundBeforeTheEntriesOfAnother()
+    {
+        replica(1, 3, 5);
+        replica(4, 6);
+        assertThat(page(null, 0, 4, 1).rows).containsExactly(1, 3, 4, 5);
+        // no row was read before those that precede it were known
+        assertThat(readSizes).startsWith(1, 1, 1);
+    }
+
+    @Test
+    public void testLaterRequestsAskForMore()
+    {
+        int[] sortKeys = new int[120];
+        for (int i = 0; i < sortKeys.length; i++)
+        {
+            sortKeys[i] = i + 1;
+            // only the last rows match
+            if (i < 40)
+                moved.put(Bytes.wrap((byte) (i + 1)), null);
+        }
+        replica(sortKeys);
+        assertThat(page(null, 0, 2, 40).rows).containsExactly(41, 42);
+        assertThat(requests).extracting(request -> request.maxEntries).containsExactly(12, 40);
+        // each window is twice the one before, as none of its rows matched, up to the entries that are there
+        assertThat(readSizes).containsExactly(12, 24, 16);
+    }
+
+    @Test
+    public void testRowsThatMoved()
+    {
+        replica(1, 2, 3, 4, 5, 6);
+        // later but in the page, after the page, and not matching any more
+        moved.put(Bytes.wrap((byte) 1), position(5, 1));
+        moved.put(Bytes.wrap((byte) 2), position(50, 2));
+        moved.put(Bytes.wrap((byte) 3), null);
+        // earlier than the index has it
+        moved.put(Bytes.wrap((byte) 6), position(0, 6));
+        SortMerge.Page<Integer> page = page(null, 0, 3, 1000);
+        assertThat(page.rows).containsExactly(6, 4, 1);
+        assertThat(page.end).isEqualTo(position(5, 1));
+        assertThat(page.isLast).isFalse();
+    }
+
+    /** A document that changes between two requests has a second entry. */
+    @Test
+    public void testKeyWithTwoEntries()
+    {
+        indexes.add(List.of(position(1, 1), position(2, 2), position(3, 1), position(4, 4)));
+        moved.put(Bytes.wrap((byte) 1), position(3, 1));
+        assertThat(page(null, 0, 10, 2).rows).containsExactly(2, 1, 4);
+    }
+
+    @Test
+    public void testPageStart()
+    {
+        replica(1, 2, 3, 4);
+        // of the page before
+        moved.put(Bytes.wrap((byte) 4), position(1, 4));
+        assertThat(page(position(2, 2), 0, 10, 1000).rows).containsExactly(3);
+    }
+
+    /** Entries whose row is gone or moved do not count. */
+    @Test
+    public void testSkipCountsRows()
+    {
+        replica(1, 3, 5, 7);
+        replica(2, 4, 6);
+        moved.put(Bytes.wrap((byte) 2), null);
+        moved.put(Bytes.wrap((byte) 7), position(1, 7));
+        // it was passed over before 7 was found to precede it
+        readAgain = Bytes.wrap((byte) 4);
+        SortMerge.Page<Integer> page = page(null, 3, 2, 2);
+        // 1, 7 and 3 are skipped
+        assertThat(page.rows).containsExactly(4, 5);
+        assertThat(page.end).isEqualTo(position(5, 5));
+        assertThat(page.isLast).isFalse();
+        read.clear();
+        page = page(null, 6, 2, 1000);
+        assertThat(page.rows).isEmpty();
+        assertThat(page.end).isNull();
+        assertThat(page.isLast).isTrue();
+    }
+
+    /** Entries out of place do not say how far a replica went. */
+    @Test
+    public void testEntriesOutOfPlace()
+    {
+        replica(2, 4, 6);
+        replica(5);
+        apart.put(0, entries(3, 9));
+        apart.put(1, entries(1));
+        assertThat(page(null, 0, 7, 1).rows).containsExactly(1, 2, 3, 4, 5, 6, 9);
+    }
+
+    @Test
+    public void testEndOfTheRows()
+    {
+        replica(1, 2, 3);
+        assertThat(page(null, 0, 3, 1000).isLast).isTrue();
+        read.clear();
+        assertThat(page(null, 0, 2, 1000).isLast).isFalse();
+        read.clear();
+        SortMerge.Page<Integer> empty = page(position(3, 3), 0, 2, 1000);
+        assertThat(empty.rows).isEmpty();
+        assertThat(empty.end).isNull();
+        assertThat(empty.isLast).isTrue();
+    }
+
+    @Test
+    public void testRowsAreReadInWindows()
+    {
+        int[] sortKeys = new int[120];
+        for (int i = 0; i < sortKeys.length; i++)
+            sortKeys[i] = i + 1;
+        replica(sortKeys);
+        assertThat(page(null, 0, 5, 1000).rows).containsExactly(1, 2, 3, 4, 5);
+        assertThat(readSizes).containsExactly(15);
+    }
+
+    /** The entries that do not match any more end the page before its time does. */
+    @Test
+    public void testTooManyRowsRead()
+    {
+        int[] sortKeys = new int[120];
+        for (int i = 0; i < sortKeys.length; i++)
+        {
+            sortKeys[i] = i + 1;
+            moved.put(Bytes.wrap((byte) (i + 1)), null);
+        }
+        replica(sortKeys);
+        assertThatThrownBy(() -> page(null, 0, 1, 60)).isInstanceOf(IndexResultTooLargeException.class)
+                                                      .hasMessageContaining("more than 70 rows were read for 1");
+        assertThat(read.size()).isBetween(50, 70);
+    }
+
+    /** The rows passed over are not kept; a page that does not fit fails. */
+    @Test
+    public void testLargeRows()
+    {
+        int[] sortKeys = new int[120];
+        for (int i = 0; i < sortKeys.length; i++)
+            sortKeys[i] = i + 1;
+        replica(sortKeys);
+        rowBytes = 30_000;
+        assertThat(page(null, 110, 5, 1000).rows).containsExactly(111, 112, 113, 114, 115);
+        assertThat(readSizes.get(0)).isEqualTo(32);
+        // as many as fit
+        assertThat(readSizes.subList(1, readSizes.size())).allMatch(size -> size <= 34);
+        read.clear();
+        assertThat(page(null, 0, 30, 1000).rows).hasSize(30);
+        read.clear();
+        assertThatThrownBy(() -> page(null, 0, 40, 1000)).isInstanceOf(IndexResultTooLargeException.class)
+                                                         .hasMessageContaining("use a lower LIMIT");
+    }
+}

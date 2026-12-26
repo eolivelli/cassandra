@@ -59,7 +59,7 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
  * The searches that this node runs for the coordinators of sorted queries, by any table. The thread that receives a
  * message only hands the search over.
  */
-public final class NodeSearches
+public final class NodeSearches implements SortCoordinator.Searches
 {
     private static final Logger logger = LoggerFactory.getLogger(NodeSearches.class);
 
@@ -103,10 +103,18 @@ public final class NodeSearches
         Node.install(indexes);
     }
 
+    /**
+     * @return the searches of this node, once {@link #install} was called
+     */
+    static NodeSearches node()
+    {
+        return Node.searches;
+    }
+
     private static final class Node
     {
         @Nullable
-        private static NodeSearches searches;
+        private static volatile NodeSearches searches;
         @Nullable
         private static ExecutorService threads;
 
@@ -173,7 +181,8 @@ public final class NodeSearches
     /**
      * @param deadline after which nobody waits for the answer
      */
-    void search(SortRequest request, long deadline, Reply reply)
+    @Override
+    public void search(SortRequest request, long deadline, Reply reply)
     {
         if (stopped)
         {
@@ -195,7 +204,8 @@ public final class NodeSearches
      * Ends the search if it is still there, or when it comes, as a large request can come after its cancellation; it
      * gives no answer.
      */
-    void cancel(TimeUUID id)
+    @Override
+    public void cancel(TimeUUID id)
     {
         cancelled.put(id, Boolean.TRUE);
         Search search = searches.get(id);

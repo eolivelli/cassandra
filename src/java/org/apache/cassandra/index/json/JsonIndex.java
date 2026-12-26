@@ -34,7 +34,9 @@ import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.PartitionRangeReadQuery;
 import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.ReadQuery;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.WriteOptions;
@@ -565,6 +567,18 @@ public class JsonIndex implements Index
     public boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
     {
         return reads.expressionUsesPartitionKey(expression);
+    }
+
+    @Override
+    public boolean ordersRows(RowFilter.CustomExpression expression)
+    {
+        return reads.ordersRows(expression);
+    }
+
+    @Override
+    public ReadQuery orderedQuery(RowFilter.CustomExpression expression, PartitionRangeReadQuery range)
+    {
+        return reads.orderedQuery(expression, range);
     }
 
     @Override

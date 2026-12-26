@@ -121,6 +121,19 @@ public final class QuerySort
     }
 
     /**
+     * @return whether a key is {@code _id}
+     */
+    public boolean usesId()
+    {
+        for (Key key : keys)
+        {
+            if (key.nonce == null)
+                return true;
+        }
+        return false;
+    }
+
+    /**
      * A sort path, or {@code _id}.
      */
     public static final class Key

@@ -42,7 +42,9 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.PartitionRangeReadQuery;
 import org.apache.cassandra.db.ReadCommand;
+import org.apache.cassandra.db.ReadQuery;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.AbstractType;
@@ -186,22 +188,10 @@ public final class IndexReads
      * Parses and checks the text of a statement with the settings of this node, and puts the nonce of the document
      * index before it for the replicas.
      *
-     * @throws InvalidRequestException if the expression is not valid or has a sort, which is not executed yet, or if
-     * the index is not a document index
+     * @throws InvalidRequestException if the expression is not valid, or if the index is not a document index
      * @see Index#customExpressionFor(TableMetadata, ByteBuffer)
      */
     public RowFilter.CustomExpression customExpressionFor(TableMetadata table, ByteBuffer value)
-    {
-        JsonExpression expression = parseStatement(table, value);
-        // here and not in the plan of a range read: a statement that names its keys has none
-        if (expression.sort() != null)
-            throw new InvalidRequestException("The expression of the JSON index " + view.get().metadata().name +
-                                              " has a sort: this release does not execute sorted queries yet");
-        return expression;
-    }
-
-    @VisibleForTesting
-    JsonExpression parseStatement(TableMetadata table, ByteBuffer value)
     {
         IndexView current = view.get();
         String name = current.metadata().name;
@@ -353,7 +343,8 @@ public final class IndexReads
 
     /**
      * The keys of the equalities and {@code $in} on {@code _id} that every matching row satisfies, intersected when
-     * there are several. The whole expression still applies to the rows of these keys.
+     * there are several. The whole expression still applies to the rows of these keys. A sort reads no keys: the
+     * statement would return their rows in token order.
      *
      * @param expression of a statement, made by {@link #customExpressionFor}
      * @return the serialized keys, each once, in the order the filter writes them; empty when no row can match;
@@ -363,7 +354,8 @@ public final class IndexReads
     @Nullable
     public List<ByteBuffer> partitionKeysFor(RowFilter.CustomExpression expression)
     {
-        Set<ByteBuffer> restriction = statementExpression(expression).ids().restriction();
+        JsonExpression statement = statementExpression(expression);
+        Set<ByteBuffer> restriction = statement.sort() == null ? statement.ids().restriction() : null;
         if (restriction == null)
             return null;
         List<ByteBuffer> keys = new ArrayList<>(restriction.size());
@@ -416,12 +408,32 @@ public final class IndexReads
 
     /**
      * @param expression of a statement, made by {@link #customExpressionFor}
-     * @return whether its filter has an operator on {@code _id} as it is written, wherever it is
+     * @return whether its filter has an operator on {@code _id} as it is written, wherever it is, or it sorts by it
      * @see Index#expressionUsesPartitionKey(RowFilter.CustomExpression)
      */
     public boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
     {
-        return statementExpression(expression).ids().expression().usesId();
+        JsonExpression statement = statementExpression(expression);
+        return statement.ids().expression().usesId() || statement.sort() != null && statement.sort().usesId();
+    }
+
+    /**
+     * @param expression of a statement, made by {@link #customExpressionFor}
+     * @see Index#ordersRows(RowFilter.CustomExpression)
+     */
+    public boolean ordersRows(RowFilter.CustomExpression expression)
+    {
+        return statementExpression(expression).sort() != null;
+    }
+
+    /**
+     * @param expression of a statement, made by {@link #customExpressionFor}, with a sort
+     * @throws InvalidRequestException if the statement has no limit or one too large, or its cursor is not supported
+     * @see Index#orderedQuery(RowFilter.CustomExpression, PartitionRangeReadQuery)
+     */
+    public ReadQuery orderedQuery(RowFilter.CustomExpression expression, PartitionRangeReadQuery range)
+    {
+        return new SortedQuery(range, statementExpression(expression), shards);
     }
 
     /** @see Index#isAnalyzed() */

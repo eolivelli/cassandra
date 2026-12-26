@@ -32,6 +32,7 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import com.datastax.driver.core.BoundStatement;
 import com.datastax.driver.core.ConsistencyLevel;
 import com.datastax.driver.core.DataType;
 import com.datastax.driver.core.PagingState;
@@ -53,6 +54,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
@@ -60,6 +62,8 @@ import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.transport.CBUtil;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.SimpleClient;
@@ -689,6 +693,93 @@ public class DataApiStatementsTest extends CQLTester
                       "index_name = ?", KEYSPACE, currentTable(), "other")
                   .one().getMap("options", String.class, String.class);
         assertThat(options).containsEntry("sort_paths", "age, name");
+    }
+
+    /** The sort of a find, whose filter, skip and limit the Data API gives, without pages. */
+    @Test
+    public void testSort() throws Throwable
+    {
+        createCollection(" WITH OPTIONS = {'sort_paths': 'age, name.last'}");
+        insert("a", "{'age': 30, 'name': {'last': 'Rossi'}}");
+        insert("b", "{'age': 20, 'name': {'last': 'Verdi'}}");
+        insert("c", "{'age': 30, 'name': {'last': 'Bianchi'}}");
+        insert("d", "{'name': {'last': 'Neri'}}");
+        refresh();
+        String find = "SELECT key, tx_id, doc_json FROM %s WHERE " + EXPR + " LIMIT 50";
+        assertThat(ids(net(find, json("{'sort': [{'age': -1}, {'name.last': 1}]}"))))
+        .containsExactly("c", "a", "b", "d");
+        assertThat(ids(net(find, json("{'filter': {'age': {'$gte': 20}}, 'sort': {'name.last': 1}, 'skip': 1}"))))
+        .containsExactly("a", "b");
+        Row first = net("SELECT key, tx_id, doc_json FROM %s WHERE " + EXPR + " LIMIT 1", json("{'sort': {'age': 1}}"))
+                    .one();
+        assertThat(first.getString("doc_json")).contains("Neri");
+        assertThat(first.getUUID("tx_id")).isEqualTo(transaction("d"));
+    }
+
+    /** The refusals of a sort start as those of any expression, which a client recognises. */
+    @Test
+    public void testRefusedSorts() throws Throwable
+    {
+        createCollection(" WITH OPTIONS = {'sort_paths': 'age'}");
+        String find = "SELECT key FROM %s WHERE " + EXPR;
+        String beginning = "The expression of the JSON index " + INDEX + " has a sort: ";
+        assertSortRefused(find + " LIMIT 5", "{'sort': {'age': 1}, 'refresh': 'wait_for'}", beginning);
+        assertSortRefused(find + " LIMIT 5", "{'sort': {'age': 1}, 'after': [1, {'$hash': '" + "0".repeat(32) +
+                                             "', '$token': '5'}]}", beginning);
+        assertSortRefused(find + " LIMIT 5", "{'sort': {'age': 1}, 'skip': 9996}", beginning);
+        assertSortRefused(find, "{'sort': {'age': 1}}", beginning);
+        // the Data API then sorts itself
+        InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.9");
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        ring.updateNormalToken(new Murmur3Partitioner.LongToken(77), other);
+        try
+        {
+            assertSortRefused(find + " LIMIT 5", "{'sort': {'age': 1}}", beginning + "this release supports it only when");
+        }
+        finally
+        {
+            ring.removeEndpoint(other);
+        }
+    }
+
+    private void assertSortRefused(String find, String expression, String beginning)
+    {
+        assertThatThrownBy(() -> net(find, json(expression)))
+        .isInstanceOf(InvalidQueryException.class).hasMessageStartingWith(beginning);
+    }
+
+    /** The pages of 20 rows of a find, whose limit is that of a page, more, or less. */
+    @Test
+    public void testSortedPages() throws Throwable
+    {
+        createCollection(" WITH OPTIONS = {'sort_paths': 'age'}");
+        List<String> expected = new ArrayList<>();
+        for (int i = 10; i < 75; i++)
+        {
+            insert("d" + i, "{'age': " + i + '}');
+            expected.add("d" + i);
+        }
+        refresh();
+        for (int limit : new int[]{ 19, 20, 21, 40, 1000 })
+        {
+            List<String> found = new ArrayList<>();
+            PagingState state = null;
+            do
+            {
+                BoundStatement statement = sessionNet().prepare(formatQuery("SELECT key FROM %s WHERE " + EXPR + " LIMIT " +
+                                                                            limit))
+                                                       .bind(json("{'sort': {'age': 1}}"));
+                statement.setFetchSize(20).setPagingState(state);
+                ResultSet page = sessionNet().execute(statement);
+                int size = page.getAvailableWithoutFetching();
+                assertThat(size).isLessThanOrEqualTo(20);
+                for (int i = 0; i < size; i++)
+                    found.add(page.one().getTupleValue("key").getString(1));
+                state = page.getExecutionInfo().getPagingState();
+            }
+            while (state != null);
+            assertThat(found).as("LIMIT %s", limit).isEqualTo(expected.subList(0, Math.min(limit, expected.size())));
+        }
     }
 
     /**
