@@ -254,6 +254,14 @@ public class LiveShardsFailureTest extends CQLTester
         DatabaseDescriptor.getRawConfig().json_index.allow_create = true;
     }
 
+    /** The tables of the test before are dropped in the background, while the tests count what is open. */
+    @Before
+    public void awaitEarlierDrops()
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> NodeShards.node().openShards() == 0 && NodeJournals.disks().journals().isEmpty());
+    }
+
     @After
     public void restore()
     {

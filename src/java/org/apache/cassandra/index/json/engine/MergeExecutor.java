@@ -54,8 +54,8 @@ public interface MergeExecutor
 
     /**
      * Stops every merge, and from now on every merge that is submitted, and waits until those that ran and the threads
-     * of the executor have ended. The shards stay open, and take changes and commits as before; only their segments are not merged any more. There is
-     * no way back.
+     * of the executor have ended. The shards stay open, and take changes and commits as before; only their segments
+     * are not merged any more. There is no way back.
      *
      * @return false when a merge or a thread still runs after the timeout, as on a disk that is stuck
      */

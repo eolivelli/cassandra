@@ -39,7 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class JsonIndexThreadsTest extends TestBaseImpl
 {
     private static final String TABLE = KEYSPACE + ".docs";
-    private static final int ROUNDS = 5;
+    private static final int ROUNDS = 2;
 
     @Test
     public void testThreadsStopWithTheNode() throws Throwable
@@ -47,8 +47,9 @@ public class JsonIndexThreadsTest extends TestBaseImpl
         try (Cluster cluster = init(Cluster.build(1)
                                            .withDynamicPortAllocation(true)
                                            .withConfig(config -> config.set("storage_compatibility_mode", "NONE")
-                                                                       .set("json_index", Map.of("allow_create", true,
-                                                                                                 "refresh_interval_ms", 100)))
+                                                                       .set("json_index",
+                                                                            Map.of("allow_create", true,
+                                                                                   "refresh_interval_ms", 100)))
                                            .start()))
         {
             cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, doc text)");

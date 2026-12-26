@@ -16,8 +16,13 @@
 
 package org.apache.cassandra.index.json.lifecycle;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.Test;
 
@@ -28,6 +33,9 @@ import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.store.Directory;
+import org.apache.lucene.store.FSDirectory;
 import org.awaitility.Awaitility;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,8 +53,26 @@ public class JsonIndexDrainTest extends CQLTester
     {
     }
 
+    private ColumnFamilyStore table;
+    private JsonIndex index;
+    private LiveShards shards;
+
     @Test
     public void testDrain() throws Throwable
+    {
+        writeAndDrain();
+
+        assertThat(threads()).isEmpty();
+        assertThat(index.lifecycle().shards()).isNull();
+        assertThat(table.indexManager.isIndexQueryable(index)).isFalse();
+        // the flush of the drain committed the writes, before the shards were closed
+        assertThat(committedDocuments()).isEqualTo(ROWS);
+        assertThat(shards.flushes().expiredWaits()).isZero();
+        assertThat(shards.queues().queues()).noneMatch(ShardQueue::hasFailed);
+        assertThat(shards.droppedEntries()).isZero();
+    }
+
+    protected void writeAndDrain() throws Throwable
     {
         requireNetwork();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
@@ -59,29 +85,43 @@ public class JsonIndexDrainTest extends CQLTester
 
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         String name = createIndex("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
-        ColumnFamilyStore table = getCurrentColumnFamilyStore();
-        JsonIndex index = (JsonIndex) table.indexManager.getIndexByName(name);
+        table = getCurrentColumnFamilyStore();
+        index = (JsonIndex) table.indexManager.getIndexByName(name);
         Awaitility.await().until(() -> table.indexManager.isIndexQueryable(index));
         for (int k = 0; k < ROWS; k++)
             execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k, "{\"a\": " + k + '}');
-        LiveShards shards = index.lifecycle().shards();
+        shards = index.lifecycle().shards();
         assertThat(threads()).anyMatch(thread -> thread.contains("JsonIndexer"))
                              .anyMatch(thread -> thread.contains("JsonIndexMerge"));
 
         StorageService.instance.drain();
+    }
 
-        assertThat(threads()).isEmpty();
-        assertThat(index.lifecycle().shards()).isNull();
-        assertThat(table.indexManager.isIndexQueryable(index)).isFalse();
-        // the flush of the drain waited for the writes and committed them
-        assertThat(table.getLiveSSTables()).isNotEmpty();
-        assertThat(shards.flushes().expiredWaits()).isZero();
-        assertThat(shards.queues().queues()).noneMatch(ShardQueue::hasFailed);
-        assertThat(shards.droppedEntries()).isZero();
+    private int committedDocuments() throws IOException
+    {
+        int documents = 0;
+        for (Path indexDirectory : shards.indexDirectories())
+        {
+            Set<Path> commits;
+            try (Stream<Path> files = Files.walk(indexDirectory))
+            {
+                commits = files.filter(file -> file.getFileName().toString().startsWith("segments_"))
+                               .map(Path::getParent).collect(Collectors.toSet());
+            }
+            for (Path commit : commits)
+            {
+                try (Directory directory = FSDirectory.open(commit);
+                     DirectoryReader reader = DirectoryReader.open(directory))
+                {
+                    documents += reader.numDocs();
+                }
+            }
+        }
+        return documents;
     }
 
     /** @return the names of the live threads of the JSON indexes */
-    private static List<String> threads()
+    protected static List<String> threads()
     {
         return Thread.getAllStackTraces().keySet().stream()
                      .map(Thread::getName)

@@ -689,7 +689,8 @@ public final class IndexLifecycle
         {
             // the schema may have replaced the index by another one of the same name since the shards opened
             String nonce = open == null ? current.nonce() : open.nonce();
-            closing = LiveShards.closeLater(table, nonce, open, () -> closeUnpublished(open, current, true, closeTimeoutMillis()));
+            closing = LiveShards.closeLater(table, nonce, open,
+                                            () -> closeUnpublished(open, current, true, closeTimeoutMillis()));
         }
     }
 

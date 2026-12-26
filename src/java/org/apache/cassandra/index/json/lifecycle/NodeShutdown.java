@@ -23,10 +23,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.concurrent.NamedThreadFactory;
 import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.json.builds.TableBuilds;
 import org.apache.cassandra.index.json.journal.NodeJournals;
@@ -51,7 +53,10 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * other, as a shutdown task of {@link SecondaryIndexManager}.
  * <p>
  * The first index that opens shards registers the hooks and the task, which stay until the process ends, as the
- * threads do; they hold no index that is closed. Every wait has a limit: what a stuck disk holds is logged and left
+ * threads do; they hold no index that is closed. The hooks need the monitor of {@link StorageService}, which a node
+ * holds while it joins the ring, and are registered by a thread of their own, so that no index waits for the join. When
+ * a drain takes the monitor before that thread, the flushes commit the shards as before, and the thread runs both steps
+ * once the drain has ended. Every wait has a limit: what a stuck disk holds is logged and left
  * behind. The indexes stay as after their unload: they index no write and refuse the reads.
  */
 final class NodeShutdown
@@ -69,10 +74,7 @@ final class NodeShutdown
     /** The indexes that have shards open, or open them. */
     private static final Set<IndexLifecycle> INDEXES = ConcurrentHashMap.newKeySet();
 
-    /** Never taken by the hooks, which run with the lock that their registration needs. */
-    private static final Object REGISTRATION = new Object();
-    /** Guarded by {@link #REGISTRATION}. */
-    private static boolean registered;
+    private static final AtomicBoolean registered = new AtomicBoolean();
 
     private static volatile boolean stopping;
     /** Guarded by the class. */
@@ -89,10 +91,10 @@ final class NodeShutdown
      */
     static boolean opening(IndexLifecycle index)
     {
-        if (StorageService.instance.isShutdown() || !register())
-            return false;
         INDEXES.add(index);
-        return !stopping;
+        if (registered.compareAndSet(false, true))
+            register();
+        return !stopping && !StorageService.instance.isShutdown();
     }
 
     /**
@@ -109,38 +111,40 @@ final class NodeShutdown
         return stopping;
     }
 
-    private static boolean register()
+    private static void register()
     {
-        synchronized (REGISTRATION)
+        SecondaryIndexManager.registerShutdownTask(() -> {
+            beforeFlush();
+            afterFlush();
+        });
+        NamedThreadFactory.createThread(null, NodeShutdown::registerHooks, "JsonIndexShutdownHooks", true).start();
+    }
+
+    private static void registerHooks()
+    {
+        // a drain holds the monitor from its first step to its last
+        synchronized (StorageService.instance)
         {
-            if (registered)
-                return true;
-            if (!StorageService.instance.addPreShutdownHook(NodeShutdown::beforeFlush)
-                || !StorageService.instance.addPostShutdownHook(NodeShutdown::afterFlush))
-                return false;
-            SecondaryIndexManager.registerShutdownTask(() -> {
-                beforeFlush();
-                afterFlush();
-            });
-            registered = true;
-            return true;
+            if (!StorageService.instance.isShutdown())
+            {
+                StorageService.instance.addPreShutdownHook(NodeShutdown::beforeFlush);
+                StorageService.instance.addPostShutdownHook(NodeShutdown::afterFlush);
+                return;
+            }
         }
+        beforeFlush();
+        afterFlush();
     }
 
     private static void beforeFlush()
     {
         stopping = true;
         for (IndexLifecycle index : INDEXES)
-            index.stopBuilds();
-        try
-        {
+            run(index::stopBuilds);
+        run(() -> {
             if (!NodeShards.stopMerges(MERGES_TIMEOUT_SECONDS, TimeUnit.SECONDS))
                 logger.warn("Merges of the JSON indexes still run after {} seconds", MERGES_TIMEOUT_SECONDS);
-        }
-        catch (InterruptedException e)
-        {
-            Thread.currentThread().interrupt();
-        }
+        });
     }
 
     private static synchronized void afterFlush()
@@ -148,18 +152,31 @@ final class NodeShutdown
         if (stopped)
             return;
         stopped = true;
-        try
-        {
-            closeShards();
-            stopThreads();
-            // after every close, which syncs and closes the journal of its index
+        run(NodeShutdown::closeShards);
+        run(NodeShutdown::stopThreads);
+        // after every close, which syncs and closes the journal of its index
+        run(() -> {
             if (!NodeJournals.stopNode(JOURNALS_TIMEOUT_SECONDS, TimeUnit.SECONDS))
                 logger.warn("Threads of the journals of the JSON indexes still run after {} seconds",
                             JOURNALS_TIMEOUT_SECONDS);
+        });
+    }
+
+    /** Runs a part of a step: one that fails does not keep the next ones from running. */
+    private static void run(Part part)
+    {
+        try
+        {
+            part.run();
         }
         catch (InterruptedException e)
         {
             Thread.currentThread().interrupt();
+        }
+        catch (Throwable t)
+        {
+            JVMStabilityInspector.inspectThrowable(t);
+            logger.error("The JSON indexes did not stop cleanly", t);
         }
     }
 
@@ -196,17 +213,7 @@ final class NodeShutdown
                                    TableBuilds::stopNode,
                                    LiveShards::stopNode);
         for (Stop stop : stops)
-        {
-            try
-            {
-                threads.addAll(stop.run());
-            }
-            catch (Throwable t)
-            {
-                JVMStabilityInspector.inspectThrowable(t);
-                logger.error("Threads of the JSON indexes were not stopped", t);
-            }
-        }
+            run(() -> threads.addAll(stop.run()));
         try
         {
             ExecutorUtils.awaitTermination(THREADS_TIMEOUT_SECONDS, TimeUnit.SECONDS, threads);
@@ -216,6 +223,11 @@ final class NodeShutdown
             logger.warn("Threads of the JSON indexes still run after {} seconds: {}", THREADS_TIMEOUT_SECONDS,
                         e.getMessage());
         }
+    }
+
+    private interface Part
+    {
+        void run() throws Exception;
     }
 
     /** Asks threads to stop. */

@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
@@ -488,10 +489,14 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 closeEnded(files, closed, null);
                 return null;
             };
-            if (!Closer.EXECUTOR.isShutdown())
+            try
+            {
                 Closer.EXECUTOR.submit(task);
-            else
+            }
+            catch (RejectedExecutionException e)
+            {
                 ImmediateExecutor.INSTANCE.submit(task);
+            }
         }
         catch (Throwable t)
         {
