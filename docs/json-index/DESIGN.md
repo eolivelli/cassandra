@@ -136,6 +136,10 @@ SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {
   "discount": {"$exists": false},
   "status": {"$nin": ["retired", "draft"]} }}');
 
+-- patterns on exact strings: * is any sequence, ? one character; the whole value must match
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"brand": "acme", "name": {"$wildcard": "*trail*"}}}');
+
 -- by key: a point read, the index is not involved
 SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {"_id": "5b6962dd-3f90-4c93-8f61-eabfa4a803e2"}}');
 

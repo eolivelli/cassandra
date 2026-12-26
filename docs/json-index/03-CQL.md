@@ -197,6 +197,7 @@ condition   = ( "$and" | "$or" ) ":" "[" [ filter { "," filter } ] "]"
 operand     = literal                                          implicit $eq
             | "{" operator { "," operator } "}"                all the operators hold
             | "{" "$match" ":" string "}"                      alone in its operand
+            | "{" "$wildcard" ":" string "}"                   alone in its operand
 operator    = ( "$eq" | "$ne" ) ":" literal
             | ( "$gt" | "$gte" | "$lt" | "$lte" ) ":" ordered
             | ( "$in" | "$nin" ) ":" "[" [ literal { "," literal } ] "]"
@@ -209,7 +210,8 @@ extended    = { "$date": n } | { "$uuid": "s" } | { "$objectId": "s" }
 ```
 
 Everything else is an error, with the JSON path that failed. In particular there is no `$nor`, `$elemMatch`, `$regex`
-and no phrase operator. `$match` is phase 3, `json_index_count` phase 4, `json_index_aggs` phase 5; an earlier release
+and no phrase operator; patterns are `$wildcard` (section 5.6), in the first release. `$match` is
+phase 3, `json_index_count` phase 4, `json_index_aggs` phase 5; an earlier release
 rejects them with an error that names the feature, as it does the keys of later phases.
 
 - **An object as operand** is decided in this order:
@@ -413,6 +415,8 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | `$exists: true` | | `X ∨ Cut` | none | the path exists; `null` exists |
 | `$size` | n | `N ∨ Cut` | none | the value is an array of `n` elements |
 | `$match` | string | section 5.5 | none | section 5.5 |
+| `$wildcard` | pattern | section 5.6 | capped string | a string at the path, or a direct string element of an array there, matches the whole pattern |
+| not `$wildcard` | pattern | `U −` the whole terms that match | capped string | not `$wildcard` |
 | `$ne` | as `$eq` | `U − (V ∨ E)`, or `U − V` as in `$eq` | a capped string literal: `U` | not `$eq` |
 | `$nin` | list | `U −` the OR of the `$in` row, capped strings left out | capped string | not `$in` |
 | not `$all` | list | `U −` the AND of the `$all` row | with a capped string in the list: `U` | not `$all` |
@@ -638,6 +642,103 @@ is part of a generation ([section 19](09-OPERATIONS.md)): the index and the quer
 The first release has one version; once there is a second, the coordinator's matcher uses the one the cluster agreed on
 ([section 19.4](09-OPERATIONS.md)).
 
+### 5.6 Wildcard patterns
+
+```sql
+-- a prefix, a suffix, an infix, and one unknown character
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"sku": {"$wildcard": "AB-2024-*"}}}');
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"email": {"$wildcard": "*@example.com"}}}');
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"city": "Rome", "name": {"$wildcard": "*son*"}}}');
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"code": {"$wildcard": "A?C\\*"}}}');
+```
+
+`$wildcard` follows the conventions of the `wildcard` query of Lucene and OpenSearch on a keyword field. It works on
+**every path**, without a declaration; an index on the path (below) makes infix and suffix patterns cheap.
+
+**The pattern** is a string:
+
+| In the pattern | Matches |
+| :--- | :--- |
+| `*` | any sequence of characters, the empty one included |
+| `?` | exactly one character (one Unicode code point) |
+| `\*`, `\?`, `\\` | the character itself. A `\` before anything else, or at the end, is an error |
+| any other character | itself |
+
+- **The whole value must match**: `"son"` matches only the string `son`; "contains" is `"*son*"`.
+- **Exact strings, not tokens**: case and accents count, no analyzer runs. Words are the business of `$match`
+  (section 5.5). There is no `case_insensitive` option and no regular expression.
+- **What it matches**, as `$eq` does: a string at the path, or an array at the path with a direct string element that
+  matches. `$uuid` and `$objectId` values are strings. Numbers, booleans, dates, null, objects never match.
+- **Negation**: `{"$not": {"a": {"$wildcard": "x*"}}}` matches every row that the pattern does not, a row without `a`
+  included.
+- `_id` does not take it (section 5.4).
+
+**Limits**, checked by the coordinator; a replica applies the maxima:
+
+| Limit | Default | Counts |
+| :--- | :--- | :--- |
+| `max_wildcard_bytes` | 256, at most 1,000 | UTF-8 bytes of one pattern as written |
+| `max_filter_wildcards` | 4, at most 16 | `$wildcard` operators in one filter; each also counts in `max_filter_properties` |
+
+**The matcher** compares code points with the greedy two-pointer walk (on a mismatch it returns to the last `*`): at
+most pattern length × value length steps, 256 × the length of the value at the default. **No automaton is built**, by
+the matcher or by the index, so no pattern can explode: `*a????????????` costs what `*a*` costs.
+
+**Candidates.** `lit` is the literal start of the pattern, the bytes before its first `*` or `?`.
+
+| Pattern | Candidates |
+| :--- | :--- |
+| no `*` and no `?` | those of `$eq` with the unescaped string |
+| `*` alone | `X ∨ Cut⁺`: the matcher keeps the strings |
+| `lit*` and nothing more | the string range from `lit` to the end of its prefix, on the value and on the elements, `∨ Cut⁺` |
+| anything else | `W ∨ Cut⁺` |
+
+`W(p, pattern)` is a third **query class of the index**, beside the range and the set of terms of section 5.3:
+
+- **It reads the terms of the range of `lit`** in `s:p` and in `c:p` (after the tag `50`), or in `_any` after
+  (path, kind "value" or "element", tag `50`), and keeps those that the matcher's walk accepts, on bytes. On a
+  catch-all path it reads the strings of that path only, never the field.
+- **A capped term** (one of exactly `max_exact_bytes` bytes, [section 4.7](02-DOCUMENT-MODEL.md)) is kept when it is
+  the *beginning* of a string that the pattern accepts: the walk ends alive at the end of the term. The cut may fall
+  inside a code point; the walk on bytes does not care. These are the only false candidates.
+- **Cost**: with a literal start, the strings of the path that begin with it; without one (`*son`, `?bc*`), every
+  distinct string of the path in the segment, about 0.1 µs each. The deadline of the read is checked every 1,024
+  terms ([section 10.3](06-READ-PATH.md)), and `system_views.json_index_queries` counts the terms read.
+- **What it reports as cost** is the cost of the term range of `lit`, an upper bound, so another selective clause of a
+  conjunction leads.
+- **When it does not lead**:
+  - on `s:p` and `c:p` its other side reads the values of each candidate in the doc values and runs the walk on
+    them, remembering the answer per ordinal for the segment and request: `{"city": "Rome", "name": {"$wildcard":
+    "*son*"}}` costs one walk per distinct name of a row in Rome, whatever the number of names in the shard;
+  - on a catch-all path there are no doc values. When the lead clause of the conjunction reports fewer documents than
+    the range of `lit` has terms, the class is **left out of that segment**: every candidate of the lead is read, and
+    the matcher decides. That is allowed in a conjunction only; under an `$or` the terms are read.
+- **Negated**: `U −` the documents of the **whole** terms that match (shorter than `max_exact_bytes`), value and
+  element. A capped term subtracts nothing.
+
+**With a wildcard index on the path** (phase 3) an infix or suffix pattern reads a few terms in place of every string
+of the path:
+
+```sql
+CREATE CUSTOM INDEX doc_names_idx ON ks.t (doc) USING 'JsonIndex'
+  WITH OPTIONS = { 'path': 'name, tags, address.street', 'wildcard': 'true' };
+```
+
+- **Options.** `path` is a list of plain paths, without `*` segments. `wildcard` excludes `index_analyzer`,
+  `sortable` and the vector options: one index, one purpose. A path may also have an analyzer, a sort declaration or
+  both, in other indexes. Listed paths are dedicated ([section 4.5](02-DOCUMENT-MODEL.md)), and count in the
+  limit on declared paths.
+- **Field `g:p`**: for the string at the path and each direct string element, the distinct **3-grams** of code points
+  of `cap(s)`, without positions, frequencies or norms. A string of fewer than three code points adds none. A value
+  that was capped also adds the term `FF`, which no gram can be.
+- **Queries.** Each run of three or more literal code points between wildcards gives its grams; with at least one
+  gram, `W` becomes `(AND of the grams ∨ FF) ∧ verified`: the grams lead, sorted by document frequency, at most the
+  8 rarest are read, and each candidate is verified in the doc values of `s:p` and `c:p` as above. A pattern without
+  such a run (`*a*`, `?b*`) and a segment without `g:p` use the terms as above.
+- **Cost** on disk: about the size of the strings of the path again (measured with the phase, as every number here).
+  Writes pay the grams of each new value.
+- It is built and dropped as every path index ([section 9.4](05-BUILDS-LIFECYCLE.md)).
+
 ## 15. Data API coverage
 
 | Data API | Index |
@@ -670,6 +771,7 @@ Differences from the Data API:
   - `{"a": [1, 2]}`, an array as an implicit `$eq`, is accepted; the Data API asks for `$eq`;
   - `$match` works on any path that has an analyzer and in any position that is not negated; the Data API has it on
     `$lexical` only;
+  - `$wildcard` (section 5.6) is an addition: the Data API has no pattern operator;
   - `_id` is accepted under `$or` and several times;
   - an empty `$in` under `$or` matches nothing; the Data API drops the clause;
   - `$uuid` elements of an array are typed strings; the Data API hashes them as objects.
