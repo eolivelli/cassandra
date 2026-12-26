@@ -746,11 +746,10 @@ public class StorageProxy implements StorageProxyMBean
             return;
 
         casMetrics.contention.update(contentions);
-        Keyspace.open(table.keyspace)
-                .getColumnFamilyStore(table.name)
-                .metric
-                .topCasPartitionContention
-                .addSample(key.getKey(), contentions);
+        // the table can be dropped during the request
+        TableMetrics tableMetrics = ColumnFamilyStore.metricsForIfPresent(table.id);
+        if (tableMetrics != null)
+            tableMetrics.topCasPartitionContention.addSample(key.getKey(), contentions);
     }
 
     /**
@@ -1707,14 +1706,17 @@ public class StorageProxy implements StorageProxyMBean
         {
             //We could potentially pass a callback into performWrite. And add callback provision for mutateCounter or mutateAtomically (sendToHintedEndPoints)
             //However, Trade off between write metric per CF accuracy vs performance hit due to callbacks. Similar issue exists with CoordinatorReadLatency metric.
-            Set<ColumnFamilyStore> uniqueColumnFamilyStores = new HashSet<>();
+            Set<TableId> uniqueTables = new HashSet<>();
             for (IMutation mutation : mutations)
             {
                 for (TableId tableId : mutation.getTableIds())
                 {
-                    ColumnFamilyStore store = Keyspace.open(mutation.getKeyspaceName()).getColumnFamilyStore(tableId);
-                    if (uniqueColumnFamilyStores.add(store))
-                        store.metric.coordinatorWriteLatency.update(latency, NANOSECONDS);
+                    if (!uniqueTables.add(tableId))
+                        continue;
+                    // the table can be dropped during the write
+                    TableMetrics tableMetrics = ColumnFamilyStore.metricsForIfPresent(tableId);
+                    if (tableMetrics != null)
+                        tableMetrics.coordinatorWriteLatency.update(latency, NANOSECONDS);
                 }
             }
         }

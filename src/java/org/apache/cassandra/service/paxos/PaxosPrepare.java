@@ -47,6 +47,7 @@ import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.PaxosMetrics;
+import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.net.IVerbHandler;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
@@ -1102,7 +1103,10 @@ public class PaxosPrepare extends PaxosRequestCallback<PaxosPrepare.Response> im
             }
             finally
             {
-                Keyspace.openAndGetStore(request.table).metric.casPrepare.addNano(nanoTime() - start);
+                // the table can be dropped meanwhile: the answer stands
+                TableMetrics metrics = ColumnFamilyStore.metricsForIfPresent(request.table.id);
+                if (metrics != null)
+                    metrics.casPrepare.addNano(nanoTime() - start);
             }
         }
 

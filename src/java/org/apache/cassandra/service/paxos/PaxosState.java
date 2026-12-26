@@ -37,6 +37,7 @@ import com.google.common.primitives.Ints;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.apache.cassandra.concurrent.ImmediateExecutor;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Directories;
@@ -50,6 +51,7 @@ import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.RequestTimeoutException;
 import org.apache.cassandra.exceptions.WriteTimeoutException;
 import org.apache.cassandra.metrics.PaxosMetrics;
+import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.sensors.Context;
 import org.apache.cassandra.sensors.RequestSensors;
@@ -772,7 +774,10 @@ public class PaxosState implements PaxosOperationLock
         }
         finally
         {
-            Keyspace.openAndGetStore(commit.update.metadata()).metric.casCommit.addNano(nanoTime() - start);
+            // the table can be dropped meanwhile: the answer stands
+            TableMetrics metrics = ColumnFamilyStore.metricsForIfPresent(commit.update.metadata().id);
+            if (metrics != null)
+                metrics.casCommit.addNano(nanoTime() - start);
         }
     }
 
@@ -816,7 +821,10 @@ public class PaxosState implements PaxosOperationLock
         }
         finally
         {
-            Keyspace.openAndGetStore(toPrepare.update.metadata()).metric.casPrepare.addNano(nanoTime() - start);
+            // the table can be dropped meanwhile: the answer stands
+            TableMetrics metrics = ColumnFamilyStore.metricsForIfPresent(toPrepare.update.metadata().id);
+            if (metrics != null)
+                metrics.casPrepare.addNano(nanoTime() - start);
         }
     }
 
@@ -860,7 +868,10 @@ public class PaxosState implements PaxosOperationLock
         }
         finally
         {
-            Keyspace.openAndGetStore(proposal.update.metadata()).metric.casPropose.addNano(nanoTime() - start);
+            // the table can be dropped meanwhile: the answer stands
+            TableMetrics metrics = ColumnFamilyStore.metricsForIfPresent(proposal.update.metadata().id);
+            if (metrics != null)
+                metrics.casPropose.addNano(nanoTime() - start);
         }
     }
 

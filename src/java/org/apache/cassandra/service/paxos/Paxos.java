@@ -95,6 +95,7 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.CASClientRequestMetrics;
 import org.apache.cassandra.metrics.ClientRequestMetrics;
+import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.service.CASRequest;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.FailureRecordingCallback.AsMap;
@@ -121,7 +122,6 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.PAXOS_LOG_TTL_LINEARIZABILITY_VIOLATIONS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.PAXOS_MODERN_RELEASE;
 import static org.apache.cassandra.config.Config.PaxosVariant.v2_without_linearizable_reads_or_rejected_writes;
-import static org.apache.cassandra.db.Keyspace.openAndGetStore;
 import static org.apache.cassandra.exceptions.RequestFailureReason.TIMEOUT;
 import static org.apache.cassandra.gms.ApplicationState.RELEASE_VERSION;
 import static org.apache.cassandra.config.DatabaseDescriptor.*;
@@ -1014,7 +1014,10 @@ public class Paxos
         if (failedAttemptsDueToContention > 0)
         {
             metrics.casWriteMetrics.contention.update(failedAttemptsDueToContention);
-            openAndGetStore(metadata).metric.topCasPartitionContention.addSample(partitionKey.getKey(), failedAttemptsDueToContention);
+            // the table can be dropped during the request
+            TableMetrics tableMetrics = ColumnFamilyStore.metricsForIfPresent(metadata.id);
+            if (tableMetrics != null)
+                tableMetrics.topCasPartitionContention.addSample(partitionKey.getKey(), failedAttemptsDueToContention);
         }
 
         metrics.casWriteMetrics.executionTimeMetrics.addNano(latency);
@@ -1119,10 +1122,13 @@ public class Paxos
             metrics.readMetrics.executionTimeMetrics.addNano(latency);
             metrics.casReadMetrics.executionTimeMetrics.addNano(latency);
             metrics.readMetricsForLevel(consistencyForConsensus).executionTimeMetrics.addNano(latency);
-            TableMetadata table = read.metadata();
-            ColumnFamilyStore cfs = Keyspace.open(table.keyspace).getColumnFamilyStore(table.name);
-            cfs.metric.coordinatorReadLatency.update(latency, TimeUnit.NANOSECONDS);
-            cfs.metric.coordinatorCasReadLatency.update(latency, TimeUnit.NANOSECONDS);
+            // the table can be dropped during the read
+            TableMetrics tableMetrics = ColumnFamilyStore.metricsForIfPresent(read.metadata().id);
+            if (tableMetrics != null)
+            {
+                tableMetrics.coordinatorReadLatency.update(latency, TimeUnit.NANOSECONDS);
+                tableMetrics.coordinatorCasReadLatency.update(latency, TimeUnit.NANOSECONDS);
+            }
             if (failedAttemptsDueToContention > 0)
                 metrics.casReadMetrics.contention.update(failedAttemptsDueToContention);
         }

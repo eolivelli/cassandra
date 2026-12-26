@@ -21,12 +21,18 @@ import java.util.function.Function;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.Test;
 
+import org.apache.cassandra.config.Config;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.partitions.FilteredPartition;
 import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.RowIterator;
+import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.exceptions.UnknownTableException;
@@ -41,14 +47,23 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.SchemaProvider;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.CASRequest;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.QueryInfoTracker;
+import org.apache.cassandra.service.StorageProxy;
+import org.apache.cassandra.service.paxos.Ballot;
+import org.apache.cassandra.service.paxos.BallotGenerator;
+import org.apache.cassandra.service.paxos.Commit;
+import org.apache.cassandra.service.paxos.Paxos;
+import org.apache.cassandra.service.paxos.PaxosState;
 import org.apache.cassandra.service.reads.range.RangeCommands;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -57,6 +72,8 @@ import static org.mockito.Mockito.when;
  */
 public class DroppedTableTest extends CQLTester
 {
+    private static final Config.PaxosVariant[] PAXOS_VARIANTS = { Config.PaxosVariant.v1, Config.PaxosVariant.v2 };
+
     @Test
     public void testStoreOfADroppedTable()
     {
@@ -153,6 +170,82 @@ public class DroppedTableTest extends CQLTester
         }
     }
 
+    /**
+     * The table is dropped after the Paxos round of the read, or before it with the second version of Paxos.
+     */
+    @Test
+    public void testSerialReadThatEndsAfterTheDrop()
+    {
+        requireNetwork();
+        for (Config.PaxosVariant variant : PAXOS_VARIANTS)
+        {
+            createIndexedTable();
+            SinglePartitionReadCommand.Group group =
+                (SinglePartitionReadCommand.Group) select("SELECT * FROM %s WHERE k = 0")
+                                                       .getQuery(QueryOptions.DEFAULT, FBUtilities.nowInSeconds());
+            Dispatcher.RequestTime requestTime = Dispatcher.RequestTime.forImmediateExecution();
+            QueryInfoTracker.ReadTracker tracker = mock(QueryInfoTracker.ReadTracker.class);
+            doAnswer(invocation -> {
+                drop();
+                return null;
+            }).when(tracker).onReplicaPlan(any());
+            withPaxos(variant, () -> assertThatThrownBy(() -> {
+                if (variant == Config.PaxosVariant.v1)
+                {
+                    StorageProxy.read(group, ConsistencyLevel.SERIAL, ClientState.forInternalCalls(), requestTime,
+                                      tracker);
+                }
+                else
+                {
+                    drop();
+                    Paxos.read(group, ConsistencyLevel.SERIAL, requestTime);
+                }
+            }).as(variant.toString()).isInstanceOf(RequestExecutionException.class));
+            assertThat(ColumnFamilyStore.metricsForIfPresent(group.metadata().id)).isNull();
+        }
+    }
+
+    /**
+     * The first proposal loses against another one, so that there is a contention to record, and the table is dropped
+     * during the second one.
+     */
+    @Test
+    public void testConditionalWriteThatEndsAfterTheDrop()
+    {
+        requireNetwork();
+        for (Config.PaxosVariant variant : PAXOS_VARIANTS)
+        {
+            createIndexedTable();
+            TableMetadata table = currentTableMetadata();
+            DroppingRequest request = new DroppingRequest(table);
+            withPaxos(variant, () -> {
+                try (RowIterator current = StorageProxy.cas(KEYSPACE, table.name, request.key, request,
+                                                            ConsistencyLevel.SERIAL, ConsistencyLevel.ONE,
+                                                            ClientState.forInternalCalls(), FBUtilities.nowInSeconds(),
+                                                            Dispatcher.RequestTime.forImmediateExecution()))
+                {
+                    assertThat(current).as("%s: the condition does not hold", variant).isNotNull();
+                }
+            });
+            assertThat(request.proposals).as(variant.toString()).isEqualTo(2);
+            assertThat(ColumnFamilyStore.metricsForIfPresent(table.id)).isNull();
+        }
+    }
+
+    private static void withPaxos(Config.PaxosVariant variant, Runnable action)
+    {
+        Config.PaxosVariant previous = Paxos.getPaxosVariant();
+        Paxos.setPaxosVariant(variant);
+        try
+        {
+            action.run();
+        }
+        finally
+        {
+            Paxos.setPaxosVariant(previous);
+        }
+    }
+
     private void createIndexedTable()
     {
         createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
@@ -244,6 +337,46 @@ public class DroppedTableTest extends CQLTester
             if (action != null)
                 action.run();
             return rows -> rows;
+        }
+    }
+
+    private final class DroppingRequest implements CASRequest
+    {
+        private final TableMetadata table;
+        private final DecoratedKey key;
+        private int proposals;
+
+        private DroppingRequest(TableMetadata table)
+        {
+            this.table = table;
+            key = table.partitioner.decorateKey(Int32Type.instance.decompose(0));
+        }
+
+        @Override
+        public SinglePartitionReadCommand readCommand(long nowInSec)
+        {
+            return SinglePartitionReadCommand.fullPartitionRead(table, nowInSec, key);
+        }
+
+        @Override
+        public boolean appliesTo(FilteredPartition current)
+        {
+            proposals++;
+            if (proposals == 1)
+            {
+                Ballot newer = BallotGenerator.Global.nextBallot(Ballot.Flag.GLOBAL);
+                assertThat(PaxosState.legacyPrepare(Commit.newPrepare(key, table, newer)).promised).isTrue();
+                return true;
+            }
+            drop();
+            return false;
+        }
+
+        @Override
+        public PartitionUpdate makeUpdates(FilteredPartition current, ClientState clientState, Ballot ballot)
+        {
+            return new RowUpdateBuilder(table, ballot.unixMicros(), key).clustering(0).add("v", 2)
+                                                                        .buildUpdate();
         }
     }
 }

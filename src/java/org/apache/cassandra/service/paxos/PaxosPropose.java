@@ -28,13 +28,14 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.net.IVerbHandler;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
@@ -489,7 +490,10 @@ public class PaxosPropose<OnDone extends Consumer<? super PaxosPropose.Status>> 
             }
             finally
             {
-                Keyspace.openAndGetStore(proposal.update.metadata()).metric.casPropose.addNano(nanoTime() - start);
+                // the table can be dropped meanwhile: the answer stands
+                TableMetrics metrics = ColumnFamilyStore.metricsForIfPresent(proposal.update.metadata().id);
+                if (metrics != null)
+                    metrics.casPropose.addNano(nanoTime() - start);
             }
         }
     }
