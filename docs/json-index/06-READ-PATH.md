@@ -973,6 +973,17 @@ round trip, not included below.
 
 Above that density only the shapes bounded by the page, the keys or a selective filter keep these costs.
 
+**The first queries** after a load or a restart are slow because the JVM has not compiled the code of the read path yet,
+not because the data of the index is cold: every stage gets faster together, parsing and messages included. Measured on
+one node with 100,000 documents, equality with one match, median of each 250 queries: 13 ms, then 5 ms after about 1,000
+queries; 15 to 24 ms for the first ones after a restart. When the same code had run on another table before the load, the
+first queries took 5.5 ms. So the index does not warm the segments of a new reader: it would not help.
+
+**A `SELECT` reads the base row of every match**, also when it selects only the key or `count(*)`: the matcher decides on
+the row, since the index can lag behind overwrites and deletes, and a level above `ONE` needs the rows to reconcile
+them. With 100 matches these reads were 2 to 8 ms of 10 to 13 ms in the same measurement, the larger part once the rows
+are in sstables. Only `json_index_count` (section 11) answers without them, and it is approximate.
+
 ## 11. Counts and aggregations
 
 Index-only work goes through the search verb: one replica per range, exact ranges, each range counted from exactly one

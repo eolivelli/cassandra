@@ -373,12 +373,15 @@ switch the index off.
 | 4.11 | Regression run: the paired comparison of every workload of 0.4, the branch against its base, for tables without a JSON index and with SAI | T | 2.21, 3.12, 3.13, 3.17, 3.18 | S | 13, 16 |
 | 4.12 | **Change of definition at run time**: `Index.getMetadataReloadTask` compares **nonce and definition hash** of the new metadata with those of the instance; on a difference the index stops serving before the task returns, then, in the background, deletes the directory of the old nonce, opens an empty index under the new one, takes the barrier, flushes and builds. The same comparison when the table is opened and when the index is created. In phase 1 a table with data ends in `BUILD_FAILED`; the build comes with 5.2. When the winner of two document indexes is dropped, the other is opened in the same way as a new index. The reverse too: a document index with a lower id arrives, this one stops, deletes its directory and reports `BUILD_FAILED`. Test: on nodes that restart and on those that do not; A created and building, then B with a lower id; two coordinators that create an index of the same name at once: all nodes end with one nonce and one built index | C | 3.5b, 3.23 | M | 9.3, 13 |
 | 4.13 | **Replicas already asked preferred**, only if a benchmark of filters with many matches at `ONE` shows the cost: with stop positions, when the replica of a range is chosen, one that the round already asks is preferred among the replicas of equal proximity that the index does not tell apart. Simulated in ring order on 16 nodes × 16 tokens: 6.5 replicas become 4.7 in a round of 8 ranges, 14.2 become 8.6 in one of 32 | F | 2.26, 3.12 | S | 10.3, 10.6 |
+| 4.14 | **Local request of a range read with stop positions without a message**: the coordinator runs the request that it is itself a replica of on the read stage, as `NonGroupingRangeCommandIterator` does, in place of a message to itself; timeout, failure, tracing and metrics of a replica stay the same. Measured on one node, 100,000 documents, 8 shards, on a loaded laptop: the two ways of the message are 0.35 to 1.8 ms of an equality of 1.6 to 4.9 ms (p50), and 0.18 ms with a prototype. Not before the first release needs it | F | 1.19, 2.20 | M | 10.3 |
+| 4.15 | **Segments per tier**, 10 today: the write cost is measured first, bytes written by merges and sustained rate with 10, 5 and 3 at the reference load. The gain on reads, measured as in 4.14 with one run each: 3 in place of 10 leaves 24 small segments in place of 64 on 8 shards, and an equality with one match takes about 0.6 ms less, the estimate of 100 matches 0.9 ms less. The default changes only if the goal of 4.10 still holds | E | 4.10 | S | 8.1, 10.7 |
 
 | Set | Tasks | Files | After |
 | :--- | :--- | :--- | :--- |
 | C, first | 4.1, 4.2, 4.3, 4.3b, 4.4 | `status`, `read` | |
 | C, second | 4.12, 4.5, 4.6 | `lifecycle`, `shard`, `write` | |
-| F | 4.13 | `locator`, `service/reads/range` | |
+| F | 4.13, 4.14 | `locator`, `service/reads/range` | |
+| E | 4.15 | `engine` | 4.10 |
 | T | 4.7, 4.11, 4.10, 4.8, 4.9 | `test/unit`, `test/distributed`, `test/microbench` | |
 
 **What phase 1 cannot do**: index a table that has data, resume a build after a restart, rebuild a shard beside the one
