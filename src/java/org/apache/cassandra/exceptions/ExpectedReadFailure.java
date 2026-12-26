@@ -31,15 +31,40 @@ import org.apache.cassandra.utils.NoSpamLogger;
 public interface ExpectedReadFailure extends InternalRequestExecutionException
 {
     /**
-     * Logs an expected refusal at WARN, with its message and without its stack trace, at most once per second per
-     * exception class.
+     * @return what the failures that share a line of the log have in common, apart from their class
+     */
+    default String logKey()
+    {
+        return "";
+    }
+
+    /**
+     * @return whether the failures go on until an operator acts: they are logged at ERROR
+     */
+    default boolean needsOperator()
+    {
+        return false;
+    }
+
+    /**
+     * Logs an expected refusal at WARN, or at ERROR if it {@linkplain #needsOperator() needs an operator}, with its
+     * message and without its stack trace, at most once per second per exception class and {@link #logKey()}.
      *
-     * @param failure the exception of the refusal
+     * @param failure the exception of the refusal: one that is not an {@link ExpectedReadFailure}, as the coordinator
+     *                throws for its own overload, has no key and is logged at WARN
      */
     static void logAtLimitedRate(Throwable failure)
     {
-        NoSpamLogger.getLogger(LoggerFactory.getLogger(ExpectedReadFailure.class), 1, TimeUnit.SECONDS)
-                    .getStatement(failure.getClass().getName(), "{}: {}", TimeUnit.SECONDS.toNanos(1))
-                    .warn(failure.getClass().getSimpleName(), failure.getMessage());
+        String key = failure.getClass().getName();
+        NoSpamLogger.Level level = NoSpamLogger.Level.WARN;
+        if (failure instanceof ExpectedReadFailure)
+        {
+            ExpectedReadFailure expected = (ExpectedReadFailure) failure;
+            key += ' ' + expected.logKey();
+            if (expected.needsOperator())
+                level = NoSpamLogger.Level.ERROR;
+        }
+        NoSpamLogger.log(LoggerFactory.getLogger(ExpectedReadFailure.class), level, key, 1, TimeUnit.SECONDS,
+                         "{}: {}", failure.getClass().getSimpleName(), failure.getMessage());
     }
 }

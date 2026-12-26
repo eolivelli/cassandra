@@ -685,7 +685,7 @@ public class CustomIndexTest extends CQLTester
             RuntimeException[] failures = { new IndexOverloadedException("local refusal: overloaded"),
                                             new IndexResultTooLargeException("local refusal: too large"),
                                             new IndexRangeIncompleteException("local refusal: incomplete"),
-                                            new IndexNotAvailableException(index),
+                                            new IndexNotAvailableException(index, false),
                                             new IndexBuildInProgressException(index),
                                             new IllegalStateException("local read failed") };
             RequestFailureReason[] reasons = { RequestFailureReason.INDEX_OVERLOADED,

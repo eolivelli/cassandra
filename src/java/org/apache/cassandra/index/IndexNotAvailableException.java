@@ -26,13 +26,29 @@ import org.apache.cassandra.exceptions.RequestFailureReason;
  */
 public final class IndexNotAvailableException extends RuntimeException implements ExpectedReadFailure
 {
+    private final boolean buildFailed;
+
     /**
      * Creates a new <code>IndexNotAvailableException</code> for the specified index.
      * @param index the index
+     * @param buildFailed whether its build failed, so that it is not available until an operator rebuilds it
      */
-    public IndexNotAvailableException(Index index)
+    public IndexNotAvailableException(Index index, boolean buildFailed)
     {
         super(String.format("The secondary index '%s' is not yet available", index.getIndexMetadata().name));
+        this.buildFailed = buildFailed;
+    }
+
+    @Override
+    public boolean needsOperator()
+    {
+        return buildFailed;
+    }
+
+    @Override
+    public String logKey()
+    {
+        return getMessage();
     }
 
     @Override

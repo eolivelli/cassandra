@@ -41,6 +41,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.exceptions.ExpectedReadFailure;
+import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexNotAvailableException;
@@ -197,18 +198,42 @@ public class InboundSinkTest
         assertLogged(Level.ERROR);
     }
 
+    /**
+     * An index that is not available is logged at a limited rate of its own: at WARN when it can still become
+     * available, and at ERROR when its build failed.
+     */
     @Test
     public void indexNotAvailableIsAnsweredWithItsReasonAndLogged()
     {
-        Index index = mock(Index.class);
-        when(index.getIndexMetadata()).thenReturn(IndexMetadata.fromSchemaMetadata("idx",
-                                                                                  IndexMetadata.Kind.CUSTOM,
-                                                                                  Collections.emptyMap()));
-        IndexNotAvailableException failure = new IndexNotAvailableException(index);
+        IndexNotAvailableException first = new IndexNotAvailableException(index("first"), false);
+        IndexNotAvailableException second = new IndexNotAvailableException(index("second"), false);
+        IndexNotAvailableException failed = new IndexNotAvailableException(index("failed"), true);
+        for (IndexNotAvailableException failure : Arrays.asList(first, second, failed, first, second, failed))
+            failingSink(failure).accept(request());
+        assertFailureResponses(RequestFailureReason.INDEX_NOT_AVAILABLE, 6);
+        assertLogged(Level.WARN, "IndexNotAvailableException: " + first.getMessage(),
+                     "IndexNotAvailableException: " + second.getMessage());
+        assertLogged(Level.ERROR, "IndexNotAvailableException: " + failed.getMessage());
+    }
 
-        failingSink(failure).accept(request());
-        assertFailureResponses(RequestFailureReason.INDEX_NOT_AVAILABLE, 1);
-        assertLogged(Level.WARN, "IndexNotAvailableException: " + failure.getMessage());
+    /**
+     * The coordinator logs its own overload in the same way, with an exception that is not an expected read failure.
+     */
+    @Test
+    public void overloadOfTheCoordinatorIsLogged()
+    {
+        ExpectedReadFailure.logAtLimitedRate(new OverloadedException("no memory"));
+        ExpectedReadFailure.logAtLimitedRate(new OverloadedException("no memory"));
+        assertLogged(Level.WARN, "OverloadedException: no memory");
+    }
+
+    private static Index index(String name)
+    {
+        IndexMetadata metadata = IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM,
+                                                                  Collections.emptyMap());
+        Index index = mock(Index.class);
+        when(index.getIndexMetadata()).thenReturn(metadata);
+        return index;
     }
 
     @Test

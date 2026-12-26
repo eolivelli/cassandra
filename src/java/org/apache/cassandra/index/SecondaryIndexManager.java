@@ -449,7 +449,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                 if (indexStatus == Index.Status.FULL_REBUILD_STARTED)
                     throw new IndexBuildInProgressException(index);
 
-                throw new IndexNotAvailableException(index);
+                throw new IndexNotAvailableException(index, indexStatus == Index.Status.BUILD_FAILED);
             }
         }
     }

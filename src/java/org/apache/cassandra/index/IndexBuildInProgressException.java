@@ -34,6 +34,12 @@ public final class IndexBuildInProgressException extends RuntimeException implem
     }
 
     @Override
+    public String logKey()
+    {
+        return getMessage();
+    }
+
+    @Override
     public RequestFailureReason getReason()
     {
         return RequestFailureReason.INDEX_BUILD_IN_PROGRESS;
