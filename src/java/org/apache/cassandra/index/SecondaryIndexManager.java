@@ -437,27 +437,36 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     public void checkQueryability(Index.QueryPlan queryPlan)
     {
-        InetAddressAndPort endpoint = FBUtilities.getBroadcastAddressAndPort();
-
         for (Index index : queryPlan.getIndexes())
-        {
-            String indexName = index.getIndexMetadata().name;
-            Index.Status indexStatus = IndexStatusManager.instance.getIndexStatus(endpoint, keyspace.getName(), indexName);
+            checkQueryability(index);
+    }
 
-            if (!isIndexQueryable(index))
-            {
-                // a drop removes the store of the table before it marks its indexes removed
-                if (ColumnFamilyStore.getIfExists(baseCfs.metadata.id) == null)
-                    throw new TableNotFoundException(baseCfs.metadata.id);
+    /**
+     * Throws an {@link IndexNotAvailableException} if the specified index is not queryable, as it's defined by
+     * {@link #isIndexQueryable(Index)}, or an {@link IndexBuildInProgressException} if it is being built. The status is
+     * read after that, so a build that ends in between is reported by the former.
+     *
+     * @param index the index
+     * @throws TableNotFoundException if the index is not queryable because its table has been dropped
+     */
+    public void checkQueryability(Index index)
+    {
+        if (isIndexQueryable(index))
+            return;
 
-                // In Astra index can be queryable during index build, thus we need to check both not queryable and building
-                // Plus isQueryable is always true for non-SAI index implementations
-                if (indexStatus == Index.Status.FULL_REBUILD_STARTED)
-                    throw new IndexBuildInProgressException(keyspace.getName(), index);
+        // a drop removes the store of the table before it marks its indexes removed
+        if (ColumnFamilyStore.getIfExists(baseCfs.metadata.id) == null)
+            throw new TableNotFoundException(baseCfs.metadata.id);
 
-                throw new IndexNotAvailableException(keyspace.getName(), index, indexStatus == Index.Status.BUILD_FAILED);
-            }
-        }
+        Index.Status indexStatus = IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(),
+                                                                              keyspace.getName(),
+                                                                              index.getIndexMetadata().name);
+        // In Astra index can be queryable during index build, thus we need to check both not queryable and building
+        // Plus isQueryable is always true for non-SAI index implementations
+        if (indexStatus == Index.Status.FULL_REBUILD_STARTED)
+            throw new IndexBuildInProgressException(keyspace.getName(), index);
+
+        throw new IndexNotAvailableException(keyspace.getName(), index, indexStatus == Index.Status.BUILD_FAILED);
     }
 
     /**
