@@ -230,13 +230,17 @@ final class CountedTermsQuery extends Query
         private final DocIdSetIterator documents;
         private final float score;
         private final long bytes;
+        @Nullable
+        private final DocIdSet set;
 
-        private TermsScorer(Weight weight, DocIdSetIterator documents, float score, long bytes)
+        private TermsScorer(Weight weight, DocIdSetIterator documents, float score, long bytes,
+                            @Nullable DocIdSet set)
         {
             super(weight);
             this.documents = documents;
             this.score = score;
             this.bytes = bytes;
+            this.set = set;
         }
 
         /**
@@ -246,6 +250,20 @@ final class CountedTermsQuery extends Query
         long bytes()
         {
             return bytes;
+        }
+
+        /**
+         * @return the documents, when a set of them was built, otherwise null
+         */
+        @Nullable
+        DocIdSet set()
+        {
+            return set;
+        }
+
+        boolean areOfWildcard()
+        {
+            return ((CountedTermsQuery) getWeight().getQuery()).terms instanceof WildcardTermsQuery;
         }
 
         @Override
@@ -302,17 +320,17 @@ final class CountedTermsQuery extends Query
             DocIdSet set = builder.build();
             DocIdSetIterator documents = set.iterator();
             return new TermsScorer(weight, documents == null ? DocIdSetIterator.empty() : documents, score,
-                                   set.ramBytesUsed());
+                                   set.ramBytesUsed(), documents == null ? null : set);
         }
         if (postings.isEmpty())
-            return new TermsScorer(weight, DocIdSetIterator.empty(), score, 0);
+            return new TermsScorer(weight, DocIdSetIterator.empty(), score, 0, null);
         if (postings.size() == 1)
-            return new TermsScorer(weight, postings.get(0), score, 0);
+            return new TermsScorer(weight, postings.get(0), score, 0, null);
         DisiPriorityQueue queue = new DisiPriorityQueue(postings.size());
         for (PostingsEnum read : postings)
             queue.add(new DisiWrapper(new ConstantScoreScorer(weight, score, ScoreMode.COMPLETE_NO_SCORES, read)));
         return new TermsScorer(weight, new DisjunctionDISIApproximation(queue), score,
-                               (postings.size() - 1) * SegmentMatcher.LEAF_BYTES);
+                               (postings.size() - 1) * SegmentMatcher.LEAF_BYTES, null);
     }
 
     @Override

@@ -1195,6 +1195,44 @@ public abstract class ShardEngineTester
         }
     }
 
+    /**
+     * More of them than are read at once, written from the last to the first.
+     */
+    @Test
+    public void testPagesInsideOneSortKeyAndToken() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        List<DocumentUpdate> updates = new ArrayList<>();
+        List<String> expected = new ArrayList<>();
+        for (int i = 139; i >= 0; i--)
+        {
+            String name = String.format("%03d", i);
+            updates.add(sorted(key(3, name), "m", ""));
+            expected.add(0, name);
+        }
+        engine.apply(updates);
+        engine.refresh();
+        try (ShardReader reader = engine.acquireReader())
+        {
+            for (boolean descending : new boolean[]{ false, true })
+            {
+                List<String> names = new ArrayList<>();
+                SortPosition after = null;
+                BestEntries best;
+                do
+                {
+                    best = best(order(descending), 5, after);
+                    findBest(reader, TokenIntervals.ALL, best);
+                    for (SortPosition entry : best.entries())
+                        names.add(new String(entry.key().array(), StandardCharsets.UTF_8));
+                    after = best.bound();
+                }
+                while (!best.isExhausted());
+                assertThat(names).isEqualTo(expected);
+            }
+        }
+    }
+
     private static DocumentKey keyOf(int id, int length)
     {
         String name = String.format("%04d", id);

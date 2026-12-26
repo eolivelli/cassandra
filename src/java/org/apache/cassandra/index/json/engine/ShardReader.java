@@ -64,7 +64,8 @@ public interface ShardReader extends AutoCloseable
      * The token intervals of the shards read with one {@link BestEntries} must be disjoint. Its entries are complete
      * once this returned for each of them, and of no use after an exception.
      * <p>
-     * Beside the bytes of a search it holds at most {@link BestEntries#maxBytes} more, for the entries of one segment.
+     * Beside the bytes of a search it holds at most {@link BestEntries#maxBytes} more, for the entries of one segment,
+     * and some tens of KiB.
      *
      * @param unsorted the documents whose sort keys say nothing about their row, or that have none: they are left out,
      * and the caller has to look at them apart

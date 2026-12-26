@@ -135,10 +135,11 @@ final class ShardQuery extends Query
 
     /**
      * @param tracker told of the weights that the plans of the segment make, and of the matchers they open and release
+     * @param isReopened whether the plan is opened many times, see {@link SegmentMatcher#leaf}
      */
-    Segment segment(LeafReader segment, SegmentMatcher.Tracker tracker)
+    Segment segment(LeafReader segment, SegmentMatcher.Tracker tracker, boolean isReopened)
     {
-        return new Segment(segment, tracker);
+        return new Segment(segment, tracker, isReopened);
     }
 
     /**
@@ -157,9 +158,11 @@ final class ShardQuery extends Query
         private final IndexSearcher searcher;
         private final LeafReaderContext context;
         private final SegmentMatcher.Tracker tracker;
+        private final boolean isReopened;
 
-        private Segment(LeafReader segment, SegmentMatcher.Tracker tracker)
+        private Segment(LeafReader segment, SegmentMatcher.Tracker tracker, boolean isReopened)
         {
+            this.isReopened = isReopened;
             this.searcher = new IndexSearcher(segment);
             searcher.setQueryCache(null);
             this.context = searcher.getIndexReader().leaves().get(0);
@@ -180,7 +183,7 @@ final class ShardQuery extends Query
         private SegmentMatcher.Plan leaf(Query query)
         {
             return SegmentMatcher.leaf(() -> searcher.createWeight(rewrite(query), ScoreMode.COMPLETE_NO_SCORES, 1),
-                                       context, tracker);
+                                       context, isReopened, tracker);
         }
 
         private SegmentMatcher.Members members(List<Node> members)
@@ -374,7 +377,7 @@ final class ShardQuery extends Query
         @Override
         public Scorer scorer(LeafReaderContext segment) throws IOException
         {
-            SegmentMatcher.Plan plan = plan(segment(segment.reader(), SegmentMatcher.Tracker.NONE));
+            SegmentMatcher.Plan plan = plan(segment(segment.reader(), SegmentMatcher.Tracker.NONE, false));
             if (plan == SegmentMatcher.NONE)
                 return null;
             Candidates candidates = new Candidates(plan.open(Long.MAX_VALUE), segment.reader().maxDoc());

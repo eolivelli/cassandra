@@ -22,12 +22,17 @@ import java.util.Comparator;
 import javax.annotation.Nullable;
 
 import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.search.DocIdSet;
 import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.search.Scorer;
 import org.apache.lucene.search.ScorerSupplier;
 import org.apache.lucene.search.TermScorer;
 import org.apache.lucene.search.TwoPhaseIterator;
 import org.apache.lucene.search.Weight;
+import org.apache.lucene.util.BitDocIdSet;
+import org.apache.lucene.util.BitSetIterator;
+import org.apache.lucene.util.DocIdSetBuilder;
+import org.apache.lucene.util.FixedBitSet;
 
 /**
  * Finds the documents of one segment that match a query. The clause of a conjunction that costs the least leads and
@@ -155,6 +160,11 @@ abstract class SegmentMatcher
             }
 
             @Override
+            public void setNotKept(long documents)
+            {
+            }
+
+            @Override
             public void closedAfterUse()
             {
             }
@@ -195,6 +205,14 @@ abstract class SegmentMatcher
          * @return whether the members of conjunctions, disjunctions and exclusions are to be closed after each use
          */
         boolean isFull();
+
+        /**
+         * A plan that is opened many times built a set of documents that it could not keep: it builds it again each
+         * time.
+         *
+         * @param documents about how many the set has
+         */
+        void setNotKept(long documents);
 
         /**
          * A member was closed after its use, or its plan dropped once costed, because the tracker was full.
@@ -364,10 +382,12 @@ abstract class SegmentMatcher
 
     /**
      * @param weight makes the weight of a query on a field for the reader of the segment
+     * @param isReopened whether the plan is opened many times: it then keeps the set of documents that a query builds
+     * over the segment, unless the tracker is full
      */
-    static Plan leaf(WeightMaker weight, LeafReaderContext segment, Tracker tracker)
+    static Plan leaf(WeightMaker weight, LeafReaderContext segment, boolean isReopened, Tracker tracker)
     {
-        return new LeafPlan(weight, segment, tracker);
+        return new LeafPlan(weight, segment, isReopened, tracker);
     }
 
     static Plan all(int documents, Tracker tracker)
@@ -398,22 +418,29 @@ abstract class SegmentMatcher
 
     /**
      * Makes the weight of the query at the first call that needs it, and keeps its cost, which for most queries is
-     * found by looking up their terms; its iterators are made again each time it is opened.
+     * found by looking up their terms; its iterators are made again each time it is opened, those of a set of documents
+     * that it keeps from the set.
      */
     private static final class LeafPlan extends Plan
     {
         private final WeightMaker maker;
         private final LeafReaderContext segment;
+        private final boolean isReopened;
         private final Tracker tracker;
         @Nullable
         private Weight weight;
         private long cost = -1;
+        private boolean wasOpened;
+        /** The documents of the query. */
+        @Nullable
+        private DocIdSet kept;
         private boolean dropped;
 
-        private LeafPlan(WeightMaker maker, LeafReaderContext segment, Tracker tracker)
+        private LeafPlan(WeightMaker maker, LeafReaderContext segment, boolean isReopened, Tracker tracker)
         {
             this.maker = maker;
             this.segment = segment;
+            this.isReopened = isReopened;
             this.tracker = tracker;
             tracker.charged(LEAF_PLAN_BYTES);
         }
@@ -450,10 +477,19 @@ abstract class SegmentMatcher
         SegmentMatcher open(long leadCost) throws IOException
         {
             tracker.check();
+            if (kept != null)
+                return open(kept, LEAF_BYTES);
             ScorerSupplier supplier = weight().scorerSupplier(segment);
             if (supplier == null)
                 return nothing();
             Scorer scorer = supplier.get(leadCost);
+            if (isReopened)
+            {
+                DocIdSet set = setOf(scorer);
+                wasOpened = true;
+                if (set != null)
+                    return keep(set);
+            }
             long bytes = LEAF_BYTES;
             if (scorer instanceof CountedTermsQuery.TermsScorer)
                 bytes += ((CountedTermsQuery.TermsScorer) scorer).bytes();
@@ -462,7 +498,54 @@ abstract class SegmentMatcher
             else if (!(scorer instanceof TermScorer))
                 bytes += builtBytes(segment.reader().maxDoc());
             tracker.opened(bytes);
-            return new LeafMatcher(scorer, tracker, bytes);
+            TwoPhaseIterator verification = scorer.twoPhaseIterator();
+            return new LeafMatcher(verification == null ? scorer.iterator() : verification.approximation(),
+                                   verification, tracker, bytes);
+        }
+
+        /**
+         * @return the documents of the scorer when finding them again is to be avoided, otherwise null
+         */
+        @Nullable
+        private DocIdSet setOf(Scorer scorer) throws IOException
+        {
+            if (scorer instanceof CountedTermsQuery.TermsScorer)
+            {
+                CountedTermsQuery.TermsScorer terms = (CountedTermsQuery.TermsScorer) scorer;
+                if (terms.set() != null || !wasOpened || !terms.areOfWildcard())
+                    return terms.set();
+                // the few terms that a wildcard matches are found among all those of its range
+                DocIdSetBuilder builder = new DocIdSetBuilder(segment.reader().maxDoc());
+                builder.add(scorer.iterator());
+                return builder.build();
+            }
+            if (scorer.twoPhaseIterator() != null)
+                return null;
+            // the documents of a range or a set of points
+            DocIdSetIterator documents = scorer.iterator();
+            FixedBitSet bits = BitSetIterator.getFixedBitSetOrNull(documents);
+            return bits == null ? null : new BitDocIdSet(bits, documents.cost());
+        }
+
+        private SegmentMatcher keep(DocIdSet set) throws IOException
+        {
+            long bytes = set.ramBytesUsed();
+            tracker.charged(bytes);
+            if (!tracker.isFull())
+            {
+                kept = set;
+                return open(set, LEAF_BYTES);
+            }
+            tracker.charged(-bytes);
+            tracker.setNotKept(set.iterator().cost());
+            return open(set, LEAF_BYTES + bytes);
+        }
+
+        private SegmentMatcher open(DocIdSet set, long bytes) throws IOException
+        {
+            DocIdSetIterator documents = set.iterator();
+            tracker.opened(bytes);
+            return new LeafMatcher(documents, null, tracker, bytes);
         }
 
         @Override
@@ -475,6 +558,11 @@ abstract class SegmentMatcher
             {
                 weight = null;
                 tracker.unplanned(WEIGHT_BYTES);
+            }
+            if (kept != null)
+            {
+                tracker.charged(-kept.ramBytesUsed());
+                kept = null;
             }
             tracker.charged(-LEAF_PLAN_BYTES);
         }
@@ -796,10 +884,13 @@ abstract class SegmentMatcher
         private boolean matches;
         private boolean released;
 
-        private LeafMatcher(Scorer scorer, Tracker tracker, long bytes)
+        private LeafMatcher(DocIdSetIterator approximation,
+                            @Nullable TwoPhaseIterator verification,
+                            Tracker tracker,
+                            long bytes)
         {
-            this.verification = scorer.twoPhaseIterator();
-            this.approximation = verification == null ? scorer.iterator() : verification.approximation();
+            this.approximation = approximation;
+            this.verification = verification;
             this.tracker = tracker;
             this.bytes = bytes;
         }

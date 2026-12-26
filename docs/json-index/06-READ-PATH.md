@@ -678,24 +678,44 @@ a condition on `_ldt` in the filter. The entries kept have a limit of their numb
 bytes end the answer, no entry at or after the first one left out is returned, so the next page has it.
 
 With `n` entries wanted and a filter that matches a part `d` of the `N` documents of the segment, the walk examines
-about `n / d` documents and the sort at most `d × N`: the walk is used when the first is smaller. When filter and
-sort key are correlated the estimate can be wrong: a walk that has examined four times its estimate continues as a
-sort of the matches from its current position.
+about `n / d` documents and the sort at most `d × N`, where `d` comes from the cost of the leading clause. Finding a
+term costs about as much as 32 documents, so the walk counts more when the sort key has few documents per value. The
+walk is used when it costs less. When filter and sort key are correlated the estimate can be wrong: a walk that has
+examined four times its estimate continues as a sort of the matches, without the documents it has read. One that
+reaches the last term examines the documents of the segment without a sort key, such as tombstones, none of which may
+match.
 
-**Several sort paths.** The walk runs on the first path. A term that matches more documents than are still wanted
-is a tie group, and the same choice is made again inside it, with the term as one more filter clause and the next
-sort path. A first key with few distinct values is therefore cheap too.
+The walk verifies the filter on batches of documents. A range, a set or a wildcard on an undeclared path has no values
+per document to look at: its documents are found once for the segment and kept until the segment is read, in the memory
+that a read may take. When they do not fit they are found again for each batch, which counts as documents examined.
 
-**Across segments.** The segments of the node are searched in parallel and share the worst of the best `n` entries found
-so far: a walk stops at the first term after it.
+**Several sort paths.** The walk runs on the first path. A term with more than 32 documents is a tie group, and the
+same choice is made again inside it: its documents are all examined, or a second walk reads them by the terms of the
+next sort path and leaves out those of other groups. A first key with few distinct values is therefore cheap too.
 
-Measured on 2 million documents in one segment, no filter, one sort path; both return the same list:
+**Across segments.** The segments of a node share the bound of the best `n` entries found so far: a walk stops at the
+first term after it. The segments of a shard are read one after the other, so all but the first stop early.
 
-| Values of the sort path | K | Documents visited by Lucene's own sort, not used | By the term walk |
+Measured on 1 million documents in 11 segments, one sort path, descending, medians on a loaded machine, in documents
+examined and time:
+
+| Values of the sort path | Filter | K | Sort of the matches only | As chosen |
+| :--- | :--- | :--- | :--- | :--- |
+| unique | none | 20 | 1,000,000 (67 ms) | 128 (1.4 ms) |
+| unique | none | 1,000 | 1,000,000 (77 ms) | 5,849 (24 ms) |
+| 5 distinct | none | 20 | 1,000,000 (71 ms) | 352 (0.3 ms) |
+| 5 distinct | none | 1,000 | 1,000,000 (76 ms) | 6,568 (8 ms) |
+| unique | 1% match | 20 | 10,000 (2.1 ms) | 10,000 (2.6 ms) |
+
+A string range on an undeclared path that matches half of them, with 5,000 values of the sort path in 7 segments. Most
+of the time finds the documents of the range, which both ways do once:
+
+| Order of the matches in the sort | K | Sort of the matches only | As chosen |
 | :--- | :--- | :--- | :--- |
-| 5 distinct | 20 | 400,491 | 20 |
-| unique | 1,100 | 2,000,000 | 1,100 |
-| unique | 11,000 | 2,000,000 (113 ms) | 11,000 (4 ms) |
+| any | 1,000 | 500,168 (104 ms) | 6,560 (101 ms) |
+| any | 10,000 | 500,168 (186 ms) | 61,065 (146 ms) |
+| all last | 1,000 | 500,311 (105 ms) | 524,695 (104 ms) |
+| all last | 10,000 | 500,311 (156 ms) | 745,879 (192 ms) |
 
 There is no limit on the documents a search may visit: the deadline interrupts it, as in section 10.3.
 
