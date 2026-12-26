@@ -449,6 +449,7 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 | `s:_id` `d:_id` `l:_id` `b:_id` `t:_id` `o:_id` | as `s d l b t o` | 0–1 | ranges and sort on `_id`, for the key types of [section 5.4](03-CQL.md) |
 | `x:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, norms | 0–many | `$match`, BM25 |
 | `xp:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, no norms; only for an index that lists two or more paths | 0–many | `$match` on one path of the list |
+| `g:p` | terms; only on a path of a wildcard index ([section 5.6](03-CQL.md)) | 0–many | `$wildcard` with a literal run of three or more characters |
 
 - **The aggregation values** of a sort path are every scalar reachable at `p` with arrays traversed at any level.
 - **Every document with `_doc` has an `o:p`** for each sort path, a "missing" key included. A document that has the "cut
@@ -562,6 +563,7 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | `o:p` | the sort key, below |
 | `x:<n>` | the token |
 | `xp:<n>` | the position of the path in the `path` option, from 0, 2 bytes, ‖ the token. The position is fixed because the option is frozen, and unlike a path it cannot run into the token |
+| `g:p` | the UTF-8 bytes of three consecutive code points of `cap(s)`, of the value or of a direct string element; `FF` when that string was capped |
 | `_vord:<n>`, `_vvh:<n>` | the vector id as a `long` (boot counter in the high 24 bits, sequence in the other 40), or -1 for "no vector"; `H8` of the 4-byte `float` bits of each component in order, as a `long` ([section 14.2](07-SEARCH.md)) |
 
 **Sort key**, in the order of [section 10.4](06-READ-PATH.md):
