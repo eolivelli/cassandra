@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -1018,6 +1019,336 @@ public abstract class ShardEngineTester
             assertThat(tokens(reader, request)).containsExactly(1L, 2L);
         }
         assertThat(engine.failure()).isNull();
+    }
+
+    private static final FieldDescription OTHER_SORT_KEY = FieldDescription.of("o:1f:q", FieldType.SORT_KEY);
+
+    private static DocumentUpdate sorted(DocumentKey key, String first, String second)
+    {
+        return replace(key, FieldValue.ofBytes(SORT_KEY, bytes(first)),
+                       FieldValue.ofBytes(OTHER_SORT_KEY, bytes(second)));
+    }
+
+    private static SortOrder order(boolean descending)
+    {
+        return SortOrder.of(List.of(descending ? SortOrder.Field.descending(SORT_KEY)
+                                               : SortOrder.Field.ascending(SORT_KEY)));
+    }
+
+    private static BestEntries best(SortOrder order, int maxEntries, SortPosition after)
+    {
+        return new BestEntries(order, maxEntries, Long.MAX_VALUE, after);
+    }
+
+    private static long findBest(ShardReader reader, TokenIntervals intervals, BestEntries best) throws IOException
+    {
+        return reader.findBest(everyDocument(), marked(RECHECK), intervals, best, () -> false);
+    }
+
+    /**
+     * @return the names of the keys of the best entries, separated by spaces
+     */
+    private static String names(BestEntries best)
+    {
+        List<String> names = new ArrayList<>();
+        for (SortPosition entry : best.entries())
+            names.add(new String(entry.key().array(), StandardCharsets.UTF_8));
+        return String.join(" ", names);
+    }
+
+    private static String names(ShardReader reader, SortOrder order, int maxEntries, SortPosition after)
+    throws IOException
+    {
+        BestEntries best = best(order, maxEntries, after);
+        findBest(reader, TokenIntervals.ALL, best);
+        return names(best);
+    }
+
+    @Test
+    public void testBestEntries() throws Exception
+    {
+        SortOrder ascending = order(false);
+        SortOrder descending = order(true);
+        SortOrder both = SortOrder.of(List.of(SortOrder.Field.descending(SORT_KEY),
+                                              SortOrder.Field.ascending(OTHER_SORT_KEY)));
+        ShardEngine engine = create("shard");
+        apply(engine, sorted(key(5, "e"), "m", "2"), sorted(key(1, "a"), "m", "9"), sorted(key(9, "gone"), "a", "0"));
+        engine.refresh();
+        // two keys of one token, and a document replaced by a tombstone
+        apply(engine, sorted(key(3, "d"), "m", "2"), sorted(key(3, "c"), "m", "2"), sorted(key(2, "b"), "z", "5"),
+              sorted(key(4, "g"), "n", "0"), DocumentUpdate.replace(
+                  DocumentDescription.tombstone(key(9, "gone"), List.of(FieldValue.ofBytes(SORT_KEY, bytes("a")),
+                                                                        FieldValue.ofBytes(OTHER_SORT_KEY,
+                                                                                           bytes("0"))))));
+        engine.refresh();
+        // two documents without a usable sort key, one of which has one
+        apply(engine, sorted(key(7, "f"), "b", "1"), replace(key(8, "none"), FieldValue.mark(RECHECK)),
+              replace(key(8, "cut"), FieldValue.mark(RECHECK), FieldValue.ofBytes(SORT_KEY, bytes("a")),
+                      FieldValue.ofBytes(OTHER_SORT_KEY, bytes("a"))));
+        engine.refresh();
+        try (ShardReader reader = engine.acquireReader())
+        {
+            // ties by ascending token and key in both directions
+            assertThat(names(reader, ascending, 10, null)).isEqualTo("f a c d e g b");
+            assertThat(names(reader, descending, 10, null)).isEqualTo("b g a c d e f");
+            assertThat(names(reader, both, 10, null)).isEqualTo("b g c d e a f");
+            assertThat(names(reader, descending, 3, null)).isEqualTo("b g a");
+
+            // after an entry, after a token included, and between the sort keys of the shard
+            List<Bytes> m = List.of(bytes("m"));
+            List<Bytes> ma = List.of(bytes("ma"));
+            assertThat(names(reader, ascending, 2, new SortPosition(m, 3, bytes("c")))).isEqualTo("d e");
+            assertThat(names(reader, descending, 9, new SortPosition(m, 3, bytes("c")))).isEqualTo("d e f");
+            assertThat(names(reader, ascending, 2, SortPosition.beforeToken(m, 3))).isEqualTo("c d");
+            assertThat(names(reader, ascending, 9, SortPosition.beforeToken(ma, 0))).isEqualTo("g b");
+            assertThat(names(reader, descending, 9, SortPosition.beforeToken(ma, 0))).isEqualTo("a c d e f");
+            assertThat(names(reader, ascending, 9, SortPosition.beforeToken(List.of(bytes("zz")), 0))).isEmpty();
+
+            BestEntries filtered = best(both, 4, null);
+            reader.findBest(term(OTHER_SORT_KEY, bytes("2")), marked(RECHECK), TokenIntervals.of(3, 4), filtered,
+                            () -> false);
+            assertThat(names(filtered)).isEqualTo("c d");
+            assertThat(filtered.isExhausted()).isTrue();
+            assertThat(filtered.bound()).isNull();
+            assertThat(filtered.entries().get(1))
+            .isEqualTo(new SortPosition(List.of(bytes("m"), bytes("2")), 3, bytes("d")));
+
+            BestEntries exact = best(ascending, 7, null);
+            findBest(reader, TokenIntervals.ALL, exact);
+            assertThat(exact.isExhausted()).isFalse();
+            assertThat(exact.bound()).isEqualTo(new SortPosition(List.of(bytes("z")), 2, bytes("b")));
+
+            assertThatThrownBy(() -> reader.findBest(everyDocument(), marked(RECHECK), TokenIntervals.ALL,
+                                                     best(ascending, 1, null), () -> true))
+            .isInstanceOf(OperationStoppedException.class);
+        }
+    }
+
+    /**
+     * A document without a sort key that the caller does not name is an error, never an entry that lacks.
+     */
+    @Test
+    public void testBestEntriesNeedSortKeys() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        apply(engine, sorted(key(1, "a"), "m", "1"), sorted(key(2, "b"), "n", "1"));
+        engine.refresh();
+        // the only document of a segment, then one beside others
+        apply(engine, replace(key(3, "other"), FieldValue.ofBytes(OTHER_SORT_KEY, bytes("1"))));
+        engine.refresh();
+        apply(engine, sorted(key(4, "d"), "o", "1"), replace(key(5, "none"), FieldValue.mark(RECHECK)));
+        engine.refresh();
+        try (ShardReader reader = engine.acquireReader())
+        {
+            for (long token : new long[]{ 3, 5 })
+            {
+                assertThatThrownBy(() -> reader.findBest(everyDocument(), noDocument(), TokenIntervals.of(token, token),
+                                                         best(order(false), 10, null), () -> false))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining(SORT_KEY.toString());
+            }
+            // a document that does not match needs none
+            BestEntries best = best(order(false), 10, null);
+            reader.findBest(term(SORT_KEY, bytes("m")), noDocument(), TokenIntervals.ALL, best, () -> false);
+            assertThat(names(best)).isEqualTo("a");
+        }
+    }
+
+    @Test
+    public void testBestEntriesOfSeveralShards() throws Exception
+    {
+        ShardEngine one = create("one");
+        ShardEngine other = create("other");
+        apply(one, sorted(key(1, "a"), "1", ""), sorted(key(2, "b"), "4", ""), sorted(key(3, "c"), "3", ""));
+        apply(other, sorted(key(4, "d"), "3", ""), sorted(key(5, "e"), "5", ""), sorted(key(6, "f"), "2", ""));
+        one.refresh();
+        other.refresh();
+        try (ShardReader first = one.acquireReader(); ShardReader second = other.acquireReader())
+        {
+            BestEntries best = best(order(true), 3, null);
+            findBest(first, TokenIntervals.of(1, 3), best);
+            assertThat(names(best)).isEqualTo("b c a");
+            findBest(second, TokenIntervals.of(4, 6), best);
+            assertThat(names(best)).isEqualTo("e b c");
+        }
+    }
+
+    /**
+     * Documents with the sort key and the token of the last entry are compared by key, across refreshes too.
+     */
+    @Test
+    public void testBestEntriesOfOneSortKeyAndToken() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        for (String name : List.of("d", "b", "c", "a", "e"))
+        {
+            apply(engine, sorted(key(3, name), "m", ""));
+            engine.refresh();
+        }
+        try (ShardReader reader = engine.acquireReader())
+        {
+            for (boolean descending : new boolean[]{ false, true })
+            {
+                assertThat(names(reader, order(descending), 1, null)).isEqualTo("a");
+                assertThat(names(reader, order(descending), 2, new SortPosition(List.of(bytes("m")), 3, bytes("b"))))
+                .isEqualTo("c d");
+            }
+        }
+    }
+
+    private static DocumentKey keyOf(int id, int length)
+    {
+        String name = String.format("%04d", id);
+        return key(id / 3, name + "x".repeat(length));
+    }
+
+    /**
+     * Keys of 1 to 3,000 bytes: every page has at least one entry, no more bytes than allowed beyond it, and the pages
+     * are all the documents in order.
+     */
+    @Test
+    public void testBestEntriesUpToABytesLimit() throws Exception
+    {
+        Random random = new Random(11);
+        List<ShardReader> readers = new ArrayList<>();
+        List<SortPosition> all = new ArrayList<>();
+        try
+        {
+            for (int shard = 0; shard < 2; shard++)
+            {
+                ShardEngine engine = create("shard" + shard);
+                for (int i = 0; i < 120; i++)
+                {
+                    DocumentKey key = keyOf(1000 * shard + i, random.nextInt(4) == 0 ? random.nextInt(3000) : 1);
+                    String value = "v" + random.nextInt(9);
+                    apply(engine, sorted(key, value, ""));
+                    all.add(new SortPosition(List.of(bytes(value)), key.token(), key.key()));
+                    if (i % 30 == 29)
+                        engine.refresh();
+                }
+                readers.add(engine.acquireReader());
+            }
+            for (long maxBytes : new long[]{ 1, 600, 2_000, 10_000, 100_000, Long.MAX_VALUE })
+            {
+                SortOrder order = order(maxBytes % 3 == 1);
+                all.sort(order);
+                List<SortPosition> pages = new ArrayList<>();
+                BestEntries best;
+                do
+                {
+                    best = new BestEntries(order, 50, maxBytes, pages.isEmpty() ? null : pages.get(pages.size() - 1));
+                    for (ShardReader reader : readers)
+                        findBest(reader, TokenIntervals.ALL, best);
+                    long bytes = 0;
+                    for (SortPosition entry : best.entries())
+                        bytes += entry.bytes();
+                    if (best.entries().size() != 1)
+                        assertThat(bytes).isLessThanOrEqualTo(maxBytes);
+                    assertThat(best.isExhausted() || !best.entries().isEmpty()).isTrue();
+                    pages.addAll(best.entries());
+                }
+                while (!best.isExhausted());
+                assertThat(pages).as("pages of %d bytes", maxBytes).isEqualTo(all);
+            }
+        }
+        finally
+        {
+            for (ShardReader reader : readers)
+                reader.close();
+        }
+    }
+
+    /**
+     * Each page from a new view, with documents written again, refreshes and merges in between.
+     */
+    @Test
+    public void testBestEntriesInPagesOfSeveralViews() throws Exception
+    {
+        for (int seed = 0; seed < 6; seed++)
+        {
+            Random random = new Random(seed);
+            SortOrder order = order(seed % 2 == 0);
+            ShardEngine engine = create("shard" + seed);
+            List<DocumentUpdate> updates = new ArrayList<>();
+            List<SortPosition> expected = new ArrayList<>();
+            for (int i = 0; i < 200; i++)
+            {
+                DocumentKey key = keyOf(i, 1);
+                String value = "v" + random.nextInt(6);
+                updates.add(sorted(key, value, ""));
+                expected.add(new SortPosition(List.of(bytes(value)), key.token(), key.key()));
+                apply(engine, updates.get(i));
+                if (i % 40 == 0)
+                    engine.refresh();
+            }
+            engine.refresh();
+            expected.sort(order);
+            List<SortPosition> pages = new ArrayList<>();
+            BestEntries best;
+            do
+            {
+                best = best(order, 1 + random.nextInt(40), pages.isEmpty() ? null : pages.get(pages.size() - 1));
+                try (ShardReader reader = engine.acquireReader())
+                {
+                    findBest(reader, TokenIntervals.ALL, best);
+                }
+                pages.addAll(best.entries());
+                for (int i = 0; i < 20; i++)
+                    apply(engine, updates.get(random.nextInt(updates.size())));
+                if (random.nextInt(3) == 0)
+                    engine.expungeDeletes(() -> false);
+                engine.refresh();
+            }
+            while (!best.isExhausted());
+            assertThat(pages).as("seed %d", seed).isEqualTo(expected);
+        }
+    }
+
+    /**
+     * Three threads read four shards into one instance.
+     */
+    @Test
+    public void testBestEntriesOfSeveralThreads() throws Exception
+    {
+        Random random = new Random(5);
+        List<ShardReader> readers = new ArrayList<>();
+        List<SortPosition> all = new ArrayList<>();
+        ExecutorService threads = Executors.newFixedThreadPool(3);
+        try
+        {
+            for (int shard = 0; shard < 4; shard++)
+            {
+                ShardEngine engine = create("shard" + shard);
+                List<DocumentUpdate> updates = new ArrayList<>();
+                for (int i = 0; i < 300; i++)
+                {
+                    DocumentKey key = keyOf(1000 * shard + i, 1);
+                    String value = "v" + random.nextInt(40);
+                    updates.add(sorted(key, value, ""));
+                    all.add(new SortPosition(List.of(bytes(value)), key.token(), key.key()));
+                }
+                apply(engine, updates.toArray(new DocumentUpdate[0]));
+                engine.refresh();
+                readers.add(engine.acquireReader());
+            }
+            for (int round = 0; round < 300; round++)
+            {
+                SortOrder order = order(round % 2 == 0);
+                BestEntries best = best(order, 1 + random.nextInt(200), null);
+                List<Future<?>> reads = new ArrayList<>();
+                for (ShardReader reader : readers)
+                    reads.add(threads.submit(() -> findBest(reader, TokenIntervals.ALL, best)));
+                for (Future<?> read : reads)
+                    read.get(1, TimeUnit.MINUTES);
+                all.sort(order);
+                assertThat(best.entries()).as("round %d", round).isEqualTo(all.subList(0, best.maxEntries()));
+            }
+        }
+        finally
+        {
+            threads.shutdown();
+            for (ShardReader reader : readers)
+                reader.close();
+        }
     }
 
     @Test

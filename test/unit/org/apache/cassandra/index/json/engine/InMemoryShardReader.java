@@ -16,8 +16,10 @@
 
 package org.apache.cassandra.index.json.engine;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NavigableMap;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -74,6 +76,27 @@ class InMemoryShardReader implements ShardReader
         while (cursor.next())
             count++;
         return count;
+    }
+
+    @Override
+    public long findBest(QueryDescription query, QueryDescription unsorted, TokenIntervals intervals, BestEntries best,
+                         BooleanSupplier stopped)
+    {
+        QueryDescription sorted = QueryDescription.andNot(query, unsorted);
+        Cursor cursor = new Cursor(SearchRequest.builder(sorted, intervals, 1).stopped(stopped).build());
+        while (cursor.next())
+        {
+            List<Bytes> sortKeys = new ArrayList<>();
+            for (SortOrder.Field field : best.order().fields())
+            {
+                // throws when there is none
+                sortKeys.add(cursor.bytesValue(field.field()));
+            }
+            SortPosition position = new SortPosition(sortKeys, cursor.token(), cursor.key());
+            if (best.after() == null || best.order().compare(position, best.after()) > 0)
+                best.add(position);
+        }
+        return cursor.visited();
     }
 
     @Override

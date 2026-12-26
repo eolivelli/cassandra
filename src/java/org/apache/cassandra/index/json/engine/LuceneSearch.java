@@ -376,13 +376,13 @@ final class LuceneSearch implements SearchCursor
         }
 
         /**
-         * @return the candidate after the current one, which is removed when {@code live} is false, otherwise
-         * {@link SegmentMatcher#confirm}ed
+         * @return the candidate after the current one, which is removed or not wanted when {@code wanted} is false,
+         * otherwise {@link SegmentMatcher#confirm}ed
          * @param matches set to whether the current candidate matches
          */
-        private int next(int document, boolean live, boolean[] matches) throws IOException
+        private int next(int document, boolean wanted, boolean[] matches) throws IOException
         {
-            if (!live)
+            if (!wanted)
             {
                 matches[0] = false;
                 return moveTo(document + 1);
@@ -890,16 +890,49 @@ final class LuceneSearch implements SearchCursor
     }
 
     /**
-     * Counts the matches without the tombstones, one segment after the other.
-     *
-     * @param memory the bytes that the count may keep, told what it keeps, with the stop signal of the count
+     * Told of the documents of each segment that match, without the tombstones, in the order of the segment.
      */
-    static long count(LuceneShardReader reader, QueryDescription query, TokenIntervals intervals, Memory memory)
-    throws IOException
+    interface MatchVisitor
+    {
+        /**
+         * @param values the values of the documents, for this segment only
+         * @return false to leave the segment out, when no document of it is wanted
+         */
+        default boolean start(LeafReader segment, LuceneShardReader.LeafValues values) throws IOException
+        {
+            return true;
+        }
+
+        /**
+         * @return false for a document that is not wanted if it matches, so that the query is not verified on it
+         */
+        default boolean isWanted(int document) throws IOException
+        {
+            return true;
+        }
+
+        void match(int document) throws IOException;
+
+        /**
+         * Every match of the segment was given.
+         */
+        default void end() throws IOException
+        {
+        }
+    }
+
+    /**
+     * Gives the matches without the tombstones to a visitor, one segment after the other.
+     *
+     * @param memory the bytes that the read may keep, told what it keeps, with the stop signal of the read
+     * @return the documents examined
+     */
+    static long visit(LuceneShardReader reader, QueryDescription query, TokenIntervals intervals, Memory memory,
+                      MatchVisitor visitor) throws IOException
     {
         ShardQuery shardQuery = new ShardQuery(query);
         boolean[] matched = new boolean[1];
-        long count = 0;
+        long visited = 0;
         for (LeafReaderContext segment : reader.leaves())
         {
             memory.check();
@@ -912,22 +945,27 @@ final class LuceneSearch implements SearchCursor
             SegmentMatcher matcher = null;
             try
             {
+                LuceneShardReader.LeafValues values = new LuceneShardReader.LeafValues(segment.reader());
+                if (!visitor.start(segment.reader(), values))
+                    continue;
                 StoppableReader stoppable = new StoppableReader(segment.reader(), memory.stopped);
                 plan = shardQuery.plan(shardQuery.segment(stoppable, memory));
                 memory.plan();
                 matcher = plan.open(Long.MAX_VALUE);
                 Candidates candidates = new Candidates(matcher, ranges);
                 Bits live = LuceneShardReader.documentsOf(segment.reader());
-                LuceneShardReader.LeafValues values = new LuceneShardReader.LeafValues(segment.reader());
                 int document = candidates.moveTo(0);
                 while (document != SegmentMatcher.END)
                 {
                     memory.candidate();
-                    int next = candidates.next(document, live == null || live.get(document), matched);
+                    visited++;
+                    boolean wanted = (live == null || live.get(document)) && visitor.isWanted(document);
+                    int next = candidates.next(document, wanted, matched);
                     if (matched[0] && !isTombstone(values, document))
-                        count++;
+                        visitor.match(document);
                     document = next;
                 }
+                visitor.end();
             }
             finally
             {
@@ -938,7 +976,18 @@ final class LuceneSearch implements SearchCursor
                 memory.charged(-SEGMENT_BYTES);
             }
         }
-        return count;
+        return visited;
+    }
+
+    /**
+     * Counts the matches without the tombstones.
+     */
+    static long count(LuceneShardReader reader, QueryDescription query, TokenIntervals intervals, Memory memory)
+    throws IOException
+    {
+        long[] count = new long[1];
+        visit(reader, query, intervals, memory, document -> count[0]++);
+        return count[0];
     }
 
     @VisibleForTesting

@@ -639,13 +639,20 @@ the postings of one `o:p` term are already in result order. Two ways, chosen per
   from the start position, and take postings in order until enough entries are found. Each posting is checked: live,
   not expired, inside the token intervals, not excluded, matching the filter. The filter is checked in batches: the
   next candidates are sorted by document id, tested against one pass of the filter, and put back in order.
-- **Lucene's sort** on `(o:p1, o:p2, …, _token)` over the matches of the filter, for selective filters. Its
-  comparator skips part of the documents through the terms index.
+- **Sort of the matches** of the filter on `(o:p1, o:p2, …, _token, key)`, for selective filters. It examines every
+  document that the leading clause of the filter gives. The ordinals of the sort keys are compared first, so the filter
+  is verified only on the documents that would be kept. A segment whose sort keys on the first path are all after the
+  entries found, or all before the start, is not read.
+
+The documents without a usable sort key are given to the engine as a query of their own, which it excludes. A document
+that matches and has no sort key is then an error of the index, not a row that lacks. Expired documents are left out by
+a condition on `_ldt` in the filter. The entries kept have a limit of their number and one of their bytes; when the
+bytes end the answer, no entry at or after the first one left out is returned, so the next page has it.
 
 With `n` entries wanted and a filter that matches a part `d` of the `N` documents of the segment, the walk examines
 about `n / d` documents and the sort at most `d × N`: the walk is used when the first is smaller. When filter and
 sort key are correlated the estimate can be wrong: a walk that has examined four times its estimate continues as a
-Lucene sort from its current position.
+sort of the matches from its current position.
 
 **Several sort paths.** The walk runs on the first path. A term that matches more documents than are still wanted
 is a tie group, and the same choice is made again inside it, with the term as one more filter clause and the next
@@ -656,7 +663,7 @@ so far: a walk stops at the first term after it.
 
 Measured on 2 million documents in one segment, no filter, one sort path; both return the same list:
 
-| Values of the sort path | K | Documents visited by Lucene's sort | By the term walk |
+| Values of the sort path | K | Documents visited by Lucene's own sort, not used | By the term walk |
 | :--- | :--- | :--- | :--- |
 | 5 distinct | 20 | 400,491 | 20 |
 | unique | 1,100 | 2,000,000 | 1,100 |

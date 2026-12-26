@@ -100,6 +100,8 @@ public class LuceneSearchTest
     private static final int QUERIES_PER_CHECK = 25;
 
     private static final int WINDOW = 4;
+    private static final FieldDescription OTHER_SORT_KEY = FieldDescription.of("o:1f:q", FieldType.SORT_KEY);
+    private static final FieldDescription UNSORTED = FieldDescription.of("_unsorted", FieldType.MARK);
     private static final long BUDGET = 64L << 20;
 
     /** The reads that the shards told to have run in reduced mode. */
@@ -593,7 +595,80 @@ public class LuceneSearchTest
             assertThat(memory.bytes()).as(description).isZero();
             assertWithinBudget(luceneReader, query, memory);
             assertThat(luceneReader.estimateMatches(query)).as(description).isBetween(0L, documents);
+            // it reads the shard many times
+            if (checks % 4 == 0)
+                checkBest(luceneReader, referenceReader, query, intervals, description);
             checks++;
+        }
+
+        /**
+         * The best entries after a random position, and all of them in pages.
+         */
+        private void checkBest(ShardReader luceneReader, ShardReader referenceReader, QueryDescription query,
+                               TokenIntervals intervals, String description) throws IOException
+        {
+            List<SortOrder.Field> fields = new ArrayList<>();
+            List<FieldDescription> sorted = random.nextBoolean() ? List.of(SORT_KEY)
+                                                                 : List.of(OTHER_SORT_KEY, SORT_KEY);
+            for (FieldDescription field : sorted)
+                fields.add(random.nextBoolean() ? SortOrder.Field.ascending(field) : SortOrder.Field.descending(field));
+            SortOrder order = SortOrder.of(fields);
+            List<SortPosition> all = best(referenceReader, query, intervals,
+                                          new BestEntries(order, Integer.MAX_VALUE, Long.MAX_VALUE, null));
+
+            SortPosition after = null;
+            if (random.nextInt(4) != 0)
+            {
+                List<Bytes> sortKeys = new ArrayList<>();
+                for (int i = 0; i < fields.size(); i++)
+                    sortKeys.add(random.nextInt(4) == 0 ? bytes("t" + random.nextInt(100)) : randomTerm());
+                DocumentKey key = randomKey();
+                after = random.nextBoolean() ? new SortPosition(sortKeys, key.token(), key.key())
+                                             : SortPosition.beforeToken(sortKeys, key.token());
+            }
+            int maxEntries = 1 + random.nextInt(random.nextBoolean() ? 5 : 100);
+            List<SortPosition> expected = new ArrayList<>();
+            for (SortPosition entry : all)
+            {
+                if (expected.size() < maxEntries && (after == null || order.compare(entry, after) > 0))
+                    expected.add(entry);
+            }
+            assertThat(best(luceneReader, query, intervals,
+                            new BestEntries(order, maxEntries, Long.MAX_VALUE, after)))
+            .as("%s, the best %d by %s after %s", description, maxEntries, order, after).isEqualTo(expected);
+
+            List<SortPosition> pages = new ArrayList<>();
+            int page = 1 + all.size() / 4;
+            // sometimes less than one entry, sometimes more than a page
+            long maxBytes = random.nextInt(4) == 0 && all.size() < 100 ? 1
+                                                                      : 1 + (long) (random.nextDouble() * page * 400);
+            BestEntries best;
+            do
+            {
+                best = new BestEntries(order, page, maxBytes, pages.isEmpty() ? null : pages.get(pages.size() - 1));
+                pages.addAll(best(luceneReader, query, intervals, best));
+            }
+            while (!best.isExhausted());
+            assertThat(pages).as("%s, by %s in pages of %d or %d bytes", description, order, page, maxBytes)
+                             .isEqualTo(all);
+        }
+
+        private List<SortPosition> best(ShardReader reader, QueryDescription query, TokenIntervals intervals,
+                                        BestEntries best) throws IOException
+        {
+            if (reader instanceof LuceneShardReader)
+            {
+                LuceneSearch.Memory memory = new LuceneSearch.Memory(budget);
+                QueryDescription sorted = andNot(query, marked(UNSORTED));
+                LuceneSearch.visit((LuceneShardReader) reader, sorted, intervals, memory, new LuceneSort(best, memory));
+                assertThat(memory.bytes()).isZero();
+                assertWithinBudget(reader, sorted, memory);
+            }
+            else
+            {
+                reader.findBest(query, marked(UNSORTED), intervals, best, () -> false);
+            }
+            return best.entries();
         }
 
         private TokenIntervals intervals()
@@ -673,8 +748,15 @@ public class LuceneSearchTest
                 values.add(FieldValue.ofBytes(CUT, randomTerm()));
             if (random.nextBoolean())
                 values.add(FieldValue.ofBoolean(BOOLEAN, random.nextBoolean()));
-            if (random.nextInt(3) == 0)
+            boolean hasSortKey = random.nextInt(6) != 0;
+            boolean hasOtherSortKey = random.nextInt(6) != 0;
+            if (hasSortKey)
                 values.add(FieldValue.ofBytes(SORT_KEY, randomTerm()));
+            if (hasOtherSortKey)
+                values.add(FieldValue.ofBytes(OTHER_SORT_KEY, randomTerm()));
+            // some have the sort keys too
+            if (!hasSortKey || !hasOtherSortKey || random.nextInt(8) == 0)
+                values.add(FieldValue.mark(UNSORTED));
             for (int i = random.nextInt(3); i > 0; i--)
                 values.add(FieldValue.ofLong(LONG, pick(shape.longs)));
             if (random.nextBoolean())
@@ -1043,6 +1125,88 @@ public class LuceneSearchTest
      * A selective range or set of terms leads a conjunction with a broad term, though Lucene gives it a cost of about
      * the size of its field.
      */
+    /**
+     * A segment that has no sort key before the entries found is not read, nor one that has none after the position
+     * where the search starts.
+     */
+    @Test
+    public void testSegmentsWithoutBetterEntriesAreNotRead() throws Exception
+    {
+        mergesAllowed = false;
+        ShardEngine engine = create(lucene, "shard");
+        for (String values : List.of("de", "fg", "bc"))
+        {
+            for (int i = 0; i < 20; i++)
+                engine.apply(List.of(DocumentUpdate.replace(DocumentDescription.document(
+                    ShardEngineTester.key(i, values + i),
+                    List.of(FieldValue.ofBytes(SORT_KEY, bytes(values.substring(i % 2, i % 2 + 1))))))));
+            engine.refresh();
+        }
+        try (ShardReader reader = engine.acquireReader())
+        {
+            assertThat(((LuceneShardReader) reader).leaves()).hasSize(3);
+            // after the d of the first segment nothing is in the second, and the third is better
+            assertThat(visitedToSort(reader, false, null)).isEqualTo(40);
+            // the g of the second segment are better than the e of the first, and nothing is in the third
+            assertThat(visitedToSort(reader, true, null)).isEqualTo(40);
+            assertThat(visitedToSort(reader, false, "e")).isEqualTo(20);
+            assertThat(visitedToSort(reader, true, "a")).isZero();
+            assertThat(visitedToSort(reader, false, "z")).isZero();
+        }
+        finally
+        {
+            mergesAllowed = true;
+        }
+    }
+
+    private static long visitedToSort(ShardReader reader, boolean descending, String after) throws IOException
+    {
+        SortOrder order = SortOrder.of(List.of(descending ? SortOrder.Field.descending(SORT_KEY)
+                                                          : SortOrder.Field.ascending(SORT_KEY)));
+        BestEntries best = new BestEntries(order, 5, Long.MAX_VALUE,
+                                           after == null ? null
+                                                         : SortPosition.beforeToken(List.of(bytes(after)), 0));
+        return reader.findBest(everyDocument(), noDocument(), TokenIntervals.ALL, best, () -> false);
+    }
+
+    /**
+     * The limits of the entries are theirs: many large ones do not close the members of the filter after each use.
+     */
+    @Test
+    public void testEntriesOfASortDoNotReduceTheFilter() throws Exception
+    {
+        ShardEngine engine = create(lucene, "shard");
+        String padding = "x".repeat(20_000);
+        List<DocumentUpdate> updates = new ArrayList<>();
+        for (int i = 0; i < 300; i++)
+        {
+            DocumentKey key = DocumentKey.withHashedTerm(bytes("h" + i), bytes(i + padding), i);
+            updates.add(DocumentUpdate.replace(DocumentDescription.document(
+                key, List.of(FieldValue.ofBytes(SORT_KEY, bytes("m" + i)), FieldValue.ofBytes(STRING, bytes("x")),
+                             FieldValue.ofBytes(ANY, bytes("y"))))));
+        }
+        engine.apply(updates);
+        engine.refresh();
+        QueryDescription query = and(List.of(term(STRING, bytes("x")), term(ANY, bytes("y"))));
+        try (ShardReader reader = engine.acquireReader())
+        {
+            LuceneSearch.Memory memory = new LuceneSearch.Memory(1L << 20);
+            BestEntries best = new BestEntries(SortOrder.of(List.of(SortOrder.Field.ascending(SORT_KEY))), 300,
+                                               2L << 20, null);
+            LuceneSearch.visit((LuceneShardReader) reader, query, TokenIntervals.ALL, memory,
+                               new LuceneSort(best, memory));
+            assertThat(best.entries()).hasSize((int) ((2L << 20) / best.entries().get(0).bytes()));
+            assertThat(memory.closings()).isZero();
+            assertThat(memory.mostBytes()).isLessThan(memory.budget());
+
+            // the stop signal is asked among the candidates too
+            AtomicInteger questions = new AtomicInteger();
+            assertThatThrownBy(() -> reader.findBest(query, noDocument(), TokenIntervals.ALL, best,
+                                                     () -> questions.incrementAndGet() > 8))
+            .isInstanceOf(OperationStoppedException.class);
+        }
+    }
+
     @Test
     public void testSelectiveClausesLead() throws Exception
     {

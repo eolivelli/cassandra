@@ -202,13 +202,35 @@ final class LuceneShardReader implements ShardReader
     @Override
     public long count(QueryDescription query, TokenIntervals intervals, BooleanSupplier stopped) throws IOException
     {
+        return read(query, stopped, memory -> LuceneSearch.count(this, query, intervals, memory));
+    }
+
+    @Override
+    public long findBest(QueryDescription query, QueryDescription unsorted, TokenIntervals intervals, BestEntries best,
+                         BooleanSupplier stopped) throws IOException
+    {
+        QueryDescription sorted = QueryDescription.andNot(query, unsorted);
+        return read(sorted, stopped,
+                    memory -> LuceneSearch.visit(this, sorted, intervals, memory, new LuceneSort(best, memory)));
+    }
+
+    private interface Read
+    {
+        long run(LuceneSearch.Memory memory) throws IOException;
+    }
+
+    /**
+     * Runs a read that ends in one call.
+     */
+    private long read(QueryDescription query, BooleanSupplier stopped, Read read) throws IOException
+    {
         checkOpen();
         try
         {
             LuceneSearch.Memory memory = new LuceneSearch.Memory(settings.maxReadBytes(), stopped);
             try
             {
-                return LuceneSearch.count(this, query, intervals, memory);
+                return read.run(memory);
             }
             finally
             {
@@ -435,7 +457,7 @@ final class LuceneShardReader implements ShardReader
             return documents != null && documents.advance(document) == document;
         }
 
-        private static Bytes copy(BytesRef value)
+        static Bytes copy(BytesRef value)
         {
             return Bytes.wrap(Arrays.copyOfRange(value.bytes, value.offset, value.offset + value.length));
         }

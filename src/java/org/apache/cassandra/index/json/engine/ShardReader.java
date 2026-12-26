@@ -57,6 +57,27 @@ public interface ShardReader extends AutoCloseable
     long count(QueryDescription query, TokenIntervals intervals, BooleanSupplier stopped) throws IOException;
 
     /**
+     * Finds the entries of a sorted search: adds to {@code best} the documents that match and are among its best ones.
+     * Every member of the query is checked, none is left to the caller. Tombstones are left out; expired documents are
+     * returned, unless the query excludes them.
+     * <p>
+     * The token intervals of the shards read with one {@link BestEntries} must be disjoint. Its entries are complete
+     * once this returned for each of them, and of no use after an exception.
+     * <p>
+     * Beside the bytes of a search it holds at most {@link BestEntries#maxBytes} more, for the entries of one segment.
+     *
+     * @param unsorted the documents whose sort keys say nothing about their row, or that have none: they are left out,
+     * and the caller has to look at them apart
+     * @param stopped as {@link SearchRequest#stopped}
+     * @return how many documents were examined
+     * @throws OperationStoppedException when {@code stopped} answers true
+     * @throws IllegalStateException when a document that matches, and is not one of {@code unsorted}, has no value for
+     * a field of the order. It is not always found: a document is not looked at when the order alone rules it out
+     */
+    long findBest(QueryDescription query, QueryDescription unsorted, TokenIntervals intervals, BestEntries best,
+                  BooleanSupplier stopped) throws IOException;
+
+    /**
      * Estimates the cost of a query: how many documents of the whole view its lead clause gives. It runs no search and
      * does not look at the token intervals or at the other clauses. The documents of the view are those of its
      * segments, removed ones that still take space included.

@@ -101,6 +101,31 @@ public class QueryBuilderTest
         .isEqualTo(or(List.of(VALID, RECHECKED)));
     }
 
+    /**
+     * A document that is cut at the root or that has no sort key is not sorted; the others are, those to recheck too.
+     */
+    @Test
+    public void testUnsortedDocuments() throws Exception
+    {
+        DocumentBuilder builder = new DocumentBuilder(settings(), DedicatedPaths.create(0, List.of()));
+        DocumentDescription valid = RandomQueriesTest.document(builder, "k", 1, "{\"a\":1}");
+        assertThat(isUnsorted(valid)).isFalse();
+        List<FieldValue> values = new ArrayList<>(valid.values());
+        values.add(FieldValue.mark(Fields.RECHECK));
+        assertThat(isUnsorted(DocumentDescription.document(valid.key(), values))).isFalse();
+        values.add(FieldValue.ofBytes(Fields.CUTS, Bytes.wrap(Encodings.cutTerm(Cut.below("a")))));
+        assertThat(isUnsorted(DocumentDescription.document(valid.key(), values))).isFalse();
+        values.add(FieldValue.ofBytes(Fields.CUTS, Bytes.wrap(Encodings.cutTerm(Cut.AT_ROOT))));
+        assertThat(isUnsorted(DocumentDescription.document(valid.key(), values))).isTrue();
+        assertThat(isUnsorted(DocumentDescription.document(valid.key(), List.of(FieldValue.mark(Fields.RECHECK)))))
+        .isTrue();
+    }
+
+    private static boolean isUnsorted(DocumentDescription document)
+    {
+        return DescriptionMatcher.matches(QueryBuilder.UNSORTED_DOCUMENTS, document);
+    }
+
     @Test
     public void testEqualityOfAString() throws Exception
     {

@@ -70,6 +70,14 @@ public final class QueryBuilder
 
     private static final QueryDescription VALID_DOCUMENTS = QueryDescription.marked(Fields.DOCUMENT);
     private static final QueryDescription RECHECKED_DOCUMENTS = QueryDescription.marked(Fields.RECHECK);
+    /**
+     * The documents whose sort keys say nothing about their row: those without sort keys that every query must look at,
+     * and those that were not parsed, which have the sort key of a missing value for each path. A sort leaves them out,
+     * and their rows are read apart.
+     */
+    public static final QueryDescription UNSORTED_DOCUMENTS =
+    QueryDescription.or(List.of(QueryDescription.term(Fields.CUTS, Bytes.wrap(Encodings.cutTerm(Cut.AT_ROOT))),
+                                QueryDescription.andNot(RECHECKED_DOCUMENTS, VALID_DOCUMENTS)));
 
     /** The ways a shard can hold the values of a path, as indexes of {@link PathNode#queries}. */
     private static final int CATCH_ALL = 0;
