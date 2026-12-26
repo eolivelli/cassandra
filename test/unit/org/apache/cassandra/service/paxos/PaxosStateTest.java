@@ -39,6 +39,8 @@ import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.paxos.PaxosState.Snapshot;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
@@ -123,6 +125,34 @@ public class PaxosStateTest
         }
         finally
         {
+            keyspace.initCf(Schema.instance.getTableMetadataRef(table.id), false);
+        }
+    }
+
+    /**
+     * A replica that saved its state answers, although the table, and its metrics, were dropped meanwhile.
+     */
+    @Test
+    public void testAnswersOfDroppedTable()
+    {
+        Keyspace keyspace = Keyspace.open("PaxosStateTestKeyspace1");
+        TableMetadata table = keyspace.getColumnFamilyStore("Standard2").metadata();
+        DecoratedKey key = Util.dk("key" + System.nanoTime());
+        Proposal proposal = Proposal.empty(BallotGenerator.Global.nextBallot(Ballot.Flag.GLOBAL), key, table);
+        // a node answers only for its ranges
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        ring.updateNormalToken(key.getToken(), FBUtilities.getBroadcastAddressAndPort());
+        keyspace.dropCf(table.id, false);
+        try
+        {
+            assertTrue(PaxosState.legacyPrepare(proposal).promised);
+            assertTrue(PaxosState.legacyPropose(proposal));
+            assertNull(PaxosPropose.RequestHandler.execute(proposal, FBUtilities.getBroadcastAddressAndPort()).supersededBy);
+            PaxosState.commitDirect(proposal);
+        }
+        finally
+        {
+            ring.clearUnsafe();
             keyspace.initCf(Schema.instance.getTableMetadataRef(table.id), false);
         }
     }

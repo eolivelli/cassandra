@@ -447,9 +447,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                 // In Astra index can be queryable during index build, thus we need to check both not queryable and building
                 // Plus isQueryable is always true for non-SAI index implementations
                 if (indexStatus == Index.Status.FULL_REBUILD_STARTED)
-                    throw new IndexBuildInProgressException(index);
+                    throw new IndexBuildInProgressException(keyspace.getName(), index);
 
-                throw new IndexNotAvailableException(index, indexStatus == Index.Status.BUILD_FAILED);
+                throw new IndexNotAvailableException(keyspace.getName(), index, indexStatus == Index.Status.BUILD_FAILED);
             }
         }
     }

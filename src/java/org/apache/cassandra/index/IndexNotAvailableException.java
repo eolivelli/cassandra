@@ -26,16 +26,28 @@ import org.apache.cassandra.exceptions.RequestFailureReason;
  */
 public final class IndexNotAvailableException extends RuntimeException implements ExpectedReadFailure
 {
+    private final String logKey;
     private final boolean buildFailed;
 
     /**
      * Creates a new <code>IndexNotAvailableException</code> for the specified index.
      * @param index the index
+     */
+    public IndexNotAvailableException(Index index)
+    {
+        this("", index, false);
+    }
+
+    /**
+     * Creates a new <code>IndexNotAvailableException</code> for the specified index.
+     * @param keyspace the keyspace of the index
+     * @param index the index
      * @param buildFailed whether its build failed, so that it is not available until an operator rebuilds it
      */
-    public IndexNotAvailableException(Index index, boolean buildFailed)
+    public IndexNotAvailableException(String keyspace, Index index, boolean buildFailed)
     {
         super(String.format("The secondary index '%s' is not yet available", index.getIndexMetadata().name));
+        this.logKey = keyspace + '.' + index.getIndexMetadata().name;
         this.buildFailed = buildFailed;
     }
 
@@ -48,7 +60,7 @@ public final class IndexNotAvailableException extends RuntimeException implement
     @Override
     public String logKey()
     {
-        return getMessage();
+        return logKey;
     }
 
     @Override

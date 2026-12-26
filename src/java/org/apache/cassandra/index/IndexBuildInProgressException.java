@@ -24,19 +24,32 @@ import org.apache.cassandra.exceptions.RequestFailureReason;
  */
 public final class IndexBuildInProgressException extends RuntimeException implements ExpectedReadFailure
 {
+    private final String logKey;
+
     /**
      * Creates a new <code>IndexIsBuildingException</code> for the specified index.
      * @param index the index
      */
     public IndexBuildInProgressException(Index index)
     {
+        this("", index);
+    }
+
+    /**
+     * Creates a new <code>IndexIsBuildingException</code> for the specified index.
+     * @param keyspace the keyspace of the index
+     * @param index the index
+     */
+    public IndexBuildInProgressException(String keyspace, Index index)
+    {
         super(String.format("The secondary index '%s' is not yet available as it is building", index.getIndexMetadata().name));
+        this.logKey = keyspace + '.' + index.getIndexMetadata().name;
     }
 
     @Override
     public String logKey()
     {
-        return getMessage();
+        return logKey;
     }
 
     @Override

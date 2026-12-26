@@ -31,11 +31,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 import org.awaitility.Awaitility;
+import org.junit.AfterClass;
 import org.junit.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.datastax.driver.core.BoundStatement;
+import com.datastax.driver.core.CloseFuture;
 import com.datastax.driver.core.ConsistencyLevel;
 import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
@@ -55,6 +57,7 @@ import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.service.StorageProxy;
 
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NATIVE_PROTOCOL;
@@ -81,6 +84,15 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
                                                            "Cannot find table, it may have been dropped|" +
                                                            "Could not find a keyspace " + KEYSPACE + '|' +
                                                            "index t_v_idx not found|The index t_v_idx was dropped");
+
+    private static Cluster cluster;
+
+    @AfterClass
+    public static void closeCluster()
+    {
+        if (cluster != null)
+            cluster.close();
+    }
 
     protected void configure(IInstanceConfig config)
     {
@@ -141,67 +153,75 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
 
     private void testDropAndCreate(Config.PaxosVariant paxos, boolean dropKeyspace) throws Throwable
     {
-        try (Cluster cluster = init(Cluster.build(NODES)
-                                           .withDynamicPortAllocation(true)
-                                           .withTokenCount(8)
-                                           .withConfig(config -> {
-                                               config.with(NETWORK, GOSSIP, NATIVE_PROTOCOL)
-                                                     .set("paxos_variant", paxos.name());
-                                               configure(config);
-                                           })
-                                           .start()))
+        // the cluster is started once, by the first test
+        if (cluster == null)
+            cluster = init(Cluster.build(NODES)
+                                  .withDynamicPortAllocation(true)
+                                  .withTokenCount(8)
+                                  .withConfig(config -> {
+                                      config.with(NETWORK, GOSSIP, NATIVE_PROTOCOL);
+                                      configure(config);
+                                  })
+                                  .start());
+        String variant = paxos.name();
+        cluster.forEach(() -> StorageProxy.instance.setPaxosVariant(variant));
+
+        List<Client> clients = connect(cluster);
+        // a driver closes a connection after some errors: the threads that read have sessions of their own
+        List<Client> readers = connect(cluster);
+        ExecutorService executor = Executors.newFixedThreadPool(NODES);
+        AtomicBoolean stop = new AtomicBoolean();
+        Map<String, Integer> outcomes = new ConcurrentHashMap<>();
+        Map<String, Integer> unexpected = new ConcurrentHashMap<>();
+        try
         {
-            List<Client> clients = connect(cluster);
-            // a driver closes a connection after some errors: the threads that read have sessions of their own
-            List<Client> readers = connect(cluster);
-            ExecutorService executor = Executors.newFixedThreadPool(NODES);
-            AtomicBoolean stop = new AtomicBoolean();
-            Map<String, Integer> outcomes = new ConcurrentHashMap<>();
-            Map<String, Integer> unexpected = new ConcurrentHashMap<>();
-            try
-            {
-                create(clients);
-                long[] marks = new long[NODES];
-                for (int i = 0; i < NODES; i++)
-                    marks[i] = cluster.get(i + 1).logs().mark();
-                List<Future<?>> reads = new ArrayList<>();
-                for (Client reader : readers)
-                    reads.add(executor.submit(() -> requestUntil(stop, reader, outcomes, unexpected)));
+            // the table of the previous test
+            clients.get(0).session.execute("DROP TABLE IF EXISTS " + TABLE);
+            create(clients);
+            long[] marks = new long[NODES];
+            for (int i = 0; i < NODES; i++)
+                marks[i] = cluster.get(i + 1).logs().mark();
+            List<Future<?>> reads = new ArrayList<>();
+            for (Client reader : readers)
+                reads.add(executor.submit(() -> requestUntil(stop, reader, outcomes, unexpected)));
 
-                for (int round = 0; round < ROUNDS; round++)
+            for (int round = 0; round < ROUNDS; round++)
+            {
+                Client client = clients.get(round % NODES);
+                for (int i = 0; i < ROWS; i++)
+                    client.execute("INSERT INTO " + TABLE + " (k, v) VALUES (?, ?)", i, value());
+                // the index has rows to return when it is dropped
+                assertThat(client.execute(indexQuery(), indexQueryValueAfterWrites()).all()).hasSize(ROWS);
+                if (dropKeyspace)
                 {
-                    Client client = clients.get(round % NODES);
-                    for (int i = 0; i < ROWS; i++)
-                        client.execute("INSERT INTO " + TABLE + " (k, v) VALUES (?, ?)", i, value());
-                    // the index has rows to return when it is dropped
-                    assertThat(client.execute(indexQuery(), indexQueryValueAfterWrites()).all()).hasSize(ROWS);
-                    if (dropKeyspace)
-                    {
-                        client.session.execute("DROP KEYSPACE " + KEYSPACE);
-                        clients.get(0).session.execute(CREATE_KEYSPACE);
-                    }
-                    else
-                    {
-                        client.session.execute("DROP TABLE " + TABLE);
-                    }
-                    create(clients);
+                    client.session.execute("DROP KEYSPACE " + KEYSPACE);
+                    clients.get(0).session.execute(CREATE_KEYSPACE);
                 }
-                stop.set(true);
-                for (Future<?> read : reads)
-                    read.get();
+                else
+                {
+                    client.session.execute("DROP TABLE " + TABLE);
+                }
+                create(clients);
+            }
+            stop.set(true);
+            for (Future<?> read : reads)
+                read.get();
 
-                assertThat(unexpected).isEmpty();
-                assertThat(outcomes).containsKeys("rows of INDEX", "rows of KEY", "rows of SERIAL", "rows of UPDATE");
-                assertThat(errors(cluster, marks)).isEmpty();
-            }
-            finally
-            {
-                stop.set(true);
-                executor.shutdown();
-                logger.info("Requests: {}, unexpected: {}", outcomes, unexpected);
-                clients.forEach(Client::close);
-                readers.forEach(Client::close);
-            }
+            assertThat(unexpected).isEmpty();
+            assertThat(outcomes).containsKeys("rows of INDEX", "rows of KEY", "rows of SERIAL", "rows of UPDATE");
+            assertThat(errors(cluster, marks)).isEmpty();
+        }
+        finally
+        {
+            stop.set(true);
+            executor.shutdown();
+            logger.info("Requests: {}, unexpected: {}", outcomes, unexpected);
+            // all at once: a driver waits for a while when it closes
+            List<CloseFuture> closes = new ArrayList<>();
+            clients.forEach(client -> closes.add(client.driver.closeAsync()));
+            readers.forEach(reader -> closes.add(reader.driver.closeAsync()));
+            for (CloseFuture close : closes)
+                close.get();
         }
     }
 
@@ -255,9 +275,12 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
             String of = " of " + kind;
             try
             {
-                int count = execute(client, kind, i % ROWS).all().size();
+                ResultSet result = execute(client, kind, i % ROWS);
+                int count = result.all().size();
                 int most = kind == Kind.INDEX ? ROWS : 1;
-                add(count <= most ? outcomes : unexpected, (count == 0 ? "no rows" : "rows") + of);
+                // a conditional update returns a row also when there is nothing to update
+                boolean found = kind == Kind.UPDATE ? result.wasApplied() : count > 0;
+                add(count <= most ? outcomes : unexpected, (found ? "rows" : "no rows") + of);
             }
             catch (ReadFailureException e)
             {
@@ -349,11 +372,6 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
         {
             BoundStatement statement = prepared.computeIfAbsent(query, session::prepare).bind(values);
             return session.execute(statement.setConsistencyLevel(level));
-        }
-
-        private void close()
-        {
-            driver.close();
         }
     }
 }

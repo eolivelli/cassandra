@@ -117,6 +117,8 @@ Upgrading
     - A read refused because its index is building, or is not available yet, is logged at WARN instead of ERROR, at
       most once per second per index. It is still logged at ERROR when the build of the index failed: the index then
       stays unavailable until it is rebuilt. "Index build of ... failed" is logged once, at WARN, when the build fails.
+    - Requests that find their table or keyspace dropped while they run now fail as invalid requests, or as read or
+      write failures with the reason of the replicas, instead of server errors.
     - Queries with OR over static columns, or over static and regular columns together, now return the right rows:
       before, they could miss rows or return extra ones. Queries with OR over regular or clustering columns no longer
       return the static row of a partition none of whose rows match, which they did when the partition had deleted

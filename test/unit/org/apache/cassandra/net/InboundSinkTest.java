@@ -200,14 +200,14 @@ public class InboundSinkTest
 
     /**
      * An index that is not available is logged at a limited rate of its own: at WARN when it can still become
-     * available, and at ERROR when its build failed.
+     * available, and at ERROR when its build failed. Indexes of the same name in two keyspaces do not share a rate.
      */
     @Test
     public void indexNotAvailableIsAnsweredWithItsReasonAndLogged()
     {
-        IndexNotAvailableException first = new IndexNotAvailableException(index("first"), false);
-        IndexNotAvailableException second = new IndexNotAvailableException(index("second"), false);
-        IndexNotAvailableException failed = new IndexNotAvailableException(index("failed"), true);
+        IndexNotAvailableException first = new IndexNotAvailableException("ks1", index("first"), false);
+        IndexNotAvailableException second = new IndexNotAvailableException("ks1", index("second"), false);
+        IndexNotAvailableException failed = new IndexNotAvailableException("ks2", index("first"), true);
         for (IndexNotAvailableException failure : Arrays.asList(first, second, failed, first, second, failed))
             failingSink(failure).accept(request());
         assertFailureResponses(RequestFailureReason.INDEX_NOT_AVAILABLE, 6);
