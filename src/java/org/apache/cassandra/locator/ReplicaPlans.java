@@ -844,7 +844,9 @@ public class ReplicaPlans
     /**
      * Take two range read plans for adjacent ranges, and check if it is OK (and worthwhile) to combine them into a
      * single plan. The plans of a read that {@linkplain Index.QueryPlan#usesStopPositions() uses stop positions} are
-     * combined only if they read the same replicas, in the same order, with the same quorum.
+     * combined only if they read the same replicas, in the same order, with the same quorum, and never when the read
+     * {@linkplain Index.QueryPlan#retriesPerRange() retries per range}: each of the replicas can lack the index of
+     * another of the ranges, and a range is retried whole.
      *
      * @param indexQueryPlan the index query plan of the read, null if it uses no index
      */
@@ -858,7 +860,7 @@ public class ReplicaPlans
         AbstractBounds<PartitionPosition> newRange = left.range().withNewRight(right.range().right);
 
         if (indexQueryPlan != null && indexQueryPlan.usesStopPositions())
-            return readSameReplicas(left, right)
+            return !indexQueryPlan.retriesPerRange() && readSameReplicas(left, right)
                    ? left.withRange(newRange, left.vnodeCount() + right.vnodeCount())
                    : null;
 
@@ -884,7 +886,7 @@ public class ReplicaPlans
      * Contacts can differ for equal candidates when the snitch changes between the two plans. The comparison of full
      * and transient replicas is a safeguard: indexes are refused with transient replication.
      */
-    private static boolean readSameReplicas(ReplicaPlan.ForRangeRead left, ReplicaPlan.ForRangeRead right)
+    public static boolean readSameReplicas(ReplicaPlan.ForRangeRead left, ReplicaPlan.ForRangeRead right)
     {
         EndpointsForRange leftCandidates = left.readCandidates();
         EndpointsForRange rightCandidates = right.readCandidates();

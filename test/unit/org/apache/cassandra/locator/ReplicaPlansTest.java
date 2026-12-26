@@ -350,6 +350,19 @@ public class ReplicaPlansTest
         assertThat(ReplicaPlans.maybeMerge(ks, stopPositionPlan(), ConsistencyLevel.QUORUM, left, right)).isNull();
     }
 
+    /** One replica can lack the index of a range and another one that of the next, so each is retried alone. */
+    @Test
+    public void testNoMergeOfRangesThatAreRetried()
+    {
+        Keyspace ks = ks(ImmutableSet.of(EP1, EP2, EP3), ImmutableMap.of("DC1", "3"));
+        ReplicaPlan.ForRangeRead left = rangeRead(ks, 0, 10, full(EP1), full(EP2), full(EP3));
+        ReplicaPlan.ForRangeRead right = rangeRead(ks, 10, 20, full(EP1), full(EP2), full(EP3));
+        Index.QueryPlan plan = stopPositionPlan();
+        assertThat(ReplicaPlans.maybeMerge(ks, plan, ConsistencyLevel.QUORUM, left, right)).isNotNull();
+        Mockito.when(plan.retriesPerRange()).thenReturn(true);
+        assertThat(ReplicaPlans.maybeMerge(ks, plan, ConsistencyLevel.QUORUM, left, right)).isNull();
+    }
+
     @Test
     public void testNoMergeOfOtherContactsWithStopPositions()
     {

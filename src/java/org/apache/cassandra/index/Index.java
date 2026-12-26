@@ -2008,7 +2008,8 @@ public interface Index
         /**
          * Whether the coordinator of a range read grouped by replica asks another replica for the ranges of one that
          * fails or is slow, instead of failing the read. Called by the coordinator of a plan that
-         * {@linkplain #usesStopPositions() uses stop positions}, once per round; the other coordinators fail the read.
+         * {@linkplain #usesStopPositions() uses stop positions}, once per round, and when it plans the ranges, of
+         * which it then joins none; the other coordinators fail the read.
          *
          * @return true if the ranges are retried one by one
          */

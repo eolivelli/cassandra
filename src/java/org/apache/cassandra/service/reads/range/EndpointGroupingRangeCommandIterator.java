@@ -20,6 +20,10 @@ package org.apache.cassandra.service.reads.range;
 
 import java.util.ArrayList;
 import java.util.List;
+import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.PeekingIterator;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
@@ -28,9 +32,11 @@ import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.locator.ReplicaPlan;
+import org.apache.cassandra.locator.ReplicaPlans;
 import org.apache.cassandra.service.QueryInfoTracker;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.utils.AbstractIterator;
 import org.apache.cassandra.utils.CloseableIterator;
 
 /**
@@ -49,6 +55,8 @@ import org.apache.cassandra.utils.CloseableIterator;
  */
 public class EndpointGroupingRangeCommandIterator extends RangeCommandIterator
 {
+    private final PeekingIterator<ReplicaPlan.ForRangeRead> peekingPlans;
+
     EndpointGroupingRangeCommandIterator(CloseableIterator<ReplicaPlan.ForRangeRead> replicaPlans,
                                          PartitionRangeReadCommand command,
                                          int concurrencyFactor,
@@ -57,7 +65,43 @@ public class EndpointGroupingRangeCommandIterator extends RangeCommandIterator
                                          Dispatcher.RequestTime requestTime,
                                          QueryInfoTracker.ReadTracker readTracker)
     {
+        this(new PeekingPlans(replicaPlans), command, concurrencyFactor, maxConcurrencyFactor, totalRangeCount,
+             requestTime, readTracker);
+    }
+
+    private EndpointGroupingRangeCommandIterator(PeekingPlans replicaPlans,
+                                                 PartitionRangeReadCommand command,
+                                                 int concurrencyFactor,
+                                                 int maxConcurrencyFactor,
+                                                 int totalRangeCount,
+                                                 Dispatcher.RequestTime requestTime,
+                                                 QueryInfoTracker.ReadTracker readTracker)
+    {
         super(replicaPlans, command, concurrencyFactor, maxConcurrencyFactor, totalRangeCount, requestTime, readTracker);
+        peekingPlans = replicaPlans;
+    }
+
+    /** Plans of which the next one can be seen before it is taken. */
+    private static final class PeekingPlans extends AbstractIterator<ReplicaPlan.ForRangeRead>
+    {
+        private final CloseableIterator<ReplicaPlan.ForRangeRead> plans;
+
+        PeekingPlans(CloseableIterator<ReplicaPlan.ForRangeRead> plans)
+        {
+            this.plans = plans;
+        }
+
+        @Override
+        protected ReplicaPlan.ForRangeRead computeNext()
+        {
+            return plans.hasNext() ? plans.next() : endOfData();
+        }
+
+        @Override
+        public void close()
+        {
+            plans.close();
+        }
     }
 
     // the size of a row expected when the table holds no data on this node
@@ -92,16 +136,7 @@ public class EndpointGroupingRangeCommandIterator extends RangeCommandIterator
      */
     private PartitionIterator sendWithStopPositions()
     {
-        List<ReplicaPlan.ForRangeRead> plans = new ArrayList<>();
-        int vnodeRanges = 0;
-        while (replicaPlans.hasNext() && vnodeRanges < concurrencyFactor())
-        {
-            ReplicaPlan.ForRangeRead replicaPlan = replicaPlans.next();
-            readTracker.onReplicaPlan(replicaPlan);
-            vnodeRanges += replicaPlan.vnodeCount();
-            plans.add(replicaPlan);
-        }
-
+        List<ReplicaPlan.ForRangeRead> plans = nextRound(command.indexQueryPlan().retriesPerRange());
         int rowsWanted = Math.max(1, command.limits().count() - liveReturned());
         StopPositionCoordinator coordinator = StopPositionCoordinator.overMessaging(command,
                                                                                     plans,
@@ -125,6 +160,35 @@ public class EndpointGroupingRangeCommandIterator extends RangeCommandIterator
         batchesRequested++;
         Tracing.trace("Submitted range read requests with stop positions to {} endpoints", coordinator.endpoints());
         return counter.applyTo(coordinator);
+    }
+
+    /**
+     * Takes plans up to the concurrency factor. The plans of a read that retries per range are not joined, but those
+     * that would have been are read in the same round: they ask nothing of another replica.
+     */
+    @VisibleForTesting
+    List<ReplicaPlan.ForRangeRead> nextRound(boolean retriesPerRange)
+    {
+        List<ReplicaPlan.ForRangeRead> plans = new ArrayList<>();
+        int vnodeRanges = 0;
+        ReplicaPlan.ForRangeRead last = null;
+        while (peekingPlans.hasNext()
+               && (vnodeRanges < concurrencyFactor() || (retriesPerRange && continues(last, peekingPlans.peek()))))
+        {
+            last = peekingPlans.next();
+            readTracker.onReplicaPlan(last);
+            vnodeRanges += last.vnodeCount();
+            plans.add(last);
+        }
+        return plans;
+    }
+
+    /**
+     * @return whether two plans would have been joined if the read did not retry per range
+     */
+    private static boolean continues(@Nullable ReplicaPlan.ForRangeRead last, ReplicaPlan.ForRangeRead next)
+    {
+        return last != null && !last.range().right.isMinimum() && ReplicaPlans.readSameReplicas(last, next);
     }
 
     /**

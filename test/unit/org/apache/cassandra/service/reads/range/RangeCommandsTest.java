@@ -20,7 +20,10 @@ package org.apache.cassandra.service.reads.range;
 
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 
 import com.google.common.collect.Iterators;
 import org.junit.AfterClass;
@@ -54,10 +57,12 @@ import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.index.StubIndexGroup;
 import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.ReplicaPlan;
 import org.apache.cassandra.locator.SimpleSnitch;
 import org.apache.cassandra.net.ParamType;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.utils.Clock;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.MAX_CONCURRENT_RANGE_REQUESTS;
 import static org.apache.cassandra.db.ConsistencyLevel.ONE;
@@ -225,6 +230,113 @@ public class RangeCommandsTest extends CQLTester
             IndexStatusManager.instance.peerIndexStatus.remove(peer);
             DatabaseDescriptor.setEndpointSnitch(snitch);
         }
+    }
+
+    /**
+     * The ranges of a read that retries each of them are not joined, and its rounds and its requests are those of the
+     * joined ones, at every concurrency.
+     */
+    @Test
+    public void roundsOfRangesThatAreRetriedAreThoseOfTheJoinedOnes() throws UnknownHostException
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.2");
+        IEndpointSnitch snitch = DatabaseDescriptor.getEndpointSnitch();
+        // keeps the replicas in the order of the ring
+        DatabaseDescriptor.setEndpointSnitch(new SimpleSnitch());
+        try
+        {
+            String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = "
+                                             + "{'class': 'SimpleStrategy', 'replication_factor': 2}");
+            String table = createTable(keyspace, "CREATE TABLE %s (k int PRIMARY KEY, v int)");
+            String index = createIndex(keyspace, String.format("CREATE CUSTOM INDEX ON %%s(v) USING '%s'",
+                                                               RoundsIndex.class.getName()));
+            IndexStatusManager.instance.peerIndexStatus.put(peer,
+                                                            Collections.singletonMap(keyspace + '.' + index,
+                                                                                     Index.Status.BUILD_SUCCEEDED));
+            // joined: the ranges up to 3, those up to 5, and the rest of the ring
+            new TokenUpdater().withTokens("127.0.0.1", 1, 2, 3, 6)
+                              .withTokens("127.0.0.2", 4, 5)
+                              .update();
+            PartitionRangeReadCommand command = filterCommand(Keyspace.open(keyspace).getColumnFamilyStore(table));
+            RoundsIndex.stopPositions = true;
+            for (int concurrency = 1; concurrency <= 7; concurrency++)
+            {
+                List<Integer> joined = new ArrayList<>();
+                List<Integer> apart = new ArrayList<>();
+                List<String> expected = rounds(command, keyspace, concurrency, false, joined);
+                assertEquals(expected, rounds(command, keyspace, concurrency, true, apart));
+                assertEquals(3, joined.stream().mapToInt(Integer::intValue).sum());
+                assertEquals(7, apart.stream().mapToInt(Integer::intValue).sum());
+            }
+        }
+        finally
+        {
+            IndexStatusManager.instance.peerIndexStatus.remove(peer);
+            DatabaseDescriptor.setEndpointSnitch(snitch);
+        }
+    }
+
+    /**
+     * @param plans gets the number of plans of each round
+     * @return the ranges read by each round, and the replicas of its first requests, one for each request
+     */
+    private static List<String> rounds(PartitionRangeReadCommand command, String keyspace, int concurrency,
+                                       boolean retried, List<Integer> plans)
+    {
+        RoundsIndex.retried = retried;
+        Keyspace ks = Keyspace.open(keyspace);
+        Index.QueryPlan plan = command.indexQueryPlan();
+        List<String> rounds = new ArrayList<>();
+        ReplicaPlanIterator ranges = new ReplicaPlanIterator(command.dataRange().keyRange(), plan, ks, QUORUM);
+        int count = ranges.size();
+        try (EndpointGroupingRangeCommandIterator iterator = new EndpointGroupingRangeCommandIterator(
+                 new ReplicaPlanMerger(ranges, plan, ks, QUORUM), command, concurrency, concurrency, count,
+                 Dispatcher.RequestTime.forImmediateExecution(), ReadTracker.NOOP))
+        {
+            while (iterator.replicaPlans.hasNext())
+            {
+                List<ReplicaPlan.ForRangeRead> round = iterator.nextRound(retried);
+                plans.add(round.size());
+                List<InetAddressAndPort> requests = requests(command, round);
+                assertEquals(new HashSet<>(requests).size(), requests.size());
+                rounds.add(round.get(0).range().withNewRight(round.get(round.size() - 1).range().right) + " from " +
+                           requests);
+            }
+        }
+        return rounds;
+    }
+
+    /**
+     * @return the replicas of the first requests of a round, which get no answer
+     */
+    private static List<InetAddressAndPort> requests(PartitionRangeReadCommand command,
+                                                     List<ReplicaPlan.ForRangeRead> round)
+    {
+        List<InetAddressAndPort> requests = new ArrayList<>();
+        StopPositionCoordinator.Transport transport = new StopPositionCoordinator.Transport()
+        {
+            @Override
+            public void send(StopPositionCoordinator coordinator, StopPositionCoordinator.Request request)
+            {
+                requests.add(request.attempt.endpoint);
+            }
+
+            @Override
+            public void sendCompletion(StopPositionCoordinator coordinator,
+                                       BatchedReplicaFilteringProtection.CompletionRead read,
+                                       StopPositionCoordinator.Attempt attempt)
+            {
+                throw new AssertionError("No replica has answered");
+            }
+        };
+        try (StopPositionCoordinator coordinator =
+                 new StopPositionCoordinator(command, round, 100, 1, transport,
+                                             Dispatcher.RequestTime.forImmediateExecution(), ReadTracker.NOOP,
+                                             ranges -> {}, Clock.Global::nanoTime))
+        {
+            coordinator.start(true);
+        }
+        return requests;
     }
 
     /**
@@ -594,12 +706,14 @@ public class RangeCommandsTest extends CQLTester
         static volatile boolean oneRound;
         static volatile boolean stopPositions;
         static volatile boolean grouped;
+        static volatile boolean retried;
 
         static void resetFlags()
         {
             oneRound = false;
             stopPositions = false;
             grouped = false;
+            retried = false;
         }
 
         public RoundsIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
@@ -660,6 +774,13 @@ public class RangeCommandsTest extends CQLTester
             {
                 super.usesStopPositions();
                 return RoundsIndex.stopPositions;
+            }
+
+            @Override
+            public boolean retriesPerRange()
+            {
+                super.retriesPerRange();
+                return RoundsIndex.retried;
             }
 
             @Override
