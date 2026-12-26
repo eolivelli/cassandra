@@ -870,6 +870,32 @@ public class CustomIndexTest extends CQLTester
     }
 
     /**
+     * The text of a command, which the slow query log prints, does not have the value of a custom expression.
+     */
+    @Test
+    public void testTextOfACommandWithoutTheValueOfItsExpression() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        for (Class<?> indexClass : Arrays.asList(StubIndex.class, EvaluatingIndex.class))
+        {
+            String indexName = currentTable() + '_' + indexClass.getSimpleName().toLowerCase();
+            createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'", indexName, indexClass.getName()));
+            for (String restriction : Arrays.asList("", "a = 0 AND "))
+            {
+                String query = String.format("SELECT * FROM %%s WHERE %sexpr(%s, '4815162342')",
+                                             restriction, indexName);
+                ReadCommand sent = parseReadCommand(query);
+                for (ReadCommand command : Arrays.asList(sent, roundTrip(serialize(sent))))
+                {
+                    String cql = command.toCQLString(Redaction.NONE);
+                    assertTrue(cql, cql.contains(String.format("expr(%s, %s)", indexName, UTF8Type.instance)));
+                    assertFalse(cql, cql.contains("4815162342"));
+                }
+            }
+        }
+    }
+
+    /**
      * A message whose custom expression names an index this node does not know is read; the read fails when it is
      * executed, with {@link RequestFailureReason#INDEX_NOT_AVAILABLE}, a range read before it scans.
      */

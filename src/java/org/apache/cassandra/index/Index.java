@@ -676,8 +676,7 @@ public interface Index
      * expression read from a message is built through {@link #customExpressionForReplica} the first time it is
      * evaluated, and a range read with such an expression but without a query plan fails instead of scanning. A
      * {@code SELECT} with such an expression also has restrictions of its own: on aggregates, an {@code OR} above the
-     * expression, {@code DISTINCT}, partial keys, other restricted columns and the consistency level. The audit log
-     * cuts the value of the expression when it is long.
+     * expression, {@code DISTINCT}, partial keys, other restricted columns and the consistency level.
      * <p>
      * Such an index declares the columns that its expressions read in {@link #customExpressionColumns()}: otherwise a
      * statement that selects or restricts other columns can evaluate the rows without them.
@@ -777,6 +776,18 @@ public interface Index
     default AggregateBound aggregateBound()
     {
         return null;
+    }
+
+    /**
+     * The most bytes, in UTF-8, of the value of a custom expression of this index that the audit log writes, where the
+     * value is a string literal in the text of a valid statement; it cuts a longer one there. Called each time such a
+     * statement is logged. The full query log is not cut, since it is replayed.
+     *
+     * @return the maximum, 0 or more
+     */
+    default int loggedExpressionMaxBytes()
+    {
+        return Integer.MAX_VALUE;
     }
 
     /**

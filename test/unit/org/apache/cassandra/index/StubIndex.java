@@ -357,6 +357,13 @@ public class StubIndex implements Index
     }
 
     @Override
+    public int loggedExpressionMaxBytes()
+    {
+        calls.record("loggedExpressionMaxBytes");
+        return Index.super.loggedExpressionMaxBytes();
+    }
+
+    @Override
     public void onRebuildStarted()
     {
         calls.record("onRebuildStarted");

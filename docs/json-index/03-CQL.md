@@ -330,8 +330,9 @@ can be restricted at every level. The level is known at execution, so the check 
 
 **Permissions.** `expr` and the `json_index_*` functions need `SELECT` on the table (and `EXECUTE` on the functions).
 The column cannot be masked ([section 2](01-ARCHITECTURE.md)), so a filter or an aggregation cannot probe masked data.
-The audit log contains the expression, cut at `logged_expression_max_bytes` (default 1,024) when the statement was
-parsed. The slow query log prints only the name of the index.
+The audit log contains the expression, cut at `logged_expression_max_bytes` (default 1,024) where it is a string
+literal of a statement that parsed and was valid; else it is logged whole. The slow query log prints only the name of
+the index.
 
 The guardrail that disables index queries not restricted to a partition disables `expr` range queries too. It is
 evaluated at execution, because `_id` in a bound expression can make the statement a point read.

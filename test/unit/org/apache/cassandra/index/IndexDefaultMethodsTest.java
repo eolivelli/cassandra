@@ -205,6 +205,12 @@ public class IndexDefaultMethodsTest
     }
 
     @Test
+    public void loggedExpressionMaxBytes()
+    {
+        assertThat(index.loggedExpressionMaxBytes()).isEqualTo(Integer.MAX_VALUE);
+    }
+
+    @Test
     public void onRebuildStarted()
     {
         index.onRebuildStarted();

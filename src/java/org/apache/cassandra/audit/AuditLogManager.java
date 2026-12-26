@@ -242,7 +242,7 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
     public void querySuccess(CQLStatement statement, String query, QueryOptions options, QueryState state, long queryTime, Message.Response response)
     {
         AuditLogEntry entry = new AuditLogEntry.Builder(state).setType(statement.getAuditLogContext().auditLogEntryType)
-                                                              .setOperation(query)
+                                                              .setOperation(LoggedExpressions.cut(statement, query))
                                                               .setTimestamp(queryTime)
                                                               .setScope(statement)
                                                               .setKeyspace(state, statement)
@@ -253,7 +253,7 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
 
     public void queryFailure(CQLStatement stmt, String query, QueryOptions options, QueryState state, Exception cause)
     {
-        AuditLogEntry entry = new AuditLogEntry.Builder(state).setOperation(query)
+        AuditLogEntry entry = new AuditLogEntry.Builder(state).setOperation(LoggedExpressions.cut(stmt, query))
                                                               .setOptions(options)
                                                               .build();
         log(entry, cause, query == null ? null : ImmutableList.of(query));
@@ -262,7 +262,7 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
     public void executeSuccess(CQLStatement statement, String query, QueryOptions options, QueryState state, long queryTime, Message.Response response)
     {
         AuditLogEntry entry = new AuditLogEntry.Builder(state).setType(statement.getAuditLogContext().auditLogEntryType)
-                                                              .setOperation(query)
+                                                              .setOperation(LoggedExpressions.cut(statement, query))
                                                               .setTimestamp(queryTime)
                                                               .setScope(statement)
                                                               .setKeyspace(state, statement)
@@ -282,7 +282,8 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
         }
         else if (statement != null)
         {
-            entry = new AuditLogEntry.Builder(state).setOperation(query == null ? statement.toString() : query)
+            String operation = query == null ? statement.toString() : LoggedExpressions.cut(statement, query);
+            entry = new AuditLogEntry.Builder(state).setOperation(operation)
                                                                   .setType(statement.getAuditLogContext().auditLogEntryType)
                                                                   .setScope(statement)
                                                                   .setKeyspace(state, statement)
@@ -346,7 +347,7 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
 
     public void prepareSuccess(CQLStatement statement, String query, QueryState state, long queryTime, ResultMessage.Prepared response)
     {
-        AuditLogEntry entry = new AuditLogEntry.Builder(state).setOperation(query)
+        AuditLogEntry entry = new AuditLogEntry.Builder(state).setOperation(LoggedExpressions.cut(statement, query))
                                                               .setType(AuditLogEntryType.PREPARE_STATEMENT)
                                                               .setScope(statement)
                                                               .setKeyspace(statement)
@@ -356,7 +357,7 @@ public class AuditLogManager implements QueryEvents.Listener, AuthEvents.Listene
 
     public void prepareFailure(@Nullable CQLStatement stmt, @Nullable String query, QueryState state, Exception cause)
     {
-        AuditLogEntry entry = new AuditLogEntry.Builder(state).setOperation(query)
+        AuditLogEntry entry = new AuditLogEntry.Builder(state).setOperation(LoggedExpressions.cut(stmt, query))
 //                                                              .setKeyspace(keyspace) // todo: do we need this? very much special case compared to the others
                                                               .setType(AuditLogEntryType.PREPARE_STATEMENT)
                                                               .build();

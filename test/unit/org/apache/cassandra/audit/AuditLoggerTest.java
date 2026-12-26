@@ -19,6 +19,7 @@ package org.apache.cassandra.audit;
 
 import org.junit.After;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
@@ -32,15 +33,26 @@ import com.datastax.driver.core.BatchStatement;
 import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Session;
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.NoHostAvailableException;
 import com.datastax.driver.core.exceptions.SyntaxError;
 import net.openhft.chronicle.queue.RollCycles;
 import org.apache.cassandra.auth.AuthEvents;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
+import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryEvents;
+import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.StubIndex;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.StorageService;
 
 import static org.hamcrest.CoreMatchers.containsString;
@@ -49,6 +61,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -756,6 +769,175 @@ public class AuditLoggerTest extends CQLTester
                                                1000L, 1000, null);
         assertTrue(AuditLogManager.instance.isEnabled());
         assertEquals("/xyz/not/null", AuditLogManager.instance.getAuditLogOptions().archive_command);
+    }
+
+    /**
+     * A long value of a custom index expression is cut in the text of every request whose statement is valid.
+     */
+    @Test
+    public void testLongExpressionIsCutInEveryRequest() throws Throwable
+    {
+        String cql = createExpressionTable(CuttingIndex.class) + "'0123456789')";
+        String cut = cql.replace("0123456789", "01234567...");
+
+        sessionNet().execute(cql);
+        assertLogEntry(cut, AuditLogEntryType.SELECT, pollLogEntry(), false);
+
+        PreparedStatement prepared = sessionNet().prepare(cql);
+        assertLogEntry(cut, AuditLogEntryType.PREPARE_STATEMENT, pollLogEntry(), false);
+        sessionNet().execute(prepared.bind());
+        assertLogEntry(cut, AuditLogEntryType.SELECT, pollLogEntry(), false);
+
+        CuttingIndex.failure = "refused";
+        try
+        {
+            assertThrows(InvalidQueryException.class, () -> sessionNet().execute(cql));
+            assertEquals(cut + "; refused", pollLogEntry().getOperation());
+            assertThrows(InvalidQueryException.class, () -> sessionNet().execute(prepared.bind()));
+            assertEquals(cut + "; refused", pollLogEntry().getOperation());
+        }
+        finally
+        {
+            CuttingIndex.failure = null;
+        }
+        assertNull(pollLogEntry());
+
+        // the statement of a text that is not valid is not known
+        String invalid = cql.replace("SELECT *", "SELECT unknown");
+        assertThrows(InvalidQueryException.class, () -> sessionNet().execute(invalid));
+        assertThat(pollLogEntry().getOperation(), containsString("'0123456789'"));
+        assertThrows(InvalidQueryException.class, () -> sessionNet().prepare(invalid));
+        assertThat(pollLogEntry().getOperation(), containsString("'0123456789'"));
+    }
+
+    @Test
+    public void testSpellingsOfALongExpression() throws Throwable
+    {
+        String cql = createExpressionTable(CuttingIndex.class);
+
+        assertLogged(cql + "'01234567')", cql + "'01234567')");
+        assertLogged(cql + "$$01234567$$)", cql + "$$01234567$$)");
+        assertLogged(cql + "'012345678')", cql + "'01234567...')");
+        assertLogged(cql + "$$012345678$$)", cql + "$$01234567...$$)");
+        // a doubled quote is one byte of the value
+        assertLogged(cql + "'''1234567')", cql + "'''1234567')");
+        assertLogged(cql + "'0''23''567''')", cql + "'0''23''567...')");
+        assertLogged(cql + "'0123456''8')", cql + "'0123456''...')");
+        assertLogged(cql + "$$0'23'567'$$)", cql + "$$0'23'567...$$)");
+
+        // characters of 2, 3 and 4 bytes that end at the limit, and that would be split by it
+        assertLogged(cql + "'012345\u00e98')", cql + "'012345\u00e9...')");
+        assertLogged(cql + "'0123456\u00e9')", cql + "'0123456...')");
+        assertLogged(cql + "'01234\u20ac8')", cql + "'01234\u20ac...')");
+        assertLogged(cql + "'0123456\u20ac')", cql + "'0123456...')");
+        assertLogged(cql + "'0123\ud83d\ude008')", cql + "'0123\ud83d\ude00...')");
+        assertLogged(cql + "$$01234\ud83d\ude00$$)", cql + "$$01234...$$)");
+
+        // every literal of the statement with the same value is cut
+        assertLogged(cql + "'0123456789') AND v2 = '0123456789' AND v3 = $$0123456789$$ ALLOW FILTERING",
+                     cql + "'01234567...') AND v2 = '01234567...' AND v3 = $$01234567...$$ ALLOW FILTERING");
+        // but no other one
+        assertLogged(cql + "'0123456789') AND v2 = 'a0123456789' ALLOW FILTERING",
+                     cql + "'01234567...') AND v2 = 'a0123456789' ALLOW FILTERING");
+
+        CuttingIndex.maxBytes = 0;
+        try
+        {
+            assertLogged(cql + "'0')", cql + "'...')");
+        }
+        finally
+        {
+            CuttingIndex.maxBytes = 8;
+        }
+    }
+
+    @Test
+    public void testExpressionLoggedAsWritten() throws Throwable
+    {
+        String cql = createExpressionTable(CuttingIndex.class);
+
+        assertLogged(cql + "(text) '0123456789')", cql + "(text) '0123456789')");
+        assertLogged(cql + "blobAsText(textAsBlob('0123456789')))", cql + "blobAsText(textAsBlob('0123456789')))");
+        executeAndAssertWithPrepare(cql + "?) AND v2 = '0123456789' ALLOW FILTERING", AuditLogEntryType.SELECT,
+                                    "0123456789");
+        // a statement without a custom expression
+        String other = "SELECT * FROM " + KEYSPACE + '.' + currentTable() + " WHERE v2 = '0123456789' ALLOW FILTERING";
+        assertLogged(other, other);
+
+        // an index that does not ask for it
+        cql = createExpressionTable(StubIndex.class);
+        assertLogged(cql + "'0123456789')", cql + "'0123456789')");
+    }
+
+    @Test
+    public void testExpressionInADisjunction() throws Throwable
+    {
+        String cql = createExpressionTable(CuttingIndex.class);
+        createIndex("CREATE CUSTOM INDEX ON %s (v2) USING '" + StubIndex.class.getName() + '\'');
+        String text = cql + "'0123456789') OR v2 = 'a' ALLOW FILTERING";
+        CQLStatement statement = QueryProcessor.parseStatement(text, ClientState.forInternalCalls());
+
+        assertEquals(text.replace("0123456789", "01234567..."), LoggedExpressions.cut(statement, text));
+    }
+
+    @Test
+    public void testExpressionOfADroppedIndexIsLoggedAsWritten()
+    {
+        String cql = createExpressionTable(CuttingIndex.class) + "'0123456789')";
+        CQLStatement statement = QueryProcessor.parseStatement(cql, ClientState.forInternalCalls());
+        assertEquals(cql.replace("0123456789", "01234567..."), LoggedExpressions.cut(statement, cql));
+
+        dropIndex("DROP INDEX %s." + currentTable() + "_custom");
+        assertEquals(cql, LoggedExpressions.cut(statement, cql));
+        dropTable("DROP TABLE %s");
+        assertEquals(cql, LoggedExpressions.cut(statement, cql));
+    }
+
+    /**
+     * @return a query on a new table up to the value of the expression of its index
+     */
+    private String createExpressionTable(Class<? extends Index> indexClass)
+    {
+        String table = createTable("CREATE TABLE %s (id int primary key, v1 text, v2 text, v3 text)");
+        createIndex(String.format("CREATE CUSTOM INDEX %s_custom ON %%s (v1) USING '%s'", table, indexClass.getName()));
+        return String.format("SELECT * FROM %s.%s WHERE expr(%s_custom, ", KEYSPACE, table, table);
+    }
+
+    private void assertLogged(String cql, String logged)
+    {
+        sessionNet().execute(cql);
+        assertLogEntry(logged, AuditLogEntryType.SELECT, pollLogEntry(), false);
+        assertNull(pollLogEntry());
+    }
+
+    private static AuditLogEntry pollLogEntry()
+    {
+        return ((InMemoryAuditLogger) AuditLogManager.instance.getLogger()).inMemQueue.poll();
+    }
+
+    public static class CuttingIndex extends StubIndex
+    {
+        private static volatile int maxBytes = 8;
+        private static volatile String failure;
+
+        public CuttingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public int loggedExpressionMaxBytes()
+        {
+            return maxBytes;
+        }
+
+        @Override
+        public RowFilter.CustomExpression customExpressionFor(TableMetadata metadata, ByteBuffer value)
+        {
+            if (failure != null)
+                throw new InvalidRequestException(failure);
+            return super.customExpressionFor(metadata, value);
+        }
     }
 
     /**
