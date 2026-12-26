@@ -25,7 +25,8 @@ document. This document holds sections 5, 15; section numbers are shared by all 
 
 ```sql
 CREATE CUSTOM INDEX doc_idx ON ks.t (doc) USING 'JsonIndex'
-  WITH OPTIONS = { 'sort_paths': 'age, name, address.city', 'dedicated_paths': 'status, createdAt' };
+  WITH OPTIONS = { 'sort_paths': 'age, name, address.city', 'dedicated_paths': 'status, createdAt',
+                   'value_paths': 'attributes' };
 
 CREATE CUSTOM INDEX doc_title_idx ON ks.t (doc) USING 'JsonIndex'
   WITH OPTIONS = { 'path': 'title', 'index_analyzer': 'standard', 'query_analyzer': '...' };
@@ -42,28 +43,34 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   (sort only). They are declared in `sort_paths`, or added later by a path index with `sortable`. The coordinator
   rejects a sort on any other path. A path is declared sortable once: a second declaration is rejected.
 - A path index binds an analyzer to paths (section 5.5), makes one path sortable, speeds up patterns on its paths
-  (`wildcard`, section 5.6), or is a vector index ([section 14](07-SEARCH.md)). One index does one of the four.
+  (`wildcard`, section 5.6), makes its paths value paths (`values`), or is a vector index ([section 14](07-SEARCH.md)).
+  One index does one of the five.
+- **Value paths** are objects whose members can be asked for by value, whatever their names, with `$hasValue` (section
+  5.3). They are listed in `value_paths` when the index is created, from the first release, or added later by a path
+  index with `'values': 'true'`, phase 3, which builds a new generation. A value path is declared once: a second
+  declaration, in either form, is rejected. The limit of **32** for a table, a constant, counts both kinds.
 - **Vector index options**: `dimension`, which makes the index a vector index; `similarity_function`, `source_model`,
   `maximum_node_connections`, `construction_beam_width`; `pq_code_bytes`; `traversal_codes`, `memory` or `disk`.
   [Section 14.2](07-SEARCH.md) defines them, and the client warnings of its `CREATE INDEX`: racks different from the
   replication factor, `dot_product` for vectors that are not unit length.
 - **Which release accepts what.** The first release accepts the document index without `sort_paths`. A `path` (analyzer,
-  `sortable`, `wildcard`, vector options) and `sort_paths` are rejected with an `InvalidRequestException` that names the
-  feature. Each feature is enabled when the minimum version of the cluster is a release that ships it; an unknown
-  minimum is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but cannot
-  tell an HCD 2 build without the index from one with it: `json_index.allow_create` stays false until every node runs a
-  release with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A table
-  indexed with the first release gets sort paths later through path indexes with `sortable`. A path index already in the
-  schema whose feature the release does not have (a node rolled back from a later release) is registered as not
+  `sortable`, `wildcard`, `values`, vector options) and `sort_paths` are rejected with an `InvalidRequestException` that
+  names the feature. Each feature is enabled when the minimum version of the cluster is a release that ships it; an
+  unknown minimum is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but
+  cannot tell an HCD 2 build without the index from one with it: `json_index.allow_create` stays false until every node
+  runs a release with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A
+  table indexed with the first release gets sort paths later through path indexes with `sortable`. A path index already
+  in the schema whose feature the release does not have (a node rolled back from a later release) is registered as not
   queryable, with a log line; it never fails the table. When it has `dimension`, its path stays a vector path for
   validation and for the walk ([section 14.2](07-SEARCH.md)).
 - **Table restrictions** are in [section 2](01-ARCHITECTURE.md). Among them: a table with materialized views or a masked
   JSON column is rejected, and so are a view or a mask added while a JSON index exists.
-- **Cost of changing it later.** Adding an analyzer, a sort path or a wildcard index builds a new generation in groups
-  of nodes, a rack at a time in the recommended deployment ([section 9.4](05-BUILDS-LIFECYCLE.md)): days on a large
-  cluster, and a second copy of the index on the nodes that are building. **Dropping** a path index takes effect at once
-  and needs no build; its disk space returns at the next build. The `sort_paths` of the document index cannot be dropped
-  one by one. Declare sort paths and dedicated paths at creation. A vector index does not need a new generation.
+- **Cost of changing it later.** Adding an analyzer, a sort path, a wildcard index or value paths builds a new
+  generation in groups of nodes, a rack at a time in the recommended deployment ([section 9.4](05-BUILDS-LIFECYCLE.md)):
+  days on a large cluster, and a second copy of the index on the nodes that are building. **Dropping** a path index
+  takes effect at once and needs no build; its disk space returns at the next build. The `sort_paths` of the document
+  index cannot be dropped one by one. Declare sort paths and dedicated paths at creation. A vector index does not need a
+  new generation.
 - `JsonIndex` is an alias registered next to `sai` in `IndexMetadata`. Its entry in `IndexGuardrails` has no threshold:
   the index class checks its own limits on the coordinator of the statement ([section 13](10-PROJECT.md), C1 and C2):
   `max_indexed_tables` (default 32, fewer on small heaps, [section 20](09-OPERATIONS.md)), `max_path_indexes_per_table`
@@ -105,16 +112,16 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - `CREATE INDEX` of a path index that needs a generation gives a client warning when the cluster has several
   datacenters and `system_distributed` does not use `NetworkTopologyStrategy` ([section 9.4](05-BUILDS-LIFECYCLE.md)).
 
-**Path lists** (`sort_paths`, `dedicated_paths`, `path`):
+**Path lists** (`sort_paths`, `dedicated_paths`, `value_paths`, `path`):
 
 - entries are separated by commas; spaces around an entry are dropped; an empty entry is an error;
 - an entry is a path in the escaped form of section 5.2, with three more escapes, valid only in options: `&,` a
   comma, `&*` a literal `*`, `& ` (ampersand, space) a space at the start or the end of a name;
 - a segment `*` is allowed only in the `path` of an index with an analyzer (section 5.5); a `*` inside a longer
   segment must be written `&*`, unescaped it is an error;
-- `sort_paths` and `dedicated_paths` accept no all-digit segment, no `_id`, and no segment starting with `$`; `path`
-  accepts `$lexical` (analyzer) and `$vector` (vector index) besides. The `path` of a wildcard index follows the rule of
-  `dedicated_paths`;
+- `sort_paths`, `dedicated_paths` and `value_paths` accept no all-digit segment, no `_id`, and no segment starting with
+  `$`; `path` accepts `$lexical` (analyzer) and `$vector` (vector index) besides. The `path` of a wildcard index, or of
+  an index with `values`, follows the rule of `dedicated_paths`. A path of `value_paths` may be in any other list too;
 - lists are compared as **sets** of normalized entries: order and spaces do not matter. A duplicate is an error, and
   so is a path that is both in `sort_paths` and in `dedicated_paths`: a sort path is already dedicated. A path of
   `dedicated_paths` can become a sort path later, through a path index with `sortable`;
@@ -199,29 +206,37 @@ condition   = ( "$and" | "$or" ) ":" "[" [ filter { "," filter } ] "]"
             | path ":" operand
 operand     = literal                                          implicit $eq
             | "{" operator { "," operator } "}"                all the operators hold
-            | "{" "$match" ":" string "}"                      alone in its operand
+            | "{" text "}"                                     alone in its operand, section 5.5 or 5.7
 operator    = ( "$eq" | "$ne" ) ":" literal
             | ( "$gt" | "$gte" | "$lt" | "$lte" ) ":" ordered
             | ( "$in" | "$nin" ) ":" "[" [ literal { "," literal } ] "]"
             | "$all" ":" "[" literal { "," literal } "]"
             | "$exists" ":" boolean
             | "$size" ":" integer
-            | "$wildcard" ":" string                           a pattern, section 5.6
+            | "$hasValue" ":" literal                          a member of the object has this value
+            | pattern
+pattern     = "$wildcard" ":" string                           section 5.6
+            | "$regexp" ":" string                             section 5.7
+            | "$fuzzy" ":" ( string | object )                 section 5.7
+text        = "$match" ":" string                              section 5.5
+            | "$phrase" ":" ( string | object )                section 5.7
+            | "$word" ":" "{" pattern "}"                      section 5.7
 ordered     = number | string | boolean | extended
 literal     = null | ordered | array | object
 extended    = { "$date": n } | { "$uuid": "s" } | { "$objectId": "s" }
 ```
 
-Everything else is an error, with the JSON path that failed. In particular there is no `$nor`, `$elemMatch`, `$regex`
-and no phrase operator; patterns are `$wildcard` (section 5.6), in the first release. `$match` is
-phase 3, `json_index_count` phase 4, `json_index_aggs` phase 5; an earlier release
-rejects them with an error that names the feature, as it does the keys of later phases.
+Everything else is an error, with the JSON path that failed. In particular there is no `$nor`, `$elemMatch` or
+`$regex` (the operator is `$regexp`, section 5.7). `$wildcard` and `$hasValue` are in the first release. `$fuzzy` and
+`$regexp` come at the end of phase 2, `$match`, `$phrase` and `$word` are phase 3, `json_index_count` phase 4,
+`json_index_aggs` phase 5; an earlier release rejects them with an error that names the feature, as it does the keys of
+later phases.
 
 - **An object as operand** is decided in this order:
   1. empty: equality with the empty object;
   2. one member, named like an extended value: the extended value; an invalid content is an error;
   3. a member name starts with `$`: every name must be an operator, otherwise an error (`{"$gte ": 5}`,
-     `{"$gt": 1, "x": 2}`), and `$match` must be the only one;
+     `{"$gt": 1, "x": 2}`), and `$match`, `$phrase` or `$word` must be the only one;
   4. otherwise a sub-document: equality with the whole object.
 - **Inside a literal** a member name starting with `$` is legal only in an extended value. An operator object is not
   a literal: `{"a": {"$in": [{"$gt": 1}]}}` is an error. `$binary` is not a filter literal.
@@ -249,15 +264,15 @@ rejects them with an error that names the feature, as it does the keys of later 
      included, because their literals are checked against the key type (section 5.4);
   4. the `_id` clauses that give a point read are taken from the result (section 5.4).
 
-**Paths** in a filter, a sort and the options are in the Data API's escaped form (the key of a `$match` is a path list,
-section 5.5, so the parser reads a key after its operand): segments separated by `.`; `&.` is a
-literal `.`, `&&` a literal `&`; any other character after `&`, or none, is an error. `a.` and `.a` have an empty
+**Paths** in a filter, a sort and the options are in the Data API's escaped form (the key of a `$match`, a `$phrase` or
+a `$word` is a path list, section 5.5, so the parser reads a key after its operand): segments separated by `.`; `&.` is
+a literal `.`, `&&` a literal `&`; any other character after `&`, or none, is an error. `a.` and `.a` have an empty
 segment. The path `""` is an error. A segment that starts with `$` is an error, except these top-level fields:
 
 | Path | Accepted |
 | :--- | :--- |
 | `$vector`, `$vectorize`, and the path of an existing vector index | `$exists` |
-| `$lexical` | `$exists`; `$match` with a path index on it |
+| `$lexical` | `$exists`; `$match`, `$phrase` and `$word` with a path index on it |
 | any path below one of them | nothing |
 | `_id` | section 5.4; nothing below it |
 
@@ -269,10 +284,10 @@ segment. The path `""` is an error. A segment that starts with `$` is an error, 
 | `max_filter_properties` | 64, at most 100 | operators in the filter as written, each implicit `$eq` included |
 | `max_filter_objects` | 256, at most 1,000 | filter objects as written, empty ones included: the value of `filter`, each member of an `$and` or `$or`, the operand of each `$not` |
 | `max_filter_depth` | 16 | nested `$and`, `$or`, `$not`, as written; one directly in `filter` has depth 1 |
-| `max_wildcard_bytes`, `max_filter_wildcards` | 256, at most 1,000; 4, at most 16 | bytes of one pattern; `$wildcard` operators in the filter (section 5.6) |
+| `max_pattern_bytes`, `max_filter_patterns` | 256, at most 1,000; 4, at most 16 | bytes of one pattern or `$fuzzy` value; `$wildcard`, `$regexp` and `$fuzzy` operators in the filter, those in a `$word` included (sections 5.6, 5.7) |
 
 A replica applies the largest values that the settings allow, as constants: 1,000 values in a list, 100 operators, 16
-of them `$wildcard`, patterns of 1,000 bytes and 1,000 filter objects, which also bound the depth as written to 1,000. A
+of them patterns, patterns of 1,000 bytes and 1,000 filter objects, which also bound the depth as written to 1,000. A
 parsed filter has therefore at most 100 conditions on any node and, since a group has at least two members, at most 99
 levels of groups: code that goes through it can be recursive.
 
@@ -291,10 +306,9 @@ at most 1E17 in absolute value and, with `cosine`, not effectively zero (a compo
 A BM25 or vector key must be the only key. `{}` and `[]` mean no sort. Anything else is an error.
 
 **`$not` is not a logical complement.** As in the Data API it is pushed down to each operator: `$eq`↔`$ne`,
-`$in`↔`$nin`, `$gt`→`$lte`, `$gte`→`$lt`, `$lt`→`$gte`, `$lte`→`$gt`, `$and`↔`$or`; `$exists`, `$size` and `$wildcard`
-become their negation, and `$all` becomes "lacks at least one of the values". So `{"$not": {"a": {"$gt": 5}}}` does not
-match a row without `a`. A `$match` that is negated once every `$not` is pushed down is an error; under two `$not` it is
-accepted.
+`$in`↔`$nin`, `$gt`→`$lte`, `$gte`→`$lt`, `$lt`→`$gte`, `$lte`→`$gt`, `$and`↔`$or`; `$exists`, `$size`, `$hasValue`,
+the patterns and the operators on analyzed text become their negation, and `$all` becomes "lacks at least one of the
+values". So `{"$not": {"a": {"$gt": 5}}}` does not match a row without `a`. Two `$not` cancel out.
 
 A row whose document is null, invalid or deleted matches **nothing**, negations included.
 
@@ -365,6 +379,7 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | `V(p, v)`, date | the same | point query on `t:p` | the same |
 | `V(p, v)`, array, object | the same, whole value | term `TV(v)` in `h:p` | the same |
 | `E(p, v)` | array at `p` has the element `v`, of any type | term `TV(v)` in `c:p` | term of kind "element" in `_any` |
+| `M(p, v)` | object at `p`, a **value path** (section 5.1), has a member with the value `v`, of any type | term of kind "member" in `_any`, exact at any length but for a collision of 128 bits ([section 4.7](02-DOCUMENT-MODEL.md)) | the same |
 | `N(p, n)` | array at `p` has `n` elements | point query on `n:p` | term of kind "length" in `_any` |
 | `X(p)` | path `p` exists | term `PT(p)` in `_exists` | the same |
 | `R(p, op, v)`, number | value at `p` is a number in the range | range on `d:p`, by the table of [section 4.4](02-DOCUMENT-MODEL.md) | one interval of `_anyn`, the same bounds |
@@ -420,14 +435,18 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | `$gt` `$gte` `$lt` `$lte` | number, string, boolean, date | `R ∨ Cut` | a bound that is a capped string, a large `long` or 2^63 | the value has the type of the operand and compares as asked. Elements of an array are not looked at |
 | `$exists: true` | | `X ∨ Cut` | none | the path exists; `null` exists |
 | `$size` | n | `N ∨ Cut` | none | the value is an array of `n` elements |
-| `$match` | string | section 5.5 | none | section 5.5 |
+| `$hasValue` | any literal | `M ∨ Cut⁺` on a value path, `X ∨ Cut` on any other | none; on another path any row that has the path | the value is an object, and one of its members, at any name, has a value equal to the operand as a whole |
+| `$match`, `$phrase`, `$word` | section 5.7 | sections 5.5, 5.7 | none; for `$word` any row when the condition is left to the matcher | sections 5.5, 5.7 |
 | `$wildcard` | pattern | section 5.6 | capped string; any row when the condition is left to the matcher (section 5.6) | a string at the path, or a direct string element of an array there, matches the whole pattern |
-| not `$wildcard` | pattern | `U −` the whole strings that match, section 5.6 | capped string; as above | not `$wildcard` |
+| `$regexp`, `$fuzzy` | section 5.7 | as `$wildcard`, section 5.7 | as `$wildcard` | a string at the path, or a direct string element of an array there, passes the test |
+| not `$wildcard`, `$regexp`, `$fuzzy` | pattern | `U −` the whole strings that match, section 5.6 | capped string; as above | not the operator |
+| not `$match`, `$phrase`, `$word` | section 5.7 | `U −` the documents that match, section 5.7 | the analysis cut; as above for `$word` | not the operator |
 | `$ne` | as `$eq` | `U − (V ∨ E)`, or `U − V` as in `$eq` | a capped string literal: `U` | not `$eq` |
 | `$nin` | list | `U −` the OR of the `$in` row, capped strings left out | capped string | not `$in` |
 | not `$all` | list | `U −` the AND of the `$all` row | with a capped string in the list: `U` | not `$all` |
 | `$exists: false` | | `U − X` | none | the path does not exist |
 | not `$size` | n | `U − N` | none | not an array of `n` elements |
+| not `$hasValue` | any literal | `U − M` on a value path, `U` on any other | none; on another path any row | not `$hasValue` |
 | `$and`, `$or` | filters | AND, OR of the candidates | | all, one |
 
 - **A positive operator never matches a missing path; a negation always does.** `{"a": {"$ne": null}}` matches a row
@@ -439,14 +458,29 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
   placeholder.
 - **Constants** reach the builder only as a whole filter (section 5.2): "every valid document" is `U`, "nothing"
   searches nothing, `_recheck` included.
-- **An operator that can match nothing for another reason** is not simplified away: a `$match` without a token, an
-  empty key, `$size` above `Integer.MAX_VALUE`, an extreme date. The parser does not look for them, so it runs no
-  analyzer. The builder puts a query without documents in the place of the operator, which counts as one in the clause
-  limits. The negation of such a `$size`, and `$ne` of an empty key, are `U`; the negation of a range is, as always, the
-  opposite range.
+- **An operator that can match nothing for another reason** is not simplified away: a `$match` or a `$phrase` without a
+  token, an empty key, `$size` above `Integer.MAX_VALUE`, an extreme date. The parser does not look for them, so it runs
+  no analyzer. The builder puts a query without documents in the place of the operator, which counts as one in the
+  clause limits. The negation of such a `$size`, and `$ne` of an empty key, are `U`; the negation of a range is, as
+  always, the opposite range.
 - **Element terms cover the direct elements only.** An element at a known position is a value at its own path: `$eq`,
   ranges and the rest apply to `reviews.0.stars` on the catch-all fields. `{"a": [[1], 2]}` matches `{"a": {"$all":
   [[1]]}}`, and does not match `{"a": 1}`.
+- **`$hasValue` looks at one level**: the values of the direct members of the object at `p`, whatever their names. It is
+  the "contains value" of a CQL map. A member that is an array or an object is compared as a whole, as an element is by
+  `$all`: `{"m": {"$hasValue": 1}}` does not match `{"m": {"k": [1]}}`.
+  - It does not look at arrays, for which `$eq` and `$all` exist, nor deeper. "Any value at any depth" would need a term
+    per value for each of its ancestors, up to `max_depth` times the terms. A map inside a map has a path of its own.
+  - It is cheap on a **value path**, one listed in `value_paths` or in a path index with `values` (section 5.1), whose
+    members have terms. On any other path the index only knows that the path exists, and the matcher decides on each
+    such row, within `max_rejected_candidates`: a selective condition beside it makes it cheap.
+  - Without a matcher the second way would count every row that has the path. So `json_index_count`, `json_index_aggs`
+    and a query with `sort` refuse `$hasValue` on a path that is not a value path, with an error that names
+    `value_paths`.
+  - The terms of a path index with `values` are used **per shard**, only when the commit data of the shard name its
+    nonce, tested after the reader is taken, as for a wildcard index (section 5.6). In any other shard the path counts
+    as undeclared, and a query without a matcher fails there until the generation serves
+    ([section 9.4](05-BUILDS-LIFECYCLE.md)).
 - **The matcher resolves a path** segment by segment: in an object by member name, in an array by position in canonical
   form ([section 4.1](02-DOCUMENT-MODEL.md)), in anything else it is missing.
 
@@ -460,6 +494,7 @@ Examples:
 | `{"a": {"x": 1}}` | `{"a": {"x": 1}}` | `{"a": [{"x": 1}]}`, `{"a": {"x": 1, "y": 2}}` |
 | `{"a": []}` | `{"a": []}` | `{"a": [[]]}`, `{}` |
 | `{"a": {"$size": 0}}` | `{"a": []}` | `{"a": {}}`, `{"a": ""}` |
+| `{"a": {"$hasValue": 5}}` | `{"a": {"x": 5}}`, `{"a": {"x": 1, "y": 5.0}}` | `{"a": 5}`, `{"a": [5]}`, `{"a": {"x": {"y": 5}}}`, `{"a": {"x": [5]}}` |
 | `{"a": {"$gt": 4}}` | `{"a": 5}` | `{"a": [5]}`, `{"a": "5"}` |
 | `{"$not": {"a": {"$gt": 4}}}` | `{"a": 3}` | `{}`, `{"a": "x"}` |
 | `{"$not": {"a": {"$size": 1}}}` | `{}`, `{"a": 3}`, `{"a": [1, 2]}` | `{"a": [3]}` |
@@ -472,11 +507,12 @@ candidates. Neither Lucene limit applies, to searches or to `deleteMatching`, wh
 leaf; a conjunction or disjunction has at most 1,024 members (the largest filters, 100 `$all` of 1,000 values and an
 `$or` of 100 `$in` of 1,000 values on "both" paths, fit within these bounds).
 
-**The rules above were checked with an executable model** of the walk, the fields, the queries and the matcher:
-180 million (document, filter) pairs over 450,000 random documents, a quarter of them over a limit, in shards that merge
-while they are written, gave no missed row, and no accepted document was cut. The property test of phase 1 does the
-same with the real classes, and covers over-limit arrays, "both" paths, hashed paths, a sort path declared while a full
-shard of the old generation is written, every operand type and every negation.
+**The rules above were checked with an executable model** of the walk, the fields, the queries and the matcher: 180
+million (document, filter) pairs over 450,000 random documents, a quarter of them over a limit, in shards that merge
+while they are written, gave no missed row, and no accepted document was cut. `$hasValue`, its rule for over-limit
+members and the patterns were not in that model. The property test of phase 1 does the same with the real classes, and
+covers over-limit arrays, "both" paths, hashed paths, a sort path declared while a full shard of the old generation is
+written, every operand type and every negation.
 
 ### 5.4 `_id`
 
@@ -521,7 +557,7 @@ shard of the old generation is written, every operand type and every negation.
 | `$ne`, `$nin` | `U −` the set of terms |
 | `$gt`, `$gte`, `$lt`, `$lte` | `R` on the typed fields `s:_id`, `d:_id` with `l:_id`, `b:_id`, `t:_id`, for the types below that have an order |
 | `$exists` | constant: a row always has its key |
-| a null operand, also inside a list, `$size`, `$all`, `$match`, `$wildcard`, a path below `_id` | an error |
+| a null operand, also inside a list, `$size`, `$all`, `$hasValue`, `$match`, `$phrase`, `$word`, `$wildcard`, `$regexp`, `$fuzzy`, a path below `_id` | an error |
 
 **Literals.** Equality is byte equality of the serialized key, in the index and in the matcher. The literal is
 converted to the key type from its **text**, not from its canonical number. A literal of another kind than the table
@@ -608,8 +644,7 @@ arrays, and the lengths BM25 uses count each token once (copies in the same fiel
 measured).
 
 - **Order**: the entries as listed, the values of an entry in document order, with a position gap of 100 between values.
-- **Positions are indexed though no operator reads them**: they are reserved for a phrase operator, and adding them
-  later would change the format and rebuild every index. The gap keeps a later phrase from crossing two values.
+- **Positions** are read by `$phrase` (section 5.7). The gap keeps a phrase from crossing two values.
 - **Tokens longer than 8,192 bytes are dropped** by a filter at the end of the chain, in the index, in the query and in
   the matcher.
 - **`max_analyzed_tokens`**: after that many tokens of a document, the index stops adding tokens, writes the analysis
@@ -617,9 +652,10 @@ measured).
   whole text.**
 
 **Queries.** `$match` on `q` is answered by the one path index that covers `q`; there is no `$match` without one. `q`
-is read with the syntax of the `path` option, `*` included, and compared after normalization. This is why `$match` is
-alone in its operand: for every other operator the same key is one path, in which `,` and `*` are ordinary characters.
-`{"a,b": {"$match": "x", "$exists": true}}` is an error; an `$and` of two conditions expresses it.
+is read with the syntax of the `path` option, `*` included, and compared after normalization. This is why `$match`,
+as `$phrase` and `$word` (section 5.7), is alone in its operand: for every other operator the same key is one path, in
+which `,` and `*` are ordinary characters. `{"a,b": {"$match": "x", "$exists": true}}` is an error; an `$and` of two
+conditions expresses it.
 
 
 | `q` | Field | Meaning |
@@ -628,12 +664,14 @@ alone in its operand: for every other operator the same key is one path, in whic
 | one of several listed entries | `xp`, prefixed | within the values that entry covers |
 
 - **Candidates**: for each position of the analyzed query, the OR of its tokens; the AND of the positions;
-  `∨ CutX(n)`. There is no negation.
+  `∨ CutX(n)`. Negated: `U −` the same without `CutX(n)`, which is certain, since a token that is present is true.
 - **Matcher**: the values that `q` covers are analyzed with the index analyzer, and each position of the query finds one
   of its tokens.
 - The query string is analyzed with the **query analyzer**. Tokens at the same position (query-time synonyms) are
-  alternatives. Multi-word synonyms at query time are not supported in the first version.
-- A query that analyzes to no token matches nothing. More than 512 tokens are an error.
+  alternatives. Multi-word synonyms at query time are not supported in the first version: when a synonym or word
+  splitting filter gives a graph of tokens the query is an error (section 5.7).
+- A query that analyzes to no token matches nothing, and its negation every valid document. More than 512 tokens are an
+  error.
 - A concrete path under a pattern, by member name or by position, is not a `$match` target: `labels.color` under
   `labels.*`, `comments.3.text` under `comments.*.text`.
 - Tokens are a bag across the elements of an array and across the values of a pattern, as for a multi-valued text
@@ -676,7 +714,8 @@ read every distinct string of its path, up to a budget per shard; an index on th
 - **Runs of wildcards** are put in one form first: several `*` in a row count as one, and in a run of `*` and `?` the
   `?` come first (`*?*?` is `??*`). `???` matches the strings of three characters.
 - **Exact strings, not tokens**: case and accents count, no analyzer runs. Words are the business of `$match` (section
-  5.5). Patterns that ignore case and regular expressions are not designed: whether they come is open.
+  5.5). Regular expressions, and patterns on the words of an analyzed text, are in section 5.7. No option makes
+  `$wildcard` ignore case.
 - **What it matches**, as `$eq` does: a string at the path, or an array at the path with a direct string element that
   matches. `$uuid` and `$objectId` values are strings. Numbers, booleans, dates, null, objects never match.
 - **Beside other operators**: `{"a": {"$wildcard": "x*", "$ne": "xy"}}` is a conjunction, as with any two operators.
@@ -688,10 +727,10 @@ read every distinct string of its path, up to a budget per shard; an index on th
 
 | Limit | Default | Counts |
 | :--- | :--- | :--- |
-| `max_wildcard_bytes` | 256, at most 1,000 | UTF-8 bytes of one pattern as written |
-| `max_filter_wildcards` | 4, at most 16 | `$wildcard` operators in one filter; each also counts in `max_filter_properties` |
+| `max_pattern_bytes` | 256, at most 1,000 | UTF-8 bytes of one pattern as written |
+| `max_filter_patterns` | 4, at most 16 | `$wildcard`, `$regexp` and `$fuzzy` operators in one filter; each also counts in `max_filter_properties` |
 
-A third one, `max_wildcard_terms`, bounds the work on a replica (below).
+A third one, `max_pattern_terms`, bounds the work on a replica (below).
 
 **The walk** compares a pattern with a string, on code points in the matcher and on bytes in the index, with the same
 answer:
@@ -746,10 +785,12 @@ answer:
     automaton of characters accepts, and its row would be lost. The prefix of the field (the tag in `c:p`; path, kind
     and tag in `_any`) is put before it as bytes. The walk then decides on each term.
   - It drives Lucene's `AutomatonTermsEnum` over the enumeration of the index, so **every term read and every seek** is
-    counted and asks the stop signal. `Terms.intersect` returns only the terms that the automaton accepts: one call can
-    read millions of others (0.15 to 0.43 s on 5 million terms, measured), which neither the budget nor the deadline
-    would see. `intersect` was 4 to 11 times faster than the plain enumeration on three of the four patterns tried
-    (measured); the gain of the counted one is still to be measured.
+    counted and asks the stop signal. **A seek counts as 10 terms**, here and for every pattern of section 5.7, in the
+    budget below and in the comparison with the candidates of the lead: it was measured at 0.4 to 1.6 µs.
+    `Terms.intersect` returns only the terms that the automaton accepts: one call can read millions of others (0.15 to
+    0.43 s on 5 million terms, measured), which neither the budget nor the deadline would see. `intersect` was 4 to 11
+    times faster than the plain enumeration on three of the four patterns tried (measured); the gain of the counted one
+    is still to be measured.
   - The head has no `*`, so its automaton has no loop before its end and no choice to undo: at most a few states per
     byte. **No automaton is built of anything after a `*`**, where the number of states can double with each `?`.
 - **Cost**: about 0.1 µs per term when the dictionary is in memory (measured: 56 to 214 ns on 5 million distinct strings
@@ -760,9 +801,9 @@ answer:
   request**: each page, each continuation and each round. A frequent pattern on a dedicated path avoids it (below); for
   the others the answer is a selective condition beside the pattern, or a wildcard index.
 
-**The budget of terms.** `max_wildcard_terms` (default 10 million, from 1 million to 100 million, read by the replica at
-each request) is the number of terms that one request may read for its `$wildcard` operators, added up over the
-operators and the segments.
+**The budget of terms.** `max_pattern_terms` (default 10 million, from 1 million to 100 million, read by the replica at
+each request) is the number of terms that one request may read for its patterns (`$wildcard`, and the `$regexp` and
+`$fuzzy` of section 5.7), added up over the operators and the segments.
 
 - **It is a budget per shard.** When the next shard does not fit in what is left, and the request has finished at least
   one, it ends there with its stop position, as at `max_docs_visited`, and the coordinator continues it: the next
@@ -776,7 +817,7 @@ operators and the segments.
   rewrites into a range (`*`, `lit*`) are not counted: they read what `$gte` reads.
 - **When the terms do not fit in one shard**, the request takes the other way, if the path has one: the doc values on a
   dedicated path, also after a wrong sample; on a catch-all path, leaving the member out where that is allowed (below).
-  Each request then ends with a stop position after `max_wildcard_terms` ÷ 23 values looked up in doc values, or after
+  Each request then ends with a stop position after `max_pattern_terms` ÷ 23 values looked up in doc values, or after
   `max_rejected_candidates` candidates rejected, about 1 s of work, and is continued.
 - **The read fails**, with `INDEX_RESULT_TOO_LARGE`, when there is no other way, or when such a request ends **without
   one accepted row** and its lead still has more than ten times that number to go in the shard: with the defaults, more
@@ -785,7 +826,7 @@ operators and the segments.
 - **What the client sees** is a `READ_FAILURE` with the reason 506 for the replica. The coordinator does not try another
   replica, whose shards have about the same strings, and the first such failure fails the statement at any consistency
   level. The code carries no data, so the coordinator writes the message: the paths of the `$wildcard` operators, each
-  cut at 100 characters, the settings that can cause it, `max_wildcard_terms` and `filter_read_space` (below), and the
+  cut at 100 characters, the settings that can cause it, `max_pattern_terms` and `filter_read_space` (below), and the
   advice of a literal start, a selective condition beside the pattern, or a wildcard index on the path.
 
 **How `W` is answered in a segment:**
@@ -806,7 +847,7 @@ operators and the segments.
   a random read, and the terms are read in order.
 - **Reading doc values repeats nothing**: it advances with the token windows and the stop position. The first 100
   matches of `*son*` took 2.6 ms and 1,030 documents this way, and 492 ms through 5 million terms (measured). It counts
-  in `max_docs_visited`, and not in `max_wildcard_terms`. When a segment has looked up as many values as its terms
+  in `max_docs_visited`, and not in `max_pattern_terms`. When a segment has looked up as many values as its terms
   divided by 23 and the rows are not found, it reads the terms from the next window on, if they fit in the budget, so
   with a warm cache a wrong sample costs at most the double.
 - **The answers for the last ordinals are remembered** in one table of fixed size per operator and request, 65,536
@@ -881,7 +922,7 @@ value and element. The rewrites follow the same rule:
 | anything else | the whole terms that match; a capped term subtracts nothing |
 
 **What an operator sees**: the terms read so far of each running query in `system_views.json_index_queries` ([section
-8.2](04-WRITE-PATH.md)), the metric `WildcardTermsRead` ([section 21.1](09-OPERATIONS.md)), the number in the trace of a
+8.2](04-WRITE-PATH.md)), the metric `PatternTermsRead` ([section 21.1](09-OPERATIONS.md)), the number in the trace of a
 traced request, and a line of the index in the log for a request that lasts longer than `slow_query_log_timeout`: the
 name of the index and the terms read, never the expression.
 
@@ -949,6 +990,295 @@ CREATE CUSTOM INDEX doc_names_idx ON ks.t (doc) USING 'JsonIndex'
   as `x:<n>` is: the first release refuses the option and writes no such field, and the release that has wildcard
   indexes adds them without a change of format.
 
+### 5.7 Phrases, words, fuzzy matches and regular expressions
+
+```sql
+-- adjacent words, and words within a distance, on a path with an analyzer
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"title": {"$phrase": "trail running"}}}');
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"title": {"$phrase": {"query": "trail shoes", "slop": 3}}}}');
+-- one word of the text that begins with "run", or that is one change away from "runing"
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"title": {"$word": {"$wildcard": "run*"}}}}');
+SELECT * FROM ks.t
+ WHERE expr(doc_idx, '{"filter": {"title": {"$word": {"$fuzzy": {"value": "runing", "fuzziness": 1}}}}}');
+-- the whole string, on any path
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"sku": {"$regexp": "AB-[0-9]{4}(-x)?"}}}');
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"brand": {"$fuzzy": "adidsa"}}}');
+```
+
+`$fuzzy` and `$regexp` on exact strings come at the end of phase 2, `$fuzzy` first; the first release does not wait for
+them. `$phrase` and `$word` are phase 3, with the analyzers. Nothing here needs a change of the format: the words of an
+analyzed path are indexed with their positions, and the strings of every path as they are.
+
+| Operator | Tests | Paths |
+| :--- | :--- | :--- |
+| `$phrase` | the words of a text and their places | those of an index with an analyzer (section 5.5): only there are words indexed |
+| `$word` | one word of a text, with the `$wildcard`, `$regexp` or `$fuzzy` inside it | the same |
+| `$regexp`, `$fuzzy` | the whole string, as `$wildcard` does | every path, without a declaration |
+
+- **One test, two places.** `$wildcard`, `$regexp` and `$fuzzy` mean the same directly on a path, where they look at the
+  exact string, and inside `$word`, where they look at each word of the text. Never at both: the operator says which,
+  not the options of an index, so creating an analyzer changes no result.
+- **A word is a term that the analyzer wrote**: in lower case, stemmed, a synonym or an n-gram, as the chain makes it,
+  not a word as it stands in the text. Under `english` a text with `running` has the word `run`, so
+  `{"$word": {"$fuzzy": "running"}}` does **not** find it: `run` is 4 changes away. `runn*` does not either. For
+  patterns use `standard`, or a chain without a stemmer.
+- **`$phrase` and `$word` follow the rules of `$match`**: the key is read as a path list, whole or one of its entries;
+  the operator is alone in its operand; the path index is one of those of the expression, with its nonce in the
+  fingerprint. On a path without an analyzer they are errors.
+- **Arrays**: `$regexp` and `$fuzzy` match a string at the path or a direct string element, as `$wildcard`. For
+  `$phrase` and `$word` the values that the key covers are one text, with a gap between two values (section 5.5).
+- **Missing paths and negation**: a positive operator matches no row without the path, and a negated one matches them
+  all, as everywhere (section 5.3). All these operators can be negated through `$not`, and so can `$match`.
+- **A release that does not know an operator** cannot read the expression. A coordinator of such a release rejects it,
+  and a replica of an older release counts as down for the query, as in section 5.2.
+
+**Phrases.** The operand is a string, or an object:
+
+| Member | Default | Meaning |
+| :--- | :--- | :--- |
+| `query` | required | the text, analyzed by the query analyzer; at most **64 places** and 512 tokens, constants |
+| `slop` | 0, at most 50 | how far the words may be from their places in the phrase |
+| `ordered` | | reserved for words that must keep their order: an error in this version |
+
+- **What matches.** The analyzed query gives positions, each with its place in the phrase and one word, or several at
+  one place (synonyms). Each takes a word of the text; two places never take the same position of the same word. Two
+  different words at one position, synonyms that the index analyzer added, can serve two places. A word at position `t`
+  that stands for place `o` has the shift `t − o`. The phrase matches when the largest shift minus the smallest is at
+  most `slop`. This is the rule of the phrase query of Lucene and of OpenSearch's `match_phrase`.
+
+| Text `light trail running shoes` | `slop` needed |
+| :--- | :--- |
+| `trail running` | 0 |
+| `trail shoes` | 1: one word between them |
+| `running trail` | 2: two adjacent words in the other order |
+
+- **One function decides**, in the index and in the matcher, on the positions of the words. It goes through the windows
+  of `slop + 1` shifts that begin at the shift of a word that is there; in each it goes through the places in order, and
+  each takes the first position that is still free. Without synonyms this finds a match whenever there is one (compared
+  with a search of all the choices: a million random cases, no difference). When synonyms put one word at several places
+  of the phrase, a choice can be missed (3,096 of a million cases with words from an alphabet of three), always the same
+  one in the index and in the matcher.
+  - Lucene's own query for `slop` above 0 is not used: it does not promise to find every match when words repeat, and a
+    candidate that the index leaves out is a lost row.
+- **Two values do not make a phrase**: they are 101 positions apart, and the `slop` is at most 50. The exception is a
+  query that itself has 50 or more removed words (stop words) in a row between two others; it is the same in the index
+  and in the matcher, so no row is lost.
+- A query of one word is a `$match` of that word. One that analyzes to no token matches nothing, and its negation every
+  valid document.
+- **Positions** are those that the analyzer gives, removed words counted: with the `english` analyzer `state of art`
+  matches `state of the art` only with a `slop` of 1. The index does not store how many positions a token is long, and
+  neither side uses it.
+- **Graphs of tokens are errors**, for `$match` too. A synonym of several words (`usa` for `united states of america`)
+  or a filter that splits words can give a token longer than one position: read as single places, `usa today` would ask
+  for `states` after `usa`.
+  - A query text is an error when its query analyzer has the filter `synonym`, `synonymGraph` or `wordDelimiterGraph`
+    and gives a token longer than one position. The error names the text, the path index and the cause.
+  - The length that other filters give (`shingle`, `commonGrams`, `cjkBigram`) is not a choice between paths and is
+    ignored: their tokens are alternatives at the position where they start. So shingles work: `red trail` and `red` are
+    both words at the place of `red`.
+  - `CREATE INDEX` refuses an index analyzer with a graph filter (`synonymGraph`, `wordDelimiterGraph`) and no
+    `flattenGraph` after it.
+  - An answer by one query per path of the graph can come later, without a change of format.
+
+**Fuzzy matches.** The operand is a string, or an object:
+
+| Member | Default | Meaning |
+| :--- | :--- | :--- |
+| `value` | required | the string or the word, at most 64 characters (Unicode code points) and 128 bytes |
+| `fuzziness` | `"auto"` | 0, 1 or 2 changes at most. `"auto"` is 0 for a value of up to 2 characters, 1 for 3 to 5, 2 from 6 on, as in OpenSearch. A 1 or a 2 that is not below the length of the value is an error: `ab` with 2 changes would match the empty string and every string of two characters |
+| `prefix_length` | 0 | that many first characters must be equal. 1 or 2 is recommended: 27% and 50% fewer seeks (measured, distance 2) |
+
+- A change is one character added, removed or replaced, or two adjacent ones exchanged: the distance of Lucene's
+  `FuzzyQuery`. A pair that was exchanged is not changed again: `ca` and `abc` are 3 apart (optimal string alignment).
+  `c:word~1` of DSE Search is `{"value": "word", "fuzziness": 1}`, and `c:word~` is `"fuzziness": 2`.
+- **Every string or word within the distance counts: there is no cap on their number.** Lucene keeps the 50 nearest
+  terms of the index that it searches, so its answer depends on what else is indexed, and can differ between two
+  replicas. Here a filter gives no scores, so nothing asks for the nearest ones, and the work is bounded by the budget
+  of terms, whose end is an error or a slower way, never a smaller answer. The rows come in token order, not the nearest
+  first. `max_expansions` is an error that says so.
+- 2 is the largest distance, as in Lucene.
+
+**Regular expressions** have the syntax of the `RegExp` of Lucene 9.8, without three operators. It is that of
+OpenSearch, and that of DSE Search but for the classes `\d \D \s \S \w \W`: there `\d` is the letter `d`.
+
+| Syntax | |
+| :--- | :--- |
+| Accepted | `.` any character, `?` `*` `+` `{n}` `{n,}` `{n,m}`, `(…)`, alternatives with a vertical bar, `[abc]` `[a-z]` `[^a]`, `\d` `\D` `\s` `\S` `\w` `\W`, `"…"` literal text, `<n-m>` a number in an interval, `@` any string, `#` nothing, `\` before a character that is not a letter, for the character itself |
+| Refused | `&` (both sides match), `~` (does not match), `<name>` (an automaton given by a program): errors outside `[…]` and `"…"`, where they are ordinary characters, unless a `\` is before them |
+| Errors | `\` before a letter other than `d D s S w W`; `{n,m}` and `<n-m>` with n above m; an unclosed `[`, `(`, `"` or `<` |
+
+- **The whole string must match**, as with `$wildcard`: "contains" is `.*abc.*`. `^` and `$` are ordinary characters.
+  This is why the name is OpenSearch's `$regexp`: `$regex` in other document databases finds the expression anywhere in
+  the string, and here it is an error that names `$regexp` and this difference.
+- Case counts, and no flag changes it.
+- **`@`, `#`, `<` and `"` are operators**, unlike in most dialects: `.*@example\.com` also matches `fooexample.com`. The
+  character is written `\@`.
+- **`&` and `~` are written outside**: an `$and` of two `$regexp`, and `$not`. On an array the two are not equal, since
+  each condition may be met by another element; the same holds for two words of a text. They are refused because their
+  automata multiply: no limit on one step bounds the sum (one pattern of about 100 characters with four `&` took 1.7 s
+  to build, measured).
+
+**What cannot explode, and what is refused.** Both tests become a deterministic automaton on bytes, which then costs
+**one step per byte** of a string, whatever the pattern is; the matcher and the index use the same one. Only the
+construction can explode. The coordinator refuses an expression before or while it is built, with an error that names
+the path, the limit and the usual way out: fewer repetitions of wide classes.
+
+| Limit of `$regexp`, a constant | Value | Why |
+| :--- | :--- | :--- |
+| nested groups | 32, counted on the text before Lucene's parser sees it | the parser is recursive: 100 nested groups, 200 characters, overflow a stack of 256 KB (measured) |
+| length with the repetitions written out | 1,000, a class counting the ranges it holds and an open repetition its minimum plus one | `((a{99}){99}){99}` is 17 characters and would need a million states before any other limit is looked at |
+| different characters and ranges | 64 in the expression | each step costs its states × these. With a class of 300 letters one refused expression allocated 254 MiB (measured) |
+| states before a determinization | 2,000, computed **before** the step from the states of its operands and the repetitions | a repetition copies its body: `(.*b.{6}c.?[^a]?){22,79}`, 24 characters, makes 25,280 states and is refused only after 1.4 s without this limit (measured) |
+| states × different ranges | 40,000 before a determinization, 20,000 after it | the work below counts states only: with wide classes an accepted expression took 217 ms without this limit (measured) |
+| work of one determinization | 2,000 | Lucene's own limit is 10,000: `(.*a.{12})` passes it with 8,192 states, 106,496 once in bytes, 8 MiB and 0.4 s (measured) |
+| states on characters | 1,000 after **each step**, 20,000 added up over all the steps | a limit on the end alone lets the steps before it cost 0.5 s at 256 bytes and 2.4 s at 1,000 (measured) |
+| table on bytes: states × classes of bytes | 1 million entries, 4 MiB | what a request holds |
+
+- **The construction is written in the index**, on the operations of Lucene's automata, node by node of the parsed
+  expression, so that it checks the states between two steps. The determinization is written in the index too: it counts
+  one unit for each state and range it looks at, and asks for the deadline of the statement every 65,536 units. It
+  compiles the automaton without Lucene's simplification, which turns some automata into forms that the enumeration
+  below refuses.
+- `.*a.{8}` is accepted, with 512 states; `.*a.{10}` and `.{1000}` are refused. So is `[^@]{1,64}@[^@]{1,190}`, by the
+  work of one determinization: `[^@]+@[^@]+` is the way out.
+- **Measured** on one shared machine, with these limits and Lucene's determinization, by searches of 40 to 70 s over
+  1,311 expressions, so the worst cases are lower bounds: the slowest accepted expression takes 39 ms, the slowest
+  refused 0.2 s, and the largest automaton is 1.3 MiB. Five of six ordinary ones (dates, codes, addresses) take less
+  than 1 ms.
+- **The limits are part of the grammar, not settings**: every node must give the same answer. So they are confirmed or
+  lowered, and a missing one added, before the release that brings `$regexp`, by a search for the slowest expression,
+  accepted or refused, with wide classes and nested repetitions; the aim is 50 ms. A replica that refuses what its
+  coordinator accepted fails as for an expression it cannot parse, and another one is asked.
+- **The automaton of `$fuzzy` cannot explode**: its states grow with the length of the value. At distance 2, 64
+  characters of 1 byte are 6,319 states, 1.3 MiB, 14 to 41 ms (measured). The limit of 128 bytes keeps the largest at up
+  to 10,809 states and 4.3 MiB, about 27 ms (measured on one machine: 64 characters of 2 bytes, or a mix of 1 and 4). 64
+  characters of 4 bytes would be 19,070 states and 6.4 MiB.
+- **A cache of the node keeps the automata**: the text of an expression is often a bound value, so without it each
+  execution, page, continuation and round would build them again, on the coordinator and on each replica. The key is the
+  operator, its options and the bytes of the pattern; the cache is bounded by 16 MiB, a constant, and shared by the
+  coordinator and the replica. An automaton never changes. An expression refused by a limit is remembered too, one
+  stopped by a deadline is not. One thread builds an entry and the others with the same key wait for it, up to their
+  deadline. At most a quarter of the processors, at least one, build at the same time. An entry weighs its key and its
+  automata; a refusal weighs its key and its message.
+- **Memory**: an automaton is at most about 5 MiB, its table and its transitions. On a replica those of a request count
+  in `filter_read_space`, wherever they come from. Four of the largest `$fuzzy`, the default of `max_filter_patterns`,
+  are 17 MiB, and sixteen, its maximum, 69 MiB. The first fits in the default of 64 MiB, but not in the 16 MiB of a heap
+  of 4 GB; the second in neither. When they do not fit, the read fails with `INDEX_RESULT_TOO_LARGE`, whose message
+  names that setting.
+- `max_pattern_bytes` bounds the bytes of each pattern or value, and `max_filter_patterns` the number of `$wildcard`,
+  `$regexp` and `$fuzzy` of a filter together, those inside `$word` included.
+
+**Candidates on exact strings.** `$regexp` and `$fuzzy` are `W ∨ Cut⁺`, and negated `U −` the whole strings that match:
+section 5.6 holds with the automaton in place of the walk. The budget, the doc values and the sample, the table of
+answers, the set kept per shard, the row estimate and what may be left to the matcher are the same, with one counter for
+all the pattern operators of a request.
+
+- `lit` is the longest beginning that all the matches share: `AB-` for the pattern above, nothing for `$fuzzy` with a
+  `prefix_length` of 0. It gives the range whose cost is reported.
+- **The terms are read by seeks.** Lucene's `AutomatonTermsEnum` runs over the counted, stoppable enumeration with the
+  automaton in which **every** state that can still lead to a match accepts. It then stops at each term that is the
+  *beginning* of a match, which capped terms cut anywhere need, and jumps over the rest. The true automaton decides on
+  each: a whole term must be accepted, a capped one is a candidate.
+- **A seek counts as 10 terms** in the budget and in the comparison with the candidates of the lead, as in section 5.6:
+  0.4 to 1.6 µs against 0.08 to 0.14 µs for the next term (measured, warm cache; with a cold one a seek can be a read of
+  the disk).
+- **One rewrite**: an expression that accepts every string (`.*`, `@`) is `*` of section 5.6, which costs no budget.
+  `abc` and `abc.*` are read by a seek as they are.
+
+| On 4.9 million distinct words of 6 to 15 letters, one segment | Terms read and seeks | Time |
+| :--- | :--- | :--- |
+| `$fuzzy`, 6 letters, distance 1 | 393 | 1 ms |
+| `$fuzzy`, 6 letters, distance 2 | 11,486 | 17 ms |
+| `$fuzzy`, 10 letters, distance 2 | 12,921 | 19 ms |
+| `$regexp` `.{2}toke` | 475 | 1 ms |
+| `$regexp` `pa.*ke` | 51,417 | 9 ms |
+| `$regexp` `.*toke.*` | all of them | 0.7 s |
+
+Measured with a warm cache, on generated words. The seeks repeat in each segment, and grow slowly with its strings: 1.1
+to 1.7 times for five times the words. So `$fuzzy` needs no declared path, and a `$regexp` that begins with `.*` costs
+what `*son*` costs, 0.14 µs per term here, with the same budget and the same answer: a selective condition beside it. A
+wildcard index does not help a `$regexp` in this version.
+
+**Candidates on words.** The fields are `x:<n>`, or `xp:<n>` with the prefix of the entry. A word is never capped and
+its terms are complete but for the analysis cut, so there are no false candidates but the documents with `CutX(n)`, and
+what the index matches is certain:
+
+| Operator | Candidates | Negated |
+| :--- | :--- | :--- |
+| `$match` | section 5.5 | `U −` the same without `CutX(n)` |
+| `$phrase` | `Ph ∨ CutX(n)` | `U − Ph` |
+| `$word` | `Wd ∨ CutX(n)` | `U − Wd` |
+
+- **`Ph`** is a fourth query class of the index: the conjunction of the places of the phrase, each the OR of its words,
+  led by the rarest. It reports the documents of the rarest place as its cost and as its row estimate, an upper bound.
+  **Positions are read last**: when another member of the filter leads, only for its candidates, and always only for a
+  document that has a word at every place. So a selective condition beside a phrase makes it cheap.
+  - Its work is 0.2 to 1 µs per document that has all the words (estimated for short texts), whether the phrase is there
+    or not. Two words that are both in 10 million documents of a shard cost 2 to 10 s without another condition. For
+    `max_docs_visited` a document whose positions are read counts as 10, plus one for each 1,000 steps of the function,
+    so a request ends with its stop position after about 1 s.
+  - **The function counts its steps**, a position looked at or a place tried, and asks the stop signal every 65,536 of
+    them, inside a document too, in the index and in the matcher. A text of 10,000 equal words with a phrase of 64
+    places is about a million steps.
+  - **Memory**: the positions are kept **once per distinct word**, whatever the number of its places; a place with
+    several words reads their lists together. So a document costs at most 4 bytes per token: 40 KB at the default of
+    `max_analyzed_tokens`, 4 MB at its maximum, counted in `filter_read_space`. In the matcher, which does not cut, it
+    is 4 bytes for each token that is a word of the phrase, at most 2 bytes per byte of the text when a separator stands
+    between two words: 8 MB for one of 4 MB. When the analyzer writes several tokens for one piece of text, as `nGram`
+    does, it is more: the positions kept for one row are counted, and over 16 MB, a constant, the read fails with
+    `INDEX_RESULT_TOO_LARGE`, naming the path.
+- **`Wd`** is the class of section 5.6 on the words of the field: one term per distinct word, 0.1 µs each, with the
+  seeks above for `$regexp` and `$fuzzy` and the range of `lit` for `$wildcard`. A vocabulary is usually far smaller
+  than the number of texts: 1 million words cost 0.1 s without a literal start.
+  - **`max_exact_bytes` plays no part here**: a word has up to 8,192 bytes and is stored whole, so `lit` is never cut
+    and no term is a capped one. The other forms of a `$wildcard`: without `*` and `?`, the term; `*` alone, every term
+    of the field, or of the prefix of the entry; `lit*`, the term range, which is not counted in the budget. All are
+    exact, so a negation subtracts them all.
+  - The terms count in `max_pattern_terms`. The fields have no doc values, so when a shard does not fit, the member is
+    left to the matcher where section 5.6 allows it, as on a catch-all path; otherwise the read fails. There is no
+    sample and no row estimate.
+- **The pattern is not analyzed but normalized**: each literal run of a `$wildcard` and the `value` of a `$fuzzy` go
+  through the character filters and the filters that change letters one by one (`lowercase`, the removal of accents), as
+  `Analyzer.normalize` of Lucene does with the query analyzer. So `Run*` finds `running` under `standard`. A `$regexp`
+  is taken as it is, since normalizing it could change its operators (`\D` and `\d`): it is written in the form of the
+  words.
+  - The limits of length, `"auto"` and `prefix_length` apply to the normalized value.
+  - A run that normalizes to nothing disappears. A `$fuzzy` value that does is a query without a word: it matches
+    nothing, and its negation every valid document.
+  - An analyzer that cannot normalize a run, or gives several tokens for it, makes the query an error that names the
+    path index.
+- **Patterns that ignore case** follow without an operator: on a path whose analyzer is the `keyword` tokenizer with a
+  `lowercase` filter the only word is the whole string, in lower case, and `{"$word": {"$wildcard": "*Son*"}}` ignores
+  case. `$wildcard` itself does not, on any path, and has no option for it. A string whose lower-case form is longer
+  than 8,192 bytes is not found this way: such a token is dropped (section 5.5).
+
+**The matcher** repeats the analysis:
+
+- It analyzes the values that the key covers with the index analyzer, **once per row and path index** whatever the
+  number of operators, and gives them the positions that the index gives: entries as listed, values in document order,
+  the gap of 100, the increment that the analyzer leaves at the end of a value. One class makes this stream for the
+  index and for the matcher. The index stops at `max_analyzed_tokens`, the matcher does not.
+- It keeps, for each distinct word of a `$phrase`, its positions, and calls the function; for a `$word` it runs the test
+  on each token and stops at the first match. Nothing else is held.
+- **Cost**: 0.1 to 0.5 µs per token (estimated), so up to 5 ms for a text of 10,000 words and a few tenths of a second
+  for one of 4 MB; it asks for the deadline every 1,024 tokens. A `$regexp` or `$fuzzy` on an exact string is one step
+  per byte, 4 MB in about 10 ms (estimated), and asks every 65,536 bytes.
+- **A long text counts more than a short one.** In `max_rejected_candidates` a rejected candidate counts 1, plus 1 for
+  each 500 tokens analyzed for it, for `$match` and `$phrase` on a document of `CutX(n)` too; otherwise 10,000
+  candidates of 10,000 words would be 50 s, not 1 s. In the choice between reading the terms and leaving a `$word` out
+  (section 5.6), a candidate is worth 1,000 terms plus 2 for each token of the average text, which is
+  `getSumTotalTermFreq` ÷ `getDocCount` of the field. The figures 500 and 2 are estimated and will be measured.
+
+**Counts, aggregations and sorts** have no matcher, and answer all of these operators from the index. The result differs
+from a full scan by the documents in `_trunc` and, for `$regexp` and `$fuzzy` on exact strings, the capped ones, as in
+section 5.6. `$phrase` is exact: the index calls the same function on the same positions. For `$word` the count is of
+the documents with a matching **term**, a synonym or an n-gram included.
+
+**Limits of this design.** A pattern inside a phrase (`"tra* running"`), a text with several fuzzy words in one operand,
+and scores for these operators are not designed, nor are patterns on `_id`, words in a fixed order, a range on the words
+of a text, and "at least so many of these words". Only a pattern on `_id` may need a change of the format. Several
+`$word` in an `$and` test several words, at any distance.
+
 ## 15. Data API coverage
 
 | Data API | Index |
@@ -979,12 +1309,11 @@ Differences from the Data API:
 - **Filters**
   - `{"a": {}}` is equality with the empty object; the Data API adds no condition for it;
   - `{"a": [1, 2]}`, an array as an implicit `$eq`, is accepted; the Data API asks for `$eq`;
-  - `$match` works on any path that has an analyzer and in any position that is not negated; the Data API has it on
-    `$lexical` only;
-  - `$wildcard` (section 5.6) is an addition: the Data API has no pattern operator. Against DSE Search three things are
-    missing: patterns that ignore case, patterns on the words of an analyzed text, and regular expressions
-    ([COMPARISON-DSE-SEARCH.md](COMPARISON-DSE-SEARCH.md)). None is designed, and the first and the last wait for a
-    decision of the owner;
+  - `$match` works on any path that has an analyzer and in any position, negated too; the Data API has it on `$lexical`
+    only;
+  - `$wildcard` (section 5.6), `$regexp`, `$fuzzy`, `$phrase`, `$word` (section 5.7) and `$hasValue` (section 5.3) are
+    additions: the Data API has no operator for patterns, phrases, or the values of a map. They answer the text patterns
+    of DSE Search ([COMPARISON-DSE-SEARCH.md](COMPARISON-DSE-SEARCH.md));
   - `_id` is accepted under `$or` and several times;
   - an empty `$in` under `$or` matches nothing; the Data API drops the clause;
   - `$uuid` elements of an array are typed strings; the Data API hashes them as objects.

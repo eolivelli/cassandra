@@ -61,7 +61,7 @@ public class JsonIndexOptionsTest
         Pattern.compile("generation_build_.*|search_(?!space$|merge_space$|max_moved$).*|fetch_margin|fetch_min_time|" +
                         "max_recheck_bytes|aggregation_.*|verify_max_rows|vector_.*|" +
                         // patterns: the parser refuses them until their settings exist
-                        "max_wildcard_bytes|max_filter_wildcards|max_wildcard_terms");
+                        "max_pattern_bytes|max_filter_patterns|max_pattern_terms");
 
     /** Its default is different for each data directory, so it has no value. */
     private static final String MIN_FREE_SPACE = "min_free_space";

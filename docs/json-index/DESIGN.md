@@ -98,7 +98,8 @@ CREATE TABLE shop.products (id uuid PRIMARY KEY, doc text);
 
 -- the document index: every path is filterable; sort and aggregations on the declared paths
 CREATE CUSTOM INDEX products_idx ON shop.products (doc) USING 'JsonIndex'
-  WITH OPTIONS = { 'sort_paths': 'price, name, createdAt', 'dedicated_paths': 'status, brand' };
+  WITH OPTIONS = { 'sort_paths': 'price, name, createdAt', 'dedicated_paths': 'status, brand',
+                   'value_paths': 'address' };
 
 -- an analyzer on one path
 CREATE CUSTOM INDEX products_title_idx ON shop.products (doc) USING 'JsonIndex'
@@ -144,6 +145,13 @@ SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {
 SELECT * FROM shop.products
  WHERE expr(products_idx, '{"filter": {"brand": "acme", "name": {"$wildcard": "*trail*"}}}');
 
+-- a regular expression, and a string at most two changes away, both on the whole value
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"name": {"$regexp": "trail-runner-[0-9]+"}, "brand": {"$fuzzy": "acmee"}}}');
+
+-- a map has a value, under any key, on a path of value_paths
+SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {"address": {"$hasValue": "Rome"}}}');
+
 -- by key: a point read, the index is not involved
 SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {"_id": "5b6962dd-3f90-4c93-8f61-eabfa4a803e2"}}');
 
@@ -169,6 +177,14 @@ SELECT * FROM shop.products
 ```sql
 SELECT * FROM shop.products
  WHERE expr(products_idx, '{"filter": {"title": {"$match": "running shoes"}, "brand": "acme"}}');
+
+-- a phrase: adjacent words, or words within a distance
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"title": {"$phrase": {"query": "trail shoes", "slop": 1}}}}');
+
+-- one word of the text, by a pattern, a regular expression or a fuzzy match
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"title": {"$word": {"$wildcard": "run*"}}}}');
 ```
 
 **BM25 ranking.** A sort whose value is a string ranks by BM25 on an analyzed path: the reserved `$lexical`
@@ -276,9 +292,9 @@ only durable state beside the Lucene commits and the vector stores: shards, epoc
 It carries the identity of the index, a nonce written at `CREATE INDEX` and a fingerprint of the definition, compared
 whenever the node opens the table, creates the index or reloads its schema: files of a dropped index are never taken for
 those of a new one. A lost journal is rebuilt from the shards. By design the whole index is rebuilt only when a
-path index is **added** that needs new Lucene fields (an analyzer, a sort path or a wildcard index), or when a format
-change alters the fields: a new **generation**, built by one group of nodes at a time (a rack, in the recommended
-deployment) while the old one serves. Dropping a path index needs no build.
+path index is **added** that needs new Lucene fields (an analyzer, a sort path, a wildcard index or value paths), or
+when a format change alters the fields: a new **generation**, built by one group of nodes at a time (a rack, in the
+recommended deployment) while the old one serves. Dropping a path index needs no build.
 
 **A query** ([03](03-CQL.md), [06](06-READ-PATH.md)) is `WHERE expr(idx, '<JSON>')`, with Data API operators. It
 takes one of three paths:

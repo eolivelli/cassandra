@@ -24,7 +24,8 @@ document. This document holds section 14; section numbers are shared by all the 
 ### 14.1 Lexical
 
 - `$lexical` is one reserved top-level field with one analyzer: a path index on `$lexical`. Any other path can have an
-  analyzer too ([section 5.5](03-CQL.md)). `$match` requires every position of the analyzed query; the BM25 sort
+  analyzer too ([section 5.5](03-CQL.md)). `$match` requires every position of the analyzed query, `$phrase` also
+  their places, and `$word` tests one word ([section 5.7](03-CQL.md)): all three filter and give no score. The BM25 sort
   scores documents containing any of its tokens. A query text of more than 512 tokens is an error in both
   ([section 5.5](03-CQL.md)).
 - BM25 is Lucene's default similarity. A BM25 sort runs as [section 10.4](06-READ-PATH.md): the entries carry the

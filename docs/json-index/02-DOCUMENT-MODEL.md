@@ -192,9 +192,10 @@ Empty containers follow the same rows: `[]` has a hash and the length 0, `{}` ha
 - **Reserved top-level fields.** `$vector`, `$vectorize` and `$lexical` have only their `_exists` term, and what a path
   index makes of them.
 - **The path of a vector index**, `$vector` excepted, has only its `_exists` term and a "cut at `p`" term in `_trunc`
-  (section 4.5); nothing below it is indexed. Filters on it are rejected while the index exists ([section
-  5.2](03-CQL.md)). After the index is dropped, those documents are candidates of every filter on the path and the
-  matcher decides.
+  (section 4.5), and, when its parent is an object at a value path, its member term, the hash of the array, so that
+  `$hasValue` finds the row; a `$binary` has none, as no operand can name it; nothing below it is indexed. Filters on it
+  are rejected while the index exists ([section 5.2](03-CQL.md)). After the index is dropped, those documents are
+  candidates of every filter on the path and the matcher decides.
 - **A top-level `_id`** is not indexed, nor anything below it: `_id` always means the partition key
   ([section 5.4](03-CQL.md)).
 
@@ -296,19 +297,21 @@ declared paths is limited too ([section 5.1](03-CQL.md)).
 
 **Catch-all fields:**
 
-- `_any` holds one term per value, per array element and per array length: the 128-bit path hash, a kind, and the
-  value (section 4.7). It holds strings (capped as above), booleans, **every number** in canonical form, **dates**, and
-  the hashes of arrays and objects. A null value is in `_null` only; a null **element** is a term of kind "element", so
-  `{"a": null}` and `{"a": [null]}` differ. Equality, `$in`, `$all`, `$size`, negations, and ranges on strings and
-  booleans use it: the order inside one path and tag is that of the values. Numbers have two tags, `long` and
-  `double`, so their ranges use `_anyn`;
+- `_any` holds one term per value, per array element, per member of an object at a value path and per array length: the
+  128-bit path hash, a kind, and the value (section 4.7). It holds strings (capped as above), booleans, **every number**
+  in canonical form, **dates**, and the hashes of arrays and objects. A null value is in `_null` only; a null
+  **element** is a term of kind "element", so `{"a": null}` and `{"a": [null]}` differ. The terms of kind "member" hold
+  the path of the object and the value, not the name; only `$hasValue` reads them, whether the object is on a dedicated
+  path or not. Equality, `$in`, `$all`, `$size`, negations, and ranges on strings and booleans use it: the order inside
+  one path and tag is that of the values. Numbers have two tags, `long` and `double`, so their ranges use `_anyn`;
 - `_anyn` serves **ranges on numbers and dates only**: one point per number or date, **one dimension of 16 bytes**, a
   64-bit prefix for path and type followed by the 8-byte sortable value. A range is one interval query. A collision of
   two prefixes only adds candidates. One dimension is merged by merge sort and measured about twice as fast as a
   two-dimensional point.
 
 `_any` and `_anyn` have no doc values: a range or a large `$in` on a catch-all path builds its set over the segment
-at every page ([section 10.3](06-READ-PATH.md)). Their size is about 40 bytes plus the value per indexed value.
+at every page ([section 10.3](06-READ-PATH.md)). Their size is about 40 bytes plus the value per indexed value; a member
+term, which is hashed when it is long, adds 6 to 8 bytes (measured, merged).
 
 **Limits.** `Index.validate` rejects, on the coordinator, a document that exceeds one of these. They are frozen in
 the index options at creation, with the Data API's definitions and defaults where it has one:
@@ -378,14 +381,15 @@ a failed write; what is not indexed is recorded in `_trunc`.
 | Kind | Meaning |
 | :--- | :--- |
 | **cut at** `q` | the value at `q` and everything below it may be missing from the index. With the root as `q`: the whole document |
-| **cut below** `q` | the container at `q` is indexed (existence, hash, length), but some of its members or elements, or something below them, are not. For an array, element terms are missing |
+| **cut below** `q` | the container at `q` is indexed (existence, hash, length), but some of its members or elements, or something below them, are not. Element terms, or member terms, are missing |
 | **analysis cut** `<n>` | the tokens of the path index with nonce `n` were cut short |
 
-**The walk.** A value is *visited* when its own fields are emitted, with its element term if its parent is an array. A
-value already visited is not visited again. **Two values are never visited**: the root, and the value of a root member
-with an empty name, whose path is that of the root. They have no term, no element terms and no dedicated path, do not
-count in `max_indexed_values`, and rule 4 adds no "cut at" for them; the member is still one property. Their members
-and elements are visited (`.x`, `.0`).
+**The walk.** A value is *visited* when its own fields are emitted, with its element term if its parent is an array, or
+its member term if its parent is an object at a **value path** ([section 5.1](03-CQL.md)). A value already visited is
+not visited again. **Two values are never visited**: the root, and the value of a root member with an empty name, whose
+path is that of the root. They have no term, no element or member terms and no dedicated path, do not count in
+`max_indexed_values`, and rule 4 adds no "cut at" for them; the member is still one property. Their members and elements
+are visited (`.x`, `.0`).
 
 1. **Length and depth come first**, before every rule below. A member over `max_path_length` is not visited and nothing
    below it is: add "cut below" its parent. The members and elements of a container over `max_depth` are not visited:
@@ -396,7 +400,8 @@ and elements are visited (`.x`, `.0`).
 3. Visit the rest in document order, depth first.
 4. When `max_indexed_values` values are visited, go on without emitting. A value not visited, inside an array: add "cut
    below" the **outermost** array that contains it. Otherwise add "cut at" its path, also when rule 1 gave it a "cut
-   below". Do not descend into it. Containers already visited are descended into.
+   below"; for a member of an object at a value path add "cut below" that object in its place, since its member term is
+   missing too. Do not descend into it. Containers already visited are descended into.
 5. More than 100 terms of rules 1 to 4: all the terms are replaced by "cut at the root". The terms of vector paths and
    the analysis cuts do not count: the schema bounds them, and a document within the limits is never cut at the root.
    The replaced terms include those of vector paths and of aggregation values (below); the analysis cuts stay.
@@ -411,8 +416,8 @@ not `null`, an object, a `$binary` or an unrepresentable number.
 | Set | Terms | Used by |
 | :--- | :--- | :--- |
 | `Cut(p)` | cut at `p`; cut at, and cut below, every proper ancestor of `p`, the root included | every positive operator on `p` |
-| `Cut⁺(p)` | `Cut(p)` and cut below `p` | the operators that read **element terms**: `$eq` with a scalar, `$in`, `$all`, `$wildcard` |
-| `CutX(n)` | analysis cut `n`; cut at the root | `$match` on index `n` |
+| `Cut⁺(p)` | `Cut(p)` and cut below `p` | the operators that read **element terms**: `$eq` with a scalar, `$in`, `$all`, `$wildcard`, `$regexp`, `$fuzzy`; and the one that reads **member terms**, `$hasValue` |
+| `CutX(n)` | analysis cut `n`; cut at the root | `$match`, `$phrase` and `$word` on index `n` |
 
 No mark names a path of more than `max_depth` segments, so `Cut(p)` has no term of a longer path.
 
@@ -436,7 +441,7 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 | `_doc`, `_recheck`, `_reindex`, `_late` | terms: the single term `01` | 0–1 | all filters; negations |
 | `_exists`, `_null` | terms | 0–many | `$exists`; `null` operands |
 | `_trunc` | terms | 0–100, plus one per path index | positive operators, `$match` |
-| `_any` | terms | 0–many | every operator but number and date ranges, catch-all paths |
+| `_any` | terms | 0–many | every operator but number and date ranges, catch-all paths; `$hasValue`, value paths |
 | `_anyn` | `BinaryPoint`, 1 dimension of 16 bytes | 0–many | number and date ranges, catch-all paths |
 | `s:p` | `KeywordField`: terms + `SORTED_SET` doc values | 0–1 | equality and ranges on strings |
 | `d:p` | `DoubleField`: point + `SORTED_NUMERIC` doc values | 0–1 | equality and ranges on numbers |
@@ -450,8 +455,8 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 | `an:p`, `at:p` | `SortedNumericDocValuesField` | 0–many | numeric and date aggregations ([section 11](06-READ-PATH.md)) |
 | `as:p` | `SortedSetDocValuesField` | 0–many | terms and cardinality aggregations: **every** scalar but null, typed, so that large integers keep distinct keys |
 | `s:_id` `d:_id` `l:_id` `b:_id` `t:_id` `o:_id` | as `s d l b t o` | 0–1 | ranges and sort on `_id`, for the key types of [section 5.4](03-CQL.md) |
-| `x:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, norms | 0–many | `$match`, BM25 |
-| `xp:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, no norms; only for an index that lists two or more paths | 0–many | `$match` on one path of the list |
+| `x:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, norms | 0–many | `$match`, `$phrase`, `$word`, BM25 |
+| `xp:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, no norms; only for an index that lists two or more paths | 0–many | `$match`, `$phrase` and `$word` on one path of the list |
 | `g:<n>:p` | terms; only on a path of a wildcard index ([section 5.6](03-CQL.md)) | 0–many | `$wildcard` with a run of three or more literal characters, or two at its end |
 
 - **The aggregation values** of a sort path are every scalar reachable at `p` with arrays traversed at any level.
@@ -553,7 +558,7 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | `_dead` | 1 |
 | `_exists`, `_null` | `PT(p)` |
 | `_trunc` | `01` ‖ `PT(q)` cut at; `02` ‖ `PT(q)` cut below; `03` ‖ the 16 bytes of the nonce, analysis cut |
-| `_any` | `H16(P(p))` ‖ kind ‖ payload. Kind `01`, value: `TV(v)`. Kind `02`, element: `TV(e)`. Kind `03`, array length: `I4` |
+| `_any` | `H16(P(p))` ‖ kind ‖ payload. Kind `01`, value: `TV(v)`. Kind `02`, element: `TV(e)`. Kind `03`, array length: `I4`. Kind `04`, member, with the path of the object: `TV(v)` of the value of the member when it has at most 17 bytes, else `51` ‖ `H16`(all the UTF-8 bytes of the string, not capped). As for the hashes of containers, two values with the same 128 bits would be taken for equal, in a count too, which has no matcher; none is expected by chance, and to make one on purpose takes about 2^64 attempts |
 | `_anyn` | `H8(P(p))` with its last bit set to 0 for a number and to 1 for a date ‖ `SD` of the number, or `SL` of the date |
 | `s:p` | `cap(s)` |
 | `b:p` | term `00` or `01`; doc value 0 or 1 |
@@ -618,6 +623,8 @@ compare in the wrong order. Compared pairwise on 4,000 numbers, the byte order i
 | `g`, string `Edson` | `456473` `64736f` `736f6e` `6f6efe` |
 | `g`, string `it` | `6974fe` |
 | `g`, string `a€` | `61e282acfe` |
+| `_any` kind `04`, payload for `red` | `50726564` |
+| `_any` kind `04`, payload for 17 times `a` | `51` ‖ `H16`(`61` × 17) = `51b860666ee2966dd8f903be44ee605c6e` |
 | `PT(p)`, `p` = 64 times `a` | `61` × 64 |
 | `PT(p)`, `p` = 65 times `a` | `ff635361c48bb9eab14198e76ea8ab7f1a` |
 | `PT(p)`, `p` = 22 times U+20AC (66 bytes) | `ff74a8bf7b466fc00cf247cc7331de32bb` |

@@ -44,11 +44,11 @@ without rows has nothing counted. So no single-partition command reaches the sea
 calls the present method ([section 13](10-PROJECT.md)). It is given both when the command is created and when a
 replica deserializes it.
 
-- **Indexes of the plan**: the document index and only the path indexes the expression uses (a `$match`, a sort
-  on a path added by `sortable`, a vector or BM25 sort). The coordinator filters replicas by the status of these
-  only, so a path index being built does not affect queries that do not use it. A wildcard index is never one of them,
-  nor in the fingerprint: it changes the cost of a `$wildcard` and not its result, and each replica decides by its
-  shards ([section 5.6](03-CQL.md)).
+- **Indexes of the plan**: the document index and only the path indexes the expression uses (a `$match`, `$phrase` or
+  `$word`, a sort on a path added by `sortable`, a vector or BM25 sort). The coordinator filters replicas by the status
+  of these only, so a path index being built does not affect queries that do not use it. A wildcard index is never one
+  of them, nor in the fingerprint: it changes the cost of a `$wildcard` and not its result, and each replica decides by
+  its shards ([section 5.6](03-CQL.md)).
 - **Grouping.** `supportsMultiRangeReadCommand()` returns true: a replica receives all its ranges of a round in one
   request, and section 10.3 is built on that. Where the coordinator cannot group (the system property
   `cassandra.range_read_endpoint_grouping_enabled` is false, or the node is in DSE compatibility mode) a range
@@ -72,13 +72,14 @@ replica deserializes it.
   matcher.
 - A range command with a custom expression and no plan on the replica fails instead of scanning.
 - **Row estimate.** The range-read machinery of this fork asks the plan for the matches **on the local node**
-  (`getEstimatedResultRows`) and divides by the tokens and the replication factor itself. The plan returns the
-  local count of the most selective clause (document frequency or point count; a range or a set of terms is
-  estimated by the bounded walk of [section 5.3](03-CQL.md), because Lucene's own estimate for it is the size of the
-  field; a `$wildcard` by a sample of values, and a filter with one on a catch-all path has no estimate,
-  [section 5.6](03-CQL.md)). It is computed on the 8 largest local segments and scaled by the documents, and kept for 10
-  seconds per table and filter, so the pages of a query share it. A coordinator with no local shards for the table
-  (another datacenter, a coordinator-only node, an index being built) has no estimate and uses one round (section 10.3).
+  (`getEstimatedResultRows`) and divides by the tokens and the replication factor itself. The plan returns the local
+  count of the most selective clause (document frequency or point count; a range or a set of terms is estimated by the
+  bounded walk of [section 5.3](03-CQL.md), because Lucene's own estimate for it is the size of the field; a pattern by
+  a sample of values, and a filter with one on a catch-all path or in a `$word` has no estimate, [sections 5.6,
+  5.7](03-CQL.md); a `$phrase` by its rarest word). It is computed on the 8 largest local segments and scaled by the
+  documents, and kept for 10 seconds per table and filter, so the pages of a query share it. A coordinator with no local
+  shards for the table (another datacenter, a coordinator-only node, an index being built) has no estimate and uses one
+  round (section 10.3).
 
 ### 10.2 Point reads
 
@@ -366,15 +367,17 @@ no result, and the coordinator does not hand the plan the result of an answer th
   `"refresh": "wait_for"` requests are ([section 6.4](04-WRITE-PATH.md)), so point reads always find a free thread.
 - **Bounds.** The readers are wrapped so that the read's deadline interrupts term enumerations and point
   traversals. Two guardrails end **one request**, not the query: `max_docs_visited` and `max_rejected_candidates`
-  (candidates read and rejected by the matcher; accepted rows are not counted). When one is reached at the end of a
-  token the replica answers with the rows it has and its stop position, and the coordinator continues it from there
-  until the page is full or the statement's deadline passes; then the query times out. Work that a clause does for a
-  whole segment, such as building a set, is not counted: a continuation repeats it once per segment. A third one,
-  `max_wildcard_terms`, bounds the terms that the `$wildcard` operators of a request read, per shard
-  ([section 5.6](03-CQL.md)). It also ends the request, between two shards or after a bounded part of one, and it
-  **fails the read** when one shard alone needs more and nothing else can finish it: a `READ_FAILURE` with the reason
-  `INDEX_RESULT_TOO_LARGE` (506), which is not retriable, so the first one fails the statement at any consistency level.
-  Returning a short page to the client instead is a later change: the pager takes a page below its size as the end.
+  (candidates read and rejected by the matcher; accepted rows are not counted; one whose text is analyzed counts 1 more
+  for each 500 tokens, and for the first a document whose positions a `$phrase` reads counts 10,
+  [section 5.7](03-CQL.md)). When one is reached at the end of a token the replica answers with the rows it has and its
+  stop position, and the coordinator continues it from there until the page is full or the statement's deadline passes;
+  then the query times out. Work that a clause does for a whole segment, such as building a set, is not counted: a
+  continuation repeats it once per segment. A third one, `max_pattern_terms`, bounds the terms that the patterns of a
+  request (`$wildcard`, `$regexp`, `$fuzzy`) read, per shard ([sections 5.6, 5.7](03-CQL.md)). It also ends the request,
+  between two shards or after a bounded part of one, and it **fails the read** when one shard alone needs more and
+  nothing else can finish it: a `READ_FAILURE` with the reason `INDEX_RESULT_TOO_LARGE` (506), which is not retriable,
+  so the first one fails the statement at any consistency level. Returning a short page to the client instead is a later
+  change: the pager takes a page below its size as the end.
 - **Placeholders** ([section 6.5](04-WRITE-PATH.md)) are candidates of every filter and are not counted as rejected.
   They have their own bound, `max_recheck_rows` (default 1,000) per request: when the ranges of a request hold more,
   the slices with the most are reported not indexed until the rest fits.
@@ -388,9 +391,9 @@ times per segment. When those of one segment do not fit, each candidate opens ag
 builds again the sets that they read. It does not depend on the page number when the clauses that verify have doc
 values. Shapes
 that degrade toward building a set over the segment, or a scan of the window: ranges and large `$in` on
-**catch-all** paths; `$wildcard` without a literal start ([section 5.6](03-CQL.md)); filters made only of negations when
-few rows qualify (`$exists: false`, `$ne`); `$nin` with many values; paths with many `_trunc` documents. A warning is
-returned for a negation-only filter.
+**catch-all** paths; `$wildcard` and `$regexp` without a literal start ([sections 5.6, 5.7](03-CQL.md)); filters made
+only of negations when few rows qualify (`$exists: false`, `$ne`); `$nin` with many values; paths with many `_trunc`
+documents. A warning is returned for a negation-only filter.
 
 **Read repair.** Range reads grouped by replica repair nothing. Monotonic reads hold for point reads only.
 
@@ -431,8 +434,8 @@ then its key bytes. Positions are total: two entries never tie.
    position as its bound. **Only entries up to the frontier may be used.** An entry after it may be preceded by one that
    a truncated replica has not sent.
 
-**No member is left to the matcher.** The index answers the whole filter of a search verb request: a `$wildcard` is
-never left out of a segment, as a range read may do ([section 5.6](03-CQL.md)). A sort would verify and reject every
+**No member is left to the matcher.** The index answers the whole filter of a search verb request: a pattern is never
+left out of a segment, as a range read may do ([sections 5.6, 5.7](03-CQL.md)). A sort would verify and reject every
 such entry, and a count reads no row.
 
 **Merge, continue, verify.** Let `K = LIMIT` and `W = K + skip + margin` (`fetch_margin`: 10% of K, at least 10).
@@ -907,7 +910,10 @@ round trip, not included below.
 | Broad clauses with few common rows | the matches of the lead clause, in steps of `max_docs_visited` | a lead clause of 5%, 50 million documents, with 16 tokens per node: 4 steps, 0.5 s, at `ONE`; 6 steps, 0.8 s, at `QUORUM`; one thread per replica. With 4 tokens 0.8 and 1.2 s |
 | Negations only, few rows qualify | the documents of the ranges | 14 s of one thread for a full pass; with 16 tokens per node 10 s at `ONE` and 17 s at `QUORUM`, in 70 and 120 steps, where the default range timeout is 10 s. Add a positive clause or raise the timeout |
 | Ranges and large `$in` on catch-all paths | the matches of the clause in whole segments, repeated by each request, and by each buffer of matches read ahead when the sets do not fit in `filter_read_space` | hundreds of milliseconds per 10 million matches: declare the path |
-| `$wildcard` without a literal start | the distinct strings of the path in the segments searched, about 0.1 µs each when cached, **repeated by each request**; `max_wildcard_terms` per shard, beyond which a request reads doc values or rows in its place, or fails. On a dedicated path a frequent pattern costs the values until the page is full | 1 s per 10 million distinct strings, the default bound for one shard. Add a selective condition or a wildcard index ([section 5.6](03-CQL.md)) |
+| `$wildcard` and `$regexp` without a literal start | the distinct strings of the path in the segments searched, about 0.1 µs each when cached, **repeated by each request**; `max_pattern_terms` per shard, beyond which a request reads doc values or rows in its place, or fails. On a dedicated path a frequent pattern costs the values until the page is full | 1 s per 10 million distinct strings, the default bound for one shard. Add a selective condition or a wildcard index ([sections 5.6, 5.7](03-CQL.md)) |
+| `$fuzzy` | 200 to 400 seeks per segment at distance 1 and about 6,000 at distance 2, on 5 million distinct words (up to 13,000 on another set of words), each counting as 10 in `max_pattern_terms` | at distance 2, with 50 segments, 0.3 to 0.4 s per shard when cached (up to 0.9 s on the other set). A `prefix_length` of 1 or 2 takes off 27% or 50%. On the second set 13,000 seeks × 10 × 50 segments are 6.5 million terms: one `$fuzzy` at distance 2 fits in the default budget of a shard, **two do not**. A range read then leaves one to the matcher or reads doc values, where [section 5.6](03-CQL.md) allows it, and is slower; otherwise, and always for a count, an aggregation or a sort on a catch-all path, the client gets a read failure with the reason `INDEX_RESULT_TOO_LARGE` that names `max_pattern_terms` and the paths. The way out is a `prefix_length`, or a selective condition |
+| `$hasValue` on a path that is not a value path | the rows that have the path, read and rejected; `max_rejected_candidates` | 1 s per 10,000 rows. Declare it in `value_paths`, or add a selective condition ([section 5.3](03-CQL.md)) |
+| `$phrase` | the documents that have all its words, in steps of `max_docs_visited` | 0.2 to 1 µs per document (estimated): two words in 10 million documents, 2 to 10 s. Add a selective condition ([section 5.7](03-CQL.md)) |
 | Sort, filter absent or dense | the term walk: a seek per segment, then about entries wanted / filter density | as a selective filter, on several threads; the same for few distinct values |
 | Sort, selective filter | the matches of the filter | 1 million matches: tens of milliseconds |
 | Sort with `LIMIT` up to 10,000 | entries: 1.5 × K in all; then K point reads in windows of 128 | the fetch dominates: 80 windows, a few hundred milliseconds |
@@ -959,8 +965,8 @@ it, every valid document), an optional `token()` range. Rejected: other selected
 **Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match the
 filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries ([section
 7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject (lossy strings,
-those of a `$wildcard` included, `_trunc` documents, placeholders, and the numbers with the same nearest `double` as the
-bound of a range, when that is an integer of magnitude 2^53 or more within the `long` range, or 2^63:
+those of a pattern on exact strings included, `_trunc` documents, placeholders, and the numbers with the same nearest
+`double` as the bound of a range, when that is an integer of magnitude 2^53 or more within the `long` range, or 2^63:
 [section 4.4](02-DOCUMENT-MODEL.md)). A text over `max_document_bytes` or `max_parsed_values` is counted even when it is
 not valid JSON, since it is not parsed. `SELECT count(*)` is checked against the base rows and bounded
 ([section 5.2](03-CQL.md)); it is still subject to guarantee 2.
@@ -969,9 +975,10 @@ not valid JSON, since it is not parsed. `SELECT count(*)` is checked against the
   counted from the live-document bits, or from the segment's counters when it lies wholly inside. Only a segment that
   holds expiring documents, or documents without `_doc`, is counted by a pass over it.
 - With a filter, the count is a pass over the matches of each segment, in parallel. No matcher follows, here and in an
-  aggregation, so every member of the filter is answered by the index: when the terms of a `$wildcard` do not fit in
-  `max_wildcard_terms` for a shard, a dedicated path is read in doc values to its end, without steps, if at most ten
-  steps of values are to be looked up; otherwise, and on a catch-all path, the request fails ([section 5.6](03-CQL.md)).
+  aggregation, so every member of the filter is answered by the index: when the terms of the patterns do not fit in
+  `max_pattern_terms` for a shard, a dedicated path is read in doc values to its end, without steps, if at most ten
+  steps of values are to be looked up; otherwise, on a catch-all path and in a `$word`, the request fails
+  ([sections 5.6, 5.7](03-CQL.md)).
 
 **Aggregations** (later phase): OpenSearch-style, on **sort paths**.
 

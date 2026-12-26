@@ -36,7 +36,8 @@ within it, at RF 3 with three racks.
 **Index size.** Measured on synthetic data with the schema of [section 4.6](02-DOCUMENT-MODEL.md), merged to one
 segment: 81 bytes of system fields; 842 bytes for 20 paths in a 1 KB document, 956 with 3 sort paths; 2,166 for 200
 short paths. Each distinct string is stored twice (term dictionary and doc values); arrays add an element term and a
-positional entry per element. Per value: about 25 bytes plus the value for a dedicated scalar, about 40 plus the
+positional entry per element, and an object at a value path 6 to 8 bytes per member and 1.6 to 2 µs of indexing
+(measured on 20 members). Per value: about 25 bytes plus the value for a dedicated scalar, about 40 plus the
 value on a catch-all path. A **live** index is up to 1.25 times larger, since 20% of its documents may be deleted
 and not merged yet.
 
