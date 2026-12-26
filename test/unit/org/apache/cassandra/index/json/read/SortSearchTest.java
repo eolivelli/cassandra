@@ -457,7 +457,7 @@ public class SortSearchTest extends CQLTester
         assertThat(keys(answer(with(all, all.table, tokens, all.nowInSec)))).isEqualTo(expected);
     }
 
-    /** They are read from the table, for the first request only, whatever the limits of the answer. */
+    /** They are read from the table, whatever the limits of the answer. */
     @Test
     public void documentsThatTheIndexCannotSortAreReadApart() throws Throwable
     {
@@ -482,11 +482,11 @@ public class SortSearchTest extends CQLTester
         sorted.sort(AGE.thenComparing(TOKEN));
         assertThat(keys(first)).isEqualTo(sorted);
 
-        SortAnswer second = answer(request(BY_AGE, null, first.bound, 1000, MIB));
-        assertThat(second.entries).noneMatch(entry -> entry.isOutOfPlace);
-        List<Integer> read = keys(first);
-        read.addAll(keys(second));
-        assertThat(read).containsExactlyInAnyOrderElementsOf(allRows(TOKEN));
+        // those after the bound come again
+        List<Integer> all = allRows(AGE.thenComparing(TOKEN));
+        List<Integer> second = keys(answer(request(BY_AGE, null, first.bound, 1000, MIB)));
+        int bound = Int32Type.instance.compose(ByteBuffer.wrap(first.bound.key().array()));
+        assertThat(second).isEqualTo(all.subList(all.indexOf(bound) + 1, ROWS));
 
         // those that do not match or are before the start of the page are left out
         SortPosition start = answer(request("{\"filter\": {\"age\": 3}, \"sort\": {\"age\": 1}}", null, null, 1,
@@ -723,9 +723,9 @@ public class SortSearchTest extends CQLTester
         assertThat(answer(request(BY_AGE, null, null, 10, MIB)).excluded).isNotEmpty();
     }
 
-    /** The first request found it sorted, after its bound; the next one leaves it out. */
+    /** The first request found it sorted, after its bound; the next one reads the row. */
     @Test
-    public void rowThatGrowsOverTheLimitBetweenTwoRequestsIsInNoAnswer() throws Throwable
+    public void rowThatGrowsOverTheLimitBetweenTwoRequestsIsNotLost() throws Throwable
     {
         writeRows();
         int k = allRows(AGE.thenComparing(TOKEN)).get(150);
@@ -734,7 +734,7 @@ public class SortSearchTest extends CQLTester
         refresh();
         List<Integer> read = keys(first);
         read.addAll(keys(answer(request(BY_AGE, null, first.bound, 1000, MIB))));
-        assertThat(read).doesNotContain(k).hasSize(ROWS - 1);
+        assertThat(read).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
     }
 
     @Test
@@ -1343,8 +1343,8 @@ public class SortSearchTest extends CQLTester
                 for (SortAnswer.Entry entry : answer.entries)
                 {
                     int k = Int32Type.instance.compose(ByteBuffer.wrap(entry.position.key().array()));
-                    if (!first && entry.isOutOfPlace)
-                        assertThat(touched).as(description).contains(k);
+                    if (!first && entry.isOutOfPlace && !touched.contains(k))
+                        assertThat(positions.compare(entry.position, request.continueAfter)).isPositive();
                     if (!entry.isOutOfPlace)
                     {
                         inPlace++;
@@ -1358,7 +1358,7 @@ public class SortSearchTest extends CQLTester
                         continue;
                     }
                     Integer previous = page.put(entry.position, k);
-                    assertThat(previous == null || touched.contains(k)).as(description + ": twice " + k).isTrue();
+                    assertThat(previous == null || entry.isOutOfPlace || touched.contains(k)).as(description + ": twice " + k).isTrue();
                 }
                 assertThat(inPlace).as(description).isLessThanOrEqualTo(maxEntries);
                 if (answer.bound != null && touched.isEmpty())

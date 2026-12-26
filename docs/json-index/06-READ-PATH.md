@@ -511,7 +511,7 @@ filter does (section 10.3):
   discarded and the bound of the attempts they came from moves back to their last entry kept. The first entry of each
   attempt after the frontier is never discarded, so every answer to an attempt at the frontier is progress. The space
   is passed by one entry per attempt at most and, until they are merged, by the entries of documents without a sort key
-  of the first answers, at most `max_recheck_rows` per attempt. The key of a discarded entry is not one of the keys
+  of the answers, at most `max_recheck_rows` for each. The key of a discarded entry is not one of the keys
   seen;
 - when entries of an attempt are discarded while it has an unanswered request, that answer is ignored when it arrives.
   An attempt that was replaced has no entries left to discard;
@@ -554,7 +554,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | kind | sort, BM25, vector, count, aggregation |
 | ranges | the exact token ranges of the attempt |
 | page start | absent, a position, or a cursor (sort keys, token, key or its hash): only entries whose **current** position is after it are wanted. Sort only |
-| continue after | absent in the first request to an attempt, then its bound: only entries whose position **in the index** is after it are examined. When it is present the documents without a usable sort key are not read again. Sort only |
+| continue after | absent in the first request to an attempt, then its bound: only entries whose position **in the index** is after it are examined. The documents without a usable sort key are read again, and those after it are sent again. Sort only |
 | max entries, max bytes | the limits of this answer. The replica lowers the bytes to its own `search_merge_space` and to half of `internode_max_message_size` |
 | accept incomplete | false: incomplete ranges are left out and listed; true: they are searched |
 | nowInSec | of the statement: replicas and matcher must agree on what is expired |
@@ -627,13 +627,12 @@ after reconciliation, so replica filtering protection is not involved.
   value; a placeholder and a rejected document ([section 6.6](04-WRITE-PATH.md)) have none. The search excludes them
   by their terms: `_trunc` "cut at the root", and `_recheck` without `_doc`. A sort by `_id` alone leaves out the second
   only: a document cut at the root has the key of its `_id`. It is then in place whether it matches or not, and the
-  coordinator, which reads the row, drops it if it does not. The replica reads the rows of the documents left out, inside its
-  ranges and one at a time, for the **first** request of an attempt only, and sends all that match and lie after the
-  page start, those after the bound included, at their computed position and marked out of place. Neither the number of
-  entries nor the byte limit cuts them. **A document that loses its key between two requests** of an attempt, because
-  it grew over the size limit, is in no answer when it lies after the first bound: the first request found it sorted
-  after the bound, and the next one leaves it out. The statement then lacks a row that matched all the time, at one
-  position. Row 9.5b of the plan has the remedy. Other cuts do not affect sort keys, which are computed from the parsed
+  coordinator, which reads the row, drops it if it does not. The replica reads the rows of the documents left out, inside
+  its ranges and one at a time, and sends all that match and lie after the page start and "continue after", those after
+  the bound included, at their computed position and marked out of place. Neither the number of entries nor the byte
+  limit cuts them. A continuation reads them again, since a document can lose its key between two requests of an
+  attempt, when it grows over the size limit: the first request found it sorted after the bound. The coordinator ignores
+  the keys that it has seen. Other cuts do not affect sort keys, which are computed from the parsed
   document, and a legacy cell (`_recheck` with `_doc`) has a valid key: both are sorted normally.
 - **Documents without a usable score.** A BM25 sort leaves out the documents without indexed text (placeholders,
   rejected documents, documents over `max_document_bytes` or `max_parsed_values`) and a note counts them. Placeholders

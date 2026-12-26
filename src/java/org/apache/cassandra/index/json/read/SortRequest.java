@@ -52,8 +52,8 @@ final class SortRequest
     final SortPosition pageStart;
     /**
      * The bound of the last answer, null in the first request. Only the documents that the index has after it are
-     * searched, and those that the index cannot sort are not read again. A document after the bound that became one of
-     * these since the first request, as it grew over the size limit, is therefore in no answer.
+     * searched. The rows of those that the index cannot sort are read again, so an entry out of place that is after it
+     * comes again.
      */
     @Nullable
     final SortPosition continueAfter;

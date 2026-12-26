@@ -98,6 +98,9 @@ final class SortSearch implements AutoCloseable
     private final DocumentSort sort;
     private final QueryBuilder.PreparedQuery query;
     private final QueryDescription notExpired;
+    /** The entries of the index and the documents that it cannot sort are given after it, null for all. */
+    @Nullable
+    private final SortPosition start;
     private final BestEntries best;
     private final List<Part> parts = new ArrayList<>();
     private final double shareOfNode;
@@ -151,7 +154,8 @@ final class SortSearch implements AutoCloseable
         this.query = new QueryBuilder(shards.documentSettings()).prepare(expression.ids().expression().filter(),
                                                                          expression.ids());
         this.notExpired = QueryDescription.longRange(Fields.LOCAL_DELETION_TIME, request.nowInSec + 1, Long.MAX_VALUE);
-        this.best = new BestEntries(sort.order(), request.maxEntries, maxBytes(request), searchStart());
+        this.start = searchStart();
+        this.best = new BestEntries(sort.order(), request.maxEntries, maxBytes(request), start);
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
         this.maxRows = settings.max_recheck_rows;
         this.maxRowBytes = settings.max_recheck_bytes.toBytes();
@@ -302,7 +306,7 @@ final class SortSearch implements AutoCloseable
             QueryDescription matches = QueryDescription.and(List.of(query.bind(part.shard.dedicatedPaths()),
                                                                     notExpired));
             // first: once the others are among the best entries the part cannot be left out
-            if (request.continueAfter == null && !addUnsorted(reader, matches, part.tokens))
+            if (!addUnsorted(reader, matches, part.tokens))
                 return;
             registered.visited(reader.findBest(matches, sort.unsortedDocuments(), part.tokens, best, stopped));
         }
@@ -405,6 +409,9 @@ final class SortSearch implements AutoCloseable
      * Reads the rows of the documents that the index cannot sort, and keeps the positions of those that match. When
      * they are more than a request may read, the tokens are left out of the search, unless what the index lacks is the
      * same on every replica and the request accepts it.
+     * <p>
+     * A continuation reads them again, those after its start only: a document that the index could sort at the first
+     * request, after the bound, can be one of them since.
      *
      * @return whether the other documents of these tokens are to be searched
      */
@@ -455,7 +462,7 @@ final class SortSearch implements AutoCloseable
     /**
      * Reads rows as long as the request may read more.
      *
-     * @param found gets the positions of the rows that match, after the start of the page
+     * @param found gets the positions of the rows that match, after the start of the search
      * @return how many rows were not read
      */
     private long readRows(ShardReader reader,
@@ -493,7 +500,7 @@ final class SortSearch implements AutoCloseable
         if (document != null)
             rowBytes += document.remaining();
         SortPosition position = position(key, document);
-        if (position != null)
+        if (position != null && (start == null || sort.order().compare(position, start) > 0))
             found.add(new SortAnswer.Entry(position, true));
     }
 
