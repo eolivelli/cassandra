@@ -56,12 +56,16 @@ import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.exceptions.IncompatibleSchemaException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.DocumentKey;
+import org.apache.cassandra.index.json.engine.DocumentUpdate;
 import org.apache.cassandra.index.json.engine.SortOrder;
 import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.query.QuerySort;
+import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -486,21 +490,127 @@ public class SortSearchTest extends CQLTester
         assertThat(keys(filtered)).contains(58).doesNotContain(3, 7, 111, 112);
     }
 
+    /** On every replica: the coordinator is told, and can accept to have some of them only. */
     @Test
     public void tooManyDocumentsThatTheIndexCannotSort() throws Throwable
     {
-        for (int k = 0; k < 3; k++)
+        writeRows();
+        List<Integer> large = rowsOf(shard(0), 3);
+        for (int k : large)
             write(k, large(k));
         refresh();
-        SortRequest request = request(BY_AGE, null, null, 10, MIB);
+        SortRequest request = request(BY_AGE, null, null, 1000, MIB);
         settings().max_recheck_rows = 3;
         settings().max_recheck_bytes = new DataStorageSpec.LongBytesBound(3L * large(1).length());
-        assertThat(answer(request).entries).hasSize(3);
+        assertThat(keys(answer(request))).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
+
         settings().max_recheck_rows = 2;
-        assertThat(failure(request)).isEqualTo(RequestFailureReason.INDEX_RANGE_INCOMPLETE);
+        checkLeftOut(request, large, 1);
+        settings().max_recheck_rows = 0;
+        checkLeftOut(request, large, 3);
         settings().max_recheck_rows = 3;
         settings().max_recheck_bytes = new DataStorageSpec.LongBytesBound(2L * large(1).length());
-        assertThat(failure(request)).isEqualTo(RequestFailureReason.INDEX_RANGE_INCOMPLETE);
+        checkLeftOut(request, large, 1);
+    }
+
+    private void checkLeftOut(SortRequest request, List<Integer> large, int unread)
+    {
+        TokenIntervals tokens = tokensOf(shard(0));
+        List<Integer> otherShards = allRows(AGE.thenComparing(TOKEN));
+        otherShards.removeIf(k -> tokens.contains(token(k)));
+        SortAnswer answer = answer(request);
+        assertThat(keys(answer)).isEqualTo(otherShards);
+        checkReport(answer.excluded, tokens, INCOMPLETE, SORTS_BY_PATH);
+        assertThat(answer.incomplete).isEmpty();
+        assertThat(answer.notes).isEmpty();
+
+        answer = answer(accepting(request));
+        List<Integer> read = keys(answer);
+        assertThat(read).hasSize(ROWS - unread);
+        List<Integer> missing = allRows(TOKEN);
+        missing.removeAll(read);
+        assertThat(large).containsAll(missing);
+        assertThat(answer.excluded).isEmpty();
+        checkReport(answer.incomplete, tokens, INCOMPLETE, SORTS_BY_PATH);
+        assertThat(answer.notes).isEqualTo(Map.of(UNSORTED_DOCUMENTS_LEFT_OUT, (long) unread));
+    }
+
+    /** They wait to be indexed again: another replica can have them, so they are never left out of an answer. */
+    @Test
+    public void tooManyPlaceholders() throws Throwable
+    {
+        writeRows();
+        IndexShard shard = shard(0);
+        DocumentBuilder builder = new DocumentBuilder(index.lifecycle().shards().documentSettings(),
+                                                      shard.dedicatedPaths());
+        List<DocumentUpdate> placeholders = new ArrayList<>();
+        for (int k : rowsOf(shard, 3))
+        {
+            DocumentKey key = DocumentBuilder.key(Int32Type.instance.decompose(k), token(k));
+            placeholders.add(DocumentUpdate.replace(builder.placeholder(key, null, builder.withoutVectors())));
+        }
+        shard.engineBehindTheQueue().apply(placeholders);
+        shard.engineBehindTheQueue().refresh();
+        SortRequest request = request(BY_AGE, null, null, 1000, MIB);
+        settings().max_recheck_rows = 3;
+        SortAnswer all = answer(request);
+        assertThat(keys(all)).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
+        assertThat(all.entries).filteredOn(entry -> entry.isOutOfPlace).hasSize(3);
+
+        List<Integer> otherShards = allRows(AGE.thenComparing(TOKEN));
+        otherShards.removeIf(k -> tokensOf(shard).contains(token(k)));
+        settings().max_recheck_rows = 2;
+        checkNotIndexed(request, otherShards, shard);
+        checkNotIndexed(accepting(request), otherShards, shard);
+        settings().max_recheck_rows = 3;
+        settings().max_recheck_bytes = new DataStorageSpec.LongBytesBound(1);
+        checkNotIndexed(accepting(request), otherShards, shard);
+    }
+
+    private void checkNotIndexed(SortRequest request, List<Integer> expected, IndexShard shard)
+    {
+        SortAnswer answer = answer(request);
+        assertThat(keys(answer)).isEqualTo(expected);
+        checkReport(answer.excluded, tokensOf(shard), NOT_INDEXED, ALL_QUERIES);
+        assertThat(answer.incomplete).isEmpty();
+        assertThat(answer.notes).isEmpty();
+    }
+
+    private static void checkReport(List<SortAnswer.Report> reports, TokenIntervals tokens, SortAnswer.Reason reason,
+                                    SortAnswer.Scope scope)
+    {
+        assertThat(reports).hasSize(1);
+        assertThat(reports.get(0)).usingRecursiveComparison()
+                                  .isEqualTo(new SortAnswer.Report(tokens, reason, scope));
+    }
+
+    private static SortRequest accepting(SortRequest request)
+    {
+        return new SortRequest(request.id, request.table, request.expression, request.tokens, request.pageStart,
+                               request.continueAfter, request.maxEntries, request.maxBytes, true, request.nowInSec,
+                               request.elapsedNanos);
+    }
+
+    private IndexShard shard(int i)
+    {
+        List<IndexShard> shards = index.lifecycle().shards().shards();
+        assertThat(shards.size()).isGreaterThan(1);
+        return shards.get(i);
+    }
+
+    private static TokenIntervals tokensOf(IndexShard shard)
+    {
+        List<TokenIntervals.Interval> intervals = new ArrayList<>();
+        for (TokenIntervals part : ReadRanges.sliceParts(shard.lastCommit().slice()))
+            intervals.addAll(part.intervals());
+        return TokenIntervals.of(intervals);
+    }
+
+    private static List<Integer> rowsOf(IndexShard shard, int n)
+    {
+        List<Integer> rows = allRows(TOKEN);
+        rows.removeIf(k -> !tokensOf(shard).contains(token(k)));
+        return rows.subList(0, n);
     }
 
     /** Its position was computed here from the row, and the next page starts after it. */
@@ -533,8 +643,7 @@ public class SortSearchTest extends CQLTester
         SortAnswer answer = answer(request("{\"sort\": {\"_id\": 1}}", null, null, 1000, MIB));
         assertThat(keys(answer)).isEqualTo(allRows(Comparator.naturalOrder()));
         assertThat(answer.entries).noneMatch(entry -> entry.isOutOfPlace);
-        assertThat(failure(request(BY_AGE, null, null, 10, MIB)))
-        .isEqualTo(RequestFailureReason.INDEX_RANGE_INCOMPLETE);
+        assertThat(answer(request(BY_AGE, null, null, 10, MIB)).excluded).isNotEmpty();
     }
 
     /** The first request found it sorted, after its bound; the next one leaves it out. */

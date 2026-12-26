@@ -45,6 +45,7 @@ final class SortRequest
     final TableId table;
     /** The value of the expression as the replicas get it in a read. */
     final ByteBuffer expression;
+    /** In a continuation, without those that the first answer {@link SortAnswer#excluded excluded}. */
     final TokenIntervals tokens;
     /** Only the rows whose position is after it are wanted, null for all. */
     @Nullable

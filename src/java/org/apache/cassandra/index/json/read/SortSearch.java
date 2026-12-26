@@ -42,7 +42,6 @@ import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.partitions.ImmutableBTreePartition;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
-import org.apache.cassandra.index.IndexRangeIncompleteException;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.document.QueryBuilder;
@@ -55,6 +54,8 @@ import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.model.InvalidJsonException;
+import org.apache.cassandra.index.json.read.SortAnswer.Reason;
+import org.apache.cassandra.index.json.read.SortAnswer.Scope;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.schema.TableMetadata;
@@ -81,6 +82,8 @@ final class SortSearch implements AutoCloseable
 
     static final ClusteringIndexSliceFilter WHOLE_PARTITION = new ClusteringIndexSliceFilter(Slices.ALL, false);
 
+    private static final QueryDescription PLACEHOLDERS = QueryDescription.marked(Fields.REINDEX);
+
     /** The matches a window of the engine aims at when it gives the documents to read apart, which are few. */
     private static final int UNSORTED_WINDOW_MATCHES = 128;
 
@@ -96,8 +99,6 @@ final class SortSearch implements AutoCloseable
     private final BestEntries best;
     private final List<Part> parts = new ArrayList<>();
     private final double shareOfNode;
-    private final TokenIntervals notOwned;
-    private final TokenIntervals notIndexed;
     private final int maxRows;
     private final long maxRowBytes;
 
@@ -110,10 +111,14 @@ final class SortSearch implements AutoCloseable
 
     /**
      * Held while the rows of a shard are read, so that a request has one large document in memory at a time. It guards
-     * the next.
+     * the next, but for the reports made before the tasks start.
      */
     private final ReentrantLock rowLock = new ReentrantLock();
     private final List<SortAnswer.Entry> outOfPlace = new ArrayList<>();
+    private final List<SortAnswer.Report> excluded = new ArrayList<>();
+    private final List<SortAnswer.Report> incomplete = new ArrayList<>();
+    /** The documents that the index cannot sort whose rows were not read. */
+    private long leftOut;
     private int rows;
     private long rowBytes;
 
@@ -141,8 +146,9 @@ final class SortSearch implements AutoCloseable
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
         this.maxRows = settings.max_recheck_rows;
         this.maxRowBytes = settings.max_recheck_bytes.toBytes();
-        this.notOwned = ReadRanges.difference(request.tokens, replicated);
-        this.notIndexed = addParts(shards, ReadRanges.intersection(request.tokens, replicated));
+        exclude(ReadRanges.difference(request.tokens, replicated), Reason.NOT_OWNED, Scope.ALL_QUERIES);
+        exclude(addParts(shards, ReadRanges.intersection(request.tokens, replicated)), Reason.NOT_INDEXED,
+                Scope.ALL_QUERIES);
         this.shareOfNode = shareOf(replicated);
         this.registered = queries.register(table, KIND, expression.text());
         this.stopped = () -> stopped.getAsBoolean() || registered.endedBecause() != null || failure != null;
@@ -258,19 +264,10 @@ final class SortSearch implements AutoCloseable
             // the paths are read after the reader, so that they cover every document it sees
             QueryDescription matches = QueryDescription.and(List.of(query.bind(part.shard.dedicatedPaths()),
                                                                     notExpired));
-            boolean hasRows = request.continueAfter == null;
-            // when another task reads rows, this one searches first
-            if (hasRows && rowLock.tryLock())
-            {
-                readUnsortedAndUnlock(reader, matches, part.tokens);
-                hasRows = false;
-            }
+            // first: once the others are among the best entries the part cannot be left out
+            if (request.continueAfter == null && !addUnsorted(reader, matches, part.tokens))
+                return;
             registered.visited(reader.findBest(matches, sort.unsortedDocuments(), part.tokens, best, stopped));
-            if (hasRows)
-            {
-                rowLock.lock();
-                readUnsortedAndUnlock(reader, matches, part.tokens);
-            }
         }
         catch (OperationStoppedException e)
         {
@@ -334,12 +331,50 @@ final class SortSearch implements AutoCloseable
         registered.onEnd(action);
     }
 
-    private void readUnsortedAndUnlock(ShardReader reader, QueryDescription matches, TokenIntervals tokens)
-    throws IOException
+    /**
+     * Reads the rows of the documents that the index cannot sort, and keeps the positions of those that match. When
+     * they are more than a request may read, the tokens are left out of the search, unless what the index lacks is the
+     * same on every replica and the request accepts it.
+     *
+     * @return whether the other documents of these tokens are to be searched
+     */
+    private boolean addUnsorted(ShardReader reader, QueryDescription matches, TokenIntervals tokens) throws IOException
     {
+        QueryDescription unsorted = QueryDescription.and(List.of(matches, sort.unsortedDocuments()));
+        QueryDescription placeholders = QueryDescription.and(List.of(unsorted, PLACEHOLDERS));
+        QueryDescription others = QueryDescription.andNot(unsorted, PLACEHOLDERS);
+        long placeholderCount = reader.count(placeholders, tokens, stopped);
+        long count = placeholderCount + reader.count(others, tokens, stopped);
+        if (count == 0)
+            return true;
+
+        rowLock.lock();
         try
         {
-            readUnsorted(reader, matches, tokens);
+            List<SortAnswer.Entry> found = new ArrayList<>();
+            // a row that waits to be indexed again can be indexed on another replica
+            if (placeholderCount > maxRows - rows || readRows(reader, placeholders, tokens, found) > 0)
+            {
+                exclude(tokens, Reason.NOT_INDEXED, Scope.ALL_QUERIES);
+                return false;
+            }
+            long unread = 0;
+            boolean isOver = count - placeholderCount > maxRows - rows;
+            if (request.acceptIncomplete || !isOver)
+            {
+                unread = readRows(reader, others, tokens, found);
+                isOver = unread > 0;
+            }
+            if (isOver && !request.acceptIncomplete)
+            {
+                exclude(tokens, Reason.INCOMPLETE, Scope.SORTS_BY_PATH);
+                return false;
+            }
+            if (isOver)
+                incomplete.add(new SortAnswer.Report(tokens, Reason.INCOMPLETE, Scope.SORTS_BY_PATH));
+            leftOut += unread;
+            outOfPlace.addAll(found);
+            return true;
         }
         finally
         {
@@ -348,12 +383,18 @@ final class SortSearch implements AutoCloseable
     }
 
     /**
-     * Reads the rows of the documents that the index cannot sort, and keeps the positions of those that match.
+     * Reads rows as long as the request may read more.
+     *
+     * @param found gets the positions of the rows that match, after the start of the page
+     * @return how many rows were not read
      */
-    private void readUnsorted(ShardReader reader, QueryDescription matches, TokenIntervals tokens) throws IOException
+    private long readRows(ShardReader reader,
+                          QueryDescription documents,
+                          TokenIntervals tokens,
+                          List<SortAnswer.Entry> found) throws IOException
     {
-        QueryDescription unsorted = QueryDescription.and(List.of(matches, sort.unsortedDocuments()));
-        SearchRequest search = SearchRequest.builder(unsorted, tokens, UNSORTED_WINDOW_MATCHES)
+        long unread = 0;
+        SearchRequest search = SearchRequest.builder(documents, tokens, UNSORTED_WINDOW_MATCHES)
                                             .stopped(stopped)
                                             .build();
         try (SearchCursor cursor = reader.search(search))
@@ -361,26 +402,29 @@ final class SortSearch implements AutoCloseable
             while (cursor.next())
             {
                 registered.visited(1);
+                if (rows >= maxRows || rowBytes >= maxRowBytes)
+                {
+                    unread++;
+                    continue;
+                }
                 DecoratedKey key = table.partitioner.decorateKey(ByteBuffer.wrap(cursor.key().array()));
                 registered.phase(RunningQueries.Phase.READING);
-                readUnsorted(key);
+                readRow(key, found);
                 registered.phase(RunningQueries.Phase.SEARCHING);
             }
         }
+        return unread;
     }
 
-    private void readUnsorted(DecoratedKey key)
+    private void readRow(DecoratedKey key, List<SortAnswer.Entry> found)
     {
         if (stopped.getAsBoolean())
             throw new OperationStoppedException();
-        if (++rows > maxRows)
-            throw tooManyUnsorted("max_recheck_rows (" + maxRows + ')');
+        rows++;
         ByteBuffer document = read(key);
         if (document == null)
             return;
         rowBytes += document.remaining();
-        if (rowBytes > maxRowBytes)
-            throw tooManyUnsorted("max_recheck_bytes (" + maxRowBytes + " bytes)");
         if (!expression.matches(key, document, stopped))
             return;
         SortPosition position;
@@ -393,13 +437,7 @@ final class SortSearch implements AutoCloseable
             throw new IllegalStateException("A document that matches is not valid", e);
         }
         if (request.pageStart == null || sort.order().compare(position, request.pageStart) > 0)
-            outOfPlace.add(new SortAnswer.Entry(position, true));
-    }
-
-    private IndexRangeIncompleteException tooManyUnsorted(String limit)
-    {
-        return new IndexRangeIncompleteException("The documents of " + table + " that its JSON index cannot sort " +
-                                                 "pass " + limit);
+            found.add(new SortAnswer.Entry(position, true));
     }
 
     /**
@@ -440,16 +478,16 @@ final class SortSearch implements AutoCloseable
         entries.addAll(outOfPlace);
         entries.sort((a, b) -> sort.order().compare(a.position, b.position));
         SortPosition bound = best.isExhausted() ? null : found.get(found.size() - 1);
-        List<SortAnswer.Report> excluded = new ArrayList<>();
-        addExcluded(excluded, notOwned, SortAnswer.Reason.NOT_OWNED);
-        addExcluded(excluded, notIndexed, SortAnswer.Reason.NOT_INDEXED);
-        return new SortAnswer(entries, bound, excluded, List.of(), Map.of(), SortAnswer.Counters.NONE);
+        Map<SortAnswer.Note, Long> notes = leftOut == 0
+                                           ? Map.of()
+                                           : Map.of(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, leftOut);
+        return new SortAnswer(entries, bound, excluded, incomplete, notes, SortAnswer.Counters.NONE);
     }
 
-    private static void addExcluded(List<SortAnswer.Report> excluded, TokenIntervals tokens, SortAnswer.Reason reason)
+    private void exclude(TokenIntervals tokens, Reason reason, Scope scope)
     {
         if (!tokens.intervals().isEmpty())
-            excluded.add(new SortAnswer.Report(tokens, reason, SortAnswer.Scope.ALL_QUERIES));
+            excluded.add(new SortAnswer.Report(tokens, reason, scope));
     }
 
     @Override

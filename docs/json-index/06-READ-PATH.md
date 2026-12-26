@@ -644,7 +644,9 @@ after reconciliation, so replica filtering protection is not involved.
   - documents without a key. Placeholders beyond it make their slices not indexed, as in section 10.3. The cut
     and rejected documents beyond it, or left when `max_recheck_bytes` (default 64 MiB) of such rows have been read, are
     not read and make their ranges **incomplete** for sorts by path: they exist on every replica and must not make a
-    table unsortable;
+    table unsortable. The replica decides for each shard, before it searches it: what is excluded is all that the
+    request asks of the shard, and a continuation must not ask for it again. When incomplete ranges are accepted the
+    rows within the limits are read, and a note counts the others;
   - superseded entries. Beyond it the answer ends: the bound is the last position examined, which is always after
     the start.
 
