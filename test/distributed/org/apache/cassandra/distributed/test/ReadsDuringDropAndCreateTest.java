@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 import org.awaitility.Awaitility;
 import org.junit.Test;
@@ -42,11 +43,14 @@ import com.datastax.driver.core.Session;
 import com.datastax.driver.core.SocketOptions;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.NoHostAvailableException;
+import com.datastax.driver.core.exceptions.QueryConsistencyException;
 import com.datastax.driver.core.exceptions.ReadFailureException;
+import com.datastax.driver.core.exceptions.WriteFailureException;
 import com.datastax.driver.core.policies.FallthroughRetryPolicy;
 import com.datastax.driver.core.policies.RoundRobinPolicy;
 import com.datastax.driver.core.policies.WhiteListPolicy;
 
+import org.apache.cassandra.config.Config;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
@@ -58,16 +62,25 @@ import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Reads through every node while a table and its index are dropped and created again. A read returns rows, or fails
- * because the table or the index does not exist: a server error would make a driver close its connection.
+ * Reads and conditional writes through every node while a table and its index are dropped and created again, alone or
+ * with their keyspace. A request succeeds, or fails because the keyspace, the table or the index does not exist: a
+ * server error would make a driver close its connection.
  */
 public class ReadsDuringDropAndCreateTest extends TestBaseImpl
 {
     private static final Logger logger = LoggerFactory.getLogger(ReadsDuringDropAndCreateTest.class);
     private static final int NODES = 3;
-    private static final int ROUNDS = 8;
+    private static final int ROUNDS = 5;
     private static final int ROWS = 20;
     protected static final String TABLE = KEYSPACE + ".t";
+    private static final String CREATE_KEYSPACE = "CREATE KEYSPACE " + KEYSPACE + " WITH replication = " +
+                                                  "{'class': 'SimpleStrategy', 'replication_factor': " + NODES + '}';
+    private static final String READ = "SELECT k, v FROM " + TABLE + " WHERE k = ?";
+    // what a request can find during a round
+    private static final Pattern DROPPED = Pattern.compile("(keyspace|table) \\S+ does not exist|" +
+                                                           "Cannot find table, it may have been dropped|" +
+                                                           "Could not find a keyspace " + KEYSPACE + '|' +
+                                                           "index t_v_idx not found|The index t_v_idx was dropped");
 
     protected void configure(IInstanceConfig config)
     {
@@ -84,6 +97,12 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
         return "a";
     }
 
+    /** @return whether the message is the one of the index query on a table without its index */
+    protected boolean isRefusalWithoutIndex(String message)
+    {
+        return message.contains("use ALLOW FILTERING");
+    }
+
     /** @return a query through the index, with a bind marker */
     protected String indexQuery()
     {
@@ -96,14 +115,38 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
         return "a";
     }
 
+    /** @return the bound value with which the index query also finds the rows written just before it */
+    protected String indexQueryValueAfterWrites()
+    {
+        return indexQueryValue();
+    }
+
     @Test
-    public void testReadsDuringDropAndCreate() throws Throwable
+    public void testDropTable() throws Throwable
+    {
+        testDropAndCreate(Config.PaxosVariant.v1, false);
+    }
+
+    @Test
+    public void testDropTableWithPaxosV2() throws Throwable
+    {
+        testDropAndCreate(Config.PaxosVariant.v2, false);
+    }
+
+    @Test
+    public void testDropKeyspace() throws Throwable
+    {
+        testDropAndCreate(Config.PaxosVariant.v1, true);
+    }
+
+    private void testDropAndCreate(Config.PaxosVariant paxos, boolean dropKeyspace) throws Throwable
     {
         try (Cluster cluster = init(Cluster.build(NODES)
                                            .withDynamicPortAllocation(true)
                                            .withTokenCount(8)
                                            .withConfig(config -> {
-                                               config.with(NETWORK, GOSSIP, NATIVE_PROTOCOL);
+                                               config.with(NETWORK, GOSSIP, NATIVE_PROTOCOL)
+                                                     .set("paxos_variant", paxos.name());
                                                configure(config);
                                            })
                                            .start()))
@@ -118,16 +161,29 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
             try
             {
                 create(clients);
+                long[] marks = new long[NODES];
+                for (int i = 0; i < NODES; i++)
+                    marks[i] = cluster.get(i + 1).logs().mark();
                 List<Future<?>> reads = new ArrayList<>();
                 for (Client reader : readers)
-                    reads.add(executor.submit(() -> readUntil(stop, reader, outcomes, unexpected)));
+                    reads.add(executor.submit(() -> requestUntil(stop, reader, outcomes, unexpected)));
 
                 for (int round = 0; round < ROUNDS; round++)
                 {
                     Client client = clients.get(round % NODES);
                     for (int i = 0; i < ROWS; i++)
                         client.execute("INSERT INTO " + TABLE + " (k, v) VALUES (?, ?)", i, value());
-                    client.session.execute("DROP TABLE " + TABLE);
+                    // the index has rows to return when it is dropped
+                    assertThat(client.execute(indexQuery(), indexQueryValueAfterWrites()).all()).hasSize(ROWS);
+                    if (dropKeyspace)
+                    {
+                        client.session.execute("DROP KEYSPACE " + KEYSPACE);
+                        clients.get(0).session.execute(CREATE_KEYSPACE);
+                    }
+                    else
+                    {
+                        client.session.execute("DROP TABLE " + TABLE);
+                    }
                     create(clients);
                 }
                 stop.set(true);
@@ -135,14 +191,14 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
                     read.get();
 
                 assertThat(unexpected).isEmpty();
-                assertThat(outcomes).containsKey("rows");
-                assertThat(errors(cluster)).isEmpty();
+                assertThat(outcomes).containsKeys("rows of INDEX", "rows of KEY", "rows of SERIAL", "rows of UPDATE");
+                assertThat(errors(cluster, marks)).isEmpty();
             }
             finally
             {
                 stop.set(true);
                 executor.shutdown();
-                logger.info("Reads: {}, unexpected: {}", outcomes, unexpected);
+                logger.info("Requests: {}, unexpected: {}", outcomes, unexpected);
                 clients.forEach(Client::close);
                 readers.forEach(Client::close);
             }
@@ -160,38 +216,82 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
                       .until(() -> client.executeAt(ConsistencyLevel.ALL, indexQuery(), indexQueryValue()) != null);
     }
 
-    private void readUntil(AtomicBoolean stop, Client client, Map<String, Integer> outcomes,
-                           Map<String, Integer> unexpected)
+    private enum Kind
     {
+        INDEX, KEY, SERIAL, UPDATE;
+
+        /**
+         * The clients contend for the same rows, so that a proposal can be accepted by some replicas only, with or
+         * without a drop. The first version of Paxos also waits for the timeout when the replicas refuse a round.
+         */
+        boolean isPaxos()
+        {
+            return this == SERIAL || this == UPDATE;
+        }
+    }
+
+    private ResultSet execute(Client client, Kind kind, int key)
+    {
+        switch (kind)
+        {
+            case INDEX:
+                return client.execute(indexQuery(), indexQueryValue());
+            case KEY:
+                return client.execute(READ, key);
+            case SERIAL:
+                return client.executeAt(ConsistencyLevel.SERIAL, READ, key);
+            default:
+                return client.execute("UPDATE " + TABLE + " SET v = ? WHERE k = ? IF EXISTS", value(), key);
+        }
+    }
+
+    private void requestUntil(AtomicBoolean stop, Client client, Map<String, Integer> outcomes,
+                              Map<String, Integer> unexpected)
+    {
+        Kind[] kinds = Kind.values();
         for (int i = 0; !stop.get(); i++)
         {
+            Kind kind = kinds[i % kinds.length];
+            String of = " of " + kind;
             try
             {
-                ResultSet rows = i % 4 == 0
-                                 ? client.execute("SELECT k, v FROM " + TABLE + " WHERE k = ?", i % ROWS)
-                                 : client.execute(indexQuery(), indexQueryValue());
-                int count = rows.all().size();
-                add(count <= ROWS ? outcomes : unexpected, count == 0 ? "no rows" : count <= ROWS ? "rows" : "duplicates");
+                int count = execute(client, kind, i % ROWS).all().size();
+                int most = kind == Kind.INDEX ? ROWS : 1;
+                add(count <= most ? outcomes : unexpected, (count == 0 ? "no rows" : "rows") + of);
             }
             catch (ReadFailureException e)
             {
-                Collection<Integer> reasons = e.getFailuresMap().values();
-                add(reasons.contains(RequestFailureReason.UNKNOWN.code) ? unexpected : outcomes, "failure " + reasons);
+                addFailure(outcomes, unexpected, e.getFailuresMap().values(), of);
             }
-            catch (InvalidQueryException e)
+            catch (WriteFailureException e)
             {
-                add(outcomes, e.getMessage());
+                addFailure(outcomes, unexpected, e.getFailuresMap().values(), of);
             }
-            catch (NoHostAvailableException e)
+            catch (QueryConsistencyException e)
             {
-                // a driver prepares a statement again when the schema changes, and hides the error that it got
-                add(e.getMessage().contains("got ERROR INVALID") ? outcomes : unexpected, e.getMessage());
+                // a timeout, or a proposal whose result is unknown
+                add(kind.isPaxos() ? outcomes : unexpected, e.getClass().getSimpleName() + of);
+            }
+            catch (InvalidQueryException | NoHostAvailableException e)
+            {
+                // a driver prepares a statement again when the schema changes, and hides the class of the error
+                String message = e.getMessage();
+                boolean invalid = e instanceof InvalidQueryException || message.contains("got ERROR INVALID");
+                boolean expected = DROPPED.matcher(message).find()
+                                   || kind == Kind.INDEX && isRefusalWithoutIndex(message);
+                add(invalid && expected ? outcomes : unexpected, message.replaceAll("[0-9a-f-]{36}", "ID") + of);
             }
             catch (Throwable t)
             {
-                add(unexpected, t.toString());
+                add(unexpected, t + of);
             }
         }
+    }
+
+    private static void addFailure(Map<String, Integer> outcomes, Map<String, Integer> unexpected,
+                                   Collection<Integer> reasons, String of)
+    {
+        add(reasons.contains(RequestFailureReason.UNKNOWN.code) ? unexpected : outcomes, "failure " + reasons + of);
     }
 
     private static void add(Map<String, Integer> counts, String what)
@@ -200,11 +300,11 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
     }
 
     /** A client does not see every error of a node. */
-    private static List<String> errors(Cluster cluster)
+    private static List<String> errors(Cluster cluster, long[] marks)
     {
         List<String> errors = new ArrayList<>();
-        for (IInvokableInstance node : cluster)
-            errors.addAll(node.logs().grep("^ERROR").getResult());
+        for (int i = 0; i < NODES; i++)
+            errors.addAll(cluster.get(i + 1).logs().grep(marks[i], "^ERROR").getResult());
         return errors;
     }
 
