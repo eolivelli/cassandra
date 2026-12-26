@@ -1336,6 +1336,38 @@ public class SortSearchTest extends CQLTester
         assertThat(answer.excluded).isEmpty();
     }
 
+    /** Each token is reported once, and one that is not built is not searched. */
+    @Test
+    public void tokensOfAnotherNodeThatAreNotBuilt() throws Throwable
+    {
+        writeRows();
+        flush();
+        InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.2");
+        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
+        TokenIntervals unbuilt = TokenIntervals.of(-(1L << 62), 1L << 62);
+        List<Integer> expected = allRows(AGE.thenComparing(TOKEN));
+        expected.removeIf(k -> token(k) >= -(1L << 62));
+        assertThat(expected).isNotEmpty();
+        try
+        {
+            index.lifecycle().shards().builds().unbuilt().add(Map.of(sstable, unbuilt));
+            ring().updateNormalToken(new LongToken(Long.MAX_VALUE), other);
+            SortAnswer answer = answer(request(BY_AGE, null, null, 1000, MIB));
+            assertThat(keys(answer)).isEqualTo(expected);
+            assertThat(answer.excluded).hasSize(2);
+            assertThat(answer.excluded.get(0).reason).isEqualTo(NOT_OWNED);
+            assertThat(answer.excluded.get(0).tokens).isEqualTo(TokenIntervals.of(1, Long.MAX_VALUE));
+            assertThat(answer.excluded.get(1).reason).isEqualTo(NOT_INDEXED);
+            assertThat(answer.excluded.get(1).tokens).isEqualTo(TokenIntervals.of(-(1L << 62), 0));
+        }
+        finally
+        {
+            ring().removeEndpoint(other);
+            ring().updateNormalTokens(List.of(new LongToken(0)), FBUtilities.getBroadcastAddressAndPort());
+            index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
+        }
+    }
+
     /** The ring is the same, and the node replicates more of it. */
     @Test
     public void tokensOfTheReplicationInUseAreSearched() throws Throwable
