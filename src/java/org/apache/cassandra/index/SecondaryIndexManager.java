@@ -117,6 +117,7 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.Index.IndexBuildingSupport;
 import org.apache.cassandra.index.internal.CassandraIndex;
 import org.apache.cassandra.index.transactions.CleanupTransaction;
@@ -432,6 +433,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      *
      * @param queryPlan a query plan
      * @throws IndexNotAvailableException if the query plan has any index that is not queryable
+     * @throws TableNotFoundException if an index is not queryable because its table has been dropped
      */
     public void checkQueryability(Index.QueryPlan queryPlan)
     {
@@ -444,6 +446,10 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
 
             if (!isIndexQueryable(index))
             {
+                // a drop removes the store of the table before it marks its indexes removed
+                if (ColumnFamilyStore.getIfExists(baseCfs.metadata.id) == null)
+                    throw new TableNotFoundException(baseCfs.metadata.id);
+
                 // In Astra index can be queryable during index build, thus we need to check both not queryable and building
                 // Plus isQueryable is always true for non-SAI index implementations
                 if (indexStatus == Index.Status.FULL_REBUILD_STARTED)

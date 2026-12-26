@@ -66,6 +66,7 @@ import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.transactions.IndexTransaction;
@@ -968,6 +969,32 @@ public class SecondaryIndexManagerTest extends CQLTester
         assertEquals(1, cfs.indexManager.listIndexGroups().size());
         assertEquals(1, cfs.getLiveSSTables().size());
         assertTrue(cfs.getTracker().getView().flushingMemtables.isEmpty());
+    }
+
+    /** The read has taken the store and the index of the table before the drop. */
+    @Test
+    public void readThatMeetsTheDropOfItsTableOrIndex() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        String name = createIndex("CREATE CUSTOM INDEX ON %s (c) USING '" + InvalidatedIndex.class.getName() + '\'');
+        Index.QueryPlan plan = planOf(cfs, name);
+        cfs.indexManager.checkQueryability(plan);
+        dropIndex("DROP INDEX %s." + name);
+        Assertions.assertThatThrownBy(() -> cfs.indexManager.checkQueryability(plan))
+                  .isInstanceOf(IndexNotAvailableException.class);
+
+        name = createIndex("CREATE CUSTOM INDEX ON %s (c) USING '" + InvalidatedIndex.class.getName() + '\'');
+        Index.QueryPlan other = planOf(cfs, name);
+        cfs.indexManager.checkQueryability(other);
+        dropTable("DROP TABLE %s");
+        Assertions.assertThatThrownBy(() -> cfs.indexManager.checkQueryability(other))
+                  .isInstanceOf(TableNotFoundException.class);
+    }
+
+    private static Index.QueryPlan planOf(ColumnFamilyStore cfs, String index)
+    {
+        return new StubIndexGroup().new StubQueryPlan(cfs.indexManager.getIndexByName(index), RowFilter.none());
     }
 
     private static IndexMetadata customIndex(String name, String className, String... namesAndValues)
