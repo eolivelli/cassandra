@@ -46,6 +46,12 @@ public class JsonReadsDuringDropAndCreateTest extends ReadsDuringDropAndCreateTe
     }
 
     @Override
+    protected boolean isRefusalWithoutIndex(String message)
+    {
+        return false;
+    }
+
+    @Override
     protected String indexQuery()
     {
         return "SELECT k, v FROM " + TABLE + " WHERE expr(t_v_idx, ?)";
@@ -55,5 +61,11 @@ public class JsonReadsDuringDropAndCreateTest extends ReadsDuringDropAndCreateTe
     protected String indexQueryValue()
     {
         return "{\"filter\": {\"a\": 1}}";
+    }
+
+    @Override
+    protected String indexQueryValueAfterWrites()
+    {
+        return "{\"filter\": {\"a\": 1}, \"refresh\": \"wait_for\"}";
     }
 }
