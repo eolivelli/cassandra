@@ -1758,7 +1758,9 @@ transparent_data_encryption_options:
   ## segment sizes.
   # segment_write_buffer_size: 1024MiB
 
-# JSON index options: see the json_index section of cassandra.yaml.
+# JSON index options: see the json_index section of cassandra.yaml. An index can be created only with allow_create.
+# json_index:
+  # allow_create: false
 
 #####################
 # SAFETY THRESHOLDS #

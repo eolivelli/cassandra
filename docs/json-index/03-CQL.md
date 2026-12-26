@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: CQL surface and Data API coverage
 
-Part of the JSON index design (draft 12): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 13): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 5, 15; section numbers are shared by all the documents.
 
 ## 5. CQL surface
@@ -109,8 +109,18 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   of documents and `Index.validate` also ignore the losing index: its path is not a sort path, or not a vector path. A
   losing vector index does not count for the vector paths when the winner is dropped either, until it is created again.
 - `CREATE INDEX` returns when the schema has propagated, before anything is built. `system_views.json_index_status`
-  shows, per index and node, state, generation, format, progress, estimated end and reason, and per index a summary:
-  "usable at `LOCAL_QUORUM` in datacenter X" ([section 8.2](04-WRITE-PATH.md)).
+  (row 3.18 of the plan, not built yet) shows, per index and node, state, generation, format, progress, estimated end
+  and reason, and per index a summary: "usable at `LOCAL_QUORUM` in datacenter X" ([section 8.2](04-WRITE-PATH.md)).
+- **How a client knows that an index answers.** Not at once, also on an empty table: each node first opens its shards.
+  Until a replica is ready, the queries that need it fail with the reason `INDEX_BUILD_IN_PROGRESS`; point reads work.
+  A client repeats `SELECT key FROM t WHERE expr(idx, '{}') LIMIT 1` until it does not fail, at `ALL` to know it of
+  every replica of the ranges read. The same after a `TRUNCATE`. No table of `system` lists a JSON index as built.
+- **Quote the name of an index** that is made from the name of a table. An index name is unique in its **keyspace**, and
+  an unquoted one is lower-cased: with the tables `docs` and `"Docs"`,
+  `CREATE CUSTOM INDEX IF NOT EXISTS Docs_idx ON "Docs" ...` finds `docs_idx`, the index of the other table, succeeds
+  and creates nothing.
+- **No path can be left out of the index.** `max_paths` and `dedicated_paths` only choose the fields that a path goes
+  to; every path is indexed, and counts for the limits of [section 4.5](02-DOCUMENT-MODEL.md).
 - `CREATE INDEX` of a path index that needs a generation gives a client warning when the cluster has several
   datacenters and `system_distributed` does not use `NetworkTopologyStrategy` ([section 9.4](05-BUILDS-LIFECYCLE.md)).
 
@@ -163,8 +173,9 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
   so is a lone surrogate, in a name or in a string: replaced by U+FFFD, as in a document that bypassed validation, it
   would match rows that hold that character.
 - The value sent to the replicas, fingerprint included, must fit **65,535 bytes**, the internode encoding of a custom
-  expression. The coordinator checks the final bytes, since the serializer checks them only with an assertion. About
-  65,000 are usable, cursor and query vector included.
+  expression. The coordinator checks the final bytes, since the serializer checks them only with an assertion. The
+  prefix below takes 34 bytes, and 33 more for each path index that the expression uses, so the JSON has at most
+  **65,501 bytes** of UTF-8, cursor and query vector included.
 
 **What is sent to the replicas** is the client's text with a prefix, the fingerprint of
 [section 10.1](06-READ-PATH.md):
@@ -336,6 +347,20 @@ three `RequestFailureReason` codes of its own: `INDEX_OVERLOADED`, `INDEX_RESULT
 A search verb that reaches a node which has opened no JSON index fails with `INCOMPATIBLE_SCHEMA`, since the node cannot
 read the message.
 
+**What a client can rely on to tell the errors apart.** The class of the exception, and these two beginnings of the
+message, which are a **contract**: a later release changes neither, and a test pins both. The text after the name of the
+index is for people and can change.
+
+| The message of an `InvalidRequestException` starts with | Cause |
+| :--- | :--- |
+| `Invalid document for the JSON index ` | the document of a write is refused ([section 4.5](02-DOCUMENT-MODEL.md)) |
+| `The expression of the JSON index ` | the JSON of `expr` is refused, a null, unset or empty value included |
+
+A read that fails on a replica is a `ReadFailure`. **Version 4 of the native protocol carries the number of failures and
+no reason**: a client sees that the read failed, not that an index was building or overloaded. Version 5 carries a code
+for each replica: `INDEX_NOT_AVAILABLE` 6, `INDEX_BUILD_IN_PROGRESS` 503, `INDEX_OVERLOADED` 505,
+`INDEX_RESULT_TOO_LARGE` 506, `INDEX_RANGE_INCOMPLETE` 507.
+
 **Version gates.** DDL is gated on the minimum version of the cluster. `Gossiper.getMinVersion()` does not give it for a
 minute counted from the first question; the oldest release of the nodes in gossip and in the ring is then used, and a
 node whose release is unknown is a rejection that names it. A query is
@@ -354,6 +379,7 @@ too few are left for the level. The search verb is never sent to a node that doe
 | `token()` range | intersected with `_token` |
 | restrictions on columns outside the primary key, with `ALLOW FILTERING` | accepted at `ONE` and `LOCAL_ONE`, as a filter after the matcher. **Rejected at every other level**, point reads included, and with `sort` |
 | `LIMIT` | page or top-K size; required with `sort`, where `LIMIT + skip` is at most `search_max_limit` |
+| page size without `sort` | native paging. The paging state holds the last key and what is left of `LIMIT`, nothing of the index or of the coordinator: the next page can be asked of another node, with the same statement and values. A row that starts to match behind that key is not returned |
 | page size with `sort` | ignored: all `LIMIT` rows return in one page, which is what the memory bounds of [section 10.4](06-READ-PATH.md) cover |
 | `PER PARTITION LIMIT` | no effect |
 | `SELECT DISTINCT` | rejected with `expr` |
@@ -588,6 +614,10 @@ generation is written, every operand type and every negation.
   with a key restriction is rejected: the score cannot be computed from a row.
 - Other uses of `_id` (ranges, `$ne`, `$nin`, `_id` under `$or`) are index queries.
 - Composite key: `_id` is not accepted in the expression; the key columns are restricted in CQL.
+- **A tuple is one key column**: with `frozen<tuple<tinyint, text>>`, the key of the Data API, `$eq`, `$in`, `$ne` and
+  `$nin` work, with the CQL literal in a string, `"(1, 'abc')"`; ranges and a sort are errors.
+- **A member `_id` of the document is neither indexed nor compared with the key**: `_id` in an expression is always the
+  key. The document may have one with any value that JSON and the limits accept, or none.
 
 **Operators on `_id`:**
 
@@ -1626,11 +1656,11 @@ Lucene 9.8, one shared machine):
 | `$date`; `$uuid`, `$objectId` | `t:p`; strings, equal to the plain string |
 | `_id` | partition key; equality is a point read (section 5.4) |
 | sort on several paths, `skip`, limit, `findOne` with sort | [section 10.4](06-READ-PATH.md), on declared sort paths |
-| `countDocuments` with `upperBound` | `SELECT count(*)`, bounded by `count_max_rows`; the failure past the bound plays the role of `moreData` |
+| `countDocuments` with `upperBound` | `SELECT count(*)`, bounded by `count_max_rows`: it fails past the bound. The answer of the Data API, 1,000 with `moreData`, is obtained with a `SELECT` of the key and `LIMIT 1001`: with 1,001 rows the count is 1,000 and there is more |
 | `estimatedDocumentCount` | `json_index_count` without a filter, read from per-segment statistics ([section 11](06-READ-PATH.md)) |
 | `$lexical`, `$match`, `$vector` with `$binary` | [section 14](07-SEARCH.md) |
 | `includeSimilarity`, `includeScores`, `includeSortVector` | `json_index_similarity(doc)`, `json_index_score(doc)` (section 5.2), phase 6; the sort vector is the one the client sent |
-| document limits | the same definitions and defaults ([section 4.5](02-DOCUMENT-MODEL.md)), rejected at validation; differences below |
+| document limits | rejected at validation ([section 4.5](02-DOCUMENT-MODEL.md)), with the definitions and the defaults of the Data API but for the size of a document, in bytes, and the limits that only the index has; differences below |
 | hybrid search (`findAndRerank`), projection, update operators, `findOneAnd*`, `$vectorize` | not index features: coordinator or client |
 
 Differences from the Data API:
@@ -1682,3 +1712,43 @@ Differences from the Data API:
   - `max_parsed_values` (100,000, the content of `_id`, reserved fields and vectors included) is another: it bounds the
     memory of a parsed document;
   - a text with more tokens than `max_analyzed_tokens` is accepted (section 5.5).
+- **`indexing` allow and deny.** The index has no such list and indexes every path. The Data API applies it itself to the
+  paths of filters and sorts, and refuses those that are not indexed. Two differences are left:
+  - equality and `$in` on a sub-document compare the **whole** object, the members that `indexing` leaves out included;
+    super shredding compares only its indexed members;
+  - the limits of a document (`max_array_length` and the others) bind on every path, also on one that `indexing` leaves
+    out: an array of 1,010 elements there is refused, and accepted with super shredding.
+
+### 15.1 How the Data API uses the index
+
+A collection is a table with the key `frozen<tuple<tinyint, text>>`, a `timeuuid` for the conditional writes and the
+document as one JSON column, with one document index.
+
+- **Sort paths.** `createCollection` takes an optional list `options.sort.paths`, which becomes the option `sort_paths`.
+  A sort whose every path is in the list goes to the index, once it executes sorted queries (phase 4): until then
+  `CREATE INDEX` accepts the paths and the documents have their fields, but a query with a sort is refused, on a declared
+  path too, and the Data API does every sort itself. A sort on another path is always done in memory by the Data API,
+  over the rows of the filter, as with super shredding. The list cannot change after the creation in the first release.
+- **`countDocuments`** with a limit of n reads the keys of the filter with `LIMIT n + 1`: a row more than n means that
+  there is more.
+- **Errors.** It recognises a refused document and a refused filter by the two beginnings of section 5.2. It speaks
+  version 4 of the native protocol, so it does not see the reason of a failed read.
+
+### 15.2 Coverage
+
+The state on 26 December 2026, from 43 suites of integration tests of the Data API run with collections on this index:
+
+| Tests | Number |
+| :--- | :--- |
+| run | 786 |
+| passed | 558 |
+| skipped | 61 |
+| failed | 167 |
+
+| Cause of the failures | Number |
+| :--- | :--- |
+| a feature that the index does not have: vector, `$vectorize`, reranking, `$lexical`, ranges on `_id` | 146 |
+| the environment of the run | 18 |
+| a difference by design: the two of `indexing` above | 3 |
+
+None is a wrong answer of the index.

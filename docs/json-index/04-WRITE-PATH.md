@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: write path, TTL and index compaction
 
-Part of the JSON index design (draft 12): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 13): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 6, 7, 8; section numbers are shared by all the documents.
 
 ## 6. Write path

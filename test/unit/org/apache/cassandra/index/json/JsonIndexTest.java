@@ -1145,6 +1145,38 @@ public class JsonIndexTest extends CQLTester
         .hasMessageContaining("Member name that starts with $");
     }
 
+    /** Clients tell the errors of the index apart by these beginnings of their messages, which must not change. */
+    @Test
+    public void testBeginningsOfTheMessagesThatClientsRead() throws Throwable
+    {
+        createDocumentTable();
+        createDocumentIndex("i", "");
+        assertServing("i");
+
+        String document = "Invalid document for the JSON index i: ";
+        for (String refused : List.of("not json", "[1]", "{\"a\": 1, \"a\": 2}", "{\"$a\": 1}"))
+            assertThatThrownBy(() -> executeNet("INSERT INTO %s (k, doc) VALUES (1, ?)", refused))
+            .isInstanceOf(InvalidQueryException.class)
+            .hasMessageStartingWith(document);
+
+        String query = "SELECT k FROM %s WHERE expr(i, ?)";
+        String expression = "The expression of the JSON index i";
+        for (String refused : List.of("not json", "{\"limit\": 1}", "{\"filter\": {\"a\": {\"$near\": 1}}}",
+                                      "{\"filter\": {\"a\": \"" + "x".repeat(70_000) + "\"}}"))
+            assertThatThrownBy(() -> executeNet(query, refused))
+            .isInstanceOf(InvalidQueryException.class)
+            .hasMessageStartingWith(expression + ": ");
+        assertThatThrownBy(() -> executeNet(query, ""))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessage(expression + " is empty");
+        assertThatThrownBy(() -> execute(query, (Object) null))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage(expression + " is null");
+        assertThatThrownBy(() -> execute(query, unset()))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage(expression + " is unset");
+    }
+
     @Test
     public void testValidationInBatchesAndConditionalWrites() throws Throwable
     {

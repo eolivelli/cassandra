@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: architecture, shards and guarantees
 
-Part of the JSON index design (draft 12): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 13): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds sections 2, 3; section numbers are shared by all the documents.
 
 ## 2. Table restrictions

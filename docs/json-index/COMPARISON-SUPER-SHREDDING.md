@@ -21,13 +21,13 @@ A comparison of two ways to serve document queries on Cassandra:
 - **Super-shredding**: what the [Data API](https://github.com/stargate/data-api) does today. Each document is
   written as its JSON plus eight collection columns that repeat its content in queryable form, each with an SAI
   index.
-- **JsonIndex**: the design in [DESIGN.md](DESIGN.md) (draft 12). One JSON column and, on each node, one index per table
+- **JsonIndex**: the design in [DESIGN.md](DESIGN.md) (draft 13). One JSON column and, on each node, one index per table
   made of Lucene shards by token range.
 
 The two are not at the same stage. Super-shredding is in production; its description here was read from the Data
-API source (commit `8640919e48`, files under `src/main/java/io/stargate/sgv2/jsonapi/`). JsonIndex is a design:
-nothing is implemented, every statement about it is what the design intends, and every figure is an estimate except
-where "measured" is written.
+API source (commit `8640919e48`, files under `src/main/java/io/stargate/sgv2/jsonapi/`). JsonIndex is
+being implemented: the status is at the top of [DESIGN.md](DESIGN.md). Every statement about it is what the design
+intends, whether it is built or not, and every figure is an estimate except where "measured" is written.
 
 ## 1. In short
 

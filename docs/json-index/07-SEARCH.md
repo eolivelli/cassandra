@@ -16,7 +16,7 @@ limitations under the License.
 
 # JSON index design: lexical and vector search
 
-Part of the JSON index design (draft 12): start with the [overview](DESIGN.md), which maps every section to its
+Part of the JSON index design (draft 13): start with the [overview](DESIGN.md), which maps every section to its
 document. This document holds section 14; section numbers are shared by all the documents.
 
 ## 14. Lexical and vector search (later phase)
