@@ -1062,7 +1062,7 @@ fixed codes:
 | Decommission, range movement | streaming on the receiver (section 9.2), cleanup on the others, shards merged or split as they shrink or grow |
 | Failure | [section 6.6](04-WRITE-PATH.md) |
 | Disable, enable | [section 8.2](04-WRITE-PATH.md): a gap for every shard, for every epoch open after the write-order barrier of the enable, marked before the shard takes entries ([section 6.5](04-WRITE-PATH.md)). Epochs flushed while disabled have it in their `flush` record |
-| Shutdown | `drain` and the shutdown of the process run the two hooks of [section 13](10-PROJECT.md): before the tables are flushed the builds stop at their window; after it the shards, the stores and the journal are closed and the executors of the index stop. A node of the in-JVM tests does the same in the task registered with the index manager (C49). Nothing depends on it: a killed process is the restart of section 9.3 |
+| Shutdown | `drain` and the shutdown of the process run the two hooks of [section 13](10-PROJECT.md): before the tables are flushed no shard opens any more, the builds stop at their window and the merges stop; after it the shards, the stores and the journal are closed and the threads of the index stop. Every wait is bounded, and what a stuck disk holds is logged and left behind. A node of the in-JVM tests does the same in the task registered with the index manager (C49). Nothing depends on it: a killed process is the restart of section 9.3 |
 | Table opened outside a running node | see below |
 
 **Outside daemon mode** the index registers as an **inert instance**: offline tools (`sstablescrub`, `sstableupgrade`

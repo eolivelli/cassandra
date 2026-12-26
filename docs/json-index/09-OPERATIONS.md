@@ -464,7 +464,8 @@ then `keyspace` and `table` for a table metric, then `name`.
 | `RefreshLag` | gauge, ms | table | age of the oldest write that may not be visible, from the watermark of the shard the most behind; the failed shards do not count. Without writes it goes back near 0 at each tick of the refreshes | over 30 s, or 6 times `refresh_max_interval_ms` when that is more, for 5 minutes |
 | `WritesRefusedByCoordinator` | meter | table | writes refused by the admission, and those that found no space for their validation in time | any sustained |
 | `ValidationSkipped` | gauge, 0 or 1 | node | `skip_validation` is true | 1 for 1 hour |
-| `RejectedDocuments` | gauge, total | table | documents Lucene rejected | growing |
+| `RejectedDocuments` | gauge, total | table | documents that could not be made or that Lucene rejected: every query reads their rows | growing |
+| `MatchFailures` | meter | table | rows left out of an answer because their test against the filter failed unexpectedly: the log names the key | any |
 | `TruncatedDocuments`, `LateDocuments`, `AnalysisCutDocuments` | gauge | table | documents cut at a limit; applied after the purge of their tombstone; with a text cut by the analysis | no alert |
 | `EntriesDropped` | gauge, total | table | entries dropped without being indexed: the index fails | over 0 at once |
 | `Gaps` | gauge, shards | table | shards that have a gap for an epoch that has not ended | over 0 for 15 minutes |
