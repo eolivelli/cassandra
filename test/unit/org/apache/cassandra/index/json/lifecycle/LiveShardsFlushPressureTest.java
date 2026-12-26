@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.lifecycle;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import org.junit.After;
 import org.junit.Before;
@@ -215,7 +216,7 @@ public class LiveShardsFlushPressureTest extends CQLTester
     @Test
     public void testParkedWritesDoNotWaitForAStuckCopyOfTheJournal() throws Throwable
     {
-        testParkedWritesWithASlowJournal(FaultPoints.stop(SYNC_SECOND));
+        testParkedWritesWithASlowJournal(() -> FaultPoints.stop(SYNC_SECOND));
     }
 
     /**
@@ -224,21 +225,21 @@ public class LiveShardsFlushPressureTest extends CQLTester
     @Test
     public void testParkedWritesDoNotWaitForSlowSyncsOfTheJournal() throws Throwable
     {
-        testParkedWritesWithASlowJournal(FaultPoints.delay(SYNC_FIRST, 1500));
+        testParkedWritesWithASlowJournal(() -> FaultPoints.delay(SYNC_FIRST, 1500));
     }
 
-    private void testParkedWritesWithASlowJournal(Fault journal) throws Throwable
+    private void testParkedWritesWithASlowJournal(Supplier<Fault> journal) throws Throwable
     {
-        LiveShards shards;
         long epoch;
-        JsonIndex index;
         String other = createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         ColumnFamilyStore indexed = getCurrentColumnFamilyStore();
-        try (Fault slow = journal.mayBeMissed())
+        JsonIndex index = createJsonIndex();
+        LiveShards shards = index.lifecycle().shards();
+        // else a copy would be stuck with a record of the opening, and never start to sync that of the flush
+        assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+        try (Fault slow = journal.get().mayBeMissed())
         {
-            index = createJsonIndex();
-            shards = index.lifecycle().shards();
             int maxKeys = MEMTABLE_SPACE_MIB * 1024 * 1024 / DOCUMENT.length();
             for (int key = 0; memtableSpaceUsed() < 0.6f; key++)
             {

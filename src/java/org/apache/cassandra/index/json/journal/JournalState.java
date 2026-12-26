@@ -1132,6 +1132,22 @@ public final class JournalState
         return entries;
     }
 
+    /**
+     * @return the ranges without those that have to be checked for the target, which a build that only adds rows leaves
+     * pending
+     */
+    public List<Range<Token>> withoutThoseToCheck(Target target, List<Range<Token>> ranges)
+    {
+        TokenRanges left = TokenRanges.of(ranges, 1);
+        for (Map.Entry<Key, Entry> entry : pending.entrySet())
+        {
+            Key key = entry.getKey();
+            if (key.target.equals(target) && key.source == null && isChecked(key.mode))
+                left = left.minus(entry.getValue().ranges);
+        }
+        return left.ranges();
+    }
+
     private static PendingEntry entryOf(Key key, Entry entry)
     {
         return new PendingEntry(key.target, entry.ranges.ranges(), key.source, key.mode, key.cause, key.report,

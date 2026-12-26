@@ -43,6 +43,7 @@ import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.builds.BuildRecords;
 import org.apache.cassandra.index.json.journal.AddedSSTable;
 import org.apache.cassandra.index.json.journal.CodedValue;
 import org.apache.cassandra.index.json.journal.Journal;
@@ -61,6 +62,7 @@ import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Ref;
+import org.apache.cassandra.utils.concurrent.Refs;
 
 import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -75,7 +77,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <p>
  * A small sstable that is pending is referenced from its entry in the tracker until it is no longer pending, so that
  * its rows can be read, with the deletions that a compaction purges. When another one leaves the table, a
- * {@code pending} record turns its entries into ranges to check.
+ * {@code pending} record turns its entries into ranges to check. What the builds read is no longer pending, but for the
+ * ranges to check: a build adds the rows that the index lacks, and removes no document.
  * <p>
  * The operation waits for its record at most {@code flush_wait_timeout}, after the reads that make the one of received
  * sstables, which have a limit of their own. It goes on without it: a record that a crash loses is work for the next
@@ -86,7 +89,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <p>
  * Thread-safe. The locks are taken in this order: {@link #receiving}, that of this object, that of the journal.
  */
-final class SSTableRecords
+final class SSTableRecords implements BuildRecords
 {
     private static final Logger logger = LoggerFactory.getLogger(SSTableRecords.class);
 
@@ -722,6 +725,81 @@ final class SSTableRecords
         for (Ref<SSTableReader> reference : references.values())
             bytes += reference.get().onDiskLength();
         return bytes;
+    }
+
+    @Override
+    public long begin()
+    {
+        return journal.read(JournalState::lastSequence) + 1;
+    }
+
+    @Override
+    public synchronized Refs<SSTableReader> referencePending()
+    {
+        Refs<SSTableReader> pending = new Refs<>();
+        for (Ref<SSTableReader> reference : references.values())
+            pending.tryRef(reference.get());
+        return pending;
+    }
+
+    /**
+     * The build does not wait for the records: one that a crash loses is work for the next start.
+     */
+    @Override
+    public void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, long begun)
+    {
+        try
+        {
+            synchronized (this)
+            {
+                if (isClosed)
+                    return;
+                Set<SSTableId> built = journal.read(JournalState::pendingSources);
+                built.retainAll(read);
+                if (!built.isEmpty())
+                    journal.append(new JournalRecord.Built(CodedValue.of(JournalRecord.BuiltKind.SOURCE_SCAN), TARGET,
+                                                           List.of(slice), List.copyOf(built), begun));
+                if (isWhole)
+                    recordRangeBuilt(slice, begun);
+                sourcesChanged();
+            }
+        }
+        catch (Throwable t)
+        {
+            failed("The build of " + slice, t);
+        }
+    }
+
+    /**
+     * The table was found without a row while the index listened to it: there was nothing to build.
+     */
+    void tableIsEmpty()
+    {
+        try
+        {
+            Token minimum = table.getPartitioner().getMinimumToken();
+            synchronized (this)
+            {
+                // an sstable that comes meanwhile is pending by itself
+                if (!isClosed)
+                    recordRangeBuilt(new Range<>(minimum, minimum), begin());
+            }
+        }
+        catch (Throwable t)
+        {
+            failed("The absence of rows", t);
+        }
+    }
+
+    /** Guarded by this. */
+    private void recordRangeBuilt(Range<Token> range, long begun)
+    {
+        journal.append(state -> {
+            List<Range<Token>> built = state.withoutThoseToCheck(TARGET, List.of(range));
+            return built.isEmpty() ? null
+                                   : new JournalRecord.Built(CodedValue.of(JournalRecord.BuiltKind.RANGE_BUILD),
+                                                             TARGET, built, List.of(), begun);
+        });
     }
 
     /** Nothing is written from now on, and nothing is referenced. */

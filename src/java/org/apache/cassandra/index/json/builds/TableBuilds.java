@@ -51,9 +51,11 @@ import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.shard.ShardPaths;
 import org.apache.cassandra.index.json.write.QueueEntry;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableFlushes;
 import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
+import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.ScannerList;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
@@ -80,7 +82,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * read, so that a deletion that a compaction purges meanwhile is seen; when the references take too much disk, the
  * whole table is built instead. The scans share the throughput of the compactions of the node.
  * <p>
- * A build ends when its rows, and the base rows read again for them, are visible to the readers of the shards. One that
+ * A build ends when its rows, and the base rows read again for them, are visible to the readers of the shards and in a
+ * durable commit of each shard, which is then recorded as built for the next start of the node. One that
  * fails is tried again after {@code shard_rebuild_backoff}, doubled at each failure in a row up to an hour. One stopped
  * by the user, or by the shutdown of the node, is not: the shards miss rows until {@link #rebuild}, a truncate or the
  * next start. A truncate ends the build and forgets what was asked for, but the tokens refused for it stay refused
@@ -118,6 +121,8 @@ public final class TableBuilds implements AutoCloseable
     private final ColumnMetadata column;
     private final ColumnFilter filter;
     private final Runnable listener;
+    private final BuildRecords records;
+    private final TableFlushes flushes;
     /** Whether the whole table is to be built. Guarded by this. */
     private boolean whole;
     /** Whether the next build reads rows that the index refuses its queries without. Guarded by this. */
@@ -158,8 +163,14 @@ public final class TableBuilds implements AutoCloseable
      * @param queues of the open shards
      * @param column of the documents
      * @param listener told when a build ends, after which {@link #isDone} may have changed
+     * @param records told what is built, once {@code flushes} has committed it
      */
-    public TableBuilds(ColumnFamilyStore table, TableQueues queues, ColumnMetadata column, Runnable listener)
+    public TableBuilds(ColumnFamilyStore table,
+                       TableQueues queues,
+                       ColumnMetadata column,
+                       Runnable listener,
+                       TableFlushes flushes,
+                       BuildRecords records)
     {
         this.table = table;
         this.queues = queues;
@@ -167,6 +178,8 @@ public final class TableBuilds implements AutoCloseable
         this.filter = ColumnFilter.selection(RegularAndStaticColumns.of(column));
         this.listener = listener;
         this.unbuilt = new UnbuiltRanges(table.metadata().toString());
+        this.flushes = flushes;
+        this.records = records;
     }
 
     /**
@@ -541,6 +554,8 @@ public final class TableBuilds implements AutoCloseable
         private Throwable failure;
         /** The scans that have not ended. Guarded by this. */
         private int scans;
+        /** Given by the records before the build looks at the sstables. Written before the scans start. */
+        private long begun;
 
         Build(boolean whole,
               boolean awaited,
@@ -594,6 +609,9 @@ public final class TableBuilds implements AutoCloseable
             {
                 if (whole && !cancelled)
                     flush();
+                begun = records.begin();
+                if (whole && !cancelled)
+                    addPending();
             }
             catch (Throwable t)
             {
@@ -683,6 +701,24 @@ public final class TableBuilds implements AutoCloseable
                 throw new IllegalStateException("The flush of " + table.metadata() + " left rows in its memtables");
         }
 
+        /**
+         * A build of the whole table may start after the references to the sstables added were given back.
+         */
+        private void addPending()
+        {
+            Refs<SSTableReader> pending = records.referencePending();
+            synchronized (TableBuilds.this)
+            {
+                // the end of a failed build gives them to the next one
+                for (Refs<SSTableReader> references : added)
+                {
+                    for (SSTableReader sstable : references)
+                        pending.releaseIfHolds(sstable);
+                }
+                added.add(pending);
+            }
+        }
+
         private List<Memtable> memtablesWithRows()
         {
             List<Memtable> memtables = new ArrayList<>();
@@ -707,7 +743,7 @@ public final class TableBuilds implements AutoCloseable
                     scanners.add(scanner);
                     bytes += scanner.getLengthInBytes();
                 }
-                Scan scan = new Scan(shard, scanners, bytes, truncates);
+                Scan scan = new Scan(shard, sstables, scanners, bytes, truncates);
                 try (NonThrowingCloseable tracked = CompactionManager.instance.active.onOperationStart(scan))
                 {
                     if (!scan.run() && !cancelled)
@@ -724,6 +760,7 @@ public final class TableBuilds implements AutoCloseable
         private final class Scan extends IndexOperation
         {
             private final ShardQueue shard;
+            private final Collection<SSTableReader> sstables;
             private final List<ISSTableScanner> scanners;
             private final long totalBytes;
             private final long truncates;
@@ -732,10 +769,15 @@ public final class TableBuilds implements AutoCloseable
             /** The bytes read that the rate limiter has counted. */
             private long throttledBytes;
 
-            Scan(ShardQueue shard, List<ISSTableScanner> scanners, long totalBytes, long truncates)
+            Scan(ShardQueue shard,
+                 Collection<SSTableReader> sstables,
+                 List<ISSTableScanner> scanners,
+                 long totalBytes,
+                 long truncates)
             {
                 super(table.metadata, tableDirectory(shard), new File(shard.shardDirectory()), totalBytes);
                 this.shard = shard;
+                this.sstables = sstables;
                 this.scanners = scanners;
                 this.totalBytes = totalBytes;
                 this.truncates = truncates;
@@ -751,7 +793,7 @@ public final class TableBuilds implements AutoCloseable
             }
 
             /**
-             * @return whether every row read was applied and is visible to the readers of the shard
+             * @return whether every row read was applied, is visible to the readers of the shard and is committed
              */
             private boolean run() throws IOException, InterruptedException
             {
@@ -761,6 +803,13 @@ public final class TableBuilds implements AutoCloseable
                 if (!awaitApplied() || !awaitApplied() || shard.hasFailed() || shard.startedTruncates() != truncates)
                     return false;
                 shard.refresh();
+                if (!flushes.commit(shard, this::ends) || shard.startedTruncates() != truncates)
+                    return false;
+                Set<SSTableId> read = new HashSet<>();
+                for (SSTableReader sstable : sstables)
+                    read.add(sstable.descriptor.id);
+                // after the commit: a crash in between only costs building the rows again
+                records.built(shard.slice(), whole, read, begun);
                 return true;
             }
 

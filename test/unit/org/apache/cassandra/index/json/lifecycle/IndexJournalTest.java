@@ -109,7 +109,11 @@ public class IndexJournalTest extends CQLTester
         ColumnFamilyStore table = getCurrentColumnFamilyStore();
         JsonIndex index = createJsonIndex();
         LiveShards shards = index.lifecycle().shards();
-        Checkpoint state = shards.journal().journal().read(JournalState::checkpoint);
+        // the first checkpoint of each file says it, whatever the build of the rows has recorded since
+        List<Path> files = files(shards.indexDirectories().get(0).resolve("journal"));
+        assertThat(files).hasSize(2);
+        Checkpoint state = read(files.get(0));
+        assertThat(read(files.get(1))).isEqualTo(state);
 
         IndexMetadata metadata = index.getIndexMetadata();
         String nonce = index.lifecycle().view().nonce();
@@ -148,13 +152,6 @@ public class IndexJournalTest extends CQLTester
         assertThat(entry.mode().known()).isEqualTo(PendingEntry.Mode.PLAIN);
         assertThat(entry.cause().known()).isEqualTo(PendingEntry.Cause.FIRST_BUILD);
         assertThat(entry.report().known()).isEqualTo(PendingEntry.Report.NOT_INDEXED);
-
-        // the first checkpoint of each file says it, without another record
-        Path directory = shards.indexDirectories().get(0).resolve("journal");
-        List<Path> files = files(directory);
-        assertThat(files).hasSize(2);
-        for (Path file : files)
-            assertThat(read(file)).isEqualTo(state);
     }
 
     static List<Path> files(Path directory) throws IOException
@@ -168,7 +165,7 @@ public class IndexJournalTest extends CQLTester
         return files;
     }
 
-    /** @return the checkpoint of a file that holds nothing else */
+    /** @return the checkpoint of a file, which may be written meanwhile */
     static Checkpoint read(Path file) throws IOException
     {
         List<JournalEntry> entries = new ArrayList<>();
@@ -177,11 +174,12 @@ public class IndexJournalTest extends CQLTester
         {
             result = JournalFileReader.read(channel, Murmur3Partitioner.instance, entries::add);
         }
-        assertThat(result.status()).isEqualTo(JournalFileReader.Status.COMPLETE);
+        assertThat(result.status()).isIn(JournalFileReader.Status.COMPLETE, JournalFileReader.Status.TORN_TAIL);
+        assertThat(result.isCheckpointDamaged()).isFalse();
         assertThat(result.header().bootCounter()).isEqualTo(IndexJournal.FIRST_BOOT);
         Checkpoint.Assembler assembler = new Checkpoint.Assembler();
         for (JournalEntry entry : entries)
-            assertThat(assembler.add(entry.record())).isTrue();
+            assembler.add(entry.record());
         return assembler.checkpoint();
     }
 
@@ -210,6 +208,8 @@ public class IndexJournalTest extends CQLTester
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         LiveShards shards = createJsonIndex().lifecycle().shards();
+        // the opening records that the table has no row
+        assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
         long durable = shards.journal().durableSequence();
         assertThat(durable).isPositive();
         insertAndFlush(1);

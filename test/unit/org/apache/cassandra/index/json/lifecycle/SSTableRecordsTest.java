@@ -162,7 +162,10 @@ public class SSTableRecordsTest extends CQLTester
         createIndexAsync("CREATE CUSTOM INDEX " + name + " ON %s (doc) USING 'JsonIndex'");
         JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name);
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
-        return index.lifecycle().shards();
+        LiveShards shards = index.lifecycle().shards();
+        // what is received stays pending: see BuildRecordsTest for what the builds record
+        shards.builds().close();
+        return shards;
     }
 
     private SSTableReader flushKeys(int keys) throws Throwable
@@ -479,7 +482,7 @@ public class SSTableRecordsTest extends CQLTester
 
     /**
      * Sstables removed without a rewrite leave ranges to check, from their first to their last token, and are no longer
-     * referenced. A truncate leaves none, but the whole ring as not indexed.
+     * referenced. A truncate leaves none.
      */
     @Test
     public void testDrops() throws Throwable
@@ -500,7 +503,18 @@ public class SSTableRecordsTest extends CQLTester
         SSTableReader imported = importKeys(table, 10);
         assertThat(shards.sstableRecords().referenced()).containsExactly(imported.descriptor.id);
         table.truncateBlocking();
-        assertTruncated(shards);
+        // the table is found without a row: nothing is pending but in the ranges to check, those of the drop and those
+        // of the import, which was not built
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).untilAsserted(() -> {
+            List<Range<Token>> pending = new ArrayList<>();
+            for (PendingEntry entry : shards.pending())
+                pending.addAll(entry.ranges());
+            List<Range<Token>> toCheck = new ArrayList<>(ranges);
+            toCheck.addAll(wholeOf(imported));
+            assertThat(Range.normalize(pending)).isEqualTo(Range.normalize(toCheck));
+        });
+        assertThat(toCheck(shards)).containsOnlyKeys("RECONCILE INCOMPLETE", "IMPORT NOT_INDEXED");
+        assertThat(sources(shards)).isEmpty();
         assertThat(live(table)).isEmpty();
         assertThat(known(shards)).isEmpty();
         assertThat(state(shards).openTransactions()).isEmpty();
@@ -696,6 +710,7 @@ public class SSTableRecordsTest extends CQLTester
     {
         createDocuments();
         LiveShards shards = createIndex();
+        flushKeys(10);
         options().flush_wait_timeout = new DurationSpec.LongMillisecondsBound("60s");
         try (Fault sync = FaultPoints.stop(SYNC_JOURNAL))
         {

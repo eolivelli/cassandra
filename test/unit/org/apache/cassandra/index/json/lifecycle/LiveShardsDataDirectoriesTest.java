@@ -42,6 +42,7 @@ import org.apache.cassandra.index.json.engine.SearchCursor;
 import org.apache.cassandra.index.json.engine.SearchRequest;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.journal.Checkpoint;
 import org.apache.cassandra.index.json.journal.JournalState;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.ShardPaths;
@@ -133,14 +134,17 @@ public class LiveShardsDataDirectoriesTest extends CQLTester
         }
         assertThat(used).hasSize(2);
         assertThat(shards.indexDirectories()).containsExactlyInAnyOrderElementsOf(used);
-        // each of the two directories has a copy of the journal
+        // each of the two directories has a copy of the journal, whose first checkpoint names the shards
+        Set<Checkpoint> checkpoints = new HashSet<>();
         for (Path directory : used)
         {
             List<Path> files = IndexJournalTest.files(directory.resolve("journal"));
             assertThat(files).hasSize(1);
-            assertThat(IndexJournalTest.read(files.get(0)))
-            .isEqualTo(shards.journal().journal().read(JournalState::checkpoint));
+            checkpoints.add(IndexJournalTest.read(files.get(0)));
         }
+        assertThat(checkpoints).hasSize(1);
+        assertThat(checkpoints.iterator().next().shards())
+        .isEqualTo(shards.journal().journal().read(JournalState::checkpoint).shards());
 
         for (int key = 0; key < ROWS; key++)
             execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + '}');

@@ -102,10 +102,10 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <p>
  * The rows that the table holds before the queues open, and the writes whose indexer ran before, are left to the
  * {@linkplain #builds builds}, which the {@link IndexLifecycle} asks for. The {@link IndexJournal} names the shards,
- * says that the ring is pending and records the flushes (see {@link FlushRecords}) and the other changes of the sstables
- * of the table (see {@link SSTableRecords}); it does not record the builds yet, so what the shards commit is not enough
- * for a restart: the next opening deletes the files of the index, its journal included, and starts again from empty
- * shards. A startup that opens the shards a journal names must not delete them.
+ * says that the ring is pending and records the flushes (see {@link FlushRecords}), the other changes of the sstables
+ * of the table and what the builds read (see {@link SSTableRecords}). Nothing reads it at a start yet: the next opening
+ * deletes the files of the index, its journal included, and starts again from empty shards. A startup that opens the
+ * shards a journal names must not delete them.
  * <p>
  * The {@link IndexLifecycle} of the index opens it once and closes it. A truncate and the close may come from two
  * threads: each of them holds the shards from its first change of them to its last. A read may find a shard closed.
@@ -325,8 +325,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                     indexDirectories);
         return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, journal, queues, refreshes,
                               flushes, records, sstables,
-                              new TableBuilds(table, queues, view.column(), buildEnded), settings, documents, node,
-                              writes);
+                              new TableBuilds(table, queues, view.column(), buildEnded, flushes, sstables), settings,
+                              documents, node, writes);
     }
 
     /**

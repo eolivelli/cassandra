@@ -78,6 +78,9 @@ public final class TableFlushes
     private static final Logger logger = LoggerFactory.getLogger(TableFlushes.class);
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
+    /** How often a wait for a commit looks whether it is stopped. */
+    private static final long COMMIT_POLL_MILLIS = 100;
+
     private final String table;
     private final TableQueues queues;
     private final NodeFlushes node;
@@ -409,6 +412,31 @@ public final class TableFlushes
                     Thread.currentThread().interrupt();
                     return false;
                 }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Commits the changes that the shard has now, as a flush does, and waits for it, however long it takes: not for a
+     * flush thread.
+     *
+     * @param isStopped looked at now and then, ends the wait
+     * @return whether they are committed; false when the shard fails or closes, or when stopped
+     */
+    public boolean commit(ShardQueue queue, BooleanSupplier isStopped) throws InterruptedException
+    {
+        long target = queue.appliedChanges();
+        if (queue.committedChanges() < target)
+            requestCommit(queue);
+        synchronized (this)
+        {
+            while (queue.committedChanges() < target)
+            {
+                if (closed || queue.hasFailed() || queue.isClosed() || isStopped.getAsBoolean())
+                    return false;
+                // a commit that ends notifies
+                wait(COMMIT_POLL_MILLIS);
             }
         }
         return true;

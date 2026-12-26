@@ -544,6 +544,7 @@ public final class IndexLifecycle
         if (holdsNoRow)
         {
             open.builds().tableIsEmpty();
+            open.sstableRecords().tableIsEmpty();
         }
         else
         {
