@@ -525,13 +525,13 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | Field | Content |
 | :--- | :--- |
 | version | of this payload, one byte |
-| search id | a UUID per attempt, used by the cancel verb |
+| search id | a UUID per request, not per attempt: the replica also drops a request that comes after its cancellation |
 | table id, expression | the bytes of the custom expression, with the fingerprint (section 10.1) |
 | kind | sort, BM25, vector, count, aggregation |
 | ranges | the exact token ranges of the attempt |
 | page start | absent, a position, or a cursor (sort keys, token, key or its hash): only entries whose **current** position is after it are wanted. Sort only |
 | continue after | absent in the first request to an attempt, then its bound: only entries whose position **in the index** is after it are examined. When it is present the documents without a usable sort key are not read again. Sort only |
-| max entries, max bytes | the limits of this answer |
+| max entries, max bytes | the limits of this answer. The replica lowers the bytes to its own `search_merge_space` and to half of `internode_max_message_size` |
 | accept incomplete | false: incomplete ranges are left out and listed; true: they are searched |
 | nowInSec | of the statement: replicas and matcher must agree on what is expired |
 | elapsed | time since the statement started, for `"refresh": "wait_for"` |
@@ -552,7 +552,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | | |
 | :--- | :--- |
 | Threads | never the read stage. The verb handler only admits the request; its segments run on the search executor (`search_threads`, half of the cores by default), and the last one sends the answer. Segments of different requests take turns, and one request holds at most half of the threads. Segments of a vector search run on their own executor (`vector_search_threads`) |
-| Admission on the replica | `search_max_concurrent` slots; a request costs the part of the node's ranges it covers, at least an eighth of a slot. Beyond, it waits at most `search_queue_timeout` (default 250 ms), then answers `INDEX_OVERLOADED`. A vector request takes no slot: it is admitted by its estimated cost ([section 14.2](07-SEARCH.md)) |
+| Admission on the replica | `search_max_concurrent` slots; a request costs the part of the node's ranges it covers, at least an eighth of a slot. A request without a slot or a thread `search_queue_timeout` (default 250 ms) after it came is answered with `INDEX_OVERLOADED`. A vector request takes no slot: it is admitted by its estimated cost ([section 14.2](07-SEARCH.md)) |
 | Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once** per statement; a second overload fails it with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which a driver retries on another coordinator when the statement is marked idempotent. A filter or a sort whose coordinator cannot make its first reservation in `search_space`, and a statement refused by the limits below, get that error instead: another coordinator may have room (section 10.3) |
 | Admission at the coordinator | a statement holds a thread of the native request stage until it ends, so their number is limited: `search_max_statements` (default a quarter of `native_transport_max_threads`, 32) sorted, BM25 and vector statements, and `aggregation_max_statements` (default 8, at most an eighth of those threads and at least 1) counts and aggregations. Beyond, the statement fails at once with the protocol's overloaded error, which names the setting. The sum of the two is at most half of `native_transport_max_threads`: at startup larger values are lowered to fit, neither below 1, with a warning; `nodetool json_index set` refuses them |
 | Slow attempts | the rule of section 10.3, with the same `search_max_moved`; the unit of choice is the whole attempt: either its own answer or those of all its substitutes, whichever is complete first |
@@ -599,10 +599,15 @@ after reconciliation, so replica filtering protection is not involved.
   frontier reaches it.
 - **Documents without a usable sort key.** A document cut at the root may carry the "missing" key in place of its
   value; a placeholder and a rejected document ([section 6.6](04-WRITE-PATH.md)) have none. The search excludes them
-  by their terms: `_trunc` "cut at the root", and `_recheck` without `_doc`. The replica reads those rows, inside its
+  by their terms: `_trunc` "cut at the root", and `_recheck` without `_doc`. A sort by `_id` alone leaves out the second
+  only: a document cut at the root has the key of its `_id`. It is then in place whether it matches or not, and the
+  coordinator, which reads the row, drops it if it does not. The replica reads the rows of the documents left out, inside its
   ranges and one at a time, for the **first** request of an attempt only, and sends all that match and lie after the
   page start, those after the bound included, at their computed position and marked out of place. Neither the number of
-  entries nor the byte limit cuts them. Other cuts do not affect sort keys, which are computed from the parsed
+  entries nor the byte limit cuts them. **A document that loses its key between two requests** of an attempt, because
+  it grew over the size limit, is in no answer when it lies after the first bound: the first request found it sorted
+  after the bound, and the next one leaves it out. The statement then lacks a row that matched all the time, at one
+  position. Row 9.5b of the plan has the remedy. Other cuts do not affect sort keys, which are computed from the parsed
   document, and a legacy cell (`_recheck` with `_doc`) has a valid key: both are sorted normally.
 - **Documents without a usable score.** A BM25 sort leaves out the documents without indexed text (placeholders,
   rejected documents, documents over `max_document_bytes` or `max_parsed_values`) and a note counts them. Placeholders

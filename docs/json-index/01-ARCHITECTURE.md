@@ -32,7 +32,7 @@ document. This document holds sections 2, 3; section numbers are shared by all t
 | the memtable type flushes and replays the commit log (`PersistentMemoryMemtable` is rejected) | statement |
 | the table has no materialized view (a view changes how streams and writes reach the table; not designed) | statement |
 | no custom `IndexBuildDecider` is configured (CNDB) | statement |
-| every node of the cluster runs a release that has the index, and `storage_compatibility_mode` of the coordinator is not before 5. An unknown minimum version is a rejection | statement |
+| every node of the cluster runs a release that has the index, and `storage_compatibility_mode` of the coordinator is not before 5. A node whose release gossip does not know is a rejection | statement |
 | the operator has set `json_index.allow_create` on the coordinator of the statement | statement |
 | an index without `path`: the table has no document index yet. A path index: the table has a document index, on the same column | statement |
 | every feature the options use is in the releases of all the nodes ([section 5.1](03-CQL.md)). The first release accepts the document index only | statement |

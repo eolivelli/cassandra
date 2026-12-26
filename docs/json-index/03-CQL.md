@@ -56,7 +56,7 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - **Which release accepts what.** The first release accepts the document index, with its `sort_paths`. A `path`
   (analyzer, `sortable`, `wildcard`, `values`, vector options) is rejected with an `InvalidRequestException` that names
   the feature. Each feature is enabled when the minimum version of the cluster is a release that ships it; an
-  unknown minimum is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but
+  unknown release is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but
   cannot tell an HCD 2 build without the index from one with it: `json_index.allow_create` stays false until every node
   runs a release with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A
   table gets further sort paths later through path indexes with `sortable`. The documents have the fields of the sort
@@ -336,7 +336,9 @@ three `RequestFailureReason` codes of its own: `INDEX_OVERLOADED`, `INDEX_RESULT
 A search verb that reaches a node which has opened no JSON index fails with `INCOMPATIBLE_SCHEMA`, since the node cannot
 read the message.
 
-**Version gates.** DDL is gated on the minimum version of the cluster; an unknown minimum is a rejection. A query is
+**Version gates.** DDL is gated on the minimum version of the cluster. `Gossiper.getMinVersion()` does not give it for a
+minute counted from the first question; the oldest release of the nodes in gossip and in the ring is then used, and a
+node whose release is unknown is a rejection that names it. A query is
 gated by the release versions of **the replicas it contacts**, which gossip always has for a live node: a gate on the
 cluster minimum would reject queries for a minute after every coordinator restart. The check is part of replica
 planning (`Index.QueryPlan.filterReplicas(keyspace, consistencyLevel, range, endpoints)`,
