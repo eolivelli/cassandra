@@ -423,7 +423,8 @@ Goal: the index can be created on existing data and follows every topology chang
 | 5.15 | Dtests of topology: bootstrap, `bootstrap resume`, replace, decommission, `move`, `nodetool rebuild`, repair, import, several data directories, a crash in each; one run with **16 vnodes** and one on a table with **CDC**, whose streams go through the write path | T | 5.5, 5.6 | L | 2, 9.2 |
 | 5.16 | **Randomized model test on several nodes**: writes at several levels, hints, repair, restarts, streaming, splits, compared with a full scan at rest; the crash rows of section 6.5 on splits and on shards built beside a serving one | T | 5.3, 5.6 | L | 3.2, 6.5, 16 |
 | 5.17 | Measurement: build of 100 million documents on an idle node and under live load, with the ingest it leaves | T | 5.2, 5.8 | M | 6.7, 9.1 |
-| 5.18 | **Incomplete ranges in the answers of a filter**: a replica reports them (`IndexReadResult`), and the statement gives the client a warning. Small imports refuse until then | C | 2.13a | S | 10.4, 10.6 |
+| 5.18 | **Incomplete ranges in the answers of a filter**: a replica reports them (`IndexReadResult`) and still searches them; the statement gives the client a warning when an answer used was incomplete, once for each response, and logs it at a limited rate for each index. The start of its text, `The answer of the JSON index `, is a contract with the Data API, pinned in `DataApiStatementsTest`. Uses the report types of the sorted searches. Small imports refuse until then | C | 2.13a, 9.5b | S | 9.1, 10.6 |
+| 5.19 | A range reported incomplete is read from another replica first, and from the incomplete one when none is left, or the read fails with `"strict": true`. Needs the coordinator of the range reads to accept an incomplete answer after it has tried the others | C, F | 5.18 | M | 10.4, 10.6 |
 
 | Set | Tasks | Files | After |
 | :--- | :--- | :--- | :--- |

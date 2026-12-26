@@ -844,6 +844,13 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   for repair `large_repair_percent` (default 10): a repair that restores a lost disk brings whole ranges. For the
   survivors of a truncate, one `build_window_bytes` ([section 12](05-BUILDS-LIFECYCLE.md)). Both levels are read from
   the pending set ([sections 9.2, 9.3](05-BUILDS-LIFECYCLE.md)).
+- **First version of the incomplete reports, for filters.** The coordinator accepts the answer of an incomplete replica
+  as it is and gives the client a warning whenever one was used, at every level: one complete replica is not enough, as
+  the incomplete one can have a newer version that matches and that it has not indexed. The warning is given once for
+  each response, and starts with "The answer of the JSON index". Preferring other replicas, and `strict`, come later
+  (row 5.19 of the plan).
+- **A read of one partition** has no message in which a replica can report a range, so a replica refuses it when its key
+  is in a range not indexed or incomplete.
 - **For one vector index only.** A range can be indexed in Lucene while its vectors are not in the store yet
   ([section 14.2](07-SEARCH.md)). Its report then carries the name of the vector index, and only queries sorted by that
   index use it; the range serves every other query.

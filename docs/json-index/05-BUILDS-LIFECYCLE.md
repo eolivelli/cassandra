@@ -271,10 +271,13 @@ commit by the build and no resume where it ended.
   replicas that one repair writes to would refuse at once. The estimate counts at least one interval of the partition
   index for each sstable, so a repair of a table of a few hundred keys passes for large. The first failure of its build
   ends the exception.
-  - At `QUORUM`, `LOCAL_QUORUM` and `ALL` nothing is missed: the coordinator reads from every replica it asked the rows
-    that one of them returned.
+  - At `QUORUM`, `LOCAL_QUORUM` and `ALL` the coordinator reads from every replica it asked the rows that one of them
+    returned, so a row that another replica finds is not missed. A query can still miss one, until the end of the build,
+    when only this replica, of those asked, has the version that matches and has not indexed it: the others hold an older
+    version, or none, and return nothing, while a base read finds it.
   - **At `ONE` and `LOCAL_ONE`** a query can miss, until the end of the build, rows that a base read on this replica
-    finds, up to all those of the repair. Nothing reports it.
+    finds, up to all those of the repair.
+  - Nothing reports either case yet: row 5.18 of the plan gives the client a warning, at every level.
   - Top-K reads skip that completion, so the exception has to be looked at again before sorts are served
     ([section 10.4](06-READ-PATH.md)).
 
