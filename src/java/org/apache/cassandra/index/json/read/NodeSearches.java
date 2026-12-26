@@ -44,6 +44,7 @@ import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
+import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.net.JsonIndexVerbs;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
@@ -74,6 +75,7 @@ public final class NodeSearches implements SortCoordinator.Searches
 
     private final SearchExecutor executor;
     private final Function<ColumnFamilyStore, IndexReads> indexes;
+    private final SearchSpace space;
     private final LongSupplier clock;
     private volatile boolean stopped;
     private final Map<TimeUUID, Search> searches = new ConcurrentHashMap<>();
@@ -87,13 +89,18 @@ public final class NodeSearches implements SortCoordinator.Searches
 
     /**
      * @param indexes gives the reads of the document index of a table, null when it has none
+     * @param space for the memory of the searches
      * @param clock in nanoseconds, the approximate clock of the deadlines of the messages
      */
     @VisibleForTesting
-    NodeSearches(SearchExecutor executor, Function<ColumnFamilyStore, IndexReads> indexes, LongSupplier clock)
+    NodeSearches(SearchExecutor executor,
+                 Function<ColumnFamilyStore, IndexReads> indexes,
+                 SearchSpace space,
+                 LongSupplier clock)
     {
         this.executor = executor;
         this.indexes = indexes;
+        this.space = space;
         this.clock = clock;
     }
 
@@ -130,7 +137,7 @@ public final class NodeSearches implements SortCoordinator.Searches
             int count = settings.search_threads;
             threads = executorFactory().pooled("JsonIndexSearch", count);
             SearchExecutor executor = new SearchExecutor(threads, count, settings.search_max_concurrent);
-            NodeSearches installed = new NodeSearches(executor, indexes, approxTime::now);
+            NodeSearches installed = new NodeSearches(executor, indexes, SearchSpace.node(), approxTime::now);
             JsonIndexVerbs.installSearch(SortRequest.serializer, SortAnswer.serializer, installed::receive);
             JsonIndexVerbs.installCancel(TimeUUID.Serializer.instance, message -> installed.cancel(message.payload));
             searches = installed;
@@ -306,7 +313,8 @@ public final class NodeSearches implements SortCoordinator.Searches
                         return;
                     }
                 }
-                SortSearch prepared = index.sortSearch(table, request, this::isStopped);
+                SortSearch prepared = index.sortSearch(table, request, space, executor.maxActivePerRequest(),
+                                                       this::isStopped);
                 search = prepared;
                 List<Runnable> tasks = prepared.tasks();
                 if (tasks.isEmpty())

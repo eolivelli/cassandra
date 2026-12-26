@@ -275,7 +275,10 @@ public class JsonIndexOptions
     /** Largest number of keys read in one batch of completion reads. */
     public volatile int fetch_window = 128;
 
-    /** Memory of all the requests this node coordinates. Default: 1/32 of the heap. */
+    /**
+     * Memory of all the requests this node coordinates, and of the entries of the sorted searches it runs for any
+     * coordinator. Default: 1/32 of the heap.
+     */
     @Nullable
     public DataStorageSpec.LongBytesBound search_space;
 

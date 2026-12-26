@@ -32,17 +32,23 @@ import java.util.TreeMap;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 
 import org.awaitility.Awaitility;
+import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.runner.RunWith;
 
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -66,6 +72,7 @@ import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.query.QuerySort;
 import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -97,8 +104,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * The replica side of sorted queries, on the shards of a real index.
  */
+@RunWith(BMUnitRunner.class)
 public class SortSearchTest extends CQLTester
 {
+    /** Set for the threads that read a row to wait, once there is one. */
+    @Nullable
+    private static volatile CountDownLatch rowsWait;
+    private static final Semaphore rowsRead = new Semaphore(0);
+
     private static final int ROWS = 200;
     private static final long MIB = 1 << 20;
     private static final long INTERVAL_MS = TimeUnit.HOURS.toMillis(1);
@@ -168,6 +181,7 @@ public class SortSearchTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(mode);
         assertThat(searches.size()).isZero();
         assertThat(RunningQueries.node().running()).isEmpty();
+        assertThat(SearchSpace.node().reserved()).isZero();
     }
 
     private static JsonIndexOptions settings()
@@ -179,7 +193,7 @@ public class SortSearchTest extends CQLTester
     {
         return new NodeSearches(new SearchExecutor(started::add, threads, slots),
                                 table -> table == getCurrentColumnFamilyStore() ? index.reads() : null,
-                                approxTime::now);
+                                SearchSpace.node(), approxTime::now);
     }
 
     /** Waits until the indexer threads have applied what the shards have queued, which no reader shows yet. */
@@ -457,6 +471,61 @@ public class SortSearchTest extends CQLTester
         assertThat(keys(answer(with(all, all.table, tokens, all.nowInSec)))).isEqualTo(expected);
     }
 
+    /** Called by a rule. */
+    public static void rowIsRead() throws InterruptedException
+    {
+        CountDownLatch latch = rowsWait;
+        if (latch != null)
+        {
+            rowsRead.release();
+            latch.await(1, TimeUnit.MINUTES);
+        }
+    }
+
+    /** One thread reads the rows of a request. The others leave their shards to it and go on with other searches. */
+    @Test
+    @BMRule(name = "row read by a sort",
+            targetClass = "org.apache.cassandra.index.json.read.SortSearch",
+            targetMethod = "read",
+            targetLocation = "AT ENTRY",
+            action = "org.apache.cassandra.index.json.read.SortSearchTest.rowIsRead()")
+    public void noThreadWaitsForTheRowsOfAnotherShard() throws Throwable
+    {
+        writeRows();
+        for (int k = 0; k < 40; k++)
+            write(k, large(k));
+        refresh();
+        Outcome outcome = start(request(BY_AGE, null, null, 1000, MIB));
+        started.poll().run();
+        assertThat(started).hasSize(2);
+
+        CountDownLatch latch = new CountDownLatch(1);
+        rowsRead.drainPermits();
+        rowsWait = latch;
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try
+        {
+            Future<?> first = threads.submit(started.poll());
+            assertThat(rowsRead.tryAcquire(1, TimeUnit.MINUTES)).isTrue();
+            // it ends though its shard has rows to read
+            threads.submit(started.poll()).get(1, TimeUnit.MINUTES);
+            assertThat(first.isDone()).isFalse();
+            assertThat(outcome.answer).isNull();
+            rowsWait = null;
+            latch.countDown();
+            first.get(1, TimeUnit.MINUTES);
+        }
+        finally
+        {
+            rowsWait = null;
+            latch.countDown();
+            threads.shutdown();
+        }
+        assertThat(rowsRead.tryAcquire()).as("another row was read at the same time").isFalse();
+        runAll();
+        assertThat(keys(outcome.answer)).containsExactlyInAnyOrderElementsOf(allRows(TOKEN));
+    }
+
     /** They are read from the table, whatever the limits of the answer. */
     @Test
     public void documentsThatTheIndexCannotSortAreReadApart() throws Throwable
@@ -564,6 +633,34 @@ public class SortSearchTest extends CQLTester
             }
             assertThat(requests).as("limit " + limit).isEqualTo((25 + perRequest - 1) / perRequest);
             assertThat(read.get(0)).isEqualTo(all.get(25));
+        }
+    }
+
+    /** Its memory is that of the coordinated statements too: a search holds what it reserved until it ends. */
+    @Test
+    public void searchReservesItsMemory() throws Throwable
+    {
+        writeRows();
+        Outcome outcome = start(request(BY_AGE, null, null, 10, MIB));
+        started.poll().run();
+        // nothing before it has a thread
+        assertThat(SearchSpace.node().reserved()).isZero();
+        started.poll().run();
+        int tasks = Math.min(2, index.lifecycle().shards().shards().size());
+        assertThat(SearchSpace.node().reserved()).isEqualTo((1 + tasks) * 10 * 1024L);
+        runAll();
+        assertThat(outcome.answer.entries).hasSize(10);
+        assertThat(SearchSpace.node().reserved()).isZero();
+
+        long all = settings().search_space.toBytes();
+        SearchSpace.node().reserveAnyway(all);
+        try
+        {
+            assertThat(failure(request(BY_AGE, null, null, 10, MIB))).isEqualTo(RequestFailureReason.INDEX_OVERLOADED);
+        }
+        finally
+        {
+            SearchSpace.node().release(all);
         }
     }
 
@@ -971,7 +1068,7 @@ public class SortSearchTest extends CQLTester
         SortRequest request = request(BY_AGE, null, null, 10, MIB);
         searches = new NodeSearches(new SearchExecutor(started::add, 4, 8), table -> {
             throw new IllegalStateException("test");
-        }, approxTime::now);
+        }, SearchSpace.node(), approxTime::now);
         assertThat(failure(request)).isEqualTo(RequestFailureReason.UNKNOWN);
     }
 
@@ -1247,7 +1344,7 @@ public class SortSearchTest extends CQLTester
         {
             searches = new NodeSearches(new SearchExecutor(threads, 4, 8),
                                         table -> table == getCurrentColumnFamilyStore() ? index.reads() : null,
-                                        approxTime::now);
+                                        SearchSpace.node(), approxTime::now);
             assertThat(index.lifecycle().shards().shards().size()).isGreaterThan(1);
             for (int seed = 0; seed < 25; seed++)
             {
@@ -1379,7 +1476,9 @@ public class SortSearchTest extends CQLTester
                         continue;
                     }
                     Integer previous = page.put(entry.position, k);
-                    assertThat(previous == null || entry.isOutOfPlace || touched.contains(k)).as(description + ": twice " + k).isTrue();
+                    assertThat(previous == null || entry.isOutOfPlace || touched.contains(k))
+                    .as(description + ": twice " + k)
+                    .isTrue();
                 }
                 assertThat(inPlace).as(description).isLessThanOrEqualTo(maxEntries);
                 if (answer.bound != null && touched.isEmpty())

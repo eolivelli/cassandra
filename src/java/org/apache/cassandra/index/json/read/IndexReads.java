@@ -74,6 +74,7 @@ import org.apache.cassandra.index.json.query.QuerySort;
 import org.apache.cassandra.index.json.query.ReplicaExpression;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
+import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -649,11 +650,17 @@ public final class IndexReads
 
     /**
      * @param table of this index
+     * @param space for the memory of the entries
+     * @param maxTasks how many tasks of the search run at once at most
      * @param stopped whether the request was cancelled or its time is over
      * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression or sort by its paths, or
      * if no shard is open
      */
-    SortSearch sortSearch(ColumnFamilyStore table, SortRequest request, BooleanSupplier stopped)
+    SortSearch sortSearch(ColumnFamilyStore table,
+                          SortRequest request,
+                          SearchSpace space,
+                          int maxTasks,
+                          BooleanSupplier stopped)
     {
         TableMetadata metadata = table.metadata();
         JsonExpression expression = (JsonExpression) customExpressionForReplica(metadata, request.expression);
@@ -661,7 +668,7 @@ public final class IndexReads
             throw unavailable(metadata, "the expression of the index " + index.getIndexMetadata().name +
                                         " has no sort");
         return new SortSearch(table, request, expression, openShards(metadata), replicated.get(table.keyspace), queries,
-                              stopped);
+                              space, maxTasks, stopped);
     }
 
     /**

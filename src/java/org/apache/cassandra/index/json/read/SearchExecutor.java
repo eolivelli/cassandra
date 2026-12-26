@@ -58,6 +58,14 @@ final class SearchExecutor
     }
 
     /**
+     * @return how many tasks of a request run at once at most
+     */
+    int maxActivePerRequest()
+    {
+        return maxActivePerRequest;
+    }
+
+    /**
      * The tasks of a request, which can run at the same time.
      */
     static final class Request

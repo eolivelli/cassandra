@@ -1949,7 +1949,8 @@ transparent_data_encryption_options:
   # search_max_moved: 2
   ## Largest number of keys read in one batch of completion reads.
   # fetch_window: 128
-  ## Memory of all the requests this node coordinates. Default: 1/32 of the heap.
+  ## Memory of all the requests this node coordinates, and of the entries of the sorted searches it runs for any
+  ## coordinator. Default: 1/32 of the heap.
   # search_space: 256MiB
   ## Memory of one coordinated request. Default: 64MiB, at most a quarter of search_space.
   # search_merge_space: 64MiB
