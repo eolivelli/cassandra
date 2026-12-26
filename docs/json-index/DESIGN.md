@@ -16,7 +16,9 @@ limitations under the License.
 
 # JSON index: design overview (draft 13)
 
-Status: **draft 13, implementation of the first milestones in progress**; the index cannot be created yet. Draft 13 is
+Status: **draft 13, implementation of the first milestones in progress**. On the implementation branch an index can be
+created on an empty table, behind the setting `json_index.allow_create`, and it answers filters through CQL. It is
+not usable beyond tests yet: there is no build of existing rows, no journal, no sort, count or aggregation. Draft 13 is
 draft 12 with what the implementation and its reviews changed so far. The design is written against the goal of
 **billions of documents in one table**. Every number in it is an estimate until the measurements of [section
 6.7](04-WRITE-PATH.md) exist, except where it says "measured": those come from small test programs on Lucene 9.8 and
