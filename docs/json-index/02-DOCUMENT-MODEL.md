@@ -71,7 +71,7 @@ joined by `.`.
 | `_trunc` | what was not indexed, by path (section 4.5) |
 | `_exists`, `_null` | paths present, paths holding `null` |
 | `_any`, `_anyn` | catch-all terms, catch-all numbers and dates (section 4.5) |
-| `s:_id`, `d:_id`, `l:_id`, `b:_id`, `t:_id`, `o:_id` | partition key column, single-column keys only ([section 5.4](03-CQL.md)). No JSON path can have these names: a top-level `_id` is not indexed |
+| `s:_id`, `d:_id`, `l:_id`, `b:_id`, `t:_id`, `o:_id` | partition key column, single-column keys only ([section 5.4](03-CQL.md)). With the option `id_format`, the typed field is that of the value in the key, which changes from document to document. No JSON path can have these names: a top-level `_id` is not indexed |
 | `_vord:<n>`, `_vvh:<n>` | vector id and vector hash, written with the document. **Every** document written while the vector index exists has `_vord`, whatever its kind; without a vector it is −1. The one exception is a placeholder during the backfill (below). A document without the field was written before the vector index, or by a release that does not maintain it ([section 14.2](07-SEARCH.md)) |
 
 Which fields a document has:
