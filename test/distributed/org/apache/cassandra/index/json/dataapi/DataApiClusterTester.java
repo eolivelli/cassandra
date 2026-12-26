@@ -87,9 +87,12 @@ public abstract class DataApiClusterTester extends TestBaseImpl
 
     static Cluster startCluster(Consumer<IInstanceConfig> settings) throws Throwable
     {
-        Cluster cluster = init(Cluster.build(NODES)
-                                      .withDynamicPortAllocation(true)
-                                      .withTokenCount(8)
+        return startCluster(Cluster.build(NODES).withTokenCount(8), settings);
+    }
+
+    static Cluster startCluster(Cluster.Builder builder, Consumer<IInstanceConfig> settings) throws Throwable
+    {
+        Cluster cluster = init(builder.withDynamicPortAllocation(true)
                                       .withConfig(config -> {
                                           config.with(NETWORK, GOSSIP, NATIVE_PROTOCOL)
                                                 .set("storage_compatibility_mode", "NONE")
@@ -131,19 +134,27 @@ public abstract class DataApiClusterTester extends TestBaseImpl
     }
 
     /**
-     * Inserts documents {@code {"group": g, "text": ...}}, as many in each group, without conditions, and flushes them.
+     * Inserts documents {@code {"group": g, "tag": "group<g>", ...}}, as many in each group,
+     * without conditions, and flushes them.
      */
     static void load(Cluster cluster, Client client, int groups, int groupSize)
+    {
+        load(cluster, client, groups, groupSize, 300);
+    }
+
+    static void load(Cluster cluster, Client client, int groups, int groupSize, int textBytes)
     {
         Random random = new Random(1);
         String insert = "INSERT INTO " + TABLE + " (key, tx_id, doc_json) VALUES (?, now(), ?)";
         Queue<ResultSetFuture> pending = new ArrayDeque<>();
         for (int i = 0; i < groups * groupSize; i++)
         {
-            byte[] text = new byte[300];
+            byte[] text = new byte[textBytes];
             random.nextBytes(text);
             String id = "loaded" + i;
-            String members = "'group': " + i % groups + ", 'text': '" + Base64.getEncoder().encodeToString(text) + '\'';
+            int group = i % groups;
+            String members = "'group': " + group + ", 'tag': 'group" + group + "', 'kind': 'document', " +
+                             "'text': '" + Base64.getEncoder().encodeToString(text) + '\'';
             pending.add(client.session.executeAsync(client.bind(insert, client.key(id), document(id, members))));
             if (pending.size() > 100)
                 pending.remove().getUninterruptibly();
