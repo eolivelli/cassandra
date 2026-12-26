@@ -580,6 +580,15 @@ final class CrashableFileSystem extends ForwardingFileSystem
         }
 
         @Override
+        public Map<Path, byte[]> files()
+        {
+            Map<Path, byte[]> files = new TreeMap<>();
+            for (Map.Entry<Path, Inode> name : names.entrySet())
+                files.put(name.getKey(), contents.get(name.getValue()));
+            return files;
+        }
+
+        @Override
         public void restore() throws IOException
         {
             synchronized (CrashableFileSystem.this)

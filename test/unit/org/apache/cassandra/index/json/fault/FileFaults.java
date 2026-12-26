@@ -87,6 +87,21 @@ public final class FileFaults
         return add(files, Kind.ALL, 0, "Stuck disk", Fault::hold);
     }
 
+    /** What a test does before an operation on a file, which fails when it throws. */
+    public interface Action
+    {
+        void run() throws IOException;
+    }
+
+    /**
+     * Runs the action before each operation on the files, on the thread that does it; it may take the image of a crash
+     * or arm another fault, and the operation fails with what it throws.
+     */
+    public Fault beforeEachOperation(Predicate<String> files, Action action)
+    {
+        return add(files, Kind.ALL, 0, "Action before each operation", fault -> action.run());
+    }
+
     /**
      * Applies the faults to a write.
      *

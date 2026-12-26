@@ -30,6 +30,9 @@ import com.google.common.annotations.VisibleForTesting;
  */
 public final class Checkpoint extends JournalValue
 {
+    /** Below the size of an item, for what the ids of truncated sstables do not count. */
+    private static final int ITEM_MARGIN_BYTES = 64;
+
     private final long time;
     private final long nextGenerationId;
     private final long nextShardId;
@@ -150,8 +153,12 @@ public final class Checkpoint extends JournalValue
             items.add(JournalRecord.CheckpointItem.of(entry));
         if (truncate != null)
         {
+            // the ids of a directory may take several items, which the reader joins again
             for (TruncatedSSTables sstables : truncate.sstables())
-                items.add(JournalRecord.CheckpointItem.of(sstables));
+            {
+                for (TruncatedSSTables piece : sstables.split(JournalFormat.MAX_ITEM_BYTES - ITEM_MARGIN_BYTES))
+                    items.add(JournalRecord.CheckpointItem.of(piece));
+            }
         }
         for (OpenTransaction transaction : openTransactions)
         {
@@ -311,7 +318,12 @@ public final class Checkpoint extends JournalValue
                     pending.add((CheckpointEntry) item.value());
                     break;
                 case TRUNCATED:
-                    truncated.add((TruncatedSSTables) item.value());
+                    TruncatedSSTables sstables = (TruncatedSSTables) item.value();
+                    int last = truncated.size() - 1;
+                    if (last >= 0 && truncated.get(last).dataDirectory().equals(sstables.dataDirectory()))
+                        truncated.set(last, truncated.get(last).join(sstables));
+                    else
+                        truncated.add(sstables);
                     break;
                 case OPEN_TRANSACTION:
                     openTransactions.add((OpenTransaction) item.value());

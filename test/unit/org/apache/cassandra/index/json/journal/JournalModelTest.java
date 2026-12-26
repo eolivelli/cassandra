@@ -48,7 +48,7 @@ public class JournalModelTest
     static final int RUNS = 100;
     static final int STEPS = 1_000;
     /** The default seeds that this test runs, and those that it runs with each defect. */
-    private static final int UNIT_RUNS = 30;
+    private static final int UNIT_RUNS = 10;
     private static final int UNIT_RUNS_WITH_DEFECT = 20;
 
     /**

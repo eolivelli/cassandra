@@ -61,24 +61,24 @@ public final class JournalState
     private long time;
     private long nextGenerationId;
     private long nextShardId;
-    private final TreeMap<Long, Generation> generations = new TreeMap<>();
-    private final TreeMap<Long, Shard> shards = new TreeMap<>();
+    private TreeMap<Long, Generation> generations = new TreeMap<>();
+    private TreeMap<Long, Shard> shards = new TreeMap<>();
     private long lowWaterMark;
-    private final TreeSet<Long> endedEpochs = new TreeSet<>();
+    private TreeSet<Long> endedEpochs = new TreeSet<>();
     /** By id; never sorted, since an id of an unknown kind has no order. */
-    private final LinkedHashMap<SSTableId, KnownSSTable> known = new LinkedHashMap<>();
-    private final LinkedHashMap<Key, Entry> pending = new LinkedHashMap<>();
+    private LinkedHashMap<SSTableId, KnownSSTable> known = new LinkedHashMap<>();
+    private LinkedHashMap<Key, Entry> pending = new LinkedHashMap<>();
     @Nullable
     private TruncateMarker truncate;
     private Settings settings;
-    private final LinkedHashMap<TimeUUID, Open> open = new LinkedHashMap<>();
+    private LinkedHashMap<TimeUUID, Open> open = new LinkedHashMap<>();
     /** Open transactions of a type this release does not know: kept and written again, never ended. */
-    private final List<OpenTransaction> unknownOpen = new ArrayList<>();
-    private final List<JournalRecord.CheckpointItem> unknownItems;
+    private List<OpenTransaction> unknownOpen = new ArrayList<>();
+    private List<JournalRecord.CheckpointItem> unknownItems;
     /** The new sstables of the open transactions, with the number of transactions that name each. */
-    private final HashMap<SSTableId, Integer> openOutputs = new HashMap<>();
+    private HashMap<SSTableId, Integer> openOutputs = new HashMap<>();
     /** The new sstables of open transactions that a later record proves were live. */
-    private final Set<SSTableId> wereLive = new HashSet<>();
+    private Set<SSTableId> wereLive = new HashSet<>();
     /** The gap marks of the open epochs, by epoch and target, for the targets as they are. */
     private TreeMap<Long, Map<Target, TokenRanges>> marks = new TreeMap<>();
     /** The switches that wait to be durable, oldest first. */
@@ -121,44 +121,49 @@ public final class JournalState
      */
     private JournalState(JournalState from)
     {
-        unknownItems = new ArrayList<>();
-        copyFrom(from);
+        replaceBy(from);
+        generations = new TreeMap<>(from.generations);
+        shards = new TreeMap<>(from.shards);
+        endedEpochs = new TreeSet<>(from.endedEpochs);
+        known = new LinkedHashMap<>(from.known);
+        pending = new LinkedHashMap<>(from.pending);
+        open = new LinkedHashMap<>(from.open);
+        unknownOpen = new ArrayList<>(from.unknownOpen);
+        unknownItems = new ArrayList<>(from.unknownItems);
+        openOutputs = new HashMap<>(from.openOutputs);
+        wereLive = new HashSet<>(from.wereLive);
+        marks = copy(from.marks);
     }
 
-    private void copyFrom(JournalState from)
+    /**
+     * Takes what a copy holds, which is not used any more, but not the switches that wait. It allocates nothing, so it
+     * does not fail half way.
+     */
+    private void replaceBy(JournalState from)
     {
         sequence = from.sequence;
         time = from.time;
         nextGenerationId = from.nextGenerationId;
         nextShardId = from.nextShardId;
-        generations.clear();
-        generations.putAll(from.generations);
-        shards.clear();
-        shards.putAll(from.shards);
+        generations = from.generations;
+        shards = from.shards;
         lowWaterMark = from.lowWaterMark;
-        endedEpochs.clear();
-        endedEpochs.addAll(from.endedEpochs);
-        known.clear();
-        known.putAll(from.known);
-        pending.clear();
-        pending.putAll(from.pending);
+        endedEpochs = from.endedEpochs;
+        known = from.known;
+        pending = from.pending;
         truncate = from.truncate;
         settings = from.settings;
-        open.clear();
-        open.putAll(from.open);
-        unknownOpen.clear();
-        unknownOpen.addAll(from.unknownOpen);
-        unknownItems.clear();
-        unknownItems.addAll(from.unknownItems);
-        openOutputs.clear();
-        openOutputs.putAll(from.openOutputs);
-        wereLive.clear();
-        wereLive.addAll(from.wereLive);
-        marks = copy(from.marks);
+        open = from.open;
+        unknownOpen = from.unknownOpen;
+        unknownItems = from.unknownItems;
+        openOutputs = from.openOutputs;
+        wereLive = from.wereLive;
+        marks = from.marks;
     }
 
     /**
-     * Gives the record the next sequences, one per part when it is a transaction written in parts, and applies it.
+     * Gives the record the next sequences, one per part when it is a transaction written in parts, and applies it. A
+     * failure leaves the state as it was before the record.
      *
      * @param parts the number of records the writer writes it in: 1 except for a transaction written in parts
      * @return the record with the sequence it took, that of its last part
@@ -167,27 +172,68 @@ public final class JournalState
     {
         if (parts < 1 || parts > 1 && !(record instanceof JournalRecord.TransactionRecord))
             throw new IllegalArgumentException(parts + " parts for " + record);
+        check(record);
         JournalEntry entry = new JournalEntry(sequence + parts, durableSequence, wallClock, record);
-        apply(entry);
+        JournalState before = new JournalState(this);
+        try
+        {
+            apply(entry, before);
+        }
+        catch (Throwable t)
+        {
+            for (int i = waiting.size() - 1; i >= 0; i--)
+            {
+                Waiting w = waiting.get(i);
+                if (w.sequence == entry.sequence())
+                    waiting.remove(i);
+                else if (!w.since.isEmpty() && w.since.get(w.since.size() - 1) == entry)
+                    w.since.remove(w.since.size() - 1);
+            }
+            replaceBy(before);
+            throw t;
+        }
         return entry;
     }
 
     /**
-     * Applies a record with a sequence above that of the last one: as read by a replay, or as {@link #append} gives it.
+     * Applies a record with a sequence above that of the last one, as read by a replay. A failure may leave the state
+     * half changed.
      */
     public void apply(JournalEntry entry)
     {
         if (entry.sequence() <= sequence)
             throw new IllegalStateException("The record at " + entry.sequence() + " comes after " + sequence);
-        JournalRecord record = entry.record();
+        check(entry.record());
+        apply(entry, isSwitch(entry.record()) ? new JournalState(this) : null);
+    }
+
+    /**
+     * Refuses, before anything changes, a record that the state cannot take.
+     */
+    void check(JournalRecord record)
+    {
         if (record.type() == JournalRecord.Type.CHECKPOINT || record.type() == JournalRecord.Type.CHECKPOINT_DATA
             || record.type() == JournalRecord.Type.CHECKPOINT_END)
             throw new IllegalArgumentException("A part of a checkpoint is not a record of the state: " + record);
         if (record instanceof JournalRecord.TransactionRecord && !((JournalRecord.TransactionRecord) record).isWhole())
             throw new IllegalArgumentException("A part of a transaction, not the whole one: " + record);
+        if (record instanceof JournalRecord.TransactionRecord)
+        {
+            TimeUUID transaction = ((JournalRecord.TransactionRecord) record).transaction();
+            if (open.containsKey(transaction))
+                throw new IllegalStateException("The transaction " + transaction + " is already open");
+        }
+    }
+
+    /**
+     * @param before a copy of the state, needed for a switch only
+     */
+    private void apply(JournalEntry entry, @Nullable JournalState before)
+    {
+        JournalRecord record = entry.record();
         // the frame says which records were durable when it was written
         durable(entry.durableSequence());
-        Waiting switched = isSwitch(record) ? new Waiting(entry.sequence(), record, new JournalState(this)) : null;
+        Waiting switched = isSwitch(record) ? new Waiting(entry.sequence(), record, before) : null;
         for (Waiting w : waiting)
             w.since.add(entry);
         sequence = entry.sequence();
@@ -277,8 +323,6 @@ public final class JournalState
 
     private void applyTransaction(JournalRecord.TransactionRecord record)
     {
-        if (open.containsKey(record.transaction()))
-            throw new IllegalStateException("The transaction " + record.transaction() + " is already open");
         if (record instanceof JournalRecord.Flush)
         {
             JournalRecord.Flush flush = (JournalRecord.Flush) record;
@@ -911,7 +955,7 @@ public final class JournalState
             since.subList(at, since.size()).clear();
         }
         waiting.subList(index, waiting.size()).clear();
-        copyFrom(undone.before);
+        replaceBy(undone.before);
         if (undone.record instanceof JournalRecord.SettingsChange)
             keepSettings(((JournalRecord.SettingsChange) undone.record).settings());
         for (Object event : undone.since)
@@ -1050,6 +1094,11 @@ public final class JournalState
     public long lastSequence()
     {
         return sequence;
+    }
+
+    public Settings settings()
+    {
+        return settings;
     }
 
     /**

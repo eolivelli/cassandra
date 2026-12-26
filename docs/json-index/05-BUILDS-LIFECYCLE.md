@@ -340,15 +340,23 @@ happens when a record cannot be made durable.
   replaced and clear ranges already moved. If the record cannot be made durable, the operation is undone (not a disable
   of the index or of its reads, a `pause` or its `resume`): the state becomes what the other records alone give, the
   later ones applied again without it, and the file that follows the failure starts with a checkpoint of that state.
+  - **A failed copy does not undo a switch that the other one can still make durable**: the switch is undone only when
+    no copy can, or after the timeout.
+  - The caller is told what became of the switch: *durable*; *in memory* (a disable, a `pause` or its `resume` that no
+    file holds: the command says that it will not survive a restart); *refused*, nothing was written; or *undone*.
+    **After *undone* it deletes nothing before `sync()` returns true**: neither the files that the switch was to
+    replace, nor its new ones. Until every copy in use has written its next file, the previous ones may hold the
+    switch, and a crash brings it back. What deletes files of shards checks it first (`checkNoUndoneSwitchOnDisk`).
   - **While a switch waits, the marks of the gaps are kept twice**: for the targets as they were before it, and as they
     are after it. A write dropped meanwhile marks both, and a `flush`, `pending` or `drop` record written meanwhile
     lists both, for the shards that are not open too. Otherwise a `flush` applied again after an undo would lack the gap
     of the shard that is being built again, or of the one that serves again. When the switch is durable the first marks
     are forgotten, when it is undone the second ones; the extra ranges only cost a build.
   - **Several switches may wait at once**; the undo of one applies again what came after it, the later switches
-    included, which wait again. The generation switched by a `shards` record only becomes serving; the old one leaves
-    by its own `generation` record. A `settings` switch that waits is undone, except a disable (of the index or of its
-    reads), a `pause` and its `resume`: an enable is undone, also of the reads.
+    included, which wait again. The writer undoes all those that wait together, the last one first, as none of them can
+    become durable in the files given up. The generation switched by a `shards` record only becomes serving; the old one
+    leaves by its own `generation` record. A `settings` switch that waits is undone, except a disable (of the index or
+    of its reads), a `pause` and its `resume`: an enable is undone, also of the reads.
   - **The node starts no operation of its own that changes the targets while a switch waits**: a rebuild or its end, a
     split, a merge, a relocation, the replacement of a shard by an empty one, a change of the generations. The base
     table and the operator are not held back: a truncate starts, a shard fails and reopens, and a `settings` switch is
@@ -441,7 +449,8 @@ different data directories; with a single data directory, in two files there (`<
   - a pending entry with more than 16,384 ranges, with a source or not, is written as several entries of the same
     target, source or mode, cause and report, which the state merges again. With Murmur3 tokens and a sequence per
     range, 16,384 ranges take about 540 KB in an item;
-  - the truncated sstables of one data directory may take several items.
+  - the truncated sstables of one data directory may take several items: the reader joins the consecutive ones of the
+    same directory.
 
   A reader holds one frame and one item at a time, and decodes an item that lies whole in one frame from the frame,
   without a copy; it also holds every part of a transaction written in parts until it reads the last one (below), and
@@ -520,8 +529,9 @@ different data directories; with a single data directory, in two files there (`<
   sequence that holds the last record passed on, not counting the parts of the damaged checkpoint, or -1 when there is
   none, and as the end of what holds the end of that record, or the end of the header.
 - *Rotation*: when a file passes `journal_file_size` (default 16 MiB) and twice its own checkpoint, the next one is
-  written: checkpoint, sync, rename from a temporary name, sync of the directory. The previous file is kept, older
-  ones are deleted. No checkpoint is written while a switch waits: the rotation waits for it to be durable or undone.
+  written: checkpoint, sync, rename from a temporary name, sync of the directory. The previous file is synced to its end
+  first, and kept, older ones are deleted. Meanwhile the copy counts with what it had synced: the other copy alone makes
+  nothing durable. No checkpoint is written while a switch waits: the rotation waits for it to be durable or undone.
   A checkpoint written meanwhile would hold the switch, and its undo, by the other records alone, could not remove it.
 
 **Bytes of the payloads** (format 1.0). A payload holds the fields of its record in the order below, and nothing else;
@@ -662,7 +672,9 @@ cannot stop the flushes of the node.
   goes on in memory, and a new file is tried with back-off; when it succeeds its checkpoint holds everything.
   Meanwhile **no caller waits**: a note changes the state in memory and returns, a switch is refused at once, except a
   disable, a `pause` and its `resume` (`settings`, above). To leave room for it on a full disk, each copy keeps a spare
-  file of `journal_file_size` that is deleted first.
+  file of `journal_file_size` that is deleted first: `spare`, or `spare.a` and `spare.b` for the two copies in a single
+  data directory. A crash can also leave files named `*.tmp`, never complete. The startup reads none of them: it ignores
+  or deletes them.
 - **Order with Lucene.** `built`, `retired` and the switch of new shards come after the Lucene commits they describe.
   A crash in between repeats idempotent work.
 

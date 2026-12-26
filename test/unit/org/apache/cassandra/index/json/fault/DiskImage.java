@@ -17,6 +17,8 @@
 package org.apache.cassandra.index.json.fault;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Map;
 
 /** The files of a directory at the instant of a crash. */
 public interface DiskImage
@@ -26,4 +28,9 @@ public interface DiskImage
      * does before it is stopped is thus undone; it must be stopped first.
      */
     void restore() throws IOException;
+
+    /**
+     * @return the content of each file
+     */
+    Map<Path, byte[]> files();
 }

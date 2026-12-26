@@ -16,7 +16,9 @@
 
 package org.apache.cassandra.index.json.journal;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.Random;
 import java.util.Set;
 
 import org.apache.cassandra.dht.Range;
@@ -70,6 +72,38 @@ interface ModelState
      * Every record up to the sequence is durable: the switches up to it no longer wait.
      */
     void durable(long sequence);
+
+    /**
+     * @return what writes the records of the state to files, or {@code null} when the model stands for the files
+     */
+    default Writer writer()
+    {
+        return null;
+    }
+
+    /** The files of a state that writes them. */
+    interface Writer
+    {
+        /**
+         * Every write of the records that are not durable fails, and so do the new files when the journal becomes
+         * unavailable. The switches that wait are undone.
+         */
+        void fail(boolean isUnavailable);
+
+        /**
+         * New files start with a checkpoint of the state.
+         *
+         * @return the records written after the checkpoint, which the state has
+         */
+        List<JournalEntry> newFile();
+
+        /**
+         * The node crashes, while the records not durable are written, or once they all are.
+         *
+         * @return what a startup reads
+         */
+        JournalFiles.Read crash(Random random, boolean isEverythingKept) throws IOException;
+    }
 
     /**
      * @return the sequences of the switches that wait, oldest first

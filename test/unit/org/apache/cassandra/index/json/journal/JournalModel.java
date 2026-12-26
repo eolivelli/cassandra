@@ -210,7 +210,7 @@ final class JournalModel
     private static final int TRACE = 80;
     private static final int BASES = 3;
     /** The payload size above which the writer cuts a transaction in parts, by the rule it applies above 1 MiB. */
-    private static final int PART_BYTES = 120;
+    static final int PART_BYTES = 120;
     /** Every so many steps everything is ended, flushed and built, and nothing must be left. */
     static final int QUIESCE_EVERY = 250;
 
@@ -381,7 +381,6 @@ final class JournalModel
     private final List<JournalEntry> fileEntries = new ArrayList<>();
     private long durable;
     private boolean isAvailable = true;
-    private boolean needsOwnSequence;
     /** The checkpoints that a replay starts from, and the records since the oldest. */
     private final List<Base> bases = new ArrayList<>();
     /** {@link JournalEntry}s, {@link Ended} transactions and {@link Durable} sequences, from {@link #historyStart}. */
@@ -2837,7 +2836,7 @@ final class JournalModel
     {
         if (!isAvailable || isSwitchWaiting())
             return false;
-        newFile(false);
+        newFile();
         log("new file with a checkpoint at " + fileSequence);
         return true;
     }
@@ -2849,6 +2848,8 @@ final class JournalModel
     {
         if (!isAvailable)
             return false;
+        if (state.writer() != null)
+            state.writer().fail(isUnavailable);
         fileEntries.removeIf(entry -> entry.sequence() > durable);
         if (isSwitchWaiting())
             undo();
@@ -2859,7 +2860,7 @@ final class JournalModel
         }
         else
         {
-            newFile(needsOwnSequence);
+            newFile();
             log("the journal fails, new file at " + fileSequence);
         }
         return true;
@@ -2869,7 +2870,7 @@ final class JournalModel
     {
         if (isAvailable)
             return false;
-        newFile(needsOwnSequence);
+        newFile();
         log("the journal is available again, new file at " + fileSequence);
         return true;
     }
@@ -2920,7 +2921,8 @@ final class JournalModel
         }
         ledger.setTime(time);
         log("the switches at " + undone + " are undone");
-        needsOwnSequence = true;
+        // the file that follows has a sequence of its own, taken here
+        state.checkpointSequence(++lastWritten);
         // no record describes the change: replays start from the state as it is now
         restartHistory();
         bases.add(new Base(state.checkpoint(), lastWritten, historyStart));
@@ -2933,15 +2935,10 @@ final class JournalModel
         history.clear();
     }
 
-    private void newFile(boolean ownSequence)
+    private void newFile()
     {
         if (isSwitchWaiting())
             throw new IllegalStateException("A checkpoint while a switch waits");
-        if (ownSequence)
-        {
-            state.checkpointSequence(++lastWritten);
-            restartHistory();
-        }
         startFile(state.checkpoint(), lastWritten);
     }
 
@@ -2953,7 +2950,6 @@ final class JournalModel
         fileIndex = historyIndex();
         fileEntries.clear();
         isAvailable = true;
-        needsOwnSequence = false;
         bases.add(new Base(checkpoint, sequence, historyIndex()));
         markDurable(sequence);
         // a checkpoint does not say that an open transaction had an abort: the records after it do
@@ -2963,8 +2959,22 @@ final class JournalModel
                                 + ledger.abortedOpen());
         if (!aborted.isEmpty())
             count("files started while an aborted transaction is open");
-        for (TimeUUID transaction : aborted)
-            write(new JournalRecord.Abort(transaction));
+        if (state.writer() == null)
+        {
+            for (TimeUUID transaction : aborted)
+                write(new JournalRecord.Abort(transaction));
+        }
+        else
+        {
+            for (JournalEntry entry : state.writer().newFile())
+            {
+                lastWritten = entry.sequence();
+                fileEntries.add(entry);
+                history.add(entry);
+                for (ModelLedger view : views())
+                    view.apply(entry.record(), entry.sequence(), entry.wallClock());
+            }
+        }
         if (bases.size() > BASES)
         {
             bases.remove(0);
@@ -3134,12 +3144,7 @@ final class JournalModel
     // ---------------------------------------------------------------------------------------------------------------
     // crash and restart
 
-    /**
-     * @param isEverythingKept whether every record written reaches the disk, else only a part of those not durable
-     * @param vanishing an sstable that an offline tool removes, or {@code null} for one at random now and then when
-     * not every record is kept
-     */
-    boolean crash(boolean isEverythingKept, @Nullable SSTableId vanishing) throws IOException
+    private JournalFiles.Read readAfterCrash(boolean isEverythingKept) throws IOException
     {
         int durableCount = 0;
         while (durableCount < fileEntries.size() && fileEntries.get(durableCount).sequence() <= durable)
@@ -3159,7 +3164,18 @@ final class JournalModel
             content = JournalFiles.write(JournalSamples.header(1, 0, fileSequence), fileCheckpoint, fileSequence - 1,
                                          fileEntries.subList(0, kept)).content;
         }
-        JournalFiles.Read read = JournalFiles.read(content);
+        return JournalFiles.read(content);
+    }
+
+    /**
+     * @param isEverythingKept whether every record written reaches the disk, else only a part of those not durable
+     * @param vanishing an sstable that an offline tool removes, or {@code null} for one at random now and then when
+     * not every record is kept
+     */
+    boolean crash(boolean isEverythingKept, @Nullable SSTableId vanishing) throws IOException
+    {
+        JournalFiles.Read read = state.writer() == null ? readAfterCrash(isEverythingKept)
+                                                        : state.writer().crash(random, isEverythingKept);
         if (read.status() != JournalFileReader.Status.COMPLETE && read.status() != JournalFileReader.Status.TORN_TAIL)
             throw new IllegalStateException("The journal written is read as " + read);
         long checkpointSequence = read.result.header().checkpointSequence();
@@ -3175,8 +3191,10 @@ final class JournalModel
         if (waiting != null)
             count("crashes while a " + waiting.kind + " waits, its record " + (waiting.sequence <= lastRead ? "read"
                                                                                                              : "lost"));
-        log("crash: " + kept + " of " + fileEntries.size() + " records after the checkpoint at " + fileSequence
-            + " reach the disk, the last read is " + lastRead);
+        log("crash: of " + fileEntries.size() + " records after the checkpoint at " + fileSequence
+            + " the last read is " + lastRead);
+        if (lastRead < durable)
+            throw new Violation("The records up to " + durable + " were durable, the last read is " + lastRead);
 
         // the base table: the sstables of open transactions are not live, an offline tool may remove one
         Map<SSTableId, Table> disk = new LinkedHashMap<>(live);
@@ -3288,7 +3306,9 @@ final class JournalModel
         openEpochs.add(epoch);
         epochs.put(epoch, new EpochInfo());
         isAvailable = true;
-        newFile(true);
+        state.checkpointSequence(++lastWritten);
+        restartHistory();
+        newFile();
         restartShards();
         // the document of the key that the sstable held, of its version or of an older one that it replaced
         for (int[] exemption : exemptions)
@@ -3526,7 +3546,7 @@ final class JournalModel
         count("quiesces");
         log("quiesce");
         if (!isAvailable)
-            newFile(needsOwnSequence);
+            newFile();
         forceSync();
         Map.Entry<Long, Generation> other = ledger.otherGenerations.firstEntry();
         if (other != null)
@@ -4329,6 +4349,12 @@ final class JournalModel
         public void durable(long sequence)
         {
             run("durable", () -> state.durable(sequence));
+        }
+
+        @Override
+        public Writer writer()
+        {
+            return state.writer();
         }
 
         @Override

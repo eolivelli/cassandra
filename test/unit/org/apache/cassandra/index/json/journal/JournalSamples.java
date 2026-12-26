@@ -361,8 +361,16 @@ final class JournalSamples
 
         private TruncateMarker marker()
         {
+            // a directory once, as a truncate lists them: a reader joins the consecutive items of one
+            List<TruncatedSSTables> sstables = new ArrayList<>();
+            Set<String> directories = new HashSet<>();
+            for (TruncatedSSTables truncated : list(this::truncated))
+            {
+                if (directories.add(truncated.dataDirectory()))
+                    sstables.add(truncated);
+            }
             return new TruncateMarker(random.nextBoolean() ? TruncateMarker.Step.STARTED : TruncateMarker.Step.APPLIED,
-                                      random.nextLong(), list(this::truncated));
+                                      random.nextLong(), sstables);
         }
 
         private TruncatedSSTables truncated()

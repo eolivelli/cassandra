@@ -26,12 +26,14 @@ import java.util.TreeMap;
 import org.junit.Test;
 
 import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dht.RandomPartitioner;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.utils.TimeUUID;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -919,5 +921,31 @@ public class JournalStateTest
         assertEquals(1, pending.get(1).entry().ranges().size());
         JournalState read = new JournalState(state.checkpoint(), state.lastSequence());
         assertEquals(state.checkpoint().pending(), read.checkpoint().pending());
+    }
+
+    /**
+     * A record that fails half way leaves the state, and the undo of a switch that waits, as they were.
+     */
+    @Test
+    public void testFailedAppendChangesNothing()
+    {
+        JournalState state = new JournalState(checkpoint(), 1);
+        Settings settings = state.settings();
+        Checkpoint first = state.checkpoint();
+        long waiting = append(state, new JournalRecord.SettingsChange(settings(false, false, Map.of("a", "b"))), 1);
+        Checkpoint before = state.checkpoint();
+        long last = state.lastSequence();
+        Range<Token> broken = new Range<>(new RandomPartitioner.BigIntegerToken("5"),
+                                          new RandomPartitioner.BigIntegerToken("9"));
+        JournalRecord.Flush flush =
+            new JournalRecord.Flush(transaction(), 1, List.of(sstable(1, 0, 15)),
+                                    List.of(new Gap(GENERATION_TARGET, List.of(ModelTokens.range(8, 9), broken))));
+        assertThatThrownBy(() -> state.append(flush, 1, 1, WALL_CLOCK)).isInstanceOf(RuntimeException.class);
+        assertEquals(before, state.checkpoint());
+        assertEquals(last, state.lastSequence());
+        assertEquals(List.of(waiting), state.waitingSwitches());
+        state.undo(waiting);
+        assertEquals(settings, state.settings());
+        assertEquals(first.known(), state.checkpoint().known());
     }
 }
