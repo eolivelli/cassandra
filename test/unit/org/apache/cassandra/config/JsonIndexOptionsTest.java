@@ -333,6 +333,8 @@ public class JsonIndexOptionsTest
         assertInvalid("max_in_values", 1001, "json_index.max_in_values must be between 1 and 1000, but was 1001");
         assertInvalid("max_filter_properties", 101, "json_index.max_filter_properties must be between 1 and 100, but was 101");
         assertInvalid("max_filter_objects", 1001, "json_index.max_filter_objects must be between 1 and 1000, but was 1001");
+        assertInvalid("gossip_status_max_bytes", 32768,
+                      "json_index.gossip_status_max_bytes must be between 0 and 32767, but was 32768");
     }
 
     private static void assertInvalid(String name, Object value, String message)

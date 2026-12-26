@@ -21,6 +21,7 @@ import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.SecondaryIndexManager;
 
@@ -53,6 +54,15 @@ public final class IndexStatus
     public boolean managesOwnBuildStatus()
     {
         return true;
+    }
+
+    /**
+     * @return {@code gossip_status_max_bytes}, read when an index of another class is created
+     * @see Index#gossipStatusMaxBytes()
+     */
+    public int gossipStatusMaxBytes()
+    {
+        return DatabaseDescriptor.getRawConfig().json_index.gossip_status_max_bytes;
     }
 
     /**

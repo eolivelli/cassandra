@@ -32,6 +32,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import com.datastax.driver.core.exceptions.InvalidQueryException;
+import com.datastax.driver.core.exceptions.ReadFailureException;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.Config;
@@ -40,8 +41,10 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.Directories;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
@@ -74,7 +77,10 @@ import org.apache.cassandra.io.compress.EncryptorTest;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.locator.EndpointsForRange;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.Replica;
+import org.apache.cassandra.locator.ReplicaUtils;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.CompressionParams;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -129,6 +135,7 @@ public class JsonIndexTest extends CQLTester
         saved.max_indexed_tables = settings.max_indexed_tables;
         saved.max_path_indexes_per_table = settings.max_path_indexes_per_table;
         saved.queue_space = settings.queue_space;
+        saved.gossip_status_max_bytes = settings.gossip_status_max_bytes;
         settings.allow_create = true;
     }
 
@@ -142,6 +149,7 @@ public class JsonIndexTest extends CQLTester
         settings.max_indexed_tables = saved.max_indexed_tables;
         settings.max_path_indexes_per_table = saved.max_path_indexes_per_table;
         settings.queue_space = saved.queue_space;
+        settings.gossip_status_max_bytes = saved.gossip_status_max_bytes;
         ClientWarn.instance.resetWarnings();
     }
 
@@ -264,6 +272,8 @@ public class JsonIndexTest extends CQLTester
         assertThat(index.ownsDirectory(IndexLifecycle.DIRECTORY)).isTrue();
         assertThat(index.ownsDirectory("other")).isFalse();
         assertThat(index.managesOwnBuildStatus()).isTrue();
+        settings().gossip_status_max_bytes = 12345;
+        assertThat(index.gossipStatusMaxBytes()).isEqualTo(12345);
         assertThat(index.dependsOn(currentTableMetadata().getColumn(ColumnIdentifier.getInterned("doc", true))))
         .isTrue();
         assertThat(index.dependsOn(currentTableMetadata().getColumn(ColumnIdentifier.getInterned("other", true))))
@@ -592,6 +602,65 @@ public class JsonIndexTest extends CQLTester
             .satisfies(e -> assertThat(((IndexExpressionUnavailableException) e).getReason())
                             .isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE));
         }
+    }
+
+    /**
+     * The replicas whose status a coordinator does not know, as when it is left out of their gossip for its size, are
+     * asked after those known to be built, and answer for themselves.
+     */
+    @Test
+    public void testReplicaOfUnknownStatus() throws Throwable
+    {
+        createDocumentTable();
+        createDocumentIndex("i", "");
+        awaitStatus("i", Index.Status.BUILD_SUCCEEDED);
+        InetAddressAndPort node = FBUtilities.getBroadcastAddressAndPort();
+        Replica local = ReplicaUtils.full(node);
+        Replica peer = ReplicaUtils.full(InetAddressAndPort.getByName("127.0.0.2"));
+        EndpointsForRange replicas = EndpointsForRange.of(peer, local);
+        String query = "SELECT k FROM %%s WHERE expr(%s, '{\"filter\": {\"a\": 1}}')";
+        assertThat(filterForQuery(replicas, "i")).containsExactly(local, peer);
+        assertThat(executeNet(String.format(query, "i")).all()).isEmpty();
+
+        // an index that is building, on the coordinator too
+        createDocumentTable();
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
+        createDocumentIndex("j", "");
+        assertServing("j");
+        assertThat(filterForQuery(replicas, "j")).containsExactly(peer);
+
+        // the same while its status is not known: the read reaches the replica, which has the row and refuses. The two
+        // are one node here, so the replica does not find the reason in its own status
+        Map<String, Index.Status> statuses = IndexStatusManager.instance.peerIndexStatus.get(node);
+        Index.Status status = statuses.remove(KEYSPACE + ".j");
+        assertThat(status).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        try
+        {
+            assertThat(filterForQuery(replicas, "j")).containsExactly(peer, local);
+            assertThatThrownBy(() -> executeNet(String.format(query, "j")))
+            .isInstanceOf(ReadFailureException.class)
+            .satisfies(e -> assertThat(((ReadFailureException) e).getFailuresMap().values())
+                            .containsExactly(RequestFailureReason.INDEX_NOT_AVAILABLE.code));
+        }
+        finally
+        {
+            statuses.put(KEYSPACE + ".j", status);
+        }
+
+        // a replica that knows its own status gives the reason
+        ReadCommand read = received(currentTableMetadata(), "j", UTF8Type.instance.decompose("{}"));
+        try (ReadExecutionController controller = read.executionController())
+        {
+            assertThatThrownBy(() -> read.executeLocally(controller)).isInstanceOf(IndexBuildInProgressException.class);
+        }
+    }
+
+    /** @return the replicas that a read with the index of the current table asks, in their order */
+    private EndpointsForRange filterForQuery(EndpointsForRange replicas, String index) throws IOException
+    {
+        ReadCommand read = received(currentTableMetadata(), index, UTF8Type.instance.decompose("{}"));
+        return IndexStatusManager.instance.filterForQuery(replicas, Keyspace.open(KEYSPACE), read.indexQueryPlan(),
+                                                          ConsistencyLevel.ONE);
     }
 
     /**

@@ -1952,8 +1952,9 @@ transparent_data_encryption_options:
   # degraded_index_reads: false
   ## How long a coordinator remembers a range reported as not indexed or incomplete.
   # range_status_ttl: 10s
-  ## Size of the gossiped index status above which CREATE INDEX is refused.
-  # gossip_status_max_bytes: 49152
+  ## Size of the gossiped statuses of the indexes above which creating a JSON index is refused, and creating another
+  ## index gives a warning. The maximum is 32767, the most that a node can gossip.
+  # gossip_status_max_bytes: 24576
 
 #####################
 # SAFETY THRESHOLDS #

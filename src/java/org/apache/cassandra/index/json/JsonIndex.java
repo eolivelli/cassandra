@@ -323,6 +323,12 @@ public class JsonIndex implements Index
     }
 
     @Override
+    public int gossipStatusMaxBytes()
+    {
+        return status.gossipStatusMaxBytes();
+    }
+
+    @Override
     public boolean isQueryable(Status status)
     {
         return lifecycle.isQueryable(status);

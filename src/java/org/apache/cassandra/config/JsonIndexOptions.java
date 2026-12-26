@@ -279,8 +279,12 @@ public class JsonIndexOptions
     /** How long a coordinator remembers a range reported as not indexed or incomplete. */
     public volatile DurationSpec.LongMillisecondsBound range_status_ttl = new DurationSpec.LongMillisecondsBound("10s");
 
-    /** Size of the gossiped index status above which {@code CREATE INDEX} is refused. */
-    public volatile int gossip_status_max_bytes = (int) (48 * KIB);
+    /**
+     * Size of the gossiped statuses of the indexes above which creating a JSON index is refused, and creating another
+     * index gives a warning. The maximum is the longest value that nodes can gossip, see
+     * {@link org.apache.cassandra.index.IndexStatusFormat}.
+     */
+    public volatile int gossip_status_max_bytes = (int) (24 * KIB);
 
     /**
      * Sets the settings that have no value to their defaults on this node, except {@link #min_free_space}, whose
@@ -405,7 +409,7 @@ public class JsonIndexOptions
         checkRange("fetch_window", fetch_window, 1, Integer.MAX_VALUE);
         checkPositive("search_space", search_space);
         checkPositive("search_merge_space", search_merge_space);
-        checkRange("gossip_status_max_bytes", gossip_status_max_bytes, 0, Integer.MAX_VALUE);
+        checkRange("gossip_status_max_bytes", gossip_status_max_bytes, 0, Short.MAX_VALUE);
     }
 
     /**

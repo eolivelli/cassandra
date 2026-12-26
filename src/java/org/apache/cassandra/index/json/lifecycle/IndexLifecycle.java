@@ -630,14 +630,15 @@ public final class IndexLifecycle
     }
 
     /**
-     * Judges a status that any replica reports, this one or another: a built document index can be queried. This node
-     * reports built only when its shards cover the table.
+     * Judges a status that any replica reports, this one or another: a built document index can be queried, and so can
+     * one whose status is unknown, as when it is left out of the gossiped statuses for their size: the replica checks
+     * its own status at every read. This node reports built only when its shards cover the table.
      *
      * @see Index#isQueryable(Index.Status)
      */
     public boolean isQueryable(Index.Status status)
     {
-        return status == Index.Status.BUILD_SUCCEEDED && view.handlesDocuments();
+        return (status == Index.Status.BUILD_SUCCEEDED || status == Index.Status.UNKNOWN) && view.handlesDocuments();
     }
 
     private synchronized void initialized(@Nullable String failure)

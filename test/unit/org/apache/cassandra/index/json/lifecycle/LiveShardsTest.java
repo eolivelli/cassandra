@@ -289,7 +289,8 @@ public class LiveShardsTest extends CQLTester
 
     /**
      * The statuses of the other replicas are judged by the local index as they are: a remote built status can be
-     * queried while the local index is building, and a remote building status cannot while the local one is built.
+     * queried while the local index is building, and a remote building status cannot while the local one is built. An
+     * unknown one can: the replica answers for itself.
      */
     @Test
     public void testStatusesOfOtherReplicasAreJudgedAsTheyAre() throws Throwable
@@ -299,12 +300,14 @@ public class LiveShardsTest extends CQLTester
         JsonIndex building = createJsonIndex("building");
         assertNotQueryable(building, null);
         assertThat(building.isQueryable(Index.Status.BUILD_SUCCEEDED)).isTrue();
+        assertThat(building.isQueryable(Index.Status.UNKNOWN)).isTrue();
 
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         JsonIndex built = createJsonIndex("built");
         assertQueryable(built);
         assertThat(built.isQueryable(Index.Status.FULL_REBUILD_STARTED)).isFalse();
         assertThat(built.isQueryable(Index.Status.BUILD_FAILED)).isFalse();
+        assertThat(built.isQueryable(Index.Status.UNKNOWN)).isTrue();
     }
 
     /**
@@ -327,6 +330,7 @@ public class LiveShardsTest extends CQLTester
         awaitInitialized(low);
         assertThat(first.lifecycle().view().handlesDocuments()).isFalse();
         assertThat(first.isQueryable(Index.Status.BUILD_SUCCEEDED)).isFalse();
+        assertThat(first.isQueryable(Index.Status.UNKNOWN)).isFalse();
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
 
         dropIndex("DROP INDEX %s." + low);
