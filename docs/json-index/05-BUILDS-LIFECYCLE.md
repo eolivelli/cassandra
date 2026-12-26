@@ -215,12 +215,16 @@ commit by the build, no resume where it ended and no report by range.
 | :--- | :--- | :--- |
 | bootstrap, replace | the new node | served at `QUORUM` with RF 3 when the other replicas are up |
 | `nodetool rebuild` | the node that runs it; every node of a new datacenter when all run it | `LOCAL_QUORUM` fails in that datacenter |
-| `decommission` | every node that takes a range | **fail at every level** when every replica of a range takes one, as from 4 nodes to 3 with RF 3 |
+| `decommission` | every node that takes a range | **fail at every level, whatever the size of the cluster** (RF 3) |
 | `removenode` | the same, with one node already dead | the same |
 | `move` | the nodes that take a range | the same |
 | `sstableloader`, or an import on each replica | every replica of the rows | **fail at every level** |
 | restart | the restarted node | fail at `LOCAL_QUORUM` when a second replica restarts before the first one is built |
 | a large repair | every replica that it writes that many rows to | fail when too few of the others are left |
+
+  With RF 3 and one token per node, the three nodes after the leaving one take a range each, and together they are all
+  the replicas of a range; with vnodes nearly every node takes one. `QUORUM` fails as soon as two replicas of any range
+  that the query reads are building, `ONE` when all three are. A query without a partition key reads every range.
 
   So restart one node at a time, and wait until every JSON index of the cluster is built before the next restart or
   topology operation. The nodes that take the ranges of a leaving one do not answer without them: until it leaves the

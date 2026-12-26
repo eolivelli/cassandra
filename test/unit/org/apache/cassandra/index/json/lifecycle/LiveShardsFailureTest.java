@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.common.collect.Sets;
+import com.datastax.driver.core.exceptions.ReadFailureException;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -49,6 +50,7 @@ import org.apache.cassandra.db.WriteOptions;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -181,6 +183,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.BASE_READ + "\")"),
+                   @BMRule(name = "a compaction that has chosen the sstables it checks before it purges",
+                           targetClass = "org.apache.cassandra.db.compaction.CompactionTask",
+                           targetMethod = "createCompactionOperation",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "$1.realm.getKeyspaceName().equals(\"" + CQLTester.KEYSPACE + "\")",
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.COMPACTION + "\")"),
                    @BMRule(name = "the check of a document that a shard is given",
                            targetClass = "org.apache.cassandra.index.json.engine.ShardFields",
                            targetMethod = "check",
@@ -203,6 +212,7 @@ public class LiveShardsFailureTest extends CQLTester
     static final String APPLY = "apply of a batch";
     static final String UNCHARGE = "charges given back";
     static final String BASE_READ = "read of a row for a refresh entry";
+    static final String COMPACTION = "start of a compaction";
     static final String CHECK_DOCUMENT = "check of a document";
 
     @Rule
@@ -837,6 +847,122 @@ public class LiveShardsFailureTest extends CQLTester
         }
         dropIndex("DROP INDEX %s.docs");
         assertThatThrownBy(() -> index.rebuild().get(1, TimeUnit.MINUTES)).hasMessageContaining("no open shard");
+    }
+
+    /** The rows that a failed import left in the table are awaited by the build that the user asks for. */
+    @Test
+    public void testRebuildAfterAFailedImport() throws Throwable
+    {
+        JsonIndex index = createIndexOfSSTables(1);
+        Set<SSTableReader> sstables = smallSSTables().get(0);
+        // its notification never comes
+        getCurrentColumnFamilyStore().indexManager.onSSTablesCommitting(TimeUUID.Generator.nextTimeUUID(),
+                                                                        OperationType.UNKNOWN, null, List.of(),
+                                                                        sstables, null);
+        assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
+        {
+            Future<?> rebuild = index.rebuild();
+            read.awaitHit();
+            assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            read.close();
+            rebuild.get(1, TimeUnit.MINUTES);
+        }
+        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+    }
+
+    /**
+     * Rows that come to the table while a compaction runs which purges their newer deletions, without a look at the new
+     * sstable: they are back in the table once it ends, and the index finds them.
+     */
+    @Test
+    public void testOldRowsDuringTheCompactionOfTheirDeletions() throws Throwable
+    {
+        for (StreamOperation stream : new StreamOperation[]{ null, StreamOperation.REBUILD })
+        {
+            createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text) WITH gc_grace_seconds = 0 AND " +
+                        "incremental_backups = false");
+            ColumnFamilyStore table = getCurrentColumnFamilyStore();
+            table.disableAutoCompaction();
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+            for (int key = 0; key < 10; key++)
+                execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":1}");
+            table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+            Set<SSTableReader> old = Set.copyOf(table.getLiveSSTables());
+            for (int key = 0; key < 5; key++)
+                execute("DELETE FROM %s WHERE k = ?", key);
+            table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+            long deleted = FBUtilities.nowInSeconds();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> FBUtilities.nowInSeconds() > deleted);
+            table.getTracker().removeUnsafe(old);
+
+            Thread compaction = new Thread(() -> table.forceMajorCompaction());
+            try (Fault held = FaultPoints.stop(COMPACTION))
+            {
+                compaction.start();
+                held.awaitHit();
+                add(stream, old);
+                awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+                assertThat(execute("SELECT k FROM %s").size()).isEqualTo(5);
+                // the history of the compactions has the columns of the mode that the node started with
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            }
+            compaction.join(TimeUnit.MINUTES.toMillis(1));
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            assertThat(compaction.isAlive()).isFalse();
+            assertThat(execute("SELECT k FROM %s").size()).isEqualTo(10);
+            assertThat(execute("SELECT k FROM %s WHERE expr(docs, '{\"filter\": {\"a\": 1}}')").size())
+            .as("%s", stream).isEqualTo(10);
+            dropTable("DROP TABLE %s");
+        }
+    }
+
+    /**
+     * A query that waits for the writes before it waits for the rows that a build has queued too: it is refused when
+     * they are not applied in time, while another query is answered.
+     */
+    @Test
+    public void testQueryThatWaitsDuringABuild() throws Throwable
+    {
+        requireNetwork();
+        String query = "SELECT k FROM %s WHERE expr(docs, '{\"filter\": {\"a\": 1}";
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        int maxInterval = settings.refresh_max_interval_ms;
+        settings.refresh_max_interval_ms = settings.refresh_interval_ms;
+        try
+        {
+            JsonIndex index;
+            try (Fault read = FaultPoints.stop(BUILD_ROW))
+            {
+                index = createIndexOfRows(10);
+                read.awaitHit();
+                assertRefused(query + ", \"refresh\": \"wait_for\"}')", RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
+            }
+            awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+            try (Fault batch = FaultPoints.stop(APPLY))
+            {
+                Future<?> rebuild = index.rebuild();
+                batch.awaitHit();
+                assertThat(executeNet(query + "}')").all()).hasSize(10);
+                assertRefused(query + ", \"refresh\": \"wait_for\"}')", RequestFailureReason.INDEX_OVERLOADED);
+                batch.close();
+                rebuild.get(1, TimeUnit.MINUTES);
+            }
+            assertThat(executeNet(query + ", \"refresh\": \"wait_for\"}')").all()).hasSize(10);
+        }
+        finally
+        {
+            settings.refresh_max_interval_ms = maxInterval;
+        }
+    }
+
+    private void assertRefused(String query, RequestFailureReason reason)
+    {
+        assertThatThrownBy(() -> executeNet(query))
+        .isInstanceOfSatisfying(ReadFailureException.class,
+                                e -> assertThat(e.getFailuresMap().values())
+                                     .containsOnly(reason.codeForNativeProtocol()));
     }
 
     /** A truncate, and a request of the user, do not wait for the next try of a build that failed. */

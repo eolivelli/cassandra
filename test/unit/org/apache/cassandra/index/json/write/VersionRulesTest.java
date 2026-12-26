@@ -169,7 +169,7 @@ public class VersionRulesTest
     {
         VersionMap.Entry stored = new VersionMap.Entry(deletion(10, 100), 0, false, false, null);
         assertThat(VersionRules.decide(value(9, "a"), 0, stored, epoch -> false, version -> true))
-        .isEqualTo(KEEP_AND_READ);
+        .isEqualTo(PLACEHOLDER);
         assertThat(VersionRules.decide(value(9, "a"), 0, stored, epoch -> false, version -> false)).isEqualTo(SKIP);
         assertThat(VersionRules.decide(value(11, "a"), 0, stored, epoch -> false, version -> true)).isEqualTo(WRITE);
 

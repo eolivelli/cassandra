@@ -169,17 +169,18 @@ public final class TableBuilds implements AutoCloseable
      * Builds every row that the table holds now, as asked by the user, also when a build was stopped or waits to be
      * tried again. {@link #isDone} waits for it only if the shards miss rows that it waits for already.
      *
+     * @param awaited whether the shards miss rows that this does not know of
      * @return completed when that build ends, or with the failure or the stop of a build that ends first; one that
      * failed is tried again
      */
-    public synchronized Future<?> rebuild()
+    public synchronized Future<?> rebuild(boolean awaited)
     {
         if (closed)
             return ImmediateFuture.failure(new IllegalStateException("The index of " + table.metadata() +
                                                                      " is closed"));
         AsyncPromise<Void> rebuild = new AsyncPromise<>();
         rebuilds.add(rebuild);
-        awaited |= stopped;
+        this.awaited |= awaited || stopped;
         stopped = false;
         cancelRetry();
         whole = true;
@@ -364,7 +365,7 @@ public final class TableBuilds implements AutoCloseable
                 build.release();
                 failuresInARow = 0;
                 logger.info("Built the JSON index of {}: {} rows of {} in {} ms", table.metadata(), build.rows,
-                            build.source(), TimeUnit.NANOSECONDS.toMillis(nanoTime() - build.started));
+                            build.source, TimeUnit.NANOSECONDS.toMillis(nanoTime() - build.started));
             }
             startNext();
         }
@@ -441,6 +442,8 @@ public final class TableBuilds implements AutoCloseable
         /** The rows queued by the scans. */
         private final LongAdder rows = new LongAdder();
         private volatile boolean cancelled;
+        /** What the build reads, for the log. */
+        private final String source;
         /** Whether a scan was stopped, or its shard takes no entry any more. */
         private volatile boolean stopped;
         /** Guarded by this. */
@@ -460,10 +463,10 @@ public final class TableBuilds implements AutoCloseable
             this.added = added;
             this.keysNotAwaited = keysNotAwaited;
             this.rebuilds = rebuilds;
+            source = source(whole, added);
         }
 
-        /** What the build reads, for the log. */
-        private String source()
+        private static String source(boolean whole, List<Refs<SSTableReader>> added)
         {
             if (whole)
                 return "the whole table";
@@ -482,7 +485,7 @@ public final class TableBuilds implements AutoCloseable
         void start()
         {
             List<ShardQueue> shards = queues.queues();
-            logger.info("Building the JSON index of {}, {} shards, from {}", table.metadata(), shards.size(), source());
+            logger.info("Building the JSON index of {}, {} shards, from {}", table.metadata(), shards.size(), source);
             synchronized (this)
             {
                 scans = shards.size();

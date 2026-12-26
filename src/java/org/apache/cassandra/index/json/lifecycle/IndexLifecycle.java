@@ -608,9 +608,10 @@ public final class IndexLifecycle
             return ImmediateFuture.failure(new IllegalStateException(
                 "JSON index " + view.metadata().name + " on " + table.metadata() + " cannot be rebuilt: " +
                 (shardsFailure == null ? "it has no open shard" : shardsFailure)));
-        // left by imports that failed
+        // left by imports that failed, whose sstables may be in the table: the index waits for this build instead
+        boolean missesRows = !awaited.isEmpty();
         awaited.clear();
-        Future<?> rebuild = open.builds().rebuild();
+        Future<?> rebuild = open.builds().rebuild(missesRows);
         reportCoverage();
         return rebuild;
     }

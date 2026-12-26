@@ -58,7 +58,10 @@ final class VersionRules
         SKIP,
         /** A placeholder without a version takes the place of the stored document, and the row is read again. */
         PLACEHOLDER,
-        /** The stored document stays, and the row is read again. */
+        /**
+         * The row is read again, and until then the stored document stays: a placeholder, or a value that every query
+         * of its row leaves out if the table does not have it.
+         */
         KEEP_AND_READ;
 
         /** @return whether the base row has to be read again */
@@ -213,8 +216,9 @@ final class VersionRules
                 return mayBePurged.test(version) && !mayBePurged.test(storedVersion) ? Outcome.KEEP_AND_READ
                                                                                       : Outcome.WRITE;
             case LOSES:
-                // a table that has purged the stored version accepts the entry
-                return mayBePurged.test(storedVersion) ? Outcome.KEEP_AND_READ : Outcome.SKIP;
+                // a table that has purged the stored version accepts the entry, and a deletion that stayed would hide
+                // the row if it were never read
+                return mayBePurged.test(storedVersion) ? Outcome.PLACEHOLDER : Outcome.SKIP;
             case TIE:
                 return Outcome.PLACEHOLDER;
             case SAME:

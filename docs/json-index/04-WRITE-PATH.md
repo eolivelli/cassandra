@@ -88,6 +88,12 @@ version of the entry and the version the document stores in `_ver`. Applied in t
    - an entry that is itself such a deletion, or such an expired value, would replace a document that is not one: the
      sstable read by a build may already be compacted away, with the deletion purged.
 
+   In the first case a placeholder takes the place of the deletion at once, which would hide the row if the refresh
+   entry were lost. When the row that the refresh entry reads is still such a deletion, a placeholder is stored, not the
+   deletion: a compaction that started before older rows came, from a stream or an import, does not see them; it purges
+   the deletion after that read, and the older rows are back without a write. With a very short `gc_grace_seconds` the
+   deletions read this way leave placeholders, which every query checks against the row.
+
 Rules 2 to 6 end with the same document whatever the order of arrival. Rule 1 does not: it can leave a stale live
 document, which the matcher rejects, but aggregations can differ between replicas because of it.
 

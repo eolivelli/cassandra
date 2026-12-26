@@ -30,8 +30,10 @@ import org.awaitility.Awaitility;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.SUPERUSER_SETUP_DELAY_MS;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
@@ -50,7 +52,10 @@ public class JsonIndexRestartTest extends TestBaseImpl
     @Test
     public void testRestarts() throws Throwable
     {
-        try (Cluster cluster = init(Cluster.build(1)
+        // the default role is created at each start, not 10 seconds later, when the node may stop: a write to the
+        // closed commit log would hold the stop
+        try (WithProperties properties = new WithProperties().set(SUPERUSER_SETUP_DELAY_MS, 0);
+             Cluster cluster = init(Cluster.build(1)
                                            .withConfig(config -> config.with(NETWORK, GOSSIP)
                                                                        .set("storage_compatibility_mode", "NONE")
                                                                        .set("json_index", Map.of("allow_create", true)))

@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongPredicate;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -1547,6 +1548,7 @@ public final class ShardQueue
         long written = 0;
         long nowInSeconds = FBUtilities.nowInSeconds();
         long gcBefore = table.rows().gcBefore(nowInSeconds);
+        Predicate<DocumentVersion> mayBePurged = version -> VersionRules.mayBePurged(version, nowInSeconds, gcBefore);
         try (Lookup lookup = new Lookup())
         {
             for (QueueEntry entry : batch)
@@ -1564,7 +1566,7 @@ public final class ShardQueue
                 boolean isStored = previous == null ? stored != null : previous.isStored;
                 if (read != null)
                 {
-                    Change change = refresh(entry, read, key, stored, isStored);
+                    Change change = refresh(entry, read, key, stored, isStored, mayBePurged);
                     // a key without a document before the batch needs no removal
                     if (change.entry.isRemoved() && !isStored)
                         changes.remove(key);
@@ -1574,8 +1576,7 @@ public final class ShardQueue
                 }
                 DocumentVersion version = VersionRules.versionOf(entry);
                 VersionRules.Outcome outcome = VersionRules.decide(version, entry.epoch(), stored, NO_EPOCH_ENDED,
-                                                                    v -> VersionRules.mayBePurged(v, nowInSeconds,
-                                                                                                  gcBefore));
+                                                                    mayBePurged);
                 if (outcome.needsRefresh())
                     refreshes.add(entry);
                 if (outcome == VersionRules.Outcome.PLACEHOLDER)
@@ -1598,7 +1599,7 @@ public final class ShardQueue
             if (servedOf(entry) == Served.LIVE)
                 table.metrics().queueDelay.update(now - entry.enqueuedNanos, TimeUnit.NANOSECONDS);
         }
-        // the placeholder is durable: these refresh entries belong to no write, and no flush waits for them
+        // no flush waits for these: they belong to no write, and what stays stored until then hides no row
         for (QueueEntry entry : refreshes)
             table.enqueueRefresh(entry.key(), 0);
         refreshIfOver(pool.versionMapShare());
@@ -1746,18 +1747,25 @@ public final class ShardQueue
     /**
      * The change of a refresh entry: the document of the version that the base table keeps, stamped with the epoch of
      * its source, which replaces the stored one whatever its version; nothing for a key the table has nothing of; a
-     * placeholder without a version when the read failed.
+     * placeholder without a version when the read failed, or when the version read may be purged: a compaction that
+     * started before older rows came to the table, as from an import, does not see them, and purges the deletion that
+     * the read found, which shows these rows without another write.
      */
     private Change refresh(QueueEntry entry,
                            Read read,
                            DocumentKey key,
                            @Nullable VersionMap.Entry stored,
-                           boolean isStored)
+                           boolean isStored,
+                           Predicate<DocumentVersion> mayBePurged)
     {
         if (read.failure != null)
             return placeholder(entry, key, stored, isStored);
         if (read.row != null)
-            return document(read.row, key, VersionRules.versionOf(read.row), false, isStored);
+        {
+            DocumentVersion version = VersionRules.versionOf(read.row);
+            return mayBePurged.test(version) ? placeholder(entry, key, stored, isStored)
+                                             : document(read.row, key, version, false, isStored);
+        }
         return new Change(key, null, isStored, VersionMap.Entry.REMOVED, DocumentUpdate.remove(key));
     }
 
