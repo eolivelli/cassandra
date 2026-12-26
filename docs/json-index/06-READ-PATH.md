@@ -127,10 +127,9 @@ answers with a failure.
 A joined sub-range can span tokens between the ranges asked of the replica. The coordinator therefore intersects a
 report with the ranges it asked of that replica before it uses or remembers it (section 10.6).
 
-A replica sets `INDEX_READ_RESULT` only when the request was sent and its search reached the end of its ranges: "ranges
-complete", with the parts that no shard of the node covers. A search closed before its end sets none. Until the plan
-uses stop positions, no request is sent and no result is set. Until incomplete marks exist, the list of incomplete
-sub-ranges is empty.
+A replica sets `INDEX_READ_RESULT` only when the request was sent and its search reached the end of its ranges, "ranges
+complete", or a limit, with the parts that no shard of the node covers. A search closed before its end sets none. Until
+incomplete marks exist, the list of incomplete sub-ranges is empty.
 
 Layout. Each value is a version byte (1), the length of the rest as an unsigned vint, then the fields in this order.
 Later versions only append fields; a reader ignores the bytes after those it knows, and accepts more sub-ranges than
@@ -230,7 +229,8 @@ no result, and the coordinator does not hand the plan the result of an answer th
        its substitutes from being asked. It does wait for the request of a substitute. So a statement passes
        `search_merge_space` by at most one first byte limit for each request not waited for, besides the rows of the
        paragraph on memory. That is reserved in `search_space` whatever is free, and new statements are refused until
-       it is released.
+       it is released. The completion reads of one window can pass it too (below, replica filtering protection in
+       batches), and are reserved in the same way.
 - **Short-read protection is off** for plans with a stop position: the continuations replace it, and also cover rows the
   coordinator drops after the merge.
 - **Other columns.** Above one-replica levels `expr` cannot be combined with restrictions on other columns
@@ -238,17 +238,25 @@ no result, and the coordinator does not hand the plan the result of an answer th
   replica applies the whole filter, and only the rows that pass count toward its limits.
 - **Concurrency.** The existing code counts the returned rows twice when it recomputes the concurrency of the next
   round. It is corrected only for plans that ask for it; SAI and plain range reads keep today's round sizes.
-- **Replica filtering protection in batches.** The coordinator asks the silent replicas for the returned keys,
-  merges, and re-evaluates the filter with the matcher. Today it sends one blocking request per key. For plans that
-  opt in, a separate implementation reads the keys in windows of at most `fetch_window`, in parallel, and releases a
-  window before the next one. It counts what it caches in bytes, under `search_merge_space`, instead of the
+- **Replica filtering protection in batches.** The coordinator asks the silent replicas for the returned keys, merges,
+  and re-evaluates the filter with the matcher. Today it sends one blocking request per key. For plans that opt in, a
+  separate implementation reads the keys in windows of at most 32 keys and at most `fetch_window`, in parallel, and
+  releases a window before the next one. It counts what it caches in bytes, under `search_merge_space`, instead of the
   cached-rows thresholds, which count every row once per replica. These reads are made for the frontier and have
   priority: rows after it are discarded for them, by the discard rules, and a window is cut to the keys that fit, at
-  least one. In place of a replica that was replaced, its substitute for the range is asked; one that is down now is
+  least one, and to the rows that the page still needs, doubled at each window. The size of what a silent replica holds
+  is not known before it answers: a read is expected to give as much as a replica that returned the row, and at least as
+  the largest completion read of the last window, or half of what was expected before it. So the windows start at 4 keys
+  and double, but not after one that gave more than was expected. When the documents of a silent replica are much larger
+  than all those read before, one window passes the space, by at most the keys of the window × the replicas read × the
+  largest partition read: 4 keys when it is the first window, 32 at worst: 128 MB for documents of 4 MB with one replica
+  read per key. A read not answered in the timeout of a point read, counted from when it is sent, is a failure of the
+  attempt. In place of a replica that was replaced, its substitute for the range is asked; one that is down now is
   replaced by substitute rule 5.
 - **Substitute rules.** An attempt is replaced when it fails with a retriable reason (`INDEX_NOT_AVAILABLE`,
-  `INDEX_BUILD_IN_PROGRESS`, `INDEX_OVERLOADED`, a lost connection, which reaches the coordinator as `TIMEOUT`, and
-  `NODE_DOWN`), unless less than 100 ms are left before the deadline: the statement then fails with that reason, a
+  `INDEX_BUILD_IN_PROGRESS`, `INDEX_OVERLOADED`, a lost connection, which reaches the coordinator as `TIMEOUT`,
+  `NODE_DOWN`, and `UNKNOWN_TABLE` or `INCOMPATIBLE_SCHEMA`, from a replica that has not applied the schema of the table
+  yet), unless less than 100 ms are left before the deadline: the statement then fails with that reason, a
   timeout as such, rather than with a late retry. One that is slow (below) gets substitutes and stays open. An answer
   that the plan refuses with a retriable reason (`onReadResult`) is a failure of the attempt; its rows are not used.
   The grouped coordinator allows one request context per endpoint today; continuations and retries add more.
@@ -875,7 +883,7 @@ The real state and its reason are in `system_views.json_index_status` ([section 
 - `isQueryable` is true for `BUILD_SUCCEEDED` and for `UNKNOWN`, as in SAI: a peer whose status a coordinator has
   not heard is tried, after those known to serve. A replica checks its own status on every read, so the worst case
   is a clean, retriable error. The coordinator asks another replica after such a refusal with the stop positions of
-  [section 10.3](#103-unsorted-filter-queries) (row 4.3 of the plan); until then the read fails, after its timeout.
+  [section 10.3](#103-unsorted-filter-queries).
 - **Startup.** The first gossip state of a node's new **gossip** generation contains its index statuses, with the JSON
   indexes as `FULL_REBUILD_STARTED` (today that state has none, and peers keep the statuses of before the restart). They
   replace the old ones at every peer in the same step that marks the node restarted, so no peer uses an old status and
