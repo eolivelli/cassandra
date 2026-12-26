@@ -126,6 +126,7 @@ import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.internal.CassandraIndex;
@@ -4091,9 +4092,15 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
         return keyspace.getColumnFamilyStore(table.id);
     }
 
+    /**
+     * @throws TableNotFoundException if the table does not exist
+     */
     public static TableMetrics metricsFor(TableId tableId)
     {
-        return Objects.requireNonNull(getIfExists(tableId)).metric;
+        TableMetrics metrics = metricsForIfPresent(tableId);
+        if (metrics == null)
+            throw new TableNotFoundException(tableId);
+        return metrics;
     }
 
     @Nullable

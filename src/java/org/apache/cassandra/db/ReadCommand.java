@@ -79,7 +79,9 @@ import org.apache.cassandra.db.transform.RTBoundValidator;
 import org.apache.cassandra.db.transform.RTBoundValidator.Stage;
 import org.apache.cassandra.db.transform.StoppingTransformation;
 import org.apache.cassandra.db.transform.Transformation;
+import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.exceptions.UnknownIndexException;
+import org.apache.cassandra.exceptions.UnknownTableException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexReadRequest;
 import org.apache.cassandra.index.IndexRegistry;
@@ -1402,6 +1404,19 @@ public abstract class ReadCommand extends AbstractReadQuery
         }
 
         public ReadCommand deserialize(DataInputPlus in, int version) throws IOException
+        {
+            try
+            {
+                return deserializeCommand(in, version);
+            }
+            catch (TableNotFoundException e)
+            {
+                // the table was dropped after its metadata was read: as if it was dropped before
+                throw new UnknownTableException(e.getMessage(), e.id);
+            }
+        }
+
+        private ReadCommand deserializeCommand(DataInputPlus in, int version) throws IOException
         {
             Kind kind = Kind.values()[in.readByte()];
             int flags = in.readByte();
