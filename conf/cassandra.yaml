@@ -1877,10 +1877,11 @@ transparent_data_encryption_options:
   # max_mapped_files_percent: 80
   ## Percentage of the node's token span not built yet above which the indexes of a table are not queryable.
   # max_unindexed_percent: 25
-  ## A shard is refreshed after refresh_interval_ms when refresh_min_bytes are pending, and in any case after
-  ## refresh_max_interval_ms.
+  ## A shard with changes is refreshed after refresh_interval_ms, which makes them visible to searches. With less than
+  ## refresh_min_bytes of them it is refreshed after refresh_max_interval_ms only: raise it to make fewer small segments
+  ## on a node with many shards that take few writes each.
   # refresh_interval_ms: 1000
-  # refresh_min_bytes: 1048576
+  # refresh_min_bytes: 0
   # refresh_max_interval_ms: 5000
   ## A request that waits for a refresh has the shards that it reads refreshed after this delay, once per delay at most.
   ## Between 0, at once, and refresh_interval_ms. Default: 50, at most refresh_interval_ms.

@@ -926,7 +926,9 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   a range of an unsorted filter from fewer queryable replicas than the level asks, with a client warning and a metric.
   It lowers the effective level and is listed in guarantee 2. `"degraded": true` together with `"strict": true` is an
   error; `"strict": true` alone wins over the setting.
-- No level gives read-your-writes inside the refresh window for a filter query.
+- No level gives read-your-writes inside the refresh window for a filter query, with a sort or without. That window is
+  the time in the queue, `refresh_interval_ms` (default 1 second) and the refreshes of the tick
+  ([section 6.4](04-WRITE-PATH.md)): both kinds of search read the view of the last refresh of each shard.
 
 ### 10.6 Index status
 

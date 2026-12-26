@@ -555,21 +555,29 @@ executor runs the smallest merges first, with a slot reserved for them, under on
 
 ### 6.4 Visibility
 
-Near-real-time, as in OpenSearch. A shared scheduler refreshes each serving shard every `refresh_interval_ms` (default
-1000) when it has at least `refresh_min_bytes` pending, and in any case every `refresh_max_interval_ms` (default 5000):
-a shard that receives a trickle does not produce a tiny segment per second. A shard that is being built is refreshed by
-memory only: when a quarter of its share of `indexing_buffer_space` or its share of `version_map_space` is used, which
-also refreshes a serving shard early. It is a quarter because the engine writes a segment itself, without a refresh,
-before the whole share of the buffer is used, and may do so from half of it on. A merge that has ended since the last
-refresh counts as something pending after `refresh_max_interval_ms`, on any shard: until a refresh, the reader holds the
-files and the heap of the segments that were merged, up to twice the shard on a table that turned cold. A search never
-refreshes. A write becomes visible to index queries after its time in the queue, plus the refresh (one to five seconds
-with the defaults), on each replica independently. Metrics expose the queue delay and the refresh lag. The scheduler
-works on one shard at a time per data directory: the shards of a directory that a tick finds due are refreshed one after
-the other, those over their memory first, then the longest without a refresh, and those of a directory whose refresh
-still runs wait for a later tick. So no shard starves: one with few changes waits at most `refresh_max_interval_ms`, a
-tick, the rest of the round of its directory that runs, another tick and the shards before it in its own round. A round
-has no limit of its own: with 300 due shards at 50 ms each that is 5 + 1 + 15 + 1 + 15 = 37 seconds. A refresh on a
+Near-real-time, as in OpenSearch. A shared scheduler ticks every `refresh_interval_ms` (default 1000), and each tick
+refreshes the serving shards that have changes. A trickle of writes therefore makes one tiny segment per second in each
+shard that it reaches, an estimated one small merge every ten seconds. `refresh_min_bytes` (default 0) avoids it on a
+node with many shards that take few writes each: a shard with less than that pending waits for `refresh_max_interval_ms`
+(default 5000), and so do its writes. A shard that is being built is refreshed by memory only: when a quarter of its
+share of `indexing_buffer_space` or its share of `version_map_space` is used, which also refreshes a serving shard
+early. It is a quarter because the engine writes a segment itself, without a refresh, before the whole share of the
+buffer is used, and may do so from half of it on. A merge that has ended since the last refresh counts as something
+pending after `refresh_max_interval_ms`, on any shard: until a refresh, the reader holds the files and the heap of the
+segments that were merged, up to twice the shard on a table that turned cold. A search never refreshes.
+
+**The bound.** A write applied to its shard is visible to every index query, sorted or not, after the next tick, at most
+`refresh_interval_ms` later, and the refreshes that this tick runs in its data directory up to the one of its shard: one
+second and a few milliseconds with the defaults on a node with few shards. Its time in the queue comes before. When a
+refresh still runs in the directory at a tick, of the previous one or for a query that waits, the write waits for the
+first tick after its end. Above 0 `refresh_min_bytes` puts `refresh_max_interval_ms` and a tick in place of the
+interval. A refresh for a `"refresh": "wait_for"` query, below, does not restart the interval. Each replica counts by
+itself. Metrics expose the queue delay and the refresh lag. The scheduler works on one shard at a time per data
+directory: the shards of a directory that a tick finds due are refreshed one after the other, those over their memory
+first, then the longest without a refresh, and those of a directory whose refresh still runs wait for a later tick. So
+no shard starves: one with few changes waits at most the rest of the round of its directory that runs, a tick and the
+shards before it in its own round. A round has no limit of its own: with 300 due shards at 50 ms each that is 15 + 1 +
+15 = 31 seconds, and 5 + 1 more when `refresh_min_bytes` makes it wait for `refresh_max_interval_ms`. A refresh on a
 stuck disk holds one thread and the other directories go on; it is logged once it has run for 10 seconds, and counts as
 work in its directory for the detector of stalls (section 6.3), as a commit does. It stalls the directory **only when
 nothing else progresses there**: a batch applied to any of its shards is progress of the whole directory, so with a
@@ -611,9 +619,9 @@ Two ways around the lag:
   - **What it costs.** A shard is refreshed for parked requests at most once per delay: at most 1000 /
     `refresh_wait_delay_ms` = 20 more small segments per second, only while requests wait for that shard and writes
     reach it. A shard that takes no write makes none. With 10 segments per merge this is an estimated 2 more small
-    merges per second for the shard, each of them of what was written in half a second; a regular refresh is not due
-    until an interval after such a refresh. Each refresh also copies the live-document bitsets of the segments that lost
-    a document since the last one, up to 125 MB on a dense node whose updates touch the whole key space
+    merges per second for the shard, each of them of what was written in half a second. The regular refreshes go
+    on at every tick, for what was written since. Each refresh also copies the live-document bitsets of the segments
+    that lost a document since the last one, up to 125 MB on a dense node whose updates touch the whole key space
     ([section 18.1](08-SCALABILITY.md)): raise the delay there.
   - **How it is pushed back.** A shard whose merge backlog is over the effective limit (section 6.3) is not refreshed
     after the delay: its requests wait for the ticks, one refresh per `refresh_interval_ms`, until the merges have

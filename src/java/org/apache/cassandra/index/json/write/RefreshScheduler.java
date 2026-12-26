@@ -72,13 +72,13 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <ul>
  * <li>when the keys of its version map take their share of {@code version_map_space}, or the changes that its engine
  * keeps in memory a quarter of its share of {@code indexing_buffer_space}, read again at every tick;</li>
- * <li>unless it is being built, when it has changes not refreshed: since the tick that started its last refresh, at
- * least {@code refresh_min_bytes} of them after {@code refresh_interval_ms}, any after
- * {@code refresh_max_interval_ms};</li>
+ * <li>unless it is being built, when it has changes not refreshed: since the last tick that refreshed it, at least
+ * {@code refresh_min_bytes} of them after {@code refresh_interval_ms}, any after {@code refresh_max_interval_ms};</li>
  * <li>{@code refresh_max_interval_ms} after that tick, when a merge has ended since: until the shard is refreshed, its
  * reader holds the files and the heap of the segments that were merged.</li>
  * </ul>
- * The refreshes that an indexer thread makes for the version map do not count as the last one here.
+ * The refreshes that an indexer thread makes for the version map, and those that a wake makes for the reads that wait,
+ * do not count as the last one here: they would make the next tick skip what was written after them.
  * <p>
  * A shard that has applied nothing since its last refresh moves its visibility watermark without a refresh, at every
  * tick (see {@link ShardQueue#visibleBefore}). A shard that counts as full and has no merge submitted or running is
@@ -541,7 +541,7 @@ public final class RefreshScheduler
     }
 
     /**
-     * A shard and when its last refresh started.
+     * A shard and when its last refresh by a tick started.
      */
     private static final class ShardRefresh
     {
@@ -559,14 +559,10 @@ public final class RefreshScheduler
             this.lastRefreshNanos = lastRefreshNanos;
         }
 
-        void refreshesAt(long now, boolean forWaits)
+        void refreshesForWaitsAt(long now)
         {
-            lastRefreshNanos = now;
-            if (forWaits)
-            {
-                refreshedForWaits = true;
-                lastWaitRefreshNanos = now;
-            }
+            refreshedForWaits = true;
+            lastWaitRefreshNanos = now;
         }
     }
 
@@ -803,7 +799,7 @@ public final class RefreshScheduler
                 || queue.isBacklogOverLimit() || !isDueForWaits(shard, now, waitedSince))
                 return;
             long since = now - shard.lastRefreshNanos;
-            shard.refreshesAt(now, true);
+            shard.refreshesForWaitsAt(now);
             due.computeIfAbsent(queue.dataDirectory(), directory -> new ArrayList<>())
                .add(new Work(this, shard, true, false, false, since));
         }
@@ -1048,7 +1044,9 @@ public final class RefreshScheduler
             if (!refresh && !merge)
                 return;
             if (refresh)
-                shard.refreshesAt(now, forWaits);
+                shard.lastRefreshNanos = now;
+            if (forWaits)
+                shard.refreshesForWaitsAt(now);
             due.computeIfAbsent(queue.dataDirectory(), directory -> new ArrayList<>())
                .add(new Work(this, shard, refresh, merge, overMemory, since));
         }

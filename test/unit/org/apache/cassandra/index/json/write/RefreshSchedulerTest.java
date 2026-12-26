@@ -309,6 +309,32 @@ public class RefreshSchedulerTest
     }
 
     /**
+     * With {@code refresh_min_bytes} at 0, the next tick shows a write, also one made after a refresh for a read that
+     * waited.
+     */
+    @Test
+    public void testRefreshForAReadDoesNotDelayTheNextTick() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        // the reads wait in real time
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        for (int i = 1; i <= 3; i++)
+        {
+            change(shard);
+            Future<?> wait = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
+            now = i * INTERVAL - 1;
+            runWakes();
+            assertThat(wait.isSuccess()).isTrue();
+            change(shard);
+            assertThat(tick(i * INTERVAL)).isEqualTo(1);
+            assertThat(shard.queue.pendingBytes()).isZero();
+        }
+        // nothing is left for the next one
+        assertThat(tick(4 * INTERVAL)).isZero();
+    }
+
+    /**
      * A serving shard is refreshed after an interval once {@code refresh_min_bytes} are pending, and after
      * {@code refresh_max_interval_ms} with fewer; the bytes count from the last refresh.
      */

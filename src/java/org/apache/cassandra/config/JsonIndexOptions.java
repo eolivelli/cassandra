@@ -159,7 +159,8 @@ public class JsonIndexOptions
     public volatile int max_unindexed_percent = 25;
 
     public volatile int refresh_interval_ms = 1000;
-    public volatile long refresh_min_bytes = MIB;
+    /** The changes of a shard, in bytes, below which it is refreshed after {@link #refresh_max_interval_ms} only. */
+    public volatile long refresh_min_bytes = 0;
     public volatile int refresh_max_interval_ms = 5000;
 
     /**
