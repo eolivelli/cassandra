@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.read;
 
 import java.util.Collections;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import javax.annotation.Nullable;
 
@@ -60,6 +61,9 @@ final class JsonQueryPlan implements Index.QueryPlan
     private final RowFilter postIndexFilter;
     /** Negative until computed; a race computes it twice. */
     private volatile long estimate = -1;
+    /** The expression as {@link #readiness} parsed it, for the searcher; null before. */
+    @Nullable
+    private volatile JsonExpression parsed;
 
     /**
      * @param expression of the index, at the first level of {@code filter}, which is a conjunction
@@ -101,10 +105,21 @@ final class JsonQueryPlan implements Index.QueryPlan
         return known;
     }
 
+    /**
+     * Not for a query that waits for the writes before it: these are not visible yet, so they are missing from the
+     * estimate, and each further round would wait again.
+     */
     @Override
     public boolean shouldEstimateInitialConcurrency()
     {
-        return true;
+        return !waitsForRefresh();
+    }
+
+    /** @return whether the statement of this coordinator waits; false on a replica */
+    private boolean waitsForRefresh()
+    {
+        return expression instanceof JsonExpression
+               && ((JsonExpression) expression).ids().expression().waitsForRefresh();
     }
 
     /**
@@ -139,13 +154,14 @@ final class JsonQueryPlan implements Index.QueryPlan
     @Override
     public Index.Searcher searcherFor(ReadCommand command)
     {
-        return reads.searcherFor(command, expression, postIndexFilter, null);
+        return searcherFor(command, null);
     }
 
     @Override
     public Index.Searcher searcherFor(ReadCommand command, @Nullable IndexReadRequest request)
     {
-        return reads.searcherFor(command, expression, postIndexFilter, request);
+        JsonExpression known = parsed;
+        return reads.searcherFor(command, known == null ? expression : known, postIndexFilter, request);
     }
 
     @Override
@@ -191,14 +207,17 @@ final class JsonQueryPlan implements Index.QueryPlan
     @Nullable
     public Future<?> readiness(ReadCommand command)
     {
-        // no read waits for the index yet
-        return null;
+        JsonExpression known = reads.parsed(command.metadata(), expression);
+        parsed = known;
+        return reads.readiness(command, known);
     }
 
     @Override
     public long maxReadinessWaitNanos()
     {
-        return 0;
+        if (!waitsForRefresh())
+            return 0;
+        return TimeUnit.MILLISECONDS.toNanos(DatabaseDescriptor.getRawConfig().json_index.refresh_max_interval_ms);
     }
 
     @Override

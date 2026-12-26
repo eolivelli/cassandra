@@ -992,6 +992,9 @@ public class JsonQueryTest extends CQLTester
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageContaining("this release does not execute sorted queries yet");
         }
+        assertThatThrownBy(() -> query("{\"sort\": {\"age\": 1}, \"refresh\": \"wait_for\"}"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("this release does not execute sorted queries yet");
         assertThatThrownBy(() -> query("{\"sort\": {\"name\": 1}}"))
         .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("Not a sort path of the table, at path 'sort.name'");

@@ -216,6 +216,9 @@ public final class TableQueues implements AutoCloseable
     }
 
     /**
+     * An entry that is dropped is told here before it stops holding the watermark of its shard: a caller that reads
+     * {@link ShardQueue#visibleBefore} first and this next misses no drop.
+     *
      * @return why the shards of the table miss documents, null when they miss none
      */
     @Nullable
@@ -233,6 +236,11 @@ public final class TableQueues implements AutoCloseable
                    "because their shard misses other writes of the same memtable";
         if (dropped > 0)
             return dropped + " writes of the table were dropped without being indexed";
+        for (ShardQueue queue : queues())
+        {
+            if (queue.missesWrites())
+                return "The shard " + queue + " drops writes without indexing them";
+        }
         return null;
     }
 

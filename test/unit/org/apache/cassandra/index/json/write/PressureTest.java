@@ -990,6 +990,18 @@ public class PressureTest
             {
                 return Long.MAX_VALUE;
             }
+
+            @Override
+            public int maxWaits()
+            {
+                return 0;
+            }
+
+            @Override
+            public boolean isStopping()
+            {
+                return false;
+            }
         };
     }
 

@@ -29,6 +29,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.ToLongFunction;
 import javax.annotation.Nullable;
 
@@ -419,6 +420,13 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         writes.close();
         queues.close();
         flushes.close(0, TimeUnit.NANOSECONDS);
+    }
+
+    @Override
+    @Nullable
+    public Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos)
+    {
+        return refreshes.awaitVisible(read, deadlineNanos);
     }
 
     /**

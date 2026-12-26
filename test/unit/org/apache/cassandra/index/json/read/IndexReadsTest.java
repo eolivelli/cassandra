@@ -136,6 +136,7 @@ import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.concurrent.Future;
 
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -258,6 +259,12 @@ public class IndexReadsTest extends CQLTester
             public DocumentSettings documentSettings()
             {
                 return documents;
+            }
+
+            @Override
+            public Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos)
+            {
+                return null;
             }
         };
     }
@@ -777,6 +784,12 @@ public class IndexReadsTest extends CQLTester
             public DocumentSettings documentSettings()
             {
                 return documents;
+            }
+
+            @Override
+            public Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos)
+            {
+                return null;
             }
         };
         return new IndexReads(index, index.lifecycle()::view, () -> open, approxTime::now, queries);
@@ -1319,6 +1332,7 @@ public class IndexReadsTest extends CQLTester
         assertThat(expected).isNotEmpty().isNotEqualTo(expected(all));
         assertThat(search(command)).isEqualTo(expected);
         assertThat(search(received(command))).isEqualTo(expected);
+        assertThat(ReadRanges.of(command).intervals()).isEqualTo(new ReadRanges(ranges).intervals());
     }
 
     private static AbstractBounds<PartitionPosition> range(long left, long right)
@@ -1729,6 +1743,19 @@ public class IndexReadsTest extends CQLTester
         {
             settings().search_max_moved = configured;
         }
+    }
+
+    /** The writes that a query waits for are missing from an estimate, and each round would wait again. */
+    @Test
+    public void testQueryThatWaitsIsNotEstimated()
+    {
+        Index.QueryPlan plan = reads.queryPlanFor(command("{}").rowFilter(), false);
+        assertThat(plan.shouldEstimateInitialConcurrency()).isTrue();
+        assertThat(plan.maxReadinessWaitNanos()).isZero();
+        Index.QueryPlan waiting = reads.queryPlanFor(command("{\"refresh\": \"wait_for\"}").rowFilter(), false);
+        assertThat(waiting.shouldEstimateInitialConcurrency()).isFalse();
+        assertThat(waiting.maxReadinessWaitNanos())
+        .isEqualTo(TimeUnit.MILLISECONDS.toNanos(settings().refresh_max_interval_ms));
     }
 
     /** The plan declares its own order, which has to stay that of the interface. */

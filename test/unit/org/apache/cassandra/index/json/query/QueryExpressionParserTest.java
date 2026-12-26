@@ -42,13 +42,21 @@ public class QueryExpressionParserTest
     {
         QueryExpression expression = parse("{}");
         assertThat(expression.filter().kind()).isEqualTo(Filter.Kind.EVERY_DOCUMENT);
+        assertThat(expression.waitsForRefresh()).isFalse();
 
-        expression = parse("\n{\"filter\": {\"a\": 1}, \"v\": 1}");
+        expression = parse("\n{\"filter\": {\"a\": 1}, \"refresh\": \"wait_for\", \"v\": 1}");
         assertThat(FilterPrinter.print(expression.filter())).isEqualTo("{\"a\":{\"$eq\":1}}");
+        assertThat(expression.waitsForRefresh()).isTrue();
+        assertThat(parseReplica("{\"refresh\": \"wait_for\"}").waitsForRefresh()).isTrue();
+        expression = parse("{\"sort\": {\"a\": 1}, \"refresh\": \"wait_for\"}");
+        assertThat(expression.waitsForRefresh()).isTrue();
+        assertThat(expression.sort()).isNotNull();
 
         assertInvalid("{\"filter\": []}", "Not an object with conditions, at path 'filter'");
         assertInvalid("{\"filter\": null}", "Not an object with conditions, at path 'filter'");
         assertInvalid("{\"filter\": {\"$date\": 5}}", "Not an object with conditions, at path 'filter'");
+        assertInvalid("{\"refresh\": true}", "The only value is \"wait_for\", at path 'refresh'");
+        assertInvalid("{\"refresh\": \"now\"}", "The only value is \"wait_for\", at path 'refresh'");
         assertInvalid("{\"Filter\": {}}", "Unknown key, at path 'Filter'");
         assertInvalid("{\"a\": 1}", "Unknown key, at path 'a'");
         assertInvalid("{\"$and\": []}", "Unknown key, at path '$and'");
@@ -70,8 +78,7 @@ public class QueryExpressionParserTest
     @Test
     public void testKeysOfLaterReleases()
     {
-        for (String key : List.of("refresh", "strict", "degraded", "route", "rerank_factor", "aggs", "verify",
-                                  "consistency"))
+        for (String key : List.of("strict", "degraded", "route", "rerank_factor", "aggs", "verify", "consistency"))
         {
             // the value is not looked at
             for (String value : List.of("{}", "[]", "true", "1"))
@@ -80,8 +87,6 @@ public class QueryExpressionParserTest
                 .hasMessageStartingWith("This release does not support ")
                 .hasMessageEndingWith(", at path '" + key + '\'');
         }
-        assertInvalid("{\"refresh\": \"wait_for\"}",
-                      "This release does not support waiting for a refresh, at path 'refresh'");
 
         String message = "This release does not support text search with $match, at path 'filter.a.$match'";
         assertInvalidFilter("{\"a\": {\"$match\": \"x\"}}", message);

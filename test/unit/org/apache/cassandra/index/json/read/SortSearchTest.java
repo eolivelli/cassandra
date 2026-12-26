@@ -535,6 +535,9 @@ public class SortSearchTest extends CQLTester
         assertThat(failure(with(valid, TableId.generate(), valid.tokens, valid.nowInSec)))
         .isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
         assertThat(failure(request("{}", null, null, 10, MIB))).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        // it would answer without the writes that the query waits for
+        assertThat(failure(request("{\"sort\": {\"age\": 1}, \"refresh\": \"wait_for\"}", null, null, 10, MIB)))
+        .isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
     }
 
     @Test

@@ -17,9 +17,12 @@
 package org.apache.cassandra.index.json.read;
 
 import java.util.List;
+import java.util.function.Predicate;
+import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.utils.concurrent.Future;
 
 /**
  * The shards of the document index of a table that are open on this node, as the reads see them.
@@ -38,4 +41,15 @@ public interface ReadShards
      * @return what the definition of the index says of the documents of the shards
      */
     DocumentSettings documentSettings();
+
+    /**
+     * @param read tells the shards that a read uses
+     * @param deadlineNanos of the read, in the time of {@code Clock.Global.nanoTime()}: the future is done by then
+     * @return {@code null} when a reader of these shards acquired from now on shows every write that reached them
+     * before the call; otherwise a future that succeeds once it does, or fails with the reason why the read is refused
+     * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when the read
+     * is refused at once
+     */
+    @Nullable
+    Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos);
 }

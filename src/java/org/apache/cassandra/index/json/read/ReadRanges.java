@@ -20,8 +20,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
+import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.MultiRangeReadCommand;
 import org.apache.cassandra.db.PartitionPosition;
+import org.apache.cassandra.db.PartitionRangeReadCommand;
+import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
@@ -81,6 +85,24 @@ final class ReadRanges
         return position instanceof Token.KeyBound && ((Token.KeyBound) position).isMinimumBound == before;
     }
 
+    /**
+     * @return the ranges of a range read
+     */
+    static ReadRanges of(ReadCommand command)
+    {
+        List<AbstractBounds<PartitionPosition>> ranges = new ArrayList<>();
+        if (command instanceof MultiRangeReadCommand)
+        {
+            for (DataRange range : ((MultiRangeReadCommand) command).ranges())
+                ranges.add(range.keyRange());
+        }
+        else
+        {
+            ranges.add(((PartitionRangeReadCommand) command).dataRange().keyRange());
+        }
+        return new ReadRanges(ranges);
+    }
+
     private static long tokenOf(Token token)
     {
         return token.getLongValue();
@@ -134,6 +156,20 @@ final class ReadRanges
         }
         parts.sort((a, b) -> Long.compare(a.intervals().get(0).first(), b.intervals().get(0).first()));
         return parts;
+    }
+
+    /**
+     * @param slice the tokens of a shard
+     * @return whether a key of the ranges can be in the shard
+     */
+    boolean intersect(Range<Token> slice)
+    {
+        for (TokenIntervals part : sliceParts(slice))
+        {
+            if (!intersection(part, intervals).intervals().isEmpty())
+                return true;
+        }
+        return false;
     }
 
     /**

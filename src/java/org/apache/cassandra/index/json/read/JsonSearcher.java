@@ -35,13 +35,9 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
-import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.MessageParams;
-import org.apache.cassandra.db.MultiRangeReadCommand;
-import org.apache.cassandra.db.PartitionPosition;
-import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
@@ -54,7 +50,6 @@ import org.apache.cassandra.db.partitions.ImmutableBTreePartition;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
-import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
@@ -171,17 +166,7 @@ final class JsonSearcher implements Index.Searcher
         try
         {
             ReadStop stop = new ReadStop(command, clock, () -> query.endedBecause() != null);
-            List<AbstractBounds<PartitionPosition>> ranges = new ArrayList<>();
-            if (command instanceof MultiRangeReadCommand)
-            {
-                for (DataRange range : ((MultiRangeReadCommand) command).ranges())
-                    ranges.add(range.keyRange());
-            }
-            else
-            {
-                ranges.add(((PartitionRangeReadCommand) command).dataRange().keyRange());
-            }
-            ReadRanges keys = new ReadRanges(ranges);
+            ReadRanges keys = ReadRanges.of(command);
             List<Part> parts = new ArrayList<>();
             List<TokenIntervals.Interval> covered = new ArrayList<>();
             for (IndexShard shard : shards.shards())

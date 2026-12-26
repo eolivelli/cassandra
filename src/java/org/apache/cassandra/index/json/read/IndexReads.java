@@ -71,6 +71,7 @@ import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.concurrent.Future;
 
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 
@@ -536,24 +537,54 @@ public final class IndexReads
         if (command instanceof SinglePartitionReadCommand)
             throw new IllegalStateException("The JSON index " + index.getIndexMetadata().name + " has no plan for " +
                                             "a single-partition read of " + command.metadata());
-        // the expression of a statement on its coordinator, else the value of a message
         TableMetadata table = command.metadata();
+        return new JsonSearcher(command, parsed(table, expression), postIndexFilter, openShards(table), request, queries,
+                                clock);
+    }
+
+    /**
+     * @return the expression of a statement on its coordinator, else the value of a message
+     * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression, or if it has a sort
+     */
+    JsonExpression parsed(TableMetadata table, RowFilter.CustomExpression expression)
+    {
         JsonExpression parsed = expression instanceof JsonExpression
                                 ? (JsonExpression) expression
                                 : (JsonExpression) customExpressionForReplica(table, expression.getValue());
         if (parsed.sort() != null)
             throw unavailable(table, "the index " + index.getIndexMetadata().name + " cannot sort");
+        return parsed;
+    }
+
+    private ReadShards openShards(TableMetadata table)
+    {
         ReadShards open = shards.get();
         if (open == null)
             throw unavailable(table, "the index " + index.getIndexMetadata().name + " has no shard open");
-        return new JsonSearcher(command, parsed, postIndexFilter, open, request, queries, clock);
+        return open;
+    }
+
+    /**
+     * @return what a range read waits for, so that it sees the writes that reached its shards before this call;
+     * {@code null} when it does not wait
+     * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when the read
+     * is refused
+     */
+    @Nullable
+    Future<?> readiness(ReadCommand command, JsonExpression expression)
+    {
+        if (!expression.ids().expression().waitsForRefresh())
+            return null;
+        ReadRanges ranges = ReadRanges.of(command);
+        return openShards(command.metadata()).awaitVisible(shard -> ranges.intersect(shard.lastCommit().slice()),
+                                                           command.creationTimeNanos() + command.timeoutNanos());
     }
 
     /**
      * @param table of this index
      * @param stopped whether the request was cancelled or its time is over
-     * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression or sort by its paths, or
-     * has no shard open
+     * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression or sort by its paths, if
+     * the expression waits for a refresh, or if no shard is open
      */
     SortSearch sortSearch(ColumnFamilyStore table, SortRequest request, BooleanSupplier stopped)
     {
@@ -562,10 +593,10 @@ public final class IndexReads
         if (expression.sort() == null)
             throw unavailable(metadata, "the expression of the index " + index.getIndexMetadata().name +
                                         " has no sort");
-        ReadShards open = shards.get();
-        if (open == null)
-            throw unavailable(metadata, "the index " + index.getIndexMetadata().name + " has no shard open");
-        return new SortSearch(table, request, expression, open, queries, stopped);
+        if (expression.ids().expression().waitsForRefresh())
+            throw unavailable(metadata, "the index " + index.getIndexMetadata().name +
+                                        " cannot wait for a refresh before it sorts");
+        return new SortSearch(table, request, expression, openShards(metadata), queries, stopped);
     }
 
     /**

@@ -20,15 +20,18 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -43,9 +46,13 @@ import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.index.IndexExpressionUnavailableException;
+import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.json.engine.EngineFailedException;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.io.FSWriteError;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Throwables;
@@ -84,6 +91,10 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * counts as work in its directory for the detector of stalls of the {@link IndexerPool}. A slow refresh is not started
  * again before it ends: ticks do not pile up.
  * <p>
+ * A read can wait until the shards that it reads show what was queued to them before it (see
+ * {@link Refreshes#awaitVisible}): these shards are refreshed at every tick until then, whatever they have pending. The
+ * waits end after a refresh or at a tick, and fail once the node stops.
+ * <p>
  * A refresh or a merge request that fails is counted and logged at a limited rate, and the shard is due again at a
  * later tick. Nothing that a shard or a table throws stops the others. When the engine has failed, in a refresh or in
  * anything else such as a merge, which every tick checks, the queue of the shard takes no entry any more and the shard
@@ -117,6 +128,8 @@ public final class RefreshScheduler
     /** The data directories whose work runs. */
     private final Map<Path, Round> busyDirectories = new ConcurrentHashMap<>();
     private final LongAdder failures = new LongAdder();
+    /** The reads that wait, of all the tables. */
+    private final AtomicInteger waiting = new AtomicInteger();
 
     /** The settings of the refreshes, asked at every tick. */
     @VisibleForTesting
@@ -130,6 +143,12 @@ public final class RefreshScheduler
 
         /** @return {@code refresh_min_bytes} */
         long minBytes();
+
+        /** @return {@code refresh_wait_max_requests} */
+        int maxWaits();
+
+        /** @return whether the node stops: no read waits any more */
+        boolean isStopping();
     }
 
     /**
@@ -195,6 +214,18 @@ public final class RefreshScheduler
             public long minBytes()
             {
                 return options.refresh_min_bytes;
+            }
+
+            @Override
+            public int maxWaits()
+            {
+                return options.refresh_wait_max_requests;
+            }
+
+            @Override
+            public boolean isStopping()
+            {
+                return StorageService.instance.isShutdown();
             }
         };
         RefreshScheduler scheduler = new RefreshScheduler(() -> nanoTime(), settings,
@@ -376,6 +407,20 @@ public final class RefreshScheduler
     }
 
     /**
+     * @return the reads that wait for a refresh now
+     */
+    @VisibleForTesting
+    public int waits()
+    {
+        return waiting.get();
+    }
+
+    private static IndexOverloadedException refusedAtShutdown()
+    {
+        return new IndexOverloadedException("The node stops: no read waits for a refresh of a JSON index");
+    }
+
+    /**
      * @return the names of the tables whose shards are refreshed
      */
     @VisibleForTesting
@@ -446,6 +491,48 @@ public final class RefreshScheduler
         {
             this.queue = queue;
             this.lastRefreshNanos = lastRefreshNanos;
+        }
+    }
+
+    /**
+     * A read that waits until its shards show what was queued to them before it.
+     */
+    private static final class VisibilityWait
+    {
+        final List<ShardQueue> shards;
+        /** In the time of the watermarks. */
+        final long sinceNanos;
+        /** The deadline of the read. */
+        final long deadlineNanos;
+        final AsyncPromise<Void> visible = new AsyncPromise<>();
+
+        VisibilityWait(List<ShardQueue> shards, long sinceNanos, long deadlineNanos)
+        {
+            this.shards = shards;
+            this.sinceNanos = sinceNanos;
+            this.deadlineNanos = deadlineNanos;
+        }
+
+        boolean isOver()
+        {
+            for (ShardQueue shard : shards)
+            {
+                if (!isVisible(shard, sinceNanos))
+                    return false;
+            }
+            return true;
+        }
+
+        /**
+         * An entry queued at the time of the watermark may not be visible yet. True also when the shard dropped an
+         * entry queued before: the caller looks for the failure of the table afterwards.
+         */
+        static boolean isVisible(ShardQueue shard, long sinceNanos)
+        {
+            if (shard.visibleBefore() > sinceNanos)
+                return true;
+            shard.advanceIdleWatermark();
+            return shard.visibleBefore() > sinceNanos;
         }
     }
 
@@ -547,6 +634,7 @@ public final class RefreshScheduler
                     {
                         failed(shard, "A refresh", t);
                     }
+                    table.endWaits();
                 }
                 if (merge && !shard.engineFailed.get())
                 {
@@ -583,6 +671,8 @@ public final class RefreshScheduler
         private int running;
         /** Whether {@link #failed} was told. Used by the ticks only. */
         private boolean toldFailed;
+        /** Added to under this, before the close. */
+        private final Set<VisibilityWait> waits = ConcurrentHashMap.newKeySet();
 
         private Refreshes(TableQueues queues, List<ShardRefresh> shards, LongSupplier bufferShare,
                           Consumer<String> failed)
@@ -606,8 +696,172 @@ public final class RefreshScheduler
                 attempt(shard.queue, () -> checkEngine(shard, inspections), inspections);
             attempt(this, this::tellFailure, inspections);
             long share = bufferShare.getAsLong();
+            Set<ShardQueue> waitedFor = waitedFor();
             for (ShardRefresh shard : shards)
-                attempt(shard.queue, () -> collect(shard, now, share, due), inspections);
+                attempt(shard.queue, () -> collect(shard, now, share, waitedFor.contains(shard.queue), due), inspections);
+            attempt(this, this::endWaits, inspections);
+        }
+
+        /**
+         * Lets a read wait, without a thread, until the readers of these shards show every entry queued to them before
+         * this call.
+         *
+         * @param read tells the shards that the read uses
+         * @param deadlineNanos of the read, in the time of {@code Clock.Global.nanoTime()}
+         * @return {@code null} when they show it now. Otherwise a future that succeeds once they do, and fails with an
+         * {@link IndexOverloadedException} after {@code refresh_max_interval_ms}, at the deadline or when the node
+         * stops, or with an {@link IndexExpressionUnavailableException} when the table misses documents or closes its
+         * shards
+         * @throws IndexOverloadedException when {@code refresh_wait_max_requests} reads wait already
+         * @throws IndexExpressionUnavailableException when the table misses documents or has closed its shards
+         */
+        @Nullable
+        public Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos)
+        {
+            long since = nanoTime();
+            List<ShardQueue> behind = new ArrayList<>();
+            for (ShardRefresh shard : shards)
+            {
+                if (read.test(shard.queue.shard()) && !VisibilityWait.isVisible(shard.queue, since))
+                    behind.add(shard.queue);
+            }
+            IndexExpressionUnavailableException refusal = refusal();
+            if (refusal != null)
+                throw refusal;
+            if (behind.isEmpty())
+                return null;
+            if (settings.isStopping())
+                throw refusedAtShutdown();
+
+            VisibilityWait wait = new VisibilityWait(behind, since, deadlineNanos);
+            int maxWaits = settings.maxWaits();
+            if (waiting.incrementAndGet() > maxWaits)
+            {
+                waiting.decrementAndGet();
+                throw new IndexOverloadedException(maxWaits + " reads wait for a refresh of the JSON indexes already " +
+                                                   "(refresh_wait_max_requests)");
+            }
+            synchronized (this)
+            {
+                if (closed)
+                {
+                    waiting.decrementAndGet();
+                    throw unavailable("its shards are closed");
+                }
+                waits.add(wait);
+            }
+            // a refresh that ended meanwhile did not find it
+            endWaits(Collections.singleton(wait));
+            return wait.visible;
+        }
+
+        /**
+         * Asked after the watermarks, as a dropped entry does not hold them.
+         *
+         * @return why the watermarks of the shards prove nothing, null when they do
+         */
+        @Nullable
+        private IndexExpressionUnavailableException refusal()
+        {
+            if (isClosed())
+                return unavailable("its shards are closed");
+            String failure = queues.failure();
+            return failure == null ? null : unavailable(failure);
+        }
+
+        private IndexExpressionUnavailableException unavailable(String reason)
+        {
+            return new IndexExpressionUnavailableException("A read of " + table + " cannot wait for a refresh of its " +
+                                                           "JSON index: " + reason);
+        }
+
+        /**
+         * @return the shards that do not show yet what a read waits for
+         */
+        private Set<ShardQueue> waitedFor()
+        {
+            Set<ShardQueue> behind = new HashSet<>();
+            for (VisibilityWait wait : waits)
+            {
+                for (ShardQueue shard : wait.shards)
+                {
+                    if (!VisibilityWait.isVisible(shard, wait.sinceNanos))
+                        behind.add(shard);
+                }
+            }
+            return behind;
+        }
+
+        /**
+         * Ends the waits whose shards show what they wait for, and fails those that lasted too long, or all of them
+         * when the table misses documents or the node stops.
+         */
+        private void endWaits()
+        {
+            endWaits(waits);
+        }
+
+        private void endWaits(Set<VisibilityWait> looked)
+        {
+            if (looked.isEmpty())
+                return;
+            List<VisibilityWait> over = new ArrayList<>();
+            List<VisibilityWait> behind = new ArrayList<>();
+            for (VisibilityWait wait : looked)
+                (wait.isOver() ? over : behind).add(wait);
+            RuntimeException failure = refusal();
+            for (VisibilityWait wait : over)
+                end(wait, failure);
+            if (failure == null && settings.isStopping())
+                failure = refusedAtShutdown();
+            for (VisibilityWait wait : behind)
+            {
+                RuntimeException reason = failure == null ? tooLong(wait) : failure;
+                if (reason != null)
+                    end(wait, reason);
+            }
+        }
+
+        /**
+         * @return why the wait lasted too long, null when it did not
+         */
+        @Nullable
+        private RuntimeException tooLong(VisibilityWait wait)
+        {
+            long now = nanoTime();
+            long maxNanos = settings.maxIntervalNanos();
+            if (now - wait.sinceNanos >= maxNanos)
+                return notVisible("after " + TimeUnit.NANOSECONDS.toMillis(maxNanos) + " ms (refresh_max_interval_ms)");
+            return now - wait.deadlineNanos >= 0 ? notVisible("at the deadline of the read") : null;
+        }
+
+        private IndexOverloadedException notVisible(String when)
+        {
+            return new IndexOverloadedException("The writes before a read of " + table + " are not visible in its " +
+                                                "JSON index " + when);
+        }
+
+        private void failWaits(RuntimeException failure)
+        {
+            List<VisibilityWait> failed;
+            synchronized (this)
+            {
+                failed = new ArrayList<>(waits);
+            }
+            for (VisibilityWait wait : failed)
+                end(wait, failure);
+        }
+
+        private void end(VisibilityWait wait, @Nullable RuntimeException failure)
+        {
+            // a tick and a refresh may both find it over
+            if (!waits.remove(wait))
+                return;
+            waiting.decrementAndGet();
+            if (failure == null)
+                wait.visible.trySuccess(null);
+            else
+                wait.visible.tryFailure(failure);
         }
 
         /**
@@ -633,7 +887,7 @@ public final class RefreshScheduler
             toldFailed = true;
         }
 
-        private void collect(ShardRefresh shard, long now, long share, Map<Path, List<Work>> due)
+        private void collect(ShardRefresh shard, long now, long share, boolean waitedFor, Map<Path, List<Work>> due)
         {
             if (isClosed() || shard.engineFailed.get())
                 return;
@@ -644,7 +898,7 @@ public final class RefreshScheduler
                 return;
             long since = now - shard.lastRefreshNanos;
             boolean overMemory = queue.isOverMemoryShare(share);
-            boolean refresh = overMemory || isDue(queue, since);
+            boolean refresh = overMemory || waitedFor || isDue(queue, since);
             boolean merge = countsAsFull.test(queue) && !queue.shard().engine().hasPendingMerges();
             if (!refresh && !merge)
                 return;
@@ -688,8 +942,8 @@ public final class RefreshScheduler
         }
 
         /**
-         * No work of the shards of the table starts from now on; waits for that which runs. Idempotent. An interrupt
-         * ends the wait and stays set.
+         * No work of the shards of the table starts from now on, and the reads that wait fail; waits for the work that
+         * runs. Idempotent. An interrupt ends the wait and stays set.
          *
          * @return true when none runs any more, false when one still ran at the end of the time or at the interrupt
          */
@@ -700,6 +954,10 @@ public final class RefreshScheduler
             synchronized (this)
             {
                 closed = true;
+            }
+            failWaits(unavailable("its shards are closed"));
+            synchronized (this)
+            {
                 while (running > 0)
                 {
                     long left = deadline - nanoTime();

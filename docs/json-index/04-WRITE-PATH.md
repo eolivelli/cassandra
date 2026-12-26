@@ -581,6 +581,11 @@ Two ways around the lag:
   started**; the replica computes `T = its own clock − elapsed`, so no clock is compared across nodes, and network
   delay only makes `T` later, which is safe. Each shard publishes a watermark, "every entry enqueued before T is
   visible", which also advances on an idle shard.
+  - **The time that a replica uses.** A request that carries no elapsed time waits for `T` = the time at which the
+    replica looks at it. This is later than the start of the query, so it is safe too, but each round and each page of
+    a statement waits again when writes go on. The elapsed time comes with the row and byte limits of a request (row
+    4.3 of the plan). A query that waits sends all its ranges in the first round: the coordinator does not estimate
+    its matches, since the writes that it waits for are missing from an estimate.
   - **Parking.** A request that arrives before the watermark passes `T` is parked **without a thread**. The test runs
     before the read opens its execution controller, at every place where a replica starts a request: the read verb
     handler, the local read of the coordinator, and the search verb. The request is submitted again to the read stage
@@ -588,18 +593,30 @@ Two ways around the lag:
     deadline.
   - **A parked request asks for a refresh**: the scheduler refreshes the shards it waits for at the next
     `refresh_interval_ms`, whatever they have pending. The search thread itself still never refreshes.
-  - **Limits.** At most `refresh_wait_max_requests` parked requests, for at most `refresh_max_interval_ms` each;
-    beyond either the replica fails the read with `INDEX_OVERLOADED` and the coordinator tries another one. It gives
-    an attempt that much more time before it moves it ([section 10.3](06-READ-PATH.md)). A parked request whose
-    deadline expires times out as a read does, and `drain` fails the parked ones.
+  - **Limits.** At most `refresh_wait_max_requests` parked requests, for at most `refresh_max_interval_ms` each, and
+    never beyond their own deadline; beyond either limit the replica fails the read with `INDEX_OVERLOADED` and the
+    coordinator tries another one. **Until row 4.3 of the plan the query fails.** The coordinator gives an attempt
+    that much more time before it moves it ([section 10.3](06-READ-PATH.md)). A parked request whose deadline expires
+    times out as a read does, and `drain` fails the parked ones.
+  - **What the wait does not count in.** The time that a replica takes to answer such a query is no sample of the
+    dynamic snitch, which would rank a healthy replica as slow for the reads of every table; and the time parked does
+    not make the query a slow one in the slow query log.
   - **A shard with a gap** (section 6.5), its flushed sstables still pending included, **or a failed shard**, has no
     entry for some acknowledged writes, which it dropped: a dropped entry does not hold the watermark. So its watermark
     proves nothing: for `wait_for` its range counts as not indexed. Another replica is searched, and the query fails
-    with its reason when none is left.
+    with its reason when none is left. **Until row 4.3 of the plan the replica refuses the whole read, and the query
+    fails.**
 
   What it gives: for an **unsorted** filter at a level whose replicas overlap those of the write, a query sees the
   writes acknowledged before it started. For a search-verb query it waits on the one replica searched, which may not
-  have received the write. It has no effect on point reads, which need none.
+  have received the write. It has no effect on point reads, which need none. For a replication factor of 3:
+
+  | Level of the write / of the query | The query sees the write |
+  | :--- | :--- |
+  | `QUORUM` / `QUORUM`, `ALL` / `ONE`, `ONE` / `ALL` | always |
+  | `LOCAL_QUORUM` / `LOCAL_QUORUM` | always in the datacenter of the write; not from another one |
+  | `ONE` / `ONE` | **not guaranteed**: the replica asked may not have received the write, so it has nothing to wait for. Always with a replication factor of 1 |
+  | a lightweight transaction | by the level of its commit, not by the serial one |
 
 ### 6.5 Durability
 

@@ -223,6 +223,8 @@ public final class ShardQueue
     private boolean closed;
     /** Set while a truncate empties the shard: no thread takes an entry. Guarded by this. */
     private boolean truncating;
+    /** Whether a gap dropped an entry. Written under this, before the entry leaves the queue. */
+    private volatile boolean missesWrites;
     /** Whether the pool was told of entries that no thread looked at since. Guarded by this. */
     private boolean signalled;
     /** The bytes of the shard on disk, as measured last. */
@@ -743,12 +745,18 @@ public final class ShardQueue
         if (epoch == 0 || !gaps.contains(epoch))
             return true;
         if (entry.kind() != QueueEntry.Kind.REFRESH)
+        {
+            missesWrites = true;
             return false;
+        }
         long raised = epoch;
         while (gaps.contains(raised))
         {
             if (raised >= entry.highestEpoch())
+            {
+                missesWrites = true;
                 return false;
+            }
             raised++;
         }
         entry.setEpoch(raised);
@@ -795,6 +803,15 @@ public final class ShardQueue
     public synchronized boolean hasGap(long epoch)
     {
         return gaps.contains(epoch);
+    }
+
+    /**
+     * @return whether a gap has dropped an entry of the shard, now or before: true before the entry stops holding
+     * {@link #visibleBefore}, and before the table counts it as dropped
+     */
+    boolean missesWrites()
+    {
+        return missesWrites;
     }
 
     /**
@@ -1994,8 +2011,11 @@ public final class ShardQueue
      */
     public void advanceIdleWatermark()
     {
+        // without the lock of the queue when a batch changed the shard
+        if (appliedChanges.get() != appliedAtRefresh)
+            return;
         long oldest = oldestQueuedNanos();
-        // read after: a batch applied before the oldest entry was read is counted
+        // read again after: a batch applied before the oldest entry was read is counted
         if (appliedChanges.get() == appliedAtRefresh)
             visibleBefore.accumulateAndGet(oldest, Math::max);
     }

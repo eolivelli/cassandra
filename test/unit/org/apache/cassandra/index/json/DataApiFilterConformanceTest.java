@@ -31,14 +31,17 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.ResultSetFuture;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
+import com.datastax.driver.core.exceptions.ReadFailureException;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
@@ -880,19 +883,96 @@ public class DataApiFilterConformanceTest extends CQLTester
     }
 
     /**
-     * A write that is not refreshed is not seen, and the key that asks to wait for it is refused. The Data API reads
-     * its own writes.
+     * The Data API reads its own writes. Here a write that is not refreshed is not seen, unless the query waits for it:
+     * for the inserts, updates and deletes that ended before it started.
      */
     @Test
-    public void testWaitForRefreshIsAKnownGap() throws Throwable
+    public void testReadYourWrites() throws Throwable
     {
         createTableAndIndex("text", "");
-        execute("INSERT INTO %s (k, doc) VALUES ('a', '{\"a\": 1}')");
-        assertThat(execute(select("k"), "{\"filter\": {\"a\": 1}}").size()).isZero();
-        assertRefused("{\"filter\": {\"a\": 1}, \"refresh\": \"wait_for\"}", "", "does not support waiting for a refresh",
-                      "refresh");
+        String now = "{\"filter\": {\"a\": 1}}";
+        String waits = "{\"filter\": {\"a\": 1}, \"refresh\": \"wait_for\"}";
+        // nothing to wait for
+        assertRowsNet(executeNet(select("k"), waits));
+
+        executeNet("INSERT INTO %s (k, doc) VALUES ('a', '{\"a\": 1}')");
+        assertRowsNet(executeNet(select("k"), now));
+        assertRowsNet(waitingQuery(select("k"), waits), row("a"));
+        assertRowsNet(executeNet(select("k"), waits), row("a"));
+
+        executeNet("INSERT INTO %s (k, doc) VALUES ('b', '{\"a\": 1}')");
+        assertRowsNet(waitingQuery(select("count(*)"), waits), row(2L));
+        executeNet("UPDATE %s SET doc = '{\"a\": 2}' WHERE k = 'a'");
+        assertRowsNet(waitingQuery(select("k"), "{\"filter\": {\"a\": 2}, \"refresh\": \"wait_for\"}"), row("a"));
+        executeNet("DELETE FROM %s WHERE k = 'b'");
+        assertRowsNet(waitingQuery(select("k"), waits));
+        // a read by key needs no refresh
+        executeNet("INSERT INTO %s (k, doc) VALUES ('c', '{\"a\": 1}')");
+        assertRowsNet(executeNet(select("k"), "{\"filter\": {\"_id\": \"c\"}, \"refresh\": \"wait_for\"}"), row("c"));
+
         assertRefused("{\"filter\": {\"a\": 1}, \"strict\": true}", "", "does not support strict reads", "strict");
+    }
+
+    /** What ends the table under a query that waits ends the wait. */
+    @Test
+    public void testTableChangesWhileAQueryWaits() throws Throwable
+    {
+        String waits = "{\"filter\": {\"a\": 1}, \"refresh\": \"wait_for\"}";
+        createTableAndIndex("text", "");
+        executeNet("INSERT INTO %s (k, doc) VALUES ('a', '{\"a\": 1}')");
+        ResultSetFuture answer = parkedQuery(select("k"), waits);
+        executeNet("TRUNCATE %s");
         refresh();
-        assertRows(execute(select("k"), "{\"filter\": {\"a\": 1}}"), row("a"));
+        assertRowsNet(answer.get(1, TimeUnit.MINUTES));
+
+        executeNet("INSERT INTO %s (k, doc) VALUES ('a', '{\"a\": 1}')");
+        ResultSetFuture dropped = parkedQuery(select("k"), waits);
+        dropIndex("DROP INDEX %s." + indexName);
+        assertThatThrownBy(dropped::getUninterruptibly).isInstanceOf(ReadFailureException.class);
+        assertThat(RefreshScheduler.node().waits()).isZero();
+
+        createTableAndIndex("text", "");
+        executeNet("INSERT INTO %s (k, doc) VALUES ('a', '{\"a\": 1}')");
+        dropped = parkedQuery(select("k"), waits);
+        dropTable("DROP TABLE %s");
+        assertThatThrownBy(dropped::getUninterruptibly).isInstanceOf(ReadFailureException.class);
+        assertThat(RefreshScheduler.node().waits()).isZero();
+    }
+
+    @Test
+    public void testTooManyQueriesWait() throws Throwable
+    {
+        createTableAndIndex("text", "");
+        executeNet("INSERT INTO %s (k, doc) VALUES ('a', '{\"a\": 1}')");
+        int maxWaits = settings().refresh_wait_max_requests;
+        settings().refresh_wait_max_requests = 0;
+        try
+        {
+            assertThatThrownBy(() -> executeNet(select("k"), "{\"filter\": {\"a\": 1}, \"refresh\": \"wait_for\"}"))
+            .isInstanceOfSatisfying(ReadFailureException.class,
+                                    e -> assertThat(e.getFailuresMap().values())
+                                         .containsOnly(RequestFailureReason.INDEX_OVERLOADED.codeForNativeProtocol()));
+        }
+        finally
+        {
+            settings().refresh_wait_max_requests = maxWaits;
+        }
+    }
+
+    private ResultSetFuture parkedQuery(String query, String expression)
+    {
+        ResultSetFuture answer = sessionNet().executeAsync(formatQuery(query), expression);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> RefreshScheduler.node().waits() == 1);
+        assertThat(answer.isDone()).isFalse();
+        return answer;
+    }
+
+    /** @return the answer of a query that waits until the shards are refreshed, which the timer of the test does not do */
+    private ResultSet waitingQuery(String query, String expression) throws Exception
+    {
+        ResultSetFuture answer = parkedQuery(query, expression);
+        refresh();
+        assertThat(RefreshScheduler.node().waits()).isZero();
+        return answer.get(1, TimeUnit.MINUTES);
     }
 }

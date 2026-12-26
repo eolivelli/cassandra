@@ -196,6 +196,27 @@ public class ReadRangesTest
     }
 
     @Test
+    public void testSlicesThatARangeReads()
+    {
+        ReadRanges ranges = ranges(List.of(tokens(10, 20), tokens(20, 30), tokens(50, 60)));
+        assertThat(ranges.intersect(new Range<>(MIN, MIN))).isTrue();
+        assertThat(ranges.intersect(new Range<>(token(30), token(40)))).isFalse();
+        assertThat(ranges.intersect(new Range<>(token(20), token(21)))).isTrue();
+        // the last range of several
+        assertThat(ranges.intersect(new Range<>(token(40), token(51)))).isTrue();
+        assertThat(ranges.intersect(new Range<>(token(60), MIN))).isFalse();
+        // each part of a slice that wraps around the ring
+        assertThat(ranges.intersect(new Range<Token>(token(55), token(-100)))).isTrue();
+        assertThat(ranges.intersect(new Range<Token>(token(100), token(11)))).isTrue();
+        assertThat(ranges.intersect(new Range<Token>(token(100), token(0)))).isFalse();
+        // a range that wraps around the ring
+        ReadRanges wrapping = ranges(List.of(tokens(100, -100)));
+        assertThat(wrapping.intersect(new Range<>(token(150), token(160)))).isTrue();
+        assertThat(wrapping.intersect(new Range<>(token(-200), token(-150)))).isTrue();
+        assertThat(wrapping.intersect(new Range<>(token(-100), token(99)))).isFalse();
+    }
+
+    @Test
     public void testIntersection()
     {
         TokenIntervals tokens = intervals(-10, 10, 50, 60, 100, 200);

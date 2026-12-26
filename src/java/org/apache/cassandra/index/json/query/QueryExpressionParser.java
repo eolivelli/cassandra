@@ -36,6 +36,7 @@ import org.apache.cassandra.index.json.model.JsonValue.BooleanValue;
 import org.apache.cassandra.index.json.model.JsonValue.Kind;
 import org.apache.cassandra.index.json.model.JsonValue.NumberValue;
 import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
+import org.apache.cassandra.index.json.model.JsonValue.TextValue;
 import org.apache.cassandra.index.json.model.ParsedDocument;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.model.SpecialNames;
@@ -70,8 +71,7 @@ public final class QueryExpressionParser
     private static final String MATCH = "$match";
 
     /** The keys of the features that are not implemented yet. */
-    private static final Map<String, String> UNSUPPORTED_KEYS = Map.of("refresh", "waiting for a refresh",
-                                                                       "strict", "strict reads",
+    private static final Map<String, String> UNSUPPORTED_KEYS = Map.of("strict", "strict reads",
                                                                        "degraded", "degraded reads",
                                                                        "route", "routing of sorted queries",
                                                                        "rerank_factor", "vector search",
@@ -153,6 +153,7 @@ public final class QueryExpressionParser
         checkVersion(root.get("v"));
 
         Filter filter = Filter.EVERY_DOCUMENT;
+        boolean waitsForRefresh = false;
         List<Sort.Key> sortKeys = List.of();
         for (int i = 0; i < root.size(); i++)
         {
@@ -165,6 +166,11 @@ public final class QueryExpressionParser
                     break;
                 case "filter":
                     filter = parseFilter(value, path);
+                    break;
+                case "refresh":
+                    if (value.kind() != Kind.STRING || !((TextValue) value).text().equals("wait_for"))
+                        throw InvalidExpressionException.at(path, "The only value is \"wait_for\"");
+                    waitsForRefresh = true;
                     break;
                 case Sort.SORT:
                     sortKeys = parseSort(value, path);
@@ -179,7 +185,7 @@ public final class QueryExpressionParser
                     throw InvalidExpressionException.at(path, "Unknown key");
             }
         }
-        return new QueryExpression(filter, idPath, idConditions, idConditionPaths, maxNumberLength,
+        return new QueryExpression(filter, waitsForRefresh, idPath, idConditions, idConditionPaths, maxNumberLength,
                                    parsePage(sortKeys, root.get(Sort.AFTER), root.get(Sort.SKIP)));
     }
 
