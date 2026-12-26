@@ -950,6 +950,50 @@ public class IndexReadsTest extends CQLTester
         return completed.get(IndexOptions.NONCE);
     }
 
+    /**
+     * The sort of a statement reaches the replicas with the nonces of the indexes that declare its paths, and is not
+     * executed: neither with the statement, nor by a replica that receives it.
+     */
+    @Test
+    public void testSortIsReadAndNotExecuted() throws Exception
+    {
+        String nonce = index.lifecycle().view().nonce();
+        String pathNonce = injectPathIndex("p", "a");
+        TableMetadata table = currentTableMetadata();
+        IndexView view = IndexView.of(table, index.getIndexMetadata());
+        IndexReads sorting = new IndexReads(index, () -> view, this::openShards, approxTime::now, queries);
+        String sorted = "{\"filter\": {\"b\": 1}, \"sort\": {\"a\": -1}, \"after\": [5, 7]}";
+
+        JsonExpression statement = sorting.parseStatement(table, text(sorted));
+        assertThat(statement.pathIndexNonces()).containsExactly(pathNonce);
+        ByteBuffer value = statement.getValue();
+        assertThat(value).isEqualTo(ReplicaExpression.encode(nonce, List.of(pathNonce), text(sorted)));
+        JsonExpression replica = (JsonExpression) sorting.customExpressionForReplica(table, value);
+        for (JsonExpression expression : List.of(statement, replica))
+        {
+            assertThat(expression.text()).isEqualTo(text(sorted));
+            assertThat(expression.sort().keys()).hasSize(1);
+            assertThat(expression.sort().keys().get(0).path()).isEqualTo("a");
+            assertThat(expression.sort().keys().get(0).nonce()).isEqualTo(pathNonce);
+            assertThat(expression.sort().after().key()).isEqualTo(Int32Type.instance.decompose(7));
+        }
+        assertThat(sorting.parseStatement(table, text("{}")).sort()).isNull();
+
+        for (String filter : List.of(sorted, "{\"filter\": {\"_id\": 1}, \"sort\": {\"a\": 1}}"))
+            assertThatThrownBy(() -> sorting.customExpressionFor(table, text(filter)))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("does not execute sorted queries yet");
+        assertUnavailable(() -> searchWith(sorting, command("{}"), replica), "cannot sort");
+
+        assertThatThrownBy(() -> sorting.customExpressionFor(table, text("{\"sort\": {\"b\": 1}}")))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("Not a sort path of the table, at path 'sort.b'");
+        assertUnavailable(() -> sorting.customExpressionForReplica(table, encoded("{\"sort\": {\"b\": 1}}")),
+                          "Not a sort path of the table");
+        assertUnavailable(() -> sorting.customExpressionForReplica(table, encoded("{\"sort\": {\"a\": 1}}")),
+                          "sorts by a path that another index declares here");
+    }
+
     @Test
     public void testRunningQueries() throws Exception
     {

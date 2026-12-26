@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.query;
 
 import javax.annotation.Nullable;
 
+import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.Numbers;
 
@@ -76,5 +77,26 @@ public final class IdValue
     public long millis()
     {
         return (Long) value;
+    }
+
+    /**
+     * @param maxStringBytes the bytes of a string that are compared
+     * @return the bytes that have the order of the keys, as {@link Encodings#sortKey} for the values of a document
+     */
+    public byte[] sortKey(int maxStringBytes)
+    {
+        switch (kind)
+        {
+            case STRING:
+                return Encodings.stringSortKey(utf8(), maxStringBytes);
+            case NUMBER:
+                return Encodings.numberSortKey(number());
+            case BOOLEAN:
+                return Encodings.booleanSortKey(bool());
+            case DATE:
+                return Encodings.dateSortKey(millis());
+            default:
+                throw new IllegalStateException("Not the kind of an ordered key: " + kind);
+        }
     }
 }

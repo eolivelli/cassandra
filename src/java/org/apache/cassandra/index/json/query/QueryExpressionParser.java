@@ -21,8 +21,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.model.DocumentParser;
@@ -70,9 +72,6 @@ public final class QueryExpressionParser
 
     /** The keys of the features that are not implemented yet. */
     private static final Map<String, String> UNSUPPORTED_KEYS = Map.of("degraded", "degraded reads",
-                                                                       "sort", "sorted queries",
-                                                                       "after", "cursors of sorted queries",
-                                                                       "skip", "skip in sorted queries",
                                                                        "route", "routing of sorted queries",
                                                                        "rerank_factor", "vector search",
                                                                        "aggs", "aggregations",
@@ -155,6 +154,7 @@ public final class QueryExpressionParser
         Filter filter = Filter.EVERY_DOCUMENT;
         boolean waitsForRefresh = false;
         boolean isStrict = false;
+        List<Sort.Key> sortKeys = List.of();
         for (int i = 0; i < root.size(); i++)
         {
             String key = root.name(i);
@@ -175,6 +175,13 @@ public final class QueryExpressionParser
                 case "strict":
                     isStrict = booleanValue(value, path);
                     break;
+                case Sort.SORT:
+                    sortKeys = parseSort(value, path);
+                    break;
+                // they depend on the sort
+                case Sort.AFTER:
+                case Sort.SKIP:
+                    break;
                 default:
                     if (UNSUPPORTED_KEYS.containsKey(key))
                         throw unsupported(UNSUPPORTED_KEYS.get(key), path);
@@ -182,7 +189,84 @@ public final class QueryExpressionParser
             }
         }
         return new QueryExpression(filter, waitsForRefresh, isStrict, idPath, idConditions, idConditionPaths,
-                                   maxNumberLength);
+                                   maxNumberLength, parsePage(sortKeys, root.get(Sort.AFTER), root.get(Sort.SKIP)));
+    }
+
+    /**
+     * @return the keys of the sort, none when it is empty
+     */
+    private List<Sort.Key> parseSort(JsonValue sort, ValuePath path) throws InvalidExpressionException
+    {
+        if (sort.kind() != Kind.OBJECT && sort.kind() != Kind.ARRAY)
+            throw InvalidExpressionException.at(path, "Not an object or an array with paths to sort by");
+        List<Sort.Key> keys = new ArrayList<>(sort.size());
+        Set<String> paths = new HashSet<>();
+        for (int i = 0; i < sort.size(); i++)
+        {
+            ObjectValue object;
+            int member = i;
+            ValuePath position = path;
+            if (sort.kind() == Kind.OBJECT)
+            {
+                object = (ObjectValue) sort;
+            }
+            else
+            {
+                JsonValue element = ((ArrayValue) sort).element(i);
+                position = path.element(i);
+                if (element.kind() != Kind.OBJECT || element.size() != 1)
+                    throw InvalidExpressionException.at(position, "Not an object with one path to sort by");
+                object = (ObjectValue) element;
+                member = 0;
+            }
+            String name = object.name(member);
+            Sort.Key key = parseSortKey(name, object.value(member), position.member(name));
+            if (!paths.add(key.path))
+                throw InvalidExpressionException.at(key.position, "The sort has this path twice");
+            keys.add(key);
+        }
+        return keys;
+    }
+
+    private Sort.Key parseSortKey(String name, JsonValue value, ValuePath position) throws InvalidExpressionException
+    {
+        Field field = parseField(name, position);
+        if (value.kind() == Kind.STRING)
+            throw unsupported("text search in a sort", position);
+        if (value.kind() == Kind.ARRAY || value.kind() == Kind.BINARY)
+            throw unsupported("vector search", position);
+        Number direction = value.kind() == Kind.NUMBER ? ((NumberValue) value).canonical() : null;
+        if (!Long.valueOf(1).equals(direction) && !Long.valueOf(-1).equals(direction))
+            throw InvalidExpressionException.at(position, "The order of a sort path is 1 or -1");
+        return new Sort.Key(field.path, field.isId, (Long) direction < 0, position);
+    }
+
+    /**
+     * @return the sort with where its page starts, or {@code null} when there is none
+     */
+    @Nullable
+    private static Sort parsePage(List<Sort.Key> keys, @Nullable JsonValue after, @Nullable JsonValue skip)
+    throws InvalidExpressionException
+    {
+        ValuePath afterPath = ValuePath.ROOT.member(Sort.AFTER);
+        ValuePath skipPath = ValuePath.ROOT.member(Sort.SKIP);
+        long skipped = skip == null ? 0 : integerValue(skip, skipPath);
+        if (after != null && after.kind() != Kind.ARRAY)
+            throw InvalidExpressionException.at(afterPath, "Not an array with a position in the sort");
+        if (keys.isEmpty())
+        {
+            if (after != null || skip != null)
+                throw InvalidExpressionException.at(after != null ? afterPath : skipPath,
+                                                    "Accepted only with a sort by paths");
+            return null;
+        }
+        if (after != null && skip != null)
+            throw InvalidExpressionException.at(skipPath, "Not accepted together with " + Sort.AFTER);
+        if (after != null && after.size() != keys.size() + 1)
+            throw InvalidExpressionException.at(afterPath, "Array of " + after.size() + " values: a value for each " +
+                                                           "of the " + keys.size() + " sort paths and the partition " +
+                                                           "key are expected");
+        return new Sort(keys, skipped, (ArrayValue) after);
     }
 
     private static void checkVersion(@Nullable JsonValue version) throws InvalidExpressionException

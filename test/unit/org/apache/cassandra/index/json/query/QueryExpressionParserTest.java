@@ -84,8 +84,7 @@ public class QueryExpressionParserTest
     @Test
     public void testKeysOfLaterReleases()
     {
-        for (String key : List.of("degraded", "sort", "after", "skip", "route", "rerank_factor", "aggs", "verify",
-                                  "consistency"))
+        for (String key : List.of("degraded", "route", "rerank_factor", "aggs", "verify", "consistency"))
         {
             // the value is not looked at
             for (String value : List.of("{}", "[]", "true", "1"))
@@ -94,7 +93,6 @@ public class QueryExpressionParserTest
                 .hasMessageStartingWith("This release does not support ")
                 .hasMessageEndingWith(", at path '" + key + '\'');
         }
-        assertInvalid("{\"sort\": {\"a\": 1}}", "This release does not support sorted queries, at path 'sort'");
 
         String message = "This release does not support text search with $match, at path 'filter.a.$match'";
         assertInvalidFilter("{\"a\": {\"$match\": \"x\"}}", message);
@@ -105,6 +103,70 @@ public class QueryExpressionParserTest
         // the name is not one path for this operator
         assertInvalidFilter("{\"a&\": {\"$match\": \"x\"}}",
                             "This release does not support text search with $match, at path 'filter.a&&.$match'");
+    }
+
+    @Test
+    public void testSort() throws Exception
+    {
+        for (String none : List.of("{}", "{\"sort\": {}}", "{\"sort\": []}"))
+            assertThat(parse(none).sort()).as(none).isNull();
+
+        for (String sort : List.of("{\"a.b\": -1, \"c&.d\": 1.0, \"_id\": 1}",
+                                   "[{\"a.b\": -1}, {\"c&.d\": 1}, {\"_id\": 1}]"))
+        {
+            for (QueryExpression expression : List.of(parse("{\"sort\": " + sort + '}'),
+                                                      parseReplica("{\"sort\": " + sort + '}')))
+            {
+                List<String> keys = new ArrayList<>();
+                for (Sort.Key key : expression.sort().keys)
+                    keys.add(key.path + (key.isDescending ? " descending" : "") + (key.isId ? " id" : ""));
+                assertThat(keys).containsExactly("a.b descending", "c&.d", "_id id");
+                assertThat(expression.sort().skip).isZero();
+                assertThat(expression.sort().after).isNull();
+                assertThat(expression.usesId()).isTrue();
+            }
+        }
+        assertThat(parse("{\"sort\": {\"a\": 1}}").usesId()).isFalse();
+        assertThat(parse("{\"skip\": 2e1, \"sort\": {\"a\": 1}}").sort().skip).isEqualTo(20);
+        assertThat(parse("{\"after\": [1, 2], \"sort\": {\"a\": 1}}").sort().after.size()).isEqualTo(2);
+
+        String type = "Not an object or an array with paths to sort by, at path 'sort'";
+        assertInvalid("{\"sort\": \"a\"}", type);
+        assertInvalid("{\"sort\": null}", type);
+        assertInvalid("{\"sort\": [\"a\"]}", "Not an object with one path to sort by, at path 'sort.0'");
+        assertInvalid("{\"sort\": [{\"a\": 1}, {}]}", "Not an object with one path to sort by, at path 'sort.1'");
+        assertInvalid("{\"sort\": [{\"a\": 1, \"b\": 1}]}", "Not an object with one path to sort by, at path 'sort.0'");
+        assertInvalid("{\"sort\": [{\"a\": 1}, {\"a\": -1}]}", "The sort has this path twice, at path 'sort.1.a'");
+        for (String order : List.of("0", "2", "1.5", "true", "null", "{}", "1e400"))
+            assertInvalid("{\"sort\": {\"a\": " + order + "}}",
+                          "The order of a sort path is 1 or -1, at path 'sort.a'");
+        assertInvalid("{\"sort\": {\"\": 1}}", "Empty path, at path 'sort.'");
+        assertInvalid("{\"sort\": {\"_id.a\": 1}}", "Path below _id, at path 'sort._id&.a'");
+        assertInvalid("{\"sort\": {\"$x\": 1}}",
+                      "Unknown operator, or path segment that starts with $, at path 'sort.$x'");
+        assertInvalid("{\"sort\": {\"$lexical\": \"words\"}}",
+                      "This release does not support text search in a sort, at path 'sort.$lexical'");
+        for (String vector : List.of("[0.1, 0.2]", "{\"$binary\": \"AAAAAA==\"}"))
+            assertInvalid("{\"sort\": {\"$vector\": " + vector + "}}",
+                          "This release does not support vector search, at path 'sort.$vector'");
+    }
+
+    @Test
+    public void testKeysThatNeedASort()
+    {
+        for (String sort : List.of("", ", \"sort\": {}"))
+        {
+            assertInvalid("{\"skip\": 0" + sort + '}', "Accepted only with a sort by paths, at path 'skip'");
+            assertInvalid("{\"after\": []" + sort + '}', "Accepted only with a sort by paths, at path 'after'");
+        }
+        String sort = ", \"sort\": {\"a\": 1}}";
+        assertInvalid("{\"skip\": -1" + sort, "Not an integer of 0 or more, at path 'skip'");
+        assertInvalid("{\"skip\": 0, \"after\": [1, 2]" + sort, "Not accepted together with after, at path 'skip'");
+        assertInvalid("{\"after\": 1" + sort, "Not an array with a position in the sort, at path 'after'");
+        for (String after : List.of("[]", "[1]", "[1, 2, 3]"))
+            assertThatThrownBy(() -> parse("{\"after\": " + after + sort))
+            .hasMessageEndingWith("a value for each of the 1 sort paths and the partition key are expected, " +
+                                  "at path 'after'");
     }
 
     @Test

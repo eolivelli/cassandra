@@ -1647,6 +1647,8 @@ Differences from the Data API:
   - sorted queries have a cursor and no limit of 10,000 sorted documents; one page returns at most
     `search_max_limit` rows;
   - `sort` can also be an array of single-member objects;
+  - a sort by `_id` needs a key with an order (section 5.4): it is refused on the collections of the Data API, whose
+    key is a `tuple<tinyint, text>`;
   - objects and arrays are groups of their own, unordered inside. Strings sort by UTF-8 bytes of their first 256
     bytes. Ties are broken by token and key;
   - BM25 scores use the statistics of the node that is searched.

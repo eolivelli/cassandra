@@ -60,6 +60,7 @@ import org.apache.cassandra.index.json.query.IdType;
 import org.apache.cassandra.index.json.query.InvalidExpressionException;
 import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
+import org.apache.cassandra.index.json.query.QuerySort;
 import org.apache.cassandra.index.json.query.ReplicaExpression;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -173,10 +174,22 @@ public final class IndexReads
      * Parses and checks the text of a statement with the settings of this node, and puts the nonce of the document
      * index before it for the replicas.
      *
-     * @throws InvalidRequestException if the expression is not valid, or the index is not a document index
+     * @throws InvalidRequestException if the expression is not valid or has a sort, which is not executed yet, or if
+     * the index is not a document index
      * @see Index#customExpressionFor(TableMetadata, ByteBuffer)
      */
     public RowFilter.CustomExpression customExpressionFor(TableMetadata table, ByteBuffer value)
+    {
+        JsonExpression expression = parseStatement(table, value);
+        // here and not in the plan of a range read: a statement that names its keys has none
+        if (expression.sort() != null)
+            throw new InvalidRequestException("The expression of the JSON index " + view.get().metadata().name +
+                                              " has a sort: this release does not execute sorted queries yet");
+        return expression;
+    }
+
+    @VisibleForTesting
+    JsonExpression parseStatement(TableMetadata table, ByteBuffer value)
     {
         IndexView current = view.get();
         String name = current.metadata().name;
@@ -198,16 +211,35 @@ public final class IndexReads
                                                                               current.vectorPaths(),
                                                                               filterLimits());
             IdConditions ids = new IdConditions(expression, idType(table, current));
-            ByteBuffer encoded = ReplicaExpression.encode(current.nonce(), List.of(), value);
+            QuerySort sort = querySort(expression, table, current);
+            List<String> pathIndexNonces = pathIndexNonces(sort, current.nonce());
+            ByteBuffer encoded = ReplicaExpression.encode(current.nonce(), pathIndexNonces, value);
             ByteBuffer text = encoded.duplicate();
             text.position(text.limit() - value.remaining());
-            return new JsonExpression(table, current.metadata(), encoded, text.slice(), current.nonce(), List.of(), ids,
-                                      current.column());
+            return new JsonExpression(table, current.metadata(), encoded, text.slice(), current.nonce(),
+                                      pathIndexNonces, ids, current.column(), sort);
         }
         catch (InvalidExpressionException e)
         {
             throw new InvalidRequestException("The expression of the JSON index " + name + ": " + e.getMessage());
         }
+    }
+
+    @Nullable
+    private static QuerySort querySort(QueryExpression expression, TableMetadata table, IndexView view)
+    throws InvalidExpressionException
+    {
+        return QuerySort.of(expression, table, view.sortPaths(), view.options().number(IndexOptions.SORT_KEY_BYTES));
+    }
+
+    /**
+     * @return the nonces of the path indexes that declare the paths of the sort, in ascending order
+     */
+    private static List<String> pathIndexNonces(@Nullable QuerySort sort, String documentIndexNonce)
+    {
+        List<String> nonces = sort == null ? new ArrayList<>() : new ArrayList<>(sort.nonces());
+        nonces.remove(documentIndexNonce);
+        return nonces;
     }
 
     private static FilterLimits filterLimits()
@@ -256,8 +288,11 @@ public final class IndexReads
         {
             QueryExpression expression = QueryExpressionParser.parseReplica(received, current.limits().maxNumberLength);
             IdConditions ids = new IdConditions(expression, idType(table, current));
+            QuerySort sort = querySort(expression, table, current);
+            if (!received.pathIndexNonces().containsAll(pathIndexNonces(sort, current.nonce())))
+                throw unavailable(table, "the expression sorts by a path that another index declares here");
             return new JsonExpression(table, current.metadata(), value, received.text(), received.documentIndexNonce(),
-                                      received.pathIndexNonces(), ids, current.column());
+                                      received.pathIndexNonces(), ids, current.column(), sort);
         }
         catch (InvalidExpressionException e)
         {
@@ -501,6 +536,8 @@ public final class IndexReads
         JsonExpression parsed = expression instanceof JsonExpression
                                 ? (JsonExpression) expression
                                 : (JsonExpression) customExpressionForReplica(table, expression.getValue());
+        if (parsed.sort() != null)
+            throw unavailable(table, "the index " + index.getIndexMetadata().name + " cannot sort");
         ReadShards open = shards.get();
         if (open == null)
             throw unavailable(table, "the index " + index.getIndexMetadata().name + " has no shard open");

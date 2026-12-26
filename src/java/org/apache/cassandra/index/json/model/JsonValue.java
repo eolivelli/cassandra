@@ -20,6 +20,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.Collection;
 import java.util.Map;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 /**
@@ -103,11 +104,24 @@ public abstract class JsonValue
 
     public static final class NumberValue extends JsonValue
     {
+        private static final Pattern JSON_NUMBER = Pattern.compile("-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?");
+
         /** {@code null} when it is the text of the canonical value. */
         @Nullable
         private final String text;
         @Nullable
         private final Number canonical;
+
+        /**
+         * @param maxNumberLength the characters above which a number is unrepresentable
+         * @return the number that a document has with this text, or {@code null} when JSON has no such number
+         */
+        @Nullable
+        public static NumberValue parse(String text, int maxNumberLength)
+        {
+            return JSON_NUMBER.matcher(text).matches()
+                   ? new NumberValue(text, Numbers.canonical(text, maxNumberLength)) : null;
+        }
 
         NumberValue(String text, @Nullable Number canonical)
         {

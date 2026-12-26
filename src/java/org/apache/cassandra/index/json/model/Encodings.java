@@ -272,9 +272,9 @@ public final class Encodings
             // no filter can name a $binary, which sorts as the object it is written as
             case BINARY:
             case OBJECT:
-                return new byte[]{ SORT_OBJECT };
+                return containerSortKey(JsonValue.Kind.OBJECT);
             case ARRAY:
-                return new byte[]{ SORT_ARRAY };
+                return containerSortKey(JsonValue.Kind.ARRAY);
             case BOOLEAN:
                 return booleanSortKey(((BooleanValue) value).value());
             case DATE:
@@ -282,6 +282,14 @@ public final class Encodings
             default:
                 throw new IllegalArgumentException("Unknown kind of value: " + value.kind());
         }
+    }
+
+    /**
+     * The {@link #sortKey} of every object, or of every array.
+     */
+    public static byte[] containerSortKey(JsonValue.Kind kind)
+    {
+        return new byte[]{ kind == JsonValue.Kind.OBJECT ? SORT_OBJECT : SORT_ARRAY };
     }
 
     /**

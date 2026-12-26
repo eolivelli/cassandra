@@ -32,6 +32,7 @@ import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.schema.TableMetadata;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 
 public class TableIndexesTest
 {
@@ -130,6 +131,18 @@ public class TableIndexesTest
             assertThat(indexes.vectorPaths()).isEmpty();
             assertThat(indexes.vectorPathTree().child("a.b")).isNull();
         }
+    }
+
+    /** In the form of the expressions, where a comma needs no escape. */
+    @Test
+    public void testNoncesOfTheSortPaths()
+    {
+        String other = "ffeeddccbbaa99887766554433221100";
+        TableIndexes indexes = TableIndexes.of(table(index("d", "sort_paths", "s.t, a&.b, c&,d"),
+                                                     index("p", "path", "e&,f", "sortable", "true", "nonce", other)));
+        assertThat(indexes.sortPathNonces()).containsOnly(entry("s.t", NONCE), entry("a&.b", NONCE),
+                                                          entry("c,d", NONCE), entry("e,f", other));
+        assertThat(TableIndexes.of(table()).sortPathNonces()).isEmpty();
     }
 
     @Test

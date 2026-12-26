@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.lifecycle;
 
+import java.util.Map;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
@@ -58,6 +59,8 @@ public final class IndexView
     private final ColumnMetadata column;
     private final DocumentLimits limits;
     private final PathTree vectorPaths;
+    /** The nonce of the index that declares each. */
+    private final Map<String, String> sortPaths;
     @Nullable
     private final String failure;
 
@@ -67,6 +70,7 @@ public final class IndexView
                       @Nullable ColumnMetadata column,
                       DocumentLimits limits,
                       PathTree vectorPaths,
+                      Map<String, String> sortPaths,
                       @Nullable String failure)
     {
         this.metadata = metadata;
@@ -77,6 +81,7 @@ public final class IndexView
         this.column = column;
         this.limits = limits;
         this.vectorPaths = vectorPaths;
+        this.sortPaths = sortPaths;
         this.failure = failure;
     }
 
@@ -97,22 +102,23 @@ public final class IndexView
         {
             // the schema of another node or release: the index fails, not the table
             return new IndexView(index, Role.UNREADABLE, null, null, indexes.documentLimits(), indexes.vectorPathTree(),
+                                 indexes.sortPathNonces(),
                                  "The options of the index cannot be read: " + TableIndexes.reason(e));
         }
 
         if (!options.isDocumentIndex())
             return new IndexView(index, Role.PATH, options, column, indexes.documentLimits(), indexes.vectorPathTree(),
-                                 null);
+                                 indexes.sortPathNonces(), null);
 
         IndexMetadata document = indexes.documentIndex();
         if (document != null && !document.name.equals(index.name))
             return new IndexView(index, Role.LOSING_DOCUMENT, options, column, options.limits(),
-                                 indexes.vectorPathTree(),
+                                 indexes.vectorPathTree(), indexes.sortPathNonces(),
                                  "The table has the document index " + document.name + ", created at the same time " +
                                  "with a lower id: drop this index");
 
         return new IndexView(index, Role.DOCUMENT, options, column, options.limits(), indexes.vectorPathTree(),
-                             TableRules.brokenRule(table, column));
+                             indexes.sortPathNonces(), TableRules.brokenRule(table, column));
     }
 
     private static ColumnMetadata column(TableMetadata table, @Nullable String target)
@@ -183,6 +189,15 @@ public final class IndexView
     public PathTree vectorPaths()
     {
         return vectorPaths;
+    }
+
+    /**
+     * @return the sort paths of the table, in the escaped form of the expressions, each with the nonce of the index
+     * that declares it
+     */
+    public Map<String, String> sortPaths()
+    {
+        return sortPaths;
     }
 
     /**

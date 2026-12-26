@@ -219,6 +219,23 @@ public final class TableIndexes
     }
 
     /**
+     * @return {@link #sortPaths()} in the escaped form of the expressions, each with the nonce of the index that makes
+     * it one
+     */
+    public Map<String, String> sortPathNonces()
+    {
+        Map<String, String> nonces = new LinkedHashMap<>();
+        for (Map.Entry<String, IndexMetadata> sortPath : sortPaths.entrySet())
+        {
+            IndexOptions options = indexes.get(sortPath.getValue());
+            PathList declared = options.isDocumentIndex() ? options.sortPaths() : options.path();
+            int position = new ArrayList<>(declared.normalized()).indexOf(sortPath.getKey());
+            nonces.put(declared.escaped().get(position), options.nonce());
+        }
+        return Collections.unmodifiableMap(nonces);
+    }
+
+    /**
      * @return the paths of the vector indexes of the table, those that this release does not support included, but
      * those of the indexes that lost the path to a sort path
      */

@@ -853,11 +853,13 @@ public class DataApiFilterConformanceTest extends CQLTester
             assertThat(keys).as("by %d", pageSize).hasSize(5).containsExactlyInAnyOrderElementsOf(expected);
         }
 
-        assertRefused("{\"sort\": {\"n\": 1}}", " LIMIT 5", "sort");
-        assertRefused("{\"skip\": 2}", " LIMIT 5", "skip");
-        assertRefused("{\"sort\": {\"$vector\": [0.1, 0.2]}}", " LIMIT 5", "sort");
-        assertRefused("{\"sort\": {\"$lexical\": \"shoes\"}}", " LIMIT 5", "sort");
-        assertRefused("{\"aggs\": {}}", "", "aggs");
+        assertRefused("{\"sort\": {\"n\": 1}}", " LIMIT 5", "Not a sort path of the table", "sort.n");
+        assertRefused("{\"skip\": 2}", " LIMIT 5", "Accepted only with a sort by paths", "skip");
+        assertRefused("{\"sort\": {\"$vector\": [0.1, 0.2]}}", " LIMIT 5", "does not support vector search",
+                      "sort.$vector");
+        assertRefused("{\"sort\": {\"$lexical\": \"shoes\"}}", " LIMIT 5", "does not support text search in a sort",
+                      "sort.$lexical");
+        assertRefused("{\"aggs\": {}}", "", "This release does not support", "aggs");
         for (String function : new String[]{ "json_index_count", "json_index_aggs", "json_index_similarity" })
         {
             assertThatThrownBy(() -> execute(select(function + "(doc)"), filter))
@@ -866,12 +868,12 @@ public class DataApiFilterConformanceTest extends CQLTester
         }
     }
 
-    private void assertRefused(String expression, String suffix, String key)
+    private void assertRefused(String expression, String suffix, String message, String key)
     {
         assertThatThrownBy(() -> execute(select("k") + suffix, expression))
         .as(expression)
         .isInstanceOf(InvalidRequestException.class)
-        .hasMessageContaining("This release does not support")
+        .hasMessageContaining(message)
         .hasMessageContaining("at path '" + key + '\'');
         assertThatThrownBy(() -> executeNet(select("k") + suffix, expression))
         .isInstanceOf(InvalidQueryException.class);

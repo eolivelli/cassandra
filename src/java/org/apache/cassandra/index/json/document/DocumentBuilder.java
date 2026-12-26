@@ -223,31 +223,26 @@ public final class DocumentBuilder
         if (id == null)
             return;
 
-        byte[] sortKey;
         switch (id.kind())
         {
             case STRING:
                 addBytes(Fields.ID_STRING, Encodings.stringTerm(id.utf8(), settings.maxExactBytes), values);
-                sortKey = Encodings.stringSortKey(id.utf8(), settings.sortKeyBytes);
                 break;
             case NUMBER:
                 Number number = id.number();
                 if (number != null)
                     addNumber(Fields.ID_NUMBER, Fields.ID_LARGE_LONG, number, values);
-                sortKey = Encodings.numberSortKey(number);
                 break;
             case BOOLEAN:
                 values.add(FieldValue.ofBoolean(Fields.ID_BOOLEAN, id.bool()));
-                sortKey = Encodings.booleanSortKey(id.bool());
                 break;
             case DATE:
                 values.add(FieldValue.ofLong(Fields.ID_DATE, id.millis()));
-                sortKey = Encodings.dateSortKey(id.millis());
                 break;
             default:
                 throw new IllegalArgumentException("No field for a partition key of the kind " + id.kind());
         }
-        addBytes(Fields.ID_SORT_KEY, sortKey, values);
+        addBytes(Fields.ID_SORT_KEY, id.sortKey(settings.sortKeyBytes), values);
     }
 
     private static void addNumber(FieldDescription numbers,

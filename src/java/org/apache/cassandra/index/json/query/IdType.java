@@ -45,7 +45,7 @@ public final class IdType
     static final int MAX_KEY_BYTES = 65_535;
 
     private static final double DIGITS_PER_BIT = 0.30102;
-    private static final CharMatcher HEXADECIMAL = CharMatcher.anyOf("0123456789abcdefABCDEF");
+    static final CharMatcher HEXADECIMAL = CharMatcher.anyOf("0123456789abcdefABCDEF");
 
     private final AbstractType<?> type;
     private final String name;
@@ -183,10 +183,22 @@ public final class IdType
         }
         if (key == null)
             throw InvalidExpressionException.at(path, "Not a value of the partition key, of type " + name);
+        checkSize(key, path);
+        return key;
+    }
+
+    static void checkSize(ByteBuffer key, ValuePath path) throws InvalidExpressionException
+    {
         if (key.remaining() > MAX_KEY_BYTES)
             throw InvalidExpressionException.at(path, "Partition key of " + key.remaining() + " bytes, more than " +
                                                       MAX_KEY_BYTES);
-        return key;
+    }
+
+    void checkOrdered(ValuePath path) throws InvalidExpressionException
+    {
+        if (!isOrdered())
+            throw InvalidExpressionException.at(path, "Partition keys of type " + name + " have no order: only " +
+                                                      "equality is accepted");
     }
 
     /**
@@ -194,14 +206,28 @@ public final class IdType
      */
     IdValue bound(JsonValue literal, ValuePath path) throws InvalidExpressionException
     {
-        if (!isOrdered())
-            throw InvalidExpressionException.at(path, "Partition keys of type " + name + " have no order: only " +
-                                                      "equality is accepted");
+        checkOrdered(path);
         ByteBuffer key = key(literal, path);
         // the text of such a key can be longer than that of the literal, and too long
         if (name.equals("varint") || name.equals("decimal"))
             return new IdValue(Kind.NUMBER, ((NumberValue) literal).canonical());
         return value(key);
+    }
+
+    /**
+     * Unlike a {@linkplain #bound bound}, it is the value of the key and not of the literal: that is what the document
+     * has, and the text of only one of the two may be too long.
+     *
+     * @return the value that a document of this key is sorted by. A number over the range of {@code double} stands for
+     * the keys that no literal names, the infinities and {@code NaN}, which are all sorted as such a number is.
+     */
+    IdValue sortValue(JsonValue literal, ValuePath path) throws InvalidExpressionException
+    {
+        checkOrdered(path);
+        if ((name.equals("float") || name.equals("double")) && literal.kind() == Kind.NUMBER
+            && Double.isInfinite(Double.parseDouble(((NumberValue) literal).text())))
+            return new IdValue(Kind.NUMBER, null);
+        return value(key(literal, path));
     }
 
     /**
@@ -223,9 +249,10 @@ public final class IdType
                 return literal.kind() == Kind.NUMBER ? fromInteger((NumberValue) literal) : null;
             case "float":
                 return literal.kind() == Kind.NUMBER ? fromFloat(((NumberValue) literal).text()) : null;
+            case "double":
+                return literal.kind() == Kind.NUMBER ? fromDouble(((NumberValue) literal).text()) : null;
             // the type refuses a fraction and an exponent
             case "varint":
-            case "double":
             case "decimal":
                 return literal.kind() == Kind.NUMBER ? type.fromString(((NumberValue) literal).text()) : null;
             case "boolean":
@@ -278,6 +305,12 @@ public final class IdType
     private ByteBuffer fromFloat(String text)
     {
         return Float.isInfinite(Float.parseFloat(text)) ? null : type.fromString(text);
+    }
+
+    @Nullable
+    private ByteBuffer fromDouble(String text)
+    {
+        return Double.isInfinite(Double.parseDouble(text)) ? null : type.fromString(text);
     }
 
     /**

@@ -687,7 +687,13 @@ There is no limit on the documents a search may visit: the deadline interrupts i
 | Number, in a sort key or in a key | a JSON number, or `{"$number": "9007199254740993"}`: its text in a string, read as that number would be. Recommended from 2^53 up and for `decimal` keys, since clients that read numbers as `double` change them and the traversal would then repeat or skip rows. Accepted in `after` only |
 | Key, one column | the `_id` literal of [section 5.4](03-CQL.md) |
 | Key, several columns | an array with one literal per key column, in order, with the conversions of the same table |
-| Key longer than 1024 bytes, optional form | `{"$hash": "<128-bit hash, hexadecimal>", "$token": "<token as a string>"}` |
+| Any key, by its hash | `{"$hash": "<128-bit hash, hexadecimal>", "$token": "<token as a string>"}`: shorter for a key of more than 1024 bytes, and the only form of a key that no literal names, below |
+| Sort key of `_id` | the literal of the key. With the key itself in the cursor the two must be of the same key, or the expression is refused; a hash is not checked. `{"$number": "1e400"}` for a `float` or `double` key that is `NaN` or an infinity: these are sorted together, after the other numbers |
+
+A `float` or `double` key that is `NaN` or an infinity, and a text key whose bytes are not well-formed UTF-8, have no
+literal. A page that ends on one continues with `$hash`, and in a sort by `_id` with the sort key above. **Limit**: a
+sort by `_id` cannot continue after a text key that is not well-formed UTF-8, since no JSON string has its bytes; it
+needs a range on `_id` that leaves the key out. A sort by paths can.
 
 The token is computed from the key and never sent as a JSON number, for the same reason. A search from a cursor starts
 at its sort keys and token included, and drops the keys up to the cursor's own (with the hash form, up to and including

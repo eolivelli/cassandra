@@ -27,6 +27,7 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.index.json.matcher.JsonMatcher;
 import org.apache.cassandra.index.json.query.IdConditions;
+import org.apache.cassandra.index.json.query.QuerySort;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -46,6 +47,8 @@ final class JsonExpression extends RowFilter.CustomExpression
     private final IdConditions ids;
     private final JsonMatcher matcher;
     private final ColumnMetadata column;
+    @Nullable
+    private final QuerySort sort;
 
     /**
      * @param value as sent to the replicas
@@ -53,6 +56,7 @@ final class JsonExpression extends RowFilter.CustomExpression
      * @param documentIndexNonce of the fingerprint
      * @param pathIndexNonces of the fingerprint
      * @param column of the documents
+     * @param sort {@code null} when the rows are not sorted
      */
     JsonExpression(TableMetadata table,
                    IndexMetadata index,
@@ -61,7 +65,8 @@ final class JsonExpression extends RowFilter.CustomExpression
                    String documentIndexNonce,
                    List<String> pathIndexNonces,
                    IdConditions ids,
-                   ColumnMetadata column)
+                   ColumnMetadata column,
+                   @Nullable QuerySort sort)
     {
         super(table, index, value);
         this.text = text;
@@ -70,6 +75,7 @@ final class JsonExpression extends RowFilter.CustomExpression
         this.ids = ids;
         this.matcher = new JsonMatcher(ids);
         this.column = column;
+        this.sort = sort;
     }
 
     /**
@@ -102,6 +108,15 @@ final class JsonExpression extends RowFilter.CustomExpression
     IdConditions ids()
     {
         return ids;
+    }
+
+    /**
+     * @return the order of the rows, or {@code null}
+     */
+    @Nullable
+    QuerySort sort()
+    {
+        return sort;
     }
 
     @Override

@@ -68,7 +68,6 @@ import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableFlushes;
 import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.io.util.PathUtils;
-import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.Pair;
@@ -319,15 +318,11 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      */
     private static List<SortPath> sortPaths(TableMetadata table, IndexView view)
     {
-        IndexOptions options = view.options();
-        List<String> normalized = new ArrayList<>(options.sortPaths().normalized());
-        List<String> escaped = options.sortPaths().escaped();
         List<SortPath> sortPaths = new ArrayList<>();
-        for (Map.Entry<String, IndexMetadata> sortPath : TableIndexes.of(table).sortPaths().entrySet())
+        for (Map.Entry<String, String> sortPath : TableIndexes.of(table).sortPathNonces().entrySet())
         {
-            int position = normalized.indexOf(sortPath.getKey());
-            if (sortPath.getValue().name.equals(view.metadata().name) && position >= 0)
-                sortPaths.add(new SortPath(options.nonce(), escaped.get(position)));
+            if (sortPath.getValue().equals(view.nonce()))
+                sortPaths.add(new SortPath(sortPath.getValue(), sortPath.getKey()));
         }
         return sortPaths;
     }

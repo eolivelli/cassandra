@@ -59,8 +59,7 @@ public final class IdConditions
         this.expression = expression;
         this.type = type;
         if (type == null && expression.usesId())
-            throw InvalidExpressionException.at(expression.idPath(), "_id is not accepted on a table whose partition " +
-                                                                     "key has several columns");
+            throw severalColumns(expression.idPath());
         List<Filter.Condition> conditions = expression.idConditions();
         for (int i = 0; i < conditions.size(); i++)
         {
@@ -72,6 +71,12 @@ public final class IdConditions
                 keys.put(condition, convert(condition, type, path));
         }
         restriction = restriction(expression.filter());
+    }
+
+    static InvalidExpressionException severalColumns(ValuePath path)
+    {
+        return InvalidExpressionException.at(path, "_id is not accepted on a table whose partition key has several " +
+                                                   "columns");
     }
 
     private static Set<ByteBuffer> convert(Filter.Condition condition, IdType type, ValuePath path)
