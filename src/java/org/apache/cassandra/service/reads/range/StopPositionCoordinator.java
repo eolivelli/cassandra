@@ -97,6 +97,7 @@ import org.apache.cassandra.sensors.RequestTracker;
 import org.apache.cassandra.sensors.Type;
 import org.apache.cassandra.service.QueryInfoTracker;
 import org.apache.cassandra.service.reads.DataResolver;
+import org.apache.cassandra.service.reads.ReadReadiness;
 import org.apache.cassandra.service.reads.range.BatchedReplicaFilteringProtection.CompletionRead;
 import org.apache.cassandra.service.reads.repair.NoopReadRepair;
 import org.apache.cassandra.service.reads.thresholds.CoordinatorWarnings;
@@ -2823,6 +2824,12 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
         {
             coordinator.onFailure(request, from, failureReason);
+        }
+
+        @Override
+        public boolean trackLatencyForSnitch(Verb responseVerb, boolean isTimeout)
+        {
+            return !ReadReadiness.mayHold(coordinator.command);
         }
     }
 

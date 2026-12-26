@@ -50,11 +50,13 @@ import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.SensorsCustomParams;
 import org.apache.cassandra.sensors.SensorsFactory;
 import org.apache.cassandra.sensors.Type;
+import org.apache.cassandra.service.reads.ReadReadiness;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.NoSpamLogger;
 
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 
 public class ReadCommandVerbHandler implements IVerbHandler<ReadCommand>
 {
@@ -153,6 +155,44 @@ public class ReadCommandVerbHandler implements IVerbHandler<ReadCommand>
         if (message.trackWarnings())
             command.trackWarnings();
 
+        ReadReadiness readiness = ReadReadiness.of(command);
+        if (readiness == null)
+            execute(message, requestSensors, context);
+        else
+            readiness.resumeWhenDone(() -> resume(message, readiness, requestSensors, context));
+    }
+
+    /**
+     * Executes a read that was held back, or fails it as a message whose handler throws.
+     */
+    private void resume(Message<ReadCommand> message, ReadReadiness readiness, RequestSensors requestSensors, Context context)
+    {
+        if (approxTime.isAfter(message.expiresAtNanos()))
+        {
+            Tracing.trace("Discarding the read from {} (timed out)", message.from());
+            MessagingService.instance().metrics.recordDroppedMessage(message, message.elapsedSinceCreated(NANOSECONDS), NANOSECONDS);
+            return;
+        }
+        try
+        {
+            // a local read leaves its parameters on the thread
+            MessageParams.reset();
+            readiness.resume(message.payload);
+            execute(message, requestSensors, context);
+        }
+        catch (Throwable t)
+        {
+            MessagingService.instance().inboundSink.failAndLog(message.header, t);
+        }
+        finally
+        {
+            MessageParams.reset();
+        }
+    }
+
+    private void execute(Message<ReadCommand> message, RequestSensors requestSensors, Context context)
+    {
+        ReadCommand command = message.payload;
         ReadResponse response;
         long readStartNanos = Clock.Global.nanoTime();
         try (ReadExecutionController controller = command.executionController(message.trackRepairedData());

@@ -299,7 +299,7 @@ public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
     @Override
     public boolean trackLatencyForSnitch(Verb responseVerb, boolean isTimeout)
     {
-        return true;
+        return !ReadReadiness.mayHold(command);
     }
 
     @Override

@@ -189,6 +189,7 @@ public class StopPositionMergeTest extends CQLTester
         MergeIndex.strict = false;
         MergeIndex.batches = batches;
         MergeIndex.window = 16;
+        MergeIndex.maxReadinessWaitNanos = 0;
         createIndexedTable("CREATE TABLE %s (k int PRIMARY KEY, v int, p blob)");
     }
 
@@ -1034,6 +1035,24 @@ public class StopPositionMergeTest extends CQLTester
     }
 
     /**
+     * A replica may hold back a range read until its index is ready, which says nothing of its health. It never holds
+     * back a completion read.
+     */
+    @Test
+    public void latencyOfARangeReadThatCanBeHeldBackIsNotTracked() throws Throwable
+    {
+        for (long wait : new long[]{ 0, 1 })
+        {
+            MergeIndex.maxReadinessWaitNanos = wait;
+            Sim sim = new Sim(new Random(16), 2, 1, 2, ConsistencyLevel.QUORUM);
+            sim.fillStale(20);
+            sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "wait " + wait);
+            assertEquals(Collections.singleton(wait == 0), sim.rangeReadsTracked);
+            assertEquals(Collections.singleton(true), sim.pointReadsTracked);
+        }
+    }
+
+    /**
      * Without a row space nothing bounds a batch: the reads are sent one by one, by the shared protection.
      */
     @Test
@@ -1084,6 +1103,9 @@ public class StopPositionMergeTest extends CQLTester
         long largestRow;
         long largestPointRead;
         final AtomicInteger requestsFromTheGreatestToken = new AtomicInteger();
+        // whether the snitch gets the latency of the answers
+        final Set<Boolean> rangeReadsTracked = ConcurrentHashMap.newKeySet();
+        final Set<Boolean> pointReadsTracked = ConcurrentHashMap.newKeySet();
         int rowSize = 100;
         // what goes wrong on a node, from one of its requests
         final Map<InetAddressAndPort, Fault> faults = new HashMap<>();
@@ -1632,6 +1654,7 @@ public class StopPositionMergeTest extends CQLTester
             RequestCallbacks.CallbackInfo callback = MessagingService.instance().callbacks.remove(message.id(), to);
             if (callback == null)
                 return;
+            rangeReadsTracked.add(callback.callback.trackLatencyForSnitch(Verb.READ_RSP, false));
             try
             {
                 MultiRangeReadCommand command = (MultiRangeReadCommand) message.payload;
@@ -1818,6 +1841,7 @@ public class StopPositionMergeTest extends CQLTester
             RequestCallbacks.CallbackInfo callback = MessagingService.instance().callbacks.remove(message.id(), to);
             if (callback == null)
                 return;
+            pointReadsTracked.add(callback.callback.trackLatencyForSnitch(Verb.READ_RSP, false));
             if (fails)
             {
                 callback.callback.onFailure(to, RequestFailureReason.NODE_DOWN);
@@ -2192,6 +2216,7 @@ public class StopPositionMergeTest extends CQLTester
         static volatile boolean strict;
         static volatile boolean batches;
         static volatile int window;
+        static volatile long maxReadinessWaitNanos;
         static final List<Object[]> results = new CopyOnWriteArrayList<>();
 
         public MergeIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
@@ -2267,6 +2292,12 @@ public class StopPositionMergeTest extends CQLTester
             public boolean batchesCompletionReads()
             {
                 return MergeIndex.batches;
+            }
+
+            @Override
+            public long maxReadinessWaitNanos()
+            {
+                return MergeIndex.maxReadinessWaitNanos;
             }
 
             @Override

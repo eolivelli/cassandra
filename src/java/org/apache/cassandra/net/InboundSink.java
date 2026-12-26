@@ -102,30 +102,39 @@ public class InboundSink implements InboundMessageHandlers.MessageConsumer
         }
         catch (Throwable t)
         {
-            fail(message.header, t);
+            failAndLog(message.header, t);
+        }
+    }
 
-            // The site throwing AbortedOperationException is responsible for logging it.
-            if (t instanceof AbortedOperationException)
-                return;
+    /**
+     * Answers a message whose handling failed, here or after its handler returned, and logs the failure or throws it
+     * when it is not an expected one.
+     */
+    public void failAndLog(Message.Header header, Throwable t)
+    {
+        fail(header, t);
 
-            if (t instanceof TombstoneOverwhelmingException || 
-                t instanceof IndexNotAvailableException || 
-                t instanceof IndexBuildInProgressException)
-            {
-                noSpamLogger.error(t.getMessage());
-            }
-            else if (t instanceof ExpectedReadFailure)
-            {
-                ExpectedReadFailure.logAtLimitedRate(t);
-            }
-            else if (t instanceof RuntimeException)
-            {
-                throw (RuntimeException) t;
-            }
-            else
-            {
-                throw new RuntimeException(t);
-            }
+        // The site throwing AbortedOperationException is responsible for logging it.
+        if (t instanceof AbortedOperationException)
+            return;
+
+        if (t instanceof TombstoneOverwhelmingException ||
+            t instanceof IndexNotAvailableException ||
+            t instanceof IndexBuildInProgressException)
+        {
+            noSpamLogger.error(t.getMessage());
+        }
+        else if (t instanceof ExpectedReadFailure)
+        {
+            ExpectedReadFailure.logAtLimitedRate(t);
+        }
+        else if (t instanceof RuntimeException)
+        {
+            throw (RuntimeException) t;
+        }
+        else
+        {
+            throw new RuntimeException(t);
         }
     }
 

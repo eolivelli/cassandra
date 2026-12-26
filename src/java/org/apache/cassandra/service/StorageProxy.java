@@ -147,6 +147,7 @@ import org.apache.cassandra.service.paxos.PaxosUtils;
 import org.apache.cassandra.service.paxos.PrepareResponse;
 import org.apache.cassandra.service.reads.AbstractReadExecutor;
 import org.apache.cassandra.service.reads.ReadCallback;
+import org.apache.cassandra.service.reads.ReadReadiness;
 import org.apache.cassandra.service.reads.range.RangeCommands;
 import org.apache.cassandra.service.reads.repair.ReadRepair;
 import org.apache.cassandra.tracing.Tracing;
@@ -2836,6 +2837,8 @@ public class StorageProxy implements StorageProxyMBean
         private final ReadCommand command;
         private final ReadCallback handler;
         private final boolean trackRepairedStatus;
+        /** What the read was held back for, when it runs for the second time. */
+        private ReadReadiness readiness;
 
         public LocalReadRunnable(ReadCommand command, ReadCallback handler, Dispatcher.RequestTime requestTime)
         {
@@ -2860,6 +2863,20 @@ public class StorageProxy implements StorageProxyMBean
                 boolean readRejected = false;
                 long deadline = requestTime.computeDeadline(verb.expiresAfterNanos());
                 command.setMonitoringTime(requestTime.startedAtNanos(), false, deadline - requestTime.startedAtNanos(), DatabaseDescriptor.getSlowQueryTimeout(NANOSECONDS));
+
+                if (readiness == null)
+                {
+                    readiness = ReadReadiness.of(command);
+                    if (readiness != null)
+                    {
+                        readiness.resumeWhenDone(this);
+                        return;
+                    }
+                }
+                else
+                {
+                    readiness.resume(command);
+                }
 
                 ReadResponse response;
                 long readStartNanos = nanoTime();
@@ -2900,7 +2917,7 @@ public class StorageProxy implements StorageProxyMBean
                     handler.onFailure(FBUtilities.getBroadcastAddressAndPort(), cancelled ? RequestFailureReason.TIMEOUT : RequestFailureReason.UNKNOWN);
                 }
 
-                if (!readRejected)
+                if (!readRejected && readiness == null)
                     // We track latency based on request processing time
                     MessagingService.instance().latencySubscribers.add(FBUtilities.getBroadcastAddressAndPort(), MonotonicClock.Global.preciseTime.now() - requestTime.startedAtNanos(), NANOSECONDS);
             }
@@ -2922,6 +2939,14 @@ public class StorageProxy implements StorageProxyMBean
                     throw t;
                 }
             }
+        }
+
+        @Override
+        protected void onDropped()
+        {
+            // the coordinator would wait for the answer until the timeout of the request, which may be longer
+            if (readiness != null)
+                handler.onFailure(FBUtilities.getBroadcastAddressAndPort(), RequestFailureReason.TIMEOUT);
         }
 
         @Override
@@ -3325,6 +3350,7 @@ public class StorageProxy implements StorageProxyMBean
             {
                 long elapsed = nowNanos - requestTime.startedAtNanos();
                 MessagingService.instance().metrics.recordSelfDroppedMessage(verb, elapsed, NANOSECONDS);
+                onDropped();
                 return;
             }
             try
@@ -3338,6 +3364,11 @@ public class StorageProxy implements StorageProxyMBean
         }
 
         abstract protected void runMayThrow() throws Exception;
+
+        /** Called when this is dropped, as its deadline has passed. */
+        protected void onDropped()
+        {
+        }
     }
 
     /**

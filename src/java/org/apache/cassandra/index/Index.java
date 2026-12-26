@@ -2013,9 +2013,11 @@ public interface Index
 
         /**
          * Lets a replica hold a read back until the index is ready for it, without blocking a thread. Called before the
-         * command is executed, for local and remote reads. When the future succeeds the read is submitted again; when
-         * it fails the read fails with its cause, an {@link ExpectedReadFailure} for an expected refusal. A read whose
-         * deadline passes meanwhile times out.
+         * command is executed, for the reads that a coordinator asks of a replica, itself included; an internal query,
+         * which has no coordinator, is executed at once. When the future succeeds the read is submitted again; when it
+         * fails the read fails with its cause, an {@link ExpectedReadFailure} for an expected refusal, as when this
+         * method throws it. A read whose deadline passes meanwhile times out. The read is kept until the future is
+         * done, which the index does in a bounded time.
          *
          * @param command the command about to be executed
          * @return a future that succeeds when the command can be executed, or {@code null} to execute it at once
@@ -2028,7 +2030,8 @@ public interface Index
 
         /**
          * For how long {@link #readiness} may hold a request back. The coordinator adds it to the time an answer is
-         * expected to take, before it treats a replica as slow.
+         * expected to take, before it treats a replica as slow. Above 0, the time that a replica takes to answer the
+         * read does not count in the latencies of the replicas, which order them.
          */
         default long maxReadinessWaitNanos()
         {

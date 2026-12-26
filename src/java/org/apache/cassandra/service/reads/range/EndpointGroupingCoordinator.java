@@ -56,6 +56,7 @@ import org.apache.cassandra.sensors.Type;
 import org.apache.cassandra.service.QueryInfoTracker;
 import org.apache.cassandra.service.reads.DataResolver;
 import org.apache.cassandra.service.reads.ReadCallback;
+import org.apache.cassandra.service.reads.ReadReadiness;
 import org.apache.cassandra.service.reads.ShortReadPartitionsProtection;
 import org.apache.cassandra.service.reads.ShortReadProtection;
 import org.apache.cassandra.service.reads.repair.NoopReadRepair;
@@ -380,7 +381,7 @@ public class EndpointGroupingCoordinator
             @Override
             public boolean trackLatencyForSnitch(Verb responseVerb, boolean isTimeout)
             {
-                return true;
+                return !ReadReadiness.mayHold(multiRangeCommand);
             }
         }
     }
