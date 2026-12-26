@@ -910,6 +910,8 @@ public class DataApiFilterConformanceTest extends CQLTester
         // a read by key needs no refresh
         executeNet("INSERT INTO %s (k, doc) VALUES ('c', '{\"a\": 1}')");
         assertRowsNet(executeNet(select("k"), "{\"filter\": {\"_id\": \"c\"}, \"refresh\": \"wait_for\"}"), row("c"));
+        assertRowsNet(executeNet(select("k"), now));
+        assertRowsNet(executeNet(select("k") + " AND k = 'c'", waits), row("c"));
 
         assertRefused("{\"filter\": {\"a\": 1}, \"strict\": true}", "", "does not support strict reads", "strict");
     }
