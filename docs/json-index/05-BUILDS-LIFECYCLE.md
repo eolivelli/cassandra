@@ -290,7 +290,7 @@ journal nor a Lucene commit names ([section 14.2](07-SEARCH.md)).
 | mode of a range entry | plain, checked |
 | cause | first build, bootstrap, other ownership change, lost shard, gap, repair, import (an sstable the journal never saw included), truncate, reconcile. Only the first two count toward `max_unindexed_percent` |
 | report | not indexed, incomplete. It is given to coordinators only while the target **serves**: the entries of a target being built are not reported until it switches |
-| since | the time of the record that added it, the oldest one when entries are merged or a source becomes a range |
+| since | the newest record time when it was added (that of the record that added it unless the clock went back; at a startup, of the last record read), the oldest one when entries are merged or a source becomes a range |
 
 The entries of what serves belong to the **generation, not to its serving shards**, so splits, merges and relocations
 change nothing in them, and the answers "not indexed" and "incomplete" are read from them directly. When a rebuilt shard
@@ -298,7 +298,9 @@ switches, the entries and gaps of the generation are cut by its slice and replac
 the ranges moved take the sequence of the `shards` record.
 An sstable that is known and has no entry is **covered**, for each target separately. When a source without a reference
 has left the live set, a `pending` record turns its entry into a checked range entry with the same cause and report;
-range entries of the same target, mode, cause and report are merged. A shard that is being built, or that has a
+range entries of the same target, mode, cause and report are merged. Entries of a source are one per target, source,
+cause and report: a record that names the source again joins its ranges, the higher sequence where they overlap, the
+oldest since. A shard that is being built, or that has a
 replacement being built, is not split, merged or relocated; the entries of a shard being built go with it when it is
 given up.
 
@@ -318,6 +320,8 @@ the target it belongs to (the generation when it serves, the shard itself when i
 - **Marking and recording exclude each other**: both hold the lock of the journal's state. An epoch whose `flush` record
   is already written while the epoch is still open gets the gap by a `pending` record that names its sstables.
   So a gap marked for an open epoch always reaches the journal, by one record or the other.
+- The end of a flush transaction changes no epoch: its epoch ends with its `confirmed` record, or at step 6 of a
+  startup that commits it.
 - The mark in memory is cleared when the epoch ends. When the flush transaction aborts, every entry that names its
   sstables is removed and the mark stays: the gap of a failed flush lasts until the node restarts
   ([section 6.5](04-WRITE-PATH.md)).
@@ -333,14 +337,24 @@ happens when a record cannot be made durable.
 
 - **Switch**: the caller waits until it is durable, and only then what it changed is used: the new shards serve and
   receive entries, the reports change. No window starts meanwhile, since it would send its entries to the shards being
-  replaced and clear ranges already moved. If the record cannot be made durable, the operation is undone (not a disable,
-  a `pause` or its `resume`): the state becomes what the other records alone give, the later ones applied again without
-  it, and the file that follows the failure starts with a checkpoint of that state.
+  replaced and clear ranges already moved. If the record cannot be made durable, the operation is undone (not a disable
+  of the index or of its reads, a `pause` or its `resume`): the state becomes what the other records alone give, the
+  later ones applied again without it, and the file that follows the failure starts with a checkpoint of that state.
   - **While a switch waits, the marks of the gaps are kept twice**: for the targets as they were before it, and as they
     are after it. A write dropped meanwhile marks both, and a `flush`, `pending` or `drop` record written meanwhile
     lists both, for the shards that are not open too. Otherwise a `flush` applied again after an undo would lack the gap
     of the shard that is being built again, or of the one that serves again. When the switch is durable the first marks
     are forgotten, when it is undone the second ones; the extra ranges only cost a build.
+  - **Several switches may wait at once**; the undo of one applies again what came after it, the later switches
+    included, which wait again. The generation switched by a `shards` record only becomes serving; the old one leaves
+    by its own `generation` record. A `settings` switch that waits is undone, except a disable (of the index or of its
+    reads), a `pause` and its `resume`: an enable is undone, also of the reads.
+  - **The node starts no operation of its own that changes the targets while a switch waits**: a rebuild or its end, a
+    split, a merge, a relocation, the replacement of a shard by an empty one, a change of the generations. The base
+    table and the operator are not held back: a truncate starts, a shard fails and reopens, and a `settings` switch is
+    given whatever waits. From its notification to the end of its step 4 a truncate holds these operations back too
+    ([section 12](#12-lifecycle)): it replaces shards by id, and the undo of a switch would leave the new one over
+    those that serve again.
 - **Note**: written before the base operation it describes, which it never fails. The caller waits at most
   `flush_wait_timeout`; a flush has one budget for its shards and its record, so its record gets what the shards left of
   it, at least 5 seconds.
@@ -371,7 +385,7 @@ happens when a record cannot be made durable.
 | `confirmed` | epoch | lazy | the flush transaction has committed and its sstables are live |
 | `retired` | an epoch, or every boot up to one ([section 6.5](04-WRITE-PATH.md)) | lazy, except for boots | clean memtable; earlier boots, once their placeholders are committed. The epochs dropped by a truncate are in its own record |
 | `truncate` | step (started, applied, cleared), `truncatedAt`, ids grouped by data directory, pending entries added, shards removed and added (as in `shards`), epochs retired | note | section 12 |
-| `settings` | a switch (disabled, reads disabled), `pause`, an override, the format written | switch; but a disable, a `pause` and its `resume` change the memory in any case, are not undone, and are in the next checkpoint ([section 8.2](04-WRITE-PATH.md)) | operator commands |
+| `settings` | a switch (disabled, reads disabled), `pause`, an override, the format written | switch; but a disable (of the index or of its reads), a `pause` and its `resume` change the memory in any case, are not undone, and are in the next checkpoint ([section 8.2](04-WRITE-PATH.md)) | operator commands |
 
 - **Sequences of pending ranges.** A record does not repeat them: every range it adds or moves gets the sequence of the
   record itself, in memory and in a replay. Only a checkpoint writes the sequence beside each token range of each entry.
@@ -482,6 +496,11 @@ different data directories; with a single data directory, in two files there (`<
   checkpoint: a checkpoint never says that it is durable itself, and the durable sequence counts records, of which the
   checkpoint is the last one included. A frame of an unknown type inside the checkpoint is skipped and counted; after
   its end, any frame with the checkpoint's sequence is damage.
+- *Aborts after a checkpoint*: every checkpoint is followed in its file, before any other record, by an `abort` record
+  for each open transaction that had one, so a startup checks the ids of a failed drop whatever checkpoint it reads.
+  They are ordinary records, appended with the checkpoint under the lock of the state with the next sequences, and
+  written to every copy: a copy that did not start a new file writes them too, where they repeat an `abort` it holds,
+  which changes nothing. In a new file they are written before its sync and its rename.
 - *Format of a file*: the format written, in the checkpoint and in every `settings` record, has the major of the header;
   a change of the format written starts a new file. A reader takes another major for damage.
 - *Reading*: a frame is valid when both checksums match and its padding is zero. At the first invalid frame after the
@@ -773,7 +792,8 @@ so it always covers them, with no separate record. Nothing about vector ids or s
    counter, above every counter found. Its number is above every file number found in any copy, and the files of the
    copies that were not chosen are deleted once it is synced on both: the higher number of a stale file would otherwise
    make it the newest at the next start. The files read are never appended to; the results of the next steps are
-   ordinary records. The counter found includes those in the vector store manifests. If this file cannot be written the
+   ordinary records; the checkpoint is followed by the `abort` records of the open transactions that had one, as after
+   every checkpoint. The counter found includes those in the vector store manifests. If this file cannot be written the
    index is disabled for the table until the next start ([section 6.5](04-WRITE-PATH.md)): a boot counter must not be
    used twice.
 6. Resolve the open transactions by the sstables that are live (`CANONICAL`); an `abort` record never wins over the
@@ -788,9 +808,10 @@ so it always covers them, with no separate record. Nothing about vector ids or s
    - a `flush` without a `confirmed` record and without sstables is committed: its memtable held no row, and its epoch
      ends;
    - a `flush` without a `confirmed` record, whose outputs are not live and never were: its epoch stays open. The
-     entries that name its outputs are removed. An `add` in the same case is dropped; its entries become checked range
-     entries for their ranges, with the same cause and report: a window may have read its sstables, or a startup
-     imported them, before they were removed;
+     entries that name its outputs are removed. An `add` in the same case is dropped; each of its sstables gets a
+     checked range entry from its first to its last token for every target, with the add's cause and report, in place
+     of its entries: a window of a target that had no entry for it, or a startup, may have read it before it was
+     removed;
    - a `drop`: when a drop ends, committed or failed, and at this step, the ids that are no longer live (in the tracker
      when it ends; in `CANONICAL` at this step) leave the known sstables and the others stay; the entries of the drop
      stay in both cases. A `drop` with an `abort` record has failed: its ids that are not live at this step leave the
@@ -869,6 +890,9 @@ safe:
   not in the generation, so it is built as any new index and never reads the old fields;
 - the Lucene fields of a path index are named by its nonce ([section 4.1](02-DOCUMENT-MODEL.md)), for the same reason;
 - a dropped sort path stays a dedicated path in the shards where it is one, so filters on it do not change.
+
+A `generation` record that removes a generation removes its shards, and the entries and gap marks of the generation and
+of its shards.
 
 **A path index that the release does not support**, found in the schema after a rollback, is registered as not
 queryable, with a log line. It is in no generation and never fails the table.
@@ -973,38 +997,46 @@ the index, including those that had lost to a document the truncate removes:
    whose number is not the current one is ignored when it is dequeued, and its window writes no `built`. So a scan
    thread that is still in a read needs no waiting, and nothing it sends later is indexed. A marker left by an earlier
    truncate is superseded and its remaining work cancelled;
-2. in the truncate task, which runs after the sstables are dropped: first cancel the running windows and increase the
-   truncate counter again, and write `truncate started` again, with the ids of step 1, when the marker has been cleared
-   meanwhile (`truncate_marker_timeout`, below): the builds had resumed. Then a barrier in the table's queues. Every
-   queued entry is dropped. A write still running enqueues its entry after its memtable update, behind the barrier;
+2. in the truncate task, which runs after the sstables are dropped: write `truncate started` again, with the ids of step
+   1, when the marker has been cleared meanwhile (`truncate_marker_timeout`, below): the builds had resumed. Once the
+   marker is durable (step 4), cancel the running windows and increase the truncate counter again. Then a barrier in the
+   table's queues. Every queued entry is dropped. A write still running enqueues its entry after its memtable update,
+   behind the barrier;
 3. open a **gap** for every shard, for every open epoch: it stands for the entries dropped in step 2 and for the
    writes that had lost to a document that is about to go. Under the same lock of the journal's state, the sstables that
    survived **and the outputs of the `flush` and `add` transactions that are open** become pending for all their ranges,
    for **every target**, shards being built included, in the record of step 4: a flush whose record is written but which
    has not committed is not in the live set yet, and its record says nothing of this gap. A transaction that aborts
    removes its entries again;
-4. step 4 begins only once the `truncate started` marker is durable; step 1 wrote it at the notification, so it
-   normally is. While it is not, the task deletes nothing and returns, and steps 3 and 4 run when the marker becomes
-   durable, or at the next start for a marker not applied. Emptied earlier, a crash that loses the marker would leave
-   the outputs of a flush or an `add` running at the truncate committed for the journal and absent from the shards,
-   under no entry, since a shard commit carries only the last sequence durable when it began. Then delete every
-   document of every shard (`IndexWriter.deleteAll`), empty the vector stores (a barrier on their insert
-   queues, running freezes and compactions cancelled, an empty manifest), clear the version maps, refresh, **commit
-   every shard**, write `truncate applied`, delete the files of the vector stores, now that no commit has a document
-   that names their vectors, release the barrier. **A shard that is closed** (failed, paused, or every shard while the
-   index is disabled) has no writer, and reopened at its last commit it would bring the truncated documents back:
-   `truncate applied` replaces it by an empty one, and its directory is dropped. A closed shard being built is not
-   replaced while a `drop` is open: the truncate removes it, and the rebuild of its slice starts again, under the rule
-   of section 9.1 step 1, once the drops have ended. The disabled index runs steps 1, 3 and 4 in this form, without
-   queues. **A shard on a stalled directory** ([section 6.3](04-WRITE-PATH.md)), also when it
-   stalls during these steps, is replaced in the same way without waiting for its barrier or its commit; what its thread
-   still applies goes to the dropped writer. The task touches no file there: the empty shard is opened, as a closed one
-   is, outside the task. An *opening* shard has a writer: it is emptied like an open one, and its opening goes on. **The
-   task never throws**: the base table saves its truncation record after it, and an index error must not prevent that;
+4. step 4 begins only once the `truncate started` marker is durable; step 1 wrote it at the notification, so it normally
+   is. The task checks it before step 2, as below. Emptied earlier, a crash that loses the marker would leave the
+   outputs of a flush or an `add` running at the truncate committed for the journal and absent from the shards, under no
+   entry, since a shard commit carries only the last sequence durable when it began. Then delete every document of every
+   shard (`IndexWriter.deleteAll`), empty the vector stores (a barrier on their insert queues, running freezes and
+   compactions cancelled, an empty manifest), clear the version maps, refresh, **commit every shard**, write `truncate
+   applied`, delete the files of the vector stores, now that no commit has a document that names their vectors, release
+   the barrier. **A shard that is closed** (failed, paused, or every shard while the index is disabled) has no writer,
+   and reopened at its last commit it would bring the truncated documents back: `truncate applied` replaces it by an
+   empty one, and its directory is dropped. A closed shard being built is not replaced while a `drop` is open: the
+   truncate removes it, and the rebuild of its slice starts again, under the rule of section 9.1 step 1, once the drops
+   have ended. The disabled index runs steps 1, 3 and 4 in this form, without queues. **A shard on a stalled directory**
+   ([section 6.3](04-WRITE-PATH.md)), also when it stalls during these steps, is replaced in the same way without
+   waiting for its barrier or its commit; what its thread still applies goes to the dropped writer. The task touches no
+   file there: the empty shard is opened, as a closed one is, outside the task. An *opening* shard has a writer: it is
+   emptied like an open one, and its opening goes on. **The task never throws**: the base table saves its truncation
+   record after it, and an index error must not prevent that;
 5. outside the task: flush, build the pending entries as any other, write `truncate cleared`.
 
-Compactions of the table are stopped from the notification to the end of the task; streams, imports, drops and flushes
-are not, and step 3 covers the open `flush` and `add` transactions; the entries of an open `drop` stay.
+**A truncate and an operation of the node that changes the shards or the generations exclude each other.** From step 1
+to the end of step 4, or until the marker is cleared, none starts, and one that runs and has not written its record is
+given up as when its record fails. One whose record is written came before the marker, so it is durable once the marker
+is, or undone. A `settings` switch holds nothing back. The wait for the marker comes **before step 2**: a task that
+finds the marker not durable changes nothing and returns, and steps 2 to 4 run together, with the compactions of the
+table stopped again, when the marker is durable, or at the next start.
+
+Compactions of the table are stopped from the notification to the end of the task, and again while steps 2 to 4 run
+later; streams, imports, drops and flushes are not, and step 3 covers the open `flush` and `add` transactions; the
+entries of an open `drop` stay.
 
 `truncate applied` also removes the dropped ids from the known sstables and from the pending set, retires the epochs
 dropped with their memtables, which it names, and puts a building generation back to its first window: a build never
@@ -1027,17 +1059,13 @@ stops them again. When the sstables of a truncate are dropped while its marker i
 its task only late), the `drop` hook writes `truncate started` again, as the late task would, and waits for it as for a
 note; a crash before the task then finds the marker at step 10 with none of its ids live, and finishes it.
 
-**Documents without a row.** In three cases the index can keep documents whose rows left the base table with their
+**Documents without a row.** In two cases the index can keep documents whose rows left the base table with their
 sstables:
 
 - a source scan holds a reference to an sstable that a `drop` removes (section 9.3), and indexes some of its keys after
   a range build has cleared the same tokens;
 - the records that name an sstable, or its `drop` or truncate, were not durable when the node crashed: the journal
-  was unavailable, or the wait of the note had ended;
-- an sstable of an `add` was removed from the data directory while the node was down, after a window of a target
-  that had no entry for it (a shard built beside another after the `add`) had read it, and before a `built` naming it
-  was durable: startup step 6 drops the `add`, whose entries do not cover that target, nor its slice once that shard
-  has switched.
+  was unavailable, or the wait of the note had ended.
 
 In these cases a document can also be of a newer version than a row that is still live, from an older sstable; queries
 that filter on the live value then miss that row until a checked build covers it or its shard is rebuilt.
