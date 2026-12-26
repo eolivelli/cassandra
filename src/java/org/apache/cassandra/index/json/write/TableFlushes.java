@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
@@ -90,6 +91,9 @@ public final class TableFlushes
     private final Map<Memtable, Flushed> flushed = new MapMaker().weakKeys().makeMap();
     private final LongAdder gaps = new LongAdder();
     private final LongAdder failedCommits = new LongAdder();
+    /** The epochs of the flushes that run and gave a gap to a shard. */
+    private final Set<Long> notWaitedFor = ConcurrentHashMap.newKeySet();
+    private final LongAdder expiredWaits = new LongAdder();
     /** Guarded by this. */
     private boolean closed;
     /** The shards whose commit is submitted or running. Guarded by this. */
@@ -151,6 +155,8 @@ public final class TableFlushes
         {
             if (longWait)
                 node.endLongWait();
+            if (notWaitedFor.remove(epoch))
+                expiredWaits.increment();
         }
     }
 
@@ -309,6 +315,7 @@ public final class TableFlushes
     private void countGap(ShardFlush shard, long epoch, String reason)
     {
         gaps.increment();
+        notWaitedFor.add(epoch);
         noSpamLogger.warn("The flush of {} did not wait for the JSON index shard {}, which has a gap for the epoch " +
                           "{} from now on: {}", table, shard.queue, epoch, reason);
     }
@@ -377,6 +384,12 @@ public final class TableFlushes
     public long gaps()
     {
         return gaps.sum();
+    }
+
+    /** @return the flushes that did not wait for every shard so far, each of which gave at least one gap */
+    public long expiredWaits()
+    {
+        return expiredWaits.sum();
     }
 
     /** @return the commits that failed so far */

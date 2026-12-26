@@ -44,6 +44,7 @@ import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentValidator;
 import org.apache.cassandra.index.json.model.InvalidJsonException;
+import org.apache.cassandra.index.json.metrics.WriteMetrics;
 import org.apache.cassandra.index.json.space.ParseBounds;
 import org.apache.cassandra.index.json.space.ParseSpace;
 import org.apache.cassandra.index.transactions.IndexTransaction;
@@ -67,6 +68,7 @@ public final class IndexWrites
     private final Supplier<IndexView> view;
     private final boolean inert;
     private final Supplier<ParseSpace> space;
+    private final WriteMetrics metrics = new WriteMetrics();
     /** Null while no shard is open. */
     @Nullable
     private volatile TableQueues queues;
@@ -122,6 +124,11 @@ public final class IndexWrites
         return queues;
     }
 
+    public WriteMetrics metrics()
+    {
+        return metrics;
+    }
+
     @Nullable
     private TableQueues writableQueues()
     {
@@ -152,8 +159,11 @@ public final class IndexWrites
 
         int highMark = DatabaseDescriptor.getRawConfig().json_index.admission_high_mark;
         if (isOverloaded(update, highMark))
+        {
+            metrics.writesRefused.mark();
             throw new OverloadedException("The JSON index " + current.metadata().name + " is overloaded on more " +
                                           "than half of the replicas of the key in the datacenter");
+        }
 
         for (Row row : update.rows())
         {
@@ -226,8 +236,11 @@ public final class IndexWrites
             throw new UncheckedInterruptedException(e);
         }
         if (permit == null)
+        {
+            metrics.writesRefused.mark();
             throw new OverloadedException("The JSON index " + current.metadata().name + " has no space to validate " +
                                           "the document in time");
+        }
         try (ParseSpace.Permit taken = permit)
         {
             DocumentValidator.validate(document, limits, current.vectorPaths());

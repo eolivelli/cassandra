@@ -39,6 +39,7 @@ import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
 import org.apache.cassandra.index.json.status.IndexStatus;
 import org.apache.cassandra.index.json.write.IndexWrites;
 import org.apache.cassandra.notifications.INotification;
@@ -114,6 +115,9 @@ public final class IndexLifecycle
     private final boolean inert;
     private final ViewListener viewListener = new ViewListener();
     private final AtomicBoolean listening = new AtomicBoolean();
+    /** Null while the index is not registered, and for an index that is not the document index of its table. */
+    @Nullable
+    private volatile JsonIndexTableMetrics metrics;
     private volatile IndexView view;
     /** Why the last initialization failed; only one that succeeds clears it. */
     @Nullable
@@ -201,7 +205,12 @@ public final class IndexLifecycle
                         "as not queryable", view.metadata().name, table.metadata());
         status.building();
         if (listening.compareAndSet(false, true))
+        {
             Schema.instance.registerListener(viewListener);
+            if (view.handlesDocuments())
+                metrics = new JsonIndexTableMetrics(table.getKeyspaceName(), table.getTableName(),
+                                                    writes.get().metrics(), this::shards);
+        }
     }
 
     /** @see Index#unregister(IndexRegistry) */
@@ -699,7 +708,12 @@ public final class IndexLifecycle
     private Void stopListening()
     {
         if (listening.compareAndSet(true, false))
+        {
             Schema.instance.unregisterListener(viewListener);
+            // before an index created next on the table registers its own
+            if (metrics != null)
+                metrics.release();
+        }
         return null;
     }
 

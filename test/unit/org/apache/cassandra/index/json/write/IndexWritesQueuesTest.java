@@ -36,6 +36,7 @@ import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.metrics.WriteMetrics;
 import org.apache.cassandra.index.json.space.ParseSpace;
 import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -124,7 +125,7 @@ public class IndexWritesQueuesTest extends CQLTester
     {
         JsonIndex index = index();
         ColumnFamilyStore table = getCurrentColumnFamilyStore();
-        TableQueues unopened = TableQueues.of(table, index.lifecycle().view(), pool(), 1);
+        TableQueues unopened = TableQueues.of(table, index.lifecycle().view(), pool(), 1, new WriteMetrics());
         assertThatThrownBy(() -> index.writes().open(unopened)).isInstanceOf(IllegalArgumentException.class);
         unopened.close();
         assertThat(index.writes().close()).isNull();

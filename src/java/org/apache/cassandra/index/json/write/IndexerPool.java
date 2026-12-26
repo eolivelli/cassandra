@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -47,6 +48,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.index.json.engine.EngineFailedException;
 import org.apache.cassandra.index.json.engine.IoListener;
+import org.apache.cassandra.index.json.metrics.JsonIndexNodeMetrics;
 import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.space.ParseSpace;
 import org.apache.cassandra.io.FSWriteError;
@@ -137,6 +139,7 @@ public final class IndexerPool implements IoListener
     private final Settings settings;
     /** The CPU time used by a thread, in nanoseconds, negative when it is not known. */
     private final ToLongFunction<Thread> cpuTime;
+    private final ThreadFactory threadFactory;
 
     /** Guarded by this. */
     private final List<TableQueues> tables = new ArrayList<>();
@@ -150,8 +153,8 @@ public final class IndexerPool implements IoListener
     private final Set<Path> stalledDirectories = ConcurrentHashMap.newKeySet();
     /** By shard directory, for the I/O calls. */
     private final Map<Path, Directory> byShardDirectory = new ConcurrentHashMap<>();
-    /** The threads that have work. Guarded by this. */
-    private int busy;
+    /** The threads that have work. Written under the lock of the pool. */
+    private volatile int busy;
     /** The threads that look for work or wait for it, which a new entry must wake. */
     private final AtomicInteger looking = new AtomicInteger();
     /** Guarded by this. */
@@ -159,8 +162,6 @@ public final class IndexerPool implements IoListener
     private volatile boolean stopped;
     /** Guarded by this. */
     private final List<Thread> started = new ArrayList<>();
-    /** Guarded by this. */
-    private int nextThread;
     private final LongAdder replacedThreads = new LongAdder();
     /** Counts the stalls that ended. */
     private final AtomicLong readResumes = new AtomicLong();
@@ -186,21 +187,25 @@ public final class IndexerPool implements IoListener
     private volatile boolean commitLogReplay;
 
     /**
-     * What all the queues of the node hold, as one indexer thread needs to apply it.
+     * What all the queues of the node hold, as one indexer thread needs to apply it, and what their shards have to
+     * merge.
      */
     static final class Load
     {
-        static final Load NONE = new Load(0, 0);
+        static final Load NONE = new Load(0, 0, 0);
 
         /** The indexer time that one thread needs to apply what all the queues hold. */
         final long drainNanos;
         /** The queues. */
         final int queues;
+        /** The bytes of the merge backlogs of the shards. */
+        final long backlogBytes;
 
-        Load(long drainNanos, int queues)
+        Load(long drainNanos, int queues, long backlogBytes)
         {
             this.drainNanos = drainNanos;
             this.queues = queues;
+            this.backlogBytes = backlogBytes;
         }
     }
 
@@ -301,14 +306,28 @@ public final class IndexerPool implements IoListener
     @VisibleForTesting
     public IndexerPool(int threads, ParseSpace space, Settings settings)
     {
-        this(threads, space, settings, cpuTime(ManagementFactory.getThreadMXBean()));
+        this(threads, space, settings, cpuTime(ManagementFactory.getThreadMXBean()),
+             threadFactory());
+    }
+
+    /** @return a factory of the threads {@code JsonIndexer:0}, {@code JsonIndexer:1} and so on */
+    @VisibleForTesting
+    static ThreadFactory threadFactory()
+    {
+        AtomicInteger next = new AtomicInteger();
+        return task -> NamedThreadFactory.createThread(null, task, "JsonIndexer:" + next.getAndIncrement(), true);
     }
 
     /**
      * @param cpuTime the CPU time used by a thread, in nanoseconds, negative when it is not known
+     * @param threadFactory of the indexer threads
      */
     @VisibleForTesting
-    IndexerPool(int threads, ParseSpace space, Settings settings, ToLongFunction<Thread> cpuTime)
+    IndexerPool(int threads,
+                ParseSpace space,
+                Settings settings,
+                ToLongFunction<Thread> cpuTime,
+                ThreadFactory threadFactory)
     {
         Preconditions.checkArgument(threads > 0, "%s threads", threads);
         this.threads = threads;
@@ -318,6 +337,7 @@ public final class IndexerPool implements IoListener
         this.backlogLimit = settings.maxMergeBacklogSegments();
         this.maxMapCount = BacklogLimit.readMaxMapCount();
         this.heapBytes = Runtime.getRuntime().maxMemory();
+        this.threadFactory = threadFactory;
     }
 
     /**
@@ -392,7 +412,52 @@ public final class IndexerPool implements IoListener
         pool.start();
         ScheduledExecutors.scheduledTasks.scheduleWithFixedDelay(() -> pool.tick(nanoTime()), TICK_NANOS, TICK_NANOS,
                                                                  TimeUnit.NANOSECONDS);
+        new JsonIndexNodeMetrics(pool.metrics());
         node = pool;
+    }
+
+    /** What the metrics of the node read, without the lock of the pool. */
+    @VisibleForTesting
+    JsonIndexNodeMetrics.Node metrics()
+    {
+        return new JsonIndexNodeMetrics.Node()
+        {
+            @Override
+            public int queueUsedPercent()
+            {
+                return (int) (100 * QueueSpace.writes().used() / QueueSpace.writes().capacity());
+            }
+
+            @Override
+            public long mergeBacklogBytes()
+            {
+                return load.backlogBytes;
+            }
+
+            @Override
+            public int mergeBacklogLimit()
+            {
+                return backlogLimit;
+            }
+
+            @Override
+            public int stalledDirectories()
+            {
+                return stalledDirectories.size();
+            }
+
+            @Override
+            public int busyPercent()
+            {
+                return 100 * busyThreads() / threads;
+            }
+
+            @Override
+            public boolean skipsValidation()
+            {
+                return DatabaseDescriptor.getRawConfig().json_index.skip_validation;
+            }
+        };
     }
 
     public int threads()
@@ -418,7 +483,7 @@ public final class IndexerPool implements IoListener
     /** Guarded by this. */
     private void startThread()
     {
-        Thread thread = NamedThreadFactory.createThread(null, this::work, "JsonIndexer:" + nextThread++, true);
+        Thread thread = threadFactory.newThread(this::work);
         thread.start();
         started.add(thread);
     }
@@ -755,9 +820,13 @@ public final class IndexerPool implements IoListener
             }
             double serviceNanos = served[1] > 0 ? served[0] / served[1] : UNMEASURED_SERVICE_NANOS;
             long drainNanos = 0;
+            long backlogBytes = 0;
             for (ShardQueue queue : queues)
+            {
                 drainNanos += queue.drainNanos(serviceNanos);
-            load = new Load(drainNanos, queues.size());
+                backlogBytes += queue.backlogBytes();
+            }
+            load = new Load(drainNanos, queues.size(), backlogBytes);
         }
     }
 
@@ -1219,7 +1288,7 @@ public final class IndexerPool implements IoListener
     }
 
     @VisibleForTesting
-    synchronized int busyThreads()
+    int busyThreads()
     {
         return busy;
     }

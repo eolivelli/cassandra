@@ -1169,6 +1169,8 @@ public class JsonIndexTest extends CQLTester
                                              "APPLY BATCH"))
             .isInstanceOf(OverloadedException.class);
             assertThat(nanoTime() - start).isLessThan(TimeUnit.MILLISECONDS.toNanos(2000));
+            // the batch counts once
+            assertThat(index("i").writes().metrics().writesRefused.getCount()).isEqualTo(2);
         }
         finally
         {

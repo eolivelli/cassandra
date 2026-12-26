@@ -778,6 +778,49 @@ public class PressureTest
         assertThat(shard.queue.reportedPressure()).isEqualTo(100);
     }
 
+    /**
+     * The metrics of the node: the bytes that all the shards have to merge, as measured at the last tick, without those
+     * of a shard that is being emptied or has failed, and the effective limit.
+     */
+    @Test
+    public void testMetricsOfTheMergeBacklog() throws Exception
+    {
+        QueueFixture.Shard first = open(2, ShardRole.SERVING);
+        QueueFixture.Shard second = fixture.shards.get(1);
+        limitWithBacklog(first, 100);
+        assertThat(fixture.pool.metrics().mergeBacklogLimit()).isEqualTo(100);
+        assertThat(fixture.pool.metrics().mergeBacklogBytes()).isZero();
+
+        first.statistics = new ShardStatistics.Builder().segments(5).backlogSegments(3).backlogBytes(1000).build();
+        second.statistics = new ShardStatistics.Builder().segments(5).backlogSegments(2).backlogBytes(1L << 40).build();
+        assertThat(fixture.pool.metrics().mergeBacklogBytes()).isZero();
+        measure();
+        assertThat(fixture.pool.metrics().mergeBacklogBytes()).isEqualTo((1L << 40) + 1000);
+
+        List<ShardQueue.Barrier> barriers = fixture.table.truncating();
+        measure();
+        assertThat(fixture.pool.metrics().mergeBacklogBytes()).isZero();
+        fixture.table.truncate(barriers, 1, TimeUnit.MINUTES, 1, 0);
+
+        measure();
+        assertThat(fixture.pool.metrics().mergeBacklogBytes()).isEqualTo((1L << 40) + 1000);
+        second.queue.fail(new IOException("test"));
+        measure();
+        assertThat(fixture.pool.metrics().mergeBacklogBytes()).isEqualTo(1000);
+    }
+
+    /** The table reports the highest pressure of its shards. */
+    @Test
+    public void testPressureOfATable() throws Exception
+    {
+        open(2, ShardRole.SERVING);
+        assertThat(fixture.table.reportedPressure()).isZero();
+        fixture.shards.get(1).queue.setPressureFloor(70);
+        assertThat(fixture.table.reportedPressure()).isEqualTo(70);
+        fixture.shards.get(0).queue.setPressureFloor(80);
+        assertThat(fixture.table.reportedPressure()).isEqualTo(80);
+    }
+
     /** The effective limit is given to its listener at once, then when it changes. */
     @Test
     public void testEffectiveLimitIsGivenToTheMerges() throws Exception

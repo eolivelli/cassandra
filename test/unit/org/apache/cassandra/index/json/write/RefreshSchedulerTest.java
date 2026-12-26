@@ -359,6 +359,33 @@ public class RefreshSchedulerTest
     }
 
     /**
+     * The lag of the refreshes grows while a write waits for its refresh, is that of the shard the most behind, and
+     * leaves out a failed shard, which is refreshed no more.
+     */
+    @Test
+    public void testRefreshLag() throws Exception
+    {
+        register();
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        fixture.write(shard.key(written), "{}");
+        long queuedAt = shard.queue.queuedEntries().get(0).enqueuedNanos();
+        for (QueueFixture.Shard each : fixture.shards)
+            each.queue.refresh();
+        long before = System.nanoTime();
+        assertThat(fixture.table.refreshLagNanos()).isBetween(before - queuedAt, System.nanoTime() - queuedAt);
+
+        applyQueued(shard.queue);
+        long refreshing = System.nanoTime();
+        for (QueueFixture.Shard each : fixture.shards)
+            each.queue.refresh();
+        assertThat(fixture.table.refreshLagNanos()).isBetween(0L, System.nanoTime() - refreshing);
+
+        for (QueueFixture.Shard each : fixture.shards)
+            each.queue.fail(new IllegalStateException("test"));
+        assertThat(fixture.table.refreshLagNanos()).isZero();
+    }
+
+    /**
      * A shard being built is refreshed at a tick when the keys of its version map reach their share of the heap, which
      * shrinks as shards open, after its last batch was applied.
      */

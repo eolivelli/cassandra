@@ -1,0 +1,89 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.metrics;
+
+import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
+
+/**
+ * The metrics of the document index of a table. The gauges read the open shards when they are asked, and are 0 while
+ * none is open; the totals among them restart at 0 when the shards open again.
+ */
+public final class JsonIndexTableMetrics extends JsonIndexMetrics
+{
+    /**
+     * The open shards of a table. No method computes over the entries of a queue.
+     */
+    public interface Shards
+    {
+        /** @return what the table holds of the space of the queues over what it can hold, in percent */
+        int queueUsedPercent();
+
+        /** @return the highest pressure that a shard reports, in percent: over 100 when it is beyond full */
+        int pressure();
+
+        /** @return the time since the watermark of the shard that is the most behind, in milliseconds */
+        long refreshLagMillis();
+
+        long droppedEntries();
+
+        /** @return the shards that have a gap */
+        int shardsWithGaps();
+
+        /** @return the flushes that did not wait for every shard */
+        long expiredFlushWaits();
+
+        long rejectedDocuments();
+
+        long failedReads();
+
+        int failedShards();
+
+        long readsInReducedMode();
+    }
+
+    /**
+     * Registers the metrics of the table.
+     *
+     * @param open the open shards, null while none is open
+     */
+    public JsonIndexTableMetrics(String keyspace, String table, WriteMetrics writes, Supplier<Shards> open)
+    {
+        super(keyspace, table);
+        register("QueueDelay", writes.queueDelay);
+        register("ShardCommitTime", writes.shardCommitTime);
+        register("WritesRefusedByCoordinator", writes.writesRefused);
+        gauge("QueueUsedPercent", open, Shards::queueUsedPercent);
+        gauge("Pressure", open, Shards::pressure);
+        gauge("RefreshLag", open, Shards::refreshLagMillis);
+        gauge("EntriesDropped", open, Shards::droppedEntries);
+        gauge("Gaps", open, Shards::shardsWithGaps);
+        gauge("FlushWaitsExpired", open, Shards::expiredFlushWaits);
+        gauge("RejectedDocuments", open, Shards::rejectedDocuments);
+        gauge("RefreshReadFailures", open, Shards::failedReads);
+        gauge("FailedShards", open, Shards::failedShards);
+        gauge("ReadsInReducedMode", open, Shards::readsInReducedMode);
+    }
+
+    private void gauge(String name, Supplier<Shards> open, ToLongFunction<Shards> value)
+    {
+        gauge(name, () -> {
+            Shards shards = open.get();
+            return shards == null ? 0L : value.applyAsLong(shards);
+        });
+    }
+}

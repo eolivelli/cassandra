@@ -785,6 +785,13 @@ public final class ShardQueue
         }
     }
 
+    /** @return whether the shard has a gap for an epoch that has not ended */
+    public synchronized boolean hasGaps()
+    {
+        return !gaps.isEmpty();
+    }
+
+    /** @return whether the shard has a gap for the epoch */
     public synchronized boolean hasGap(long epoch)
     {
         return gaps.contains(epoch);
@@ -1534,6 +1541,12 @@ public final class ShardQueue
             pendingBytes.addAndGet(written);
             appliedChanges.incrementAndGet();
         }
+        long now = nanoTime();
+        for (QueueEntry entry : batch)
+        {
+            if (entry.kind() == QueueEntry.Kind.WRITE)
+                table.metrics().queueDelay.update(now - entry.enqueuedNanos, TimeUnit.NANOSECONDS);
+        }
         // the placeholder is durable: these refresh entries belong to no write, and no flush waits for them
         for (QueueEntry entry : refreshes)
             table.enqueueRefresh(entry.key(), 0);
@@ -1900,7 +1913,15 @@ public final class ShardQueue
             long changes = appliedChanges.get();
             if (changes == committedChanges)
                 return false;
-            shard.commit(bootCounter, journalSequence);
+            long start = nanoTime();
+            try
+            {
+                shard.commit(bootCounter, journalSequence);
+            }
+            finally
+            {
+                table.metrics().shardCommitTime.update(nanoTime() - start, TimeUnit.NANOSECONDS);
+            }
             committedChanges = changes;
             return true;
         }
@@ -2194,6 +2215,16 @@ public final class ShardQueue
             backlogFull = backlogFull ? 2 * backlog >= 3L * limit : backlog > 3L * limit;
         else
             backlogFull = backlog > limit;
+    }
+
+    /**
+     * @return the bytes of the segments of the merge backlog, as last {@linkplain #measure measured}; 0 for a shard
+     * that has failed, which merges nothing any more
+     */
+    synchronized long backlogBytes()
+    {
+        ShardStatistics current = statistics;
+        return current == null || truncating || failed ? 0 : current.backlogBytes();
     }
 
     /**

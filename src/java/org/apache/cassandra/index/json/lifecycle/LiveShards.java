@@ -29,6 +29,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
+import java.util.function.ToLongFunction;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -51,6 +52,7 @@ import org.apache.cassandra.index.json.engine.LuceneShards;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.index.json.journal.FormatVersion;
+import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
 import org.apache.cassandra.index.json.read.ReadShards;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
@@ -93,7 +95,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * The {@link IndexLifecycle} of the index opens it once and closes it. A truncate and the close may come from two
  * threads: each of them holds the shards from its first change of them to its last. A read may find a shard closed.
  */
-public final class LiveShards implements ReadShards
+public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shards
 {
     private static final Logger logger = LoggerFactory.getLogger(LiveShards.class);
 
@@ -246,7 +248,7 @@ public final class LiveShards implements ReadShards
                 shardQueues.add(new ShardQueue(pool, created, documents, directory, data, view.limits(),
                                                sortPaths.size()));
             }
-            queues = TableQueues.of(table, view, pool, BOOT_COUNTER);
+            queues = TableQueues.of(table, view, pool, BOOT_COUNTER, writes.metrics());
             queues.open(shardQueues, partitioner);
             flushes = new TableFlushes(queues, NodeFlushes.node(), BOOT_COUNTER, JOURNAL_SEQUENCE);
             writes.open(queues);
@@ -714,5 +716,73 @@ public final class LiveShards implements ReadShards
     public DocumentSettings documentSettings()
     {
         return documents;
+    }
+
+    @Override
+    public int queueUsedPercent()
+    {
+        return queues.spaceFill();
+    }
+
+    @Override
+    public int pressure()
+    {
+        return queues.reportedPressure();
+    }
+
+    @Override
+    public long refreshLagMillis()
+    {
+        return TimeUnit.NANOSECONDS.toMillis(queues.refreshLagNanos());
+    }
+
+    @Override
+    public long droppedEntries()
+    {
+        return queues.droppedEntries();
+    }
+
+    @Override
+    public int shardsWithGaps()
+    {
+        return (int) sum(queue -> queue.hasGaps() ? 1 : 0);
+    }
+
+    @Override
+    public long expiredFlushWaits()
+    {
+        return flushes.expiredWaits();
+    }
+
+    @Override
+    public long rejectedDocuments()
+    {
+        return sum(ShardQueue::rejectedDocuments);
+    }
+
+    @Override
+    public long failedReads()
+    {
+        return sum(ShardQueue::failedReads);
+    }
+
+    @Override
+    public int failedShards()
+    {
+        return (int) sum(queue -> queue.hasFailed() ? 1 : 0);
+    }
+
+    @Override
+    public long readsInReducedMode()
+    {
+        return settings.readsInReducedMode();
+    }
+
+    private long sum(ToLongFunction<ShardQueue> value)
+    {
+        long sum = 0;
+        for (ShardQueue queue : queues.queues())
+            sum += value.applyAsLong(queue);
+        return sum;
     }
 }

@@ -330,6 +330,13 @@ public class TableFlushesTest
         applyAll(first);
         await(waiting);
         assertThat(flushes.gaps()).isEqualTo(2);
+        // the third flush waited for every shard
+        assertThat(flushes.expiredWaits()).isEqualTo(2);
+        assertThat(first.hasGaps()).isTrue();
+        flushes.epochEnded(memtable);
+        assertThat(first.hasGaps()).isTrue();
+        flushes.epochEnded(next);
+        assertThat(first.hasGaps()).isFalse();
     }
 
     /**
@@ -524,6 +531,7 @@ public class TableFlushesTest
         assertThat(first.hasFailed()).isTrue();
         assertThat(flushes.failedCommits()).isEqualTo(1);
         assertThat(flushes.gaps()).isZero();
+        assertThat(fixture.table.metrics().shardCommitTime.getCount()).isEqualTo(1);
     }
 
     /**

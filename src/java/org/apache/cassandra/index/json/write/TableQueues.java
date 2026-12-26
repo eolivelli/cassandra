@@ -33,6 +33,7 @@ import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.lifecycle.StatementRules;
+import org.apache.cassandra.index.json.metrics.WriteMetrics;
 import org.apache.cassandra.index.json.shard.ShardRing;
 import org.apache.cassandra.schema.ColumnMetadata;
 
@@ -62,6 +63,7 @@ public final class TableQueues implements AutoCloseable
     private final MemtableEpochs epochs;
     private final ColumnMetadata column;
     private final BaseRows rows;
+    private final WriteMetrics metrics;
     private final LongAdder dropped = new LongAdder();
     private final LongAdder droppedByGaps = new LongAdder();
     /** Set once, by {@link #open}. */
@@ -76,6 +78,7 @@ public final class TableQueues implements AutoCloseable
      * @param refreshes the share of the table in the space of the refresh entries
      * @param column the column of the documents
      * @param rows the rows of the table, which refresh entries read
+     * @param metrics what the threads that apply and commit measure
      */
     TableQueues(String table,
                 IndexerPool pool,
@@ -83,7 +86,8 @@ public final class TableQueues implements AutoCloseable
                 QueueSpace.Share refreshes,
                 MemtableEpochs epochs,
                 ColumnMetadata column,
-                BaseRows rows)
+                BaseRows rows,
+                WriteMetrics metrics)
     {
         this.table = table;
         this.pool = pool;
@@ -92,20 +96,26 @@ public final class TableQueues implements AutoCloseable
         this.epochs = epochs;
         this.column = column;
         this.rows = rows;
+        this.metrics = metrics;
     }
 
     /**
      * @param bootCounter of the node, the high part of the epochs
+     * @param metrics of the index
      * @return the queues of the table, with its shares of the spaces of the node, without a shard
      */
-    public static TableQueues of(ColumnFamilyStore table, IndexView view, IndexerPool pool, long bootCounter)
+    public static TableQueues of(ColumnFamilyStore table,
+                                 IndexView view,
+                                 IndexerPool pool,
+                                 long bootCounter,
+                                 WriteMetrics metrics)
     {
         String name = table.metadata().toString();
         long minimum = view.limits().maxDocumentBytes + StatementRules.QUEUE_SHARE_MARGIN;
         MemtableEpochs epochs = new MemtableEpochs(bootCounter, () -> table.getTracker().getView().getAllMemtables());
         return new TableQueues(name, pool, QueueSpace.writes().register(name, minimum),
                                QueueSpace.refreshes().register(name, 0), epochs, view.column(),
-                               new TableRows(table, view.column(), epochs));
+                               new TableRows(table, view.column(), epochs), metrics);
     }
 
     /**
@@ -350,6 +360,11 @@ public final class TableQueues implements AutoCloseable
             dropWithGap(entry);
     }
 
+    WriteMetrics metrics()
+    {
+        return metrics;
+    }
+
     BaseRows rows()
     {
         return rows;
@@ -411,7 +426,7 @@ public final class TableQueues implements AutoCloseable
     /**
      * @return the bytes that the table holds in the space of the write entries, over what it can hold now, in percent
      */
-    int spaceFill()
+    public int spaceFill()
     {
         return writes.fill();
     }
@@ -436,6 +451,31 @@ public final class TableQueues implements AutoCloseable
     public long droppedByGaps()
     {
         return droppedByGaps.sum();
+    }
+
+    /** @return the highest pressure that a shard of the table reports to coordinators, in percent */
+    public int reportedPressure()
+    {
+        int highest = 0;
+        for (ShardQueue queue : queues())
+            highest = Math.max(highest, queue.reportedPressure());
+        return highest;
+    }
+
+    /**
+     * @return the time since every entry queued before was visible or dropped, of the shard where it is the longest,
+     * in nanoseconds; the failed shards, whose refreshes have stopped, do not count
+     */
+    public long refreshLagNanos()
+    {
+        long now = nanoTime();
+        long lag = 0;
+        for (ShardQueue queue : queues())
+        {
+            if (!queue.hasFailed())
+                lag = Math.max(lag, now - queue.visibleBefore());
+        }
+        return lag;
     }
 
     @Override

@@ -40,6 +40,8 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.SystemKeyspace;
+import org.apache.cassandra.db.WriteOptions;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -150,7 +152,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            condition = "!$1.isEmpty()",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
-                                    LiveShardsFailureTest.UNCHARGE + "\")") })
+                                    LiveShardsFailureTest.UNCHARGE + "\")"),
+                   @BMRule(name = "a read of a row of the table for a refresh entry",
+                           targetClass = "org.apache.cassandra.index.json.write.TableRows",
+                           targetMethod = "read",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.BASE_READ + "\")"),
+                   @BMRule(name = "the check of a document that a shard is given",
+                           targetClass = "org.apache.cassandra.index.json.engine.ShardFields",
+                           targetMethod = "check",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.CHECK_DOCUMENT + "\")") })
 public class LiveShardsFailureTest extends CQLTester
 {
     static final String SECOND_SHARD = "creation of the second shard";
@@ -164,6 +178,8 @@ public class LiveShardsFailureTest extends CQLTester
     static final String TRUNCATE_COMMIT = "commit of a truncate";
     static final String APPLY = "apply of a batch";
     static final String UNCHARGE = "charges given back";
+    static final String BASE_READ = "read of a row for a refresh entry";
+    static final String CHECK_DOCUMENT = "check of a document";
 
     @Rule
     public FaultRule faults = new FaultRule();
@@ -519,6 +535,7 @@ public class LiveShardsFailureTest extends CQLTester
     @Test
     public void testFlushThatCannotWaitFailsTheIndex() throws Throwable
     {
+        long started = nanoTime();
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
         JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
@@ -530,13 +547,20 @@ public class LiveShardsFailureTest extends CQLTester
         {
             execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 0, "{\"a\":0}");
             apply.awaitHit();
+            long held = nanoTime();
             for (int key = 1; key <= 100; key++)
                 execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + '}');
+            // in milliseconds: at least since the write that is held was queued
+            long least = TimeUnit.NANOSECONDS.toMillis(nanoTime() - held);
+            assertThat(shards.refreshLagMillis())
+            .isBetween(least, TimeUnit.NANOSECONDS.toMillis(nanoTime() - started) + 1);
             // below the least value of the setting, to keep the test short: the shards get a second
             settings.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("6s");
             flush();
             assertThat(shards.flushes().gaps()).isPositive();
             assertThat(shards.queues().droppedByGaps()).isPositive();
+            assertThat(shards.droppedEntries()).isEqualTo(shards.queues().droppedEntries()).isPositive();
+            assertThat(shards.expiredFlushWaits()).isEqualTo(1);
         }
         finally
         {
@@ -545,6 +569,54 @@ public class LiveShardsFailureTest extends CQLTester
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> index.status().failure() != null);
         assertThat(index.status().failure()).contains("writes of the table were dropped without being indexed")
                                             .contains("because their shard misses other writes of the same memtable");
+    }
+
+    /**
+     * What the shards of the table count: a document that the engine rejects, a refresh entry whose read failed, a read
+     * in reduced mode, a gap.
+     */
+    @Test
+    public void testCountsOfTheShards() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        LiveShards shards = index.lifecycle().shards();
+        AtomicReference<Fault> armed = new AtomicReference<>();
+        try (Fault check = FaultPoints.fail(CHECK_DOCUMENT, () -> {
+            // not for the document that takes its place
+            armed.get().close();
+            return new IllegalArgumentException("test");
+        }))
+        {
+            armed.set(check);
+            execute("INSERT INTO %s (k, doc) VALUES (2, '{}')");
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.rejectedDocuments() == 1);
+        }
+        assertThat(shards.failedReads()).isZero();
+
+        try (Fault read = FaultPoints.fail(BASE_READ, () -> new AssertionError("test")))
+        {
+            // a write that started and did not end leaves a refresh entry
+            PartitionUpdate.SimpleBuilder update =
+                PartitionUpdate.simpleBuilder(getCurrentColumnFamilyStore().metadata(), 1);
+            update.row().add("doc", "{}");
+            Index.PreparedWrite prepared = index.writes().prepareWrite(update.build(), WriteOptions.DEFAULT, null);
+            ((Index.Indexer) prepared).begin();
+            prepared.writeContextClosed();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.failedReads() == 1);
+        }
+        assertThat(shards.rejectedDocuments()).isEqualTo(1);
+
+        assertThat(shards.readsInReducedMode()).isZero();
+        shards.settings().readInReducedMode();
+        assertThat(shards.readsInReducedMode()).isEqualTo(1);
+
+        assertThat(shards.shardsWithGaps()).isZero();
+        shards.queues().queues().get(0).gap(Long.MAX_VALUE);
+        assertThat(shards.shardsWithGaps()).isEqualTo(1);
+        assertThat(shards.failedShards()).isZero();
     }
 
     /**

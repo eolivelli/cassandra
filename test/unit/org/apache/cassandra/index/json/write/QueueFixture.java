@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -63,6 +64,7 @@ import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.index.json.engine.ShardStatistics;
 import org.apache.cassandra.index.json.journal.FormatVersion;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
+import org.apache.cassandra.index.json.metrics.WriteMetrics;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
@@ -173,10 +175,14 @@ final class QueueFixture implements AutoCloseable
     long tableMinimum = 1L << 20;
     /** {@code queue_space}; {@link #open} registers the table in it. */
     QueueSpace writes;
+    private final ThreadFactory threads = IndexerPool.threadFactory();
     final QueueSpace refreshes;
     final List<Shard> shards = new ArrayList<>();
     final int shardCount;
     final ShardEngine.Factory factory;
+    final WriteMetrics metrics = new WriteMetrics();
+    /** Thrown when a thread of the pool is created, instead of creating it. */
+    volatile Error threadFailure;
     TableQueues table;
     /** The heap of the version maps of the shards of the pool. */
     final AtomicLong versionMapSpace = new AtomicLong(Long.MAX_VALUE);
@@ -222,10 +228,18 @@ final class QueueFixture implements AutoCloseable
         this.shardCount = shardCount;
         this.parseSpace = new ParseSpace(parseSpaceBytes);
         this.pool = new IndexerPool(threads, parseSpace, settings(targetShardBytes),
-                                    thread -> cpuTime.applyAsLong(thread));
+                                    thread -> cpuTime.applyAsLong(thread), this::newThread);
         this.writes = new QueueSpace(64L << 20);
         this.refreshes = new QueueSpace(1L << 20);
         this.factory = engines.apply(pool);
+    }
+
+    private Thread newThread(Runnable task)
+    {
+        Error failure = threadFailure;
+        if (failure != null)
+            throw failure;
+        return threads.newThread(task);
     }
 
     private IndexerPool.Settings settings(long targetShardBytes)
@@ -455,7 +469,7 @@ final class QueueFixture implements AutoCloseable
             shard = IndexShard.create(factory(pool), directory, first, table.getPartitioner(), 10);
             queue = new ShardQueue(pool, shard, DocumentSettings.builder().limits(view.limits()).build(), directory,
                                    data, view.limits(), 0);
-            queues = TableQueues.of(table, view, pool, 1);
+            queues = TableQueues.of(table, view, pool, 1, new WriteMetrics());
             queues.open(List.of(queue), table.getPartitioner());
             index.writes().open(queues);
         }
@@ -485,7 +499,8 @@ final class QueueFixture implements AutoCloseable
     TableQueues open()
     {
         table = new TableQueues(TABLE.toString(), pool, writes.register("docs", tableMinimum),
-                                refreshes.register("docs", 0), new MemtableEpochs(0, memtables), COLUMN, rows);
+                                refreshes.register("docs", 0), new MemtableEpochs(0, memtables), COLUMN, rows,
+                                metrics);
         List<ShardQueue> queues = new ArrayList<>();
         for (Shard shard : shards)
             queues.add(shard.queue);
@@ -498,7 +513,7 @@ final class QueueFixture implements AutoCloseable
     {
         TableQueues queues = new TableQueues(name, pool, writes.register(name, tableMinimum),
                                              refreshes.register(name, 0), new MemtableEpochs(0, memtables), COLUMN,
-                                             rows);
+                                             rows, metrics);
         queues.open(List.of(shard.queue), PARTITIONER);
         return queues;
     }

@@ -289,6 +289,9 @@ public class IndexerPoolTest
         for (int tick = 0; tick < 10; tick++)
             fixture.pool.tick(now += TICK_NANOS);
         assertThat(fixture.pool.isStalled(dead)).isTrue();
+        assertThat(fixture.pool.metrics().stalledDirectories()).isEqualTo(1);
+        // one of three
+        assertThat(fixture.pool.metrics().busyPercent()).isEqualTo(33);
         fixture.write(probed.key(0), SMALL);
         fixture.write(waiting.key(0), SMALL);
 
@@ -322,6 +325,8 @@ public class IndexerPoolTest
         await().atMost(1, TimeUnit.MINUTES).until(() -> probed.applied.size() + waiting.applied.size() == 2);
         assertThat(fixture.pool.isStalled(dead)).isFalse();
         await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.pool.busyThreads() == 0);
+        assertThat(fixture.pool.metrics().busyPercent()).isZero();
+        assertThat(fixture.pool.metrics().stalledDirectories()).isZero();
         assertThat(fixture.writes.used()).isZero();
     }
 
@@ -567,6 +572,29 @@ public class IndexerPoolTest
         await().atMost(1, TimeUnit.MINUTES).until(() -> shard.applied.size() == 2);
         assertThat(shard.threads).containsExactly("JsonIndexer:0", "JsonIndexer:1");
         assertThat(fixture.pool.replacedThreads()).isEqualTo(1);
+        assertThat(fixture.pool.runningThreads()).isEqualTo(1);
+    }
+
+    /**
+     * When no thread can take the place of one that failed, the pool goes on with one thread fewer.
+     */
+    @Test
+    public void testFailedThreadThatCannotBeReplaced() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 2, 1L << 30, NO_TARGET, 1);
+        QueueFixture.Shard shard = fixture.addShard("data", ShardRole.SERVING, 10);
+        fixture.open();
+        shard.statisticsFailure = new AssertionError("test");
+        fixture.pool.start();
+        fixture.threadFailure = new OutOfMemoryError("unable to create native thread");
+        int key = shard.key(0);
+        fixture.write(key, SMALL);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.pool.runningThreads() == 1);
+        assertThat(fixture.pool.replacedThreads()).isEqualTo(1);
+
+        shard.statisticsFailure = null;
+        fixture.write(shard.key(key + 1), SMALL);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> shard.applied.size() == 2);
         assertThat(fixture.pool.runningThreads()).isEqualTo(1);
     }
 
