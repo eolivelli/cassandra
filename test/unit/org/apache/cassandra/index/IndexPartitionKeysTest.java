@@ -60,6 +60,7 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.locator.ReplicaPlan;
 import org.apache.cassandra.service.ClientState;
@@ -411,7 +412,7 @@ public class IndexPartitionKeysTest extends CQLTester
         assertPartitionsRead(all, 200, partitions, partitions + 56, 3);
         assertPartitionsRead(all, 5000, partitions, partitions, 3);
 
-        CountingTracker tracker = new CountingTracker();
+        CountingTracker tracker = new CountingTracker(currentTableMetadata());
         StorageProxy.instance.registerQueryTracker(tracker);
         for (int pageSize : new int[]{ 1, 10, 100, 5000 })
         {
@@ -423,7 +424,7 @@ public class IndexPartitionKeysTest extends CQLTester
 
     private void assertPartitionsRead(String statement, int pageSize, int rows, int partitions, int reads)
     {
-        CountingTracker tracker = new CountingTracker();
+        CountingTracker tracker = new CountingTracker(currentTableMetadata());
         StorageProxy.instance.registerQueryTracker(tracker);
         assertThat(all(executeNetWithPaging(statement, pageSize))).as("page " + pageSize).hasSize(rows);
         assertThat(tracker.commands.get()).as("partitions, page " + pageSize).isEqualTo(partitions);
@@ -618,7 +619,7 @@ public class IndexPartitionKeysTest extends CQLTester
         StringBuilder missing = new StringBuilder("1:");
         for (int k = 100; k < 140; k++)
             missing.append(k).append(',');
-        CountingTracker tracker = new CountingTracker();
+        CountingTracker tracker = new CountingTracker(currentTableMetadata());
         StorageProxy.instance.registerQueryTracker(tracker);
         KeysIndex.window = 4;
         assertThat(all(executeNetWithPaging(select("", missing.toString()), 5))).isEmpty();
@@ -632,7 +633,7 @@ public class IndexPartitionKeysTest extends CQLTester
     @Test
     public void testOneTrackedReadWithoutPaging()
     {
-        CountingTracker tracker = new CountingTracker();
+        CountingTracker tracker = new CountingTracker(currentTableMetadata());
         StorageProxy.instance.registerQueryTracker(tracker);
         KeysIndex.window = 2;
         assertThat(all(executeNetWithoutPaging(select("", "*:0,1,2,3,4,5,6,7,8,9")))).hasSize(20);
@@ -828,7 +829,8 @@ public class IndexPartitionKeysTest extends CQLTester
     }
 
     /**
-     * Counts the single-partition reads that the coordinator tracks, their commands, ends and returned rows.
+     * Counts the single-partition reads of one table that the coordinator tracks, their commands, ends and returned
+     * rows. The driver reads the schema tables on its own, a second after a change of the schema.
      */
     private static final class CountingTracker implements QueryInfoTracker
     {
@@ -836,6 +838,12 @@ public class IndexPartitionKeysTest extends CQLTester
         final AtomicInteger commands = new AtomicInteger();
         final AtomicInteger done = new AtomicInteger();
         final AtomicInteger rows = new AtomicInteger();
+        private final TableId counted;
+
+        CountingTracker(TableMetadata table)
+        {
+            counted = table.id;
+        }
 
         @Override
         public WriteTracker onWrite(ClientState state, boolean isLogged, Collection<? extends IMutation> mutations,
@@ -848,6 +856,8 @@ public class IndexPartitionKeysTest extends CQLTester
         public ReadTracker onRead(ClientState state, TableMetadata table, List<SinglePartitionReadCommand> commands,
                                   org.apache.cassandra.db.ConsistencyLevel consistencyLevel)
         {
+            if (!table.id.equals(counted))
+                return ReadTracker.NOOP;
             reads.incrementAndGet();
             this.commands.addAndGet(commands.size());
             return new ReadTracker()
