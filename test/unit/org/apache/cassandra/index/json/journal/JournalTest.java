@@ -1410,7 +1410,10 @@ public class JournalTest
         String root = directories.root.toString();
         try (Fault writes = memory.faults.failWrites(file -> file.startsWith(root)))
         {
-            assertThatThrownBy(() -> journal.open()).isInstanceOf(IOException.class);
+            assertThatThrownBy(() -> journal.open()).isInstanceOf(IOException.class)
+                                                    .hasCauseInstanceOf(IOException.class)
+                                                    .satisfies(t -> assertTrue(t.getMessage().endsWith(" ms: " +
+                                                                                                       t.getCause())));
         }
         assertFalse(journal.isAvailable());
     }

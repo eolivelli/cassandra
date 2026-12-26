@@ -144,7 +144,7 @@ public class TableFlushesTest
                                                else
                                                    commits.execute(task);
                                            });
-        return new TableFlushes(fixture.table, node, 1, 0);
+        return new TableFlushes(fixture.table, node, 1, () -> 0);
     }
 
     private Memtable memtable()

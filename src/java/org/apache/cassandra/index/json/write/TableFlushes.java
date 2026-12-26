@@ -29,6 +29,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -82,7 +83,7 @@ public final class TableFlushes
     private final TableQueues queues;
     private final NodeFlushes node;
     private final long bootCounter;
-    private final long journalSequence;
+    private final LongSupplier journalSequence;
     private final List<ShardFlush> shards;
     /**
      * The flushes whose epoch has not ended, by memtable: a memtable that the table no longer lists may get another
@@ -102,9 +103,9 @@ public final class TableFlushes
     /**
      * @param queues of the open shards of the table
      * @param bootCounter written in the commits
-     * @param journalSequence written in the commits
+     * @param journalSequence gives the last durable sequence of the journal, which a commit takes when it begins
      */
-    public TableFlushes(TableQueues queues, NodeFlushes node, long bootCounter, long journalSequence)
+    public TableFlushes(TableQueues queues, NodeFlushes node, long bootCounter, LongSupplier journalSequence)
     {
         this.table = queues.toString();
         this.queues = queues;
@@ -568,7 +569,7 @@ public final class TableFlushes
                     if (queue.appliedChanges() != queue.committedChanges())
                     {
                         work = node.pool().workStarted(queue.dataDirectory());
-                        committed = queue.commit(bootCounter, journalSequence);
+                        committed = queue.commit(bootCounter, journalSequence.getAsLong());
                     }
                     caughtUp = true;
                 }

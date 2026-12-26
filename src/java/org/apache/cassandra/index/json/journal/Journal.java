@@ -228,6 +228,9 @@ public final class Journal implements AutoCloseable
     /** The copies removed whose threads have not closed their files yet. */
     private final Set<JournalCopy> closing = new HashSet<>();
     private final Map<Path, Failed> failed = new HashMap<>();
+    /** Why a copy failed last, null when none has. */
+    @Nullable
+    private Throwable lastFailure;
     private long nextFileNumber;
     private boolean isOpen;
     private boolean isClosed;
@@ -280,14 +283,16 @@ public final class Journal implements AutoCloseable
      * has written it or failed, at most {@code flush_wait_timeout}.
      *
      * @return the number of copies written
-     * @throws IOException when no copy could be written: the journal is closed
+     * @throws IOException when no copy could be written, with the reason: the journal is closed
      */
     public int open() throws IOException
     {
+        long timeout = timeoutNanos.getAsLong();
+        Throwable failure;
         start();
         synchronized (this)
         {
-            await(this::isOpened, deadline(timeoutNanos.getAsLong()));
+            await(this::isOpened, deadline(timeout));
             int written = 0;
             for (JournalCopy copy : copies)
             {
@@ -296,9 +301,12 @@ public final class Journal implements AutoCloseable
             }
             if (written > 0)
                 return written;
+            failure = lastFailure;
         }
         close();
-        throw new IOException("No copy of the journal of " + identity.tableId + " could be written in " + locations);
+        throw new IOException("No copy of the journal of " + identity.tableId + " could be written in " + locations +
+                              " within " + TimeUnit.NANOSECONDS.toMillis(timeout) + " ms: " +
+                              (failure == null ? "the disks did not answer" : failure), failure);
     }
 
     /**
@@ -557,8 +565,8 @@ public final class Journal implements AutoCloseable
     }
 
     /**
-     * The state may lack something that happened. No copy is written any more, the switches that wait are undone, and
-     * the indexes of the table are not available until the node starts again, from the files.
+     * The state may lack something that happened. No copy is written any more until the node starts again, from the
+     * files, and the switches that wait are undone.
      */
     private void broken(Throwable cause)
     {
@@ -569,8 +577,8 @@ public final class Journal implements AutoCloseable
         isUnavailable = true;
         try
         {
-            logger.error("The journal of {} failed, its JSON indexes are not available until a restart",
-                         identity.tableId, cause);
+            logger.error("The journal of {} failed, nothing is written to it until a restart", identity.tableId,
+                         cause);
             for (JournalCopy copy : new ArrayList<>(copies))
                 remove(copy);
             undoWaiting();
@@ -853,6 +861,7 @@ public final class Journal implements AutoCloseable
         if (!copies.contains(copy))
             return;
         logger.error("The journal copy of {} in {} failed, it is dropped", identity.tableId, copy.directory, cause);
+        lastFailure = cause;
         long now = clock.nanoTime();
         Path key = copy.key();
         Failed before = failed.get(key);
@@ -881,8 +890,7 @@ public final class Journal implements AutoCloseable
         if (copies.isEmpty() && !isUnavailable && isOpen && !isClosed)
         {
             isUnavailable = true;
-            logger.error("No copy of the journal of {} can be written, its JSON indexes are not available",
-                         identity.tableId);
+            logger.error("No copy of the journal of {} can be written, new files are tried again", identity.tableId);
         }
         updateDurable();
         for (JournalCopy copy : copies)

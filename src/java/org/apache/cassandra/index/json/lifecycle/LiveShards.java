@@ -53,7 +53,9 @@ import org.apache.cassandra.index.json.document.SortPath;
 import org.apache.cassandra.index.json.engine.LuceneShards;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.journal.CodedValue;
 import org.apache.cassandra.index.json.journal.FormatVersion;
+import org.apache.cassandra.index.json.journal.Shard;
 import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
 import org.apache.cassandra.index.json.read.ReadShards;
 import org.apache.cassandra.index.json.shard.IndexShard;
@@ -88,10 +90,10 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * of the shards after the next refresh, and committed by the flush of their memtable (see {@link TableFlushes}).
  * <p>
  * The rows that the table holds before the queues open, and the writes whose indexer ran before, are left to the
- * {@linkplain #builds builds}, which the {@link IndexLifecycle} asks for. No journal names the shards or records their
- * gaps, so what they commit is not enough for a restart: the next opening deletes the files of the index and starts
- * again from empty shards. That deletion is safe only as long as no journal names the shards; a startup that opens the
- * shards a journal names must not delete them.
+ * {@linkplain #builds builds}, which the {@link IndexLifecycle} asks for. The {@link IndexJournal} names the shards and
+ * says that the ring is pending; it records neither the flushes, the builds nor the other changes of the table yet, so
+ * what the shards commit is not enough for a restart: the next opening deletes the files of the index, its journal
+ * included, and starts again from empty shards. A startup that opens the shards a journal names must not delete them.
  * <p>
  * The {@link IndexLifecycle} of the index opens it once and closes it. A truncate and the close may come from two
  * threads: each of them holds the shards from its first change of them to its last. A read may find a shard closed.
@@ -99,15 +101,6 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shards
 {
     private static final Logger logger = LoggerFactory.getLogger(LiveShards.class);
-
-    /** The generation of the shards, which no journal numbers yet. */
-    static final long GENERATION = 0;
-
-    /** The boot counter of the node, the high part of the epochs, until a journal counts the boots. */
-    static final long BOOT_COUNTER = 1;
-
-    /** The sequence of the journal named by the commits, until there is a journal. */
-    private static final long JOURNAL_SEQUENCE = 0;
 
     private static final int MIN_SPLIT_FACTOR = 150;
     private static final int MAX_SPLIT_FACTOR = 250;
@@ -124,6 +117,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private final List<IndexShard> shards;
     private final List<Path> shardDirectories;
     private final List<Path> indexDirectories;
+    private final IndexJournal journal;
     private final TableQueues queues;
     private final RefreshScheduler.Refreshes refreshes;
     private final TableFlushes flushes;
@@ -147,6 +141,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                        List<IndexShard> shards,
                        List<Path> shardDirectories,
                        List<Path> indexDirectories,
+                       IndexJournal journal,
                        TableQueues queues,
                        RefreshScheduler.Refreshes refreshes,
                        TableFlushes flushes,
@@ -162,6 +157,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         this.shards = List.copyOf(shards);
         this.shardDirectories = shardDirectories;
         this.indexDirectories = indexDirectories;
+        this.journal = journal;
         this.queues = queues;
         this.refreshes = refreshes;
         this.flushes = flushes;
@@ -173,9 +169,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     /**
-     * Creates the shards of the document index in the data directories of the table, opens their queues and the
-     * writes of the index, and starts their refreshes and their flushes. Files of the index left by an earlier start
-     * are deleted first.
+     * Creates the shards and the journal of the document index in the data directories of the table, opens the queues
+     * of the shards and the writes of the index, and starts their refreshes and their flushes. No write is queued
+     * before the journal durably names the shards. Files of the index left by an earlier start are deleted first.
      * <p>
      * A failure leaves nothing open and deletes what was created.
      *
@@ -205,7 +201,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             if (node.hasOpenShardIn(directory))
                 throw new IOException("A shard of an index of the table is still open in " + directory);
         }
-        // safe while no journal names the shards and nothing but their empty first commit is written: see above
+        // the journal that is left does not describe what the shards hold: see above
         List<Path> indexDirectories = deleteFiles(table, nonce);
         int perDirectory = ShardSlices.initialCountPerDirectory(pool.threads(), dataDirectories.size());
         List<ShardSlices.Planned> planned = ShardSlices.plan(boundaries, partitioner, perDirectory);
@@ -224,6 +220,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         List<IndexShard> shards = new ArrayList<>(planned.size());
         List<Path> shardDirectories = new ArrayList<>(planned.size());
         List<ShardQueue> shardQueues = new ArrayList<>(planned.size());
+        List<Shard> recorded = new ArrayList<>(planned.size());
+        IndexJournal journal = null;
         TableQueues queues = null;
         RefreshScheduler.Refreshes refreshes = null;
         TableFlushes flushes = null;
@@ -234,11 +232,14 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 ShardSlices.Planned shard = planned.get(id);
                 Directories.DataDirectory dataDirectory = dataDirectories.get(shard.directory());
                 Path tableDirectory = ShardPaths.tableDirectory(table.getDirectories(), dataDirectory);
-                Path directory = ShardPaths.shardDirectory(tableDirectory, nonce, GENERATION, id);
+                Path directory = ShardPaths.shardDirectory(tableDirectory, nonce, IndexJournal.FIRST_GENERATION, id);
                 int splitFactor = ThreadLocalRandom.current().nextInt(MIN_SPLIT_FACTOR, MAX_SPLIT_FACTOR + 1);
-                ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, GENERATION, Map.of(), id,
-                                                            List.of(), ShardRole.SERVING, shard.slice(), splitFactor,
-                                                            declared, BOOT_COUNTER, JOURNAL_SEQUENCE);
+                // the role sets how the shard merges and what its queue takes: as a shard that answers, which it does
+                // once the builds have read the table; the journal, which says what a restart has to build, has it as
+                // BUILDING
+                ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, IndexJournal.FIRST_GENERATION,
+                                                            Map.of(), id, List.of(), ShardRole.SERVING, shard.slice(),
+                                                            splitFactor, declared, IndexJournal.FIRST_BOOT, 0);
                 Path data = dataDirectory.location.toPath();
                 // counted before it opens, so that its engine takes its share of the buffer space from the start
                 node.opened(directory, data);
@@ -256,12 +257,16 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 }
                 shards.add(created);
                 shardDirectories.add(directory);
+                recorded.add(new Shard(id, IndexJournal.FIRST_GENERATION, shard.slice(), data.toString(), splitFactor,
+                                       LuceneShards.version(), CodedValue.of(Shard.State.BUILDING), List.of(), null,
+                                       false, 0));
                 shardQueues.add(new ShardQueue(pool, created, documents, directory, data, view.limits(),
                                                sortPaths.size()));
             }
-            queues = TableQueues.of(table, view, pool, BOOT_COUNTER, writes.metrics());
+            journal = IndexJournal.create(table, view, dataDirectories, recorded);
+            queues = TableQueues.of(table, view, pool, journal.bootCounter(), writes.metrics());
             queues.open(shardQueues, partitioner);
-            flushes = new TableFlushes(queues, NodeFlushes.node(), BOOT_COUNTER, JOURNAL_SEQUENCE);
+            flushes = new TableFlushes(queues, NodeFlushes.node(), journal.bootCounter(), journal::durableSequence);
             writes.open(queues);
             refreshes = RefreshScheduler.node().register(queues, settings::maxBufferedBytes, failed);
         }
@@ -278,14 +283,16 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             if (refreshes != null)
                 refreshes.close(0, TimeUnit.NANOSECONDS);
             failure = closeShards(shards, shardDirectories, node, failure);
+            if (journal != null)
+                journal.close(IndexJournal.MIN_CLOSE_NANOS, false);
             failure = deleteFiles(indexDirectories, failure);
             Throwables.maybeFail(failure, IOException.class);
         }
         logger.info("JSON index {} on {} opened {} shards in {}", view.metadata().name, name, shards.size(),
                     indexDirectories);
-        return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, queues, refreshes, flushes,
-                              new TableBuilds(table, queues, view.column(), buildEnded), settings, documents, node,
-                              writes);
+        return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, journal, queues, refreshes,
+                              flushes, new TableBuilds(table, queues, view.column(), buildEnded), settings, documents,
+                              node, writes);
     }
 
     /**
@@ -411,6 +418,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 queue.fail(new IllegalStateException("The shard is closed while it applies a batch"));
         }
         Throwable failure = closeShards(shards, shardDirectories, node, null);
+        // before the deletion: its threads create no file afterwards
+        journal.close(Math.max(IndexJournal.MIN_CLOSE_NANOS, deadline - nanoTime()), !deleteFiles);
         if (deleteFiles)
         {
             // a batch or a refresh that was still running may have created a file meanwhile: one more attempt
@@ -542,7 +551,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 truncation = Truncates.submit(() -> {
                     synchronized (changeLock)
                     {
-                        queues.truncate(barriers, timeout, unit, BOOT_COUNTER, JOURNAL_SEQUENCE);
+                        queues.truncate(barriers, timeout, unit, journal.bootCounter(),
+                                        journal.durableSequence());
                     }
                     return null;
                 });
@@ -711,6 +721,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     public TableBuilds builds()
     {
         return builds;
+    }
+
+    /** @return the journal of the index */
+    IndexJournal journal()
+    {
+        return journal;
     }
 
     public TableFlushes flushes()

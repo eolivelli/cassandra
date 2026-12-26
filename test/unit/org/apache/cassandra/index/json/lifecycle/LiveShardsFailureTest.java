@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -62,6 +63,8 @@ import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
+import org.apache.cassandra.index.json.journal.Journal;
+import org.apache.cassandra.index.json.journal.NodeJournals;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.shard.ShardPaths;
@@ -100,6 +103,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            condition = "$3.shard() == 1",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.SECOND_SHARD + "\")"),
+                   @BMRule(name = "opening of a journal",
+                           targetClass = "org.apache.cassandra.index.json.journal.Journal",
+                           targetMethod = "open",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.OPEN_JOURNAL + "\")"),
+                   @BMRule(name = "a file of a journal",
+                           targetClass = "org.apache.cassandra.index.json.journal.JournalCopy",
+                           targetMethod = "writeFile",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.WRITE_JOURNAL + "\")"),
+                   @BMRule(name = "creation of the queues",
+                           targetClass = "org.apache.cassandra.index.json.write.TableQueues",
+                           targetMethod = "of",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.CREATE_QUEUES + "\")"),
                    @BMRule(name = "put of a row of the test keyspace",
                            targetClass = "^org.apache.cassandra.db.memtable.Memtable",
                            isInterface = true,
@@ -199,6 +220,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class LiveShardsFailureTest extends CQLTester
 {
     static final String SECOND_SHARD = "creation of the second shard";
+    static final String OPEN_JOURNAL = "opening of the journal";
+    static final String WRITE_JOURNAL = "file of the journal";
+    static final String CREATE_QUEUES = "creation of the queues";
     static final String PUT = "put of a row";
     static final String WRITE_BARRIER = "wait for the writes without an indexer";
     static final String CHECKED = "check that looked at the rows";
@@ -305,6 +329,77 @@ public class LiveShardsFailureTest extends CQLTester
         return false;
     }
 
+    /**
+     * The journal cannot be written: no queue opens, and the shards are closed and deleted.
+     */
+    @Test
+    public void testFailureToOpenTheJournal() throws Throwable
+    {
+        testFailedOpening(OPEN_JOURNAL);
+    }
+
+    /**
+     * No copy of the journal can be written: the status gives the reason of the disk.
+     */
+    @Test
+    public void testFailureToWriteTheJournal() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        Set<Journal> journals = NodeJournals.disks().journals();
+        JsonIndex index;
+        try (Fault fault = FaultPoints.fail(WRITE_JOURNAL, () -> new IOException("No space left on device")))
+        {
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            assertThatThrownBy(() -> index.lifecycle().initialization().get(1, TimeUnit.MINUTES))
+            .isInstanceOf(ExecutionException.class)
+            .hasRootCauseMessage("No space left on device");
+        }
+        assertThat(index.status().failure()).contains("No copy of the journal of ")
+                                            .endsWith("java.io.IOException: No space left on device");
+        assertThat(NodeJournals.disks().journals()).isEqualTo(journals);
+        assertNoFiles(index);
+    }
+
+    /**
+     * A failure once the journal is open closes and deletes it too.
+     */
+    @Test
+    public void testFailureAfterTheJournalIsOpen() throws Throwable
+    {
+        testFailedOpening(CREATE_QUEUES);
+    }
+
+    private void testFailedOpening(String point) throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        int open = NodeShards.node().openShards();
+        Set<Journal> journals = NodeJournals.disks().journals();
+        Set<Journal> opened = ConcurrentHashMap.newKeySet();
+        JsonIndex index;
+        try (Fault fault = FaultPoints.fail(point, () -> {
+            opened.addAll(NodeJournals.disks().journals());
+            return new IllegalStateException("broken disk");
+        }))
+        {
+            createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+            index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+            assertThatThrownBy(() -> index.lifecycle().initialization().get(1, TimeUnit.MINUTES))
+            .isInstanceOf(ExecutionException.class)
+            .hasRootCauseMessage("broken disk");
+            assertThat(fault.hits()).isEqualTo(1);
+        }
+        assertThat(index.lifecycle().shards()).isNull();
+        assertThat(index.writes().queues()).isNull();
+        assertThat(NodeShards.node().openShards()).isEqualTo(open);
+        assertThat(NodeJournals.disks().journals()).isEqualTo(journals);
+        opened.removeAll(journals);
+        assertThat(opened).hasSize(point.equals(CREATE_QUEUES) ? 1 : 0);
+        for (Journal journal : opened)
+            assertThat(journal.awaitClosed(0)).as("The files of the journal are closed").isTrue();
+        assertNoFiles(index);
+    }
+
     private static Index.Status status(String index)
     {
         return IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(), KEYSPACE, index);
@@ -319,6 +414,7 @@ public class LiveShardsFailureTest extends CQLTester
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         int open = NodeShards.node().openShards();
+        Set<Journal> journals = NodeJournals.disks().journals();
         JsonIndex index;
         try (Fault fault = FaultPoints.stop(SECOND_SHARD))
         {
@@ -341,6 +437,7 @@ public class LiveShardsFailureTest extends CQLTester
         assertThat(NodeShards.node().openShards()).isEqualTo(open);
         assertThat(QueueSpace.writes().used()).isZero();
         assertThat(RefreshScheduler.node().tables()).doesNotContain(currentTableMetadata().toString());
+        assertThat(NodeJournals.disks().journals()).isEqualTo(journals);
         assertNoFiles(index);
     }
 

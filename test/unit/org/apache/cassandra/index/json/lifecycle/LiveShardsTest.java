@@ -667,7 +667,7 @@ public class LiveShardsTest extends CQLTester
         for (IndexShard shard : shards.shards())
             assertThatThrownBy(() -> shard.engine().acquireReader()).isInstanceOf(IllegalStateException.class);
         assertThat(directory).isDirectory();
-        assertThat(Files.list(directory.resolve(Long.toString(LiveShards.GENERATION))).count())
+        assertThat(Files.list(directory.resolve(Long.toString(IndexJournal.FIRST_GENERATION))).count())
         .isEqualTo(shards.shards().size());
     }
 
@@ -744,7 +744,7 @@ public class LiveShardsTest extends CQLTester
         for (IndexShard shard : shards.shards())
         {
             assertThat(shard.lastCommit().nonce()).isEqualTo(nonce);
-            Path generation = indexDirectories.get(0).resolve(Long.toString(LiveShards.GENERATION));
+            Path generation = indexDirectories.get(0).resolve(Long.toString(IndexJournal.FIRST_GENERATION));
             assertThat(generation.resolve(Long.toString(shard.lastCommit().shard()))).isDirectory();
         }
         assertThat(RefreshScheduler.node().tables()).contains(currentTableMetadata().toString());
@@ -1359,6 +1359,10 @@ public class LiveShardsTest extends CQLTester
         JsonIndex live = createJsonIndex("docs");
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
         awaitApplied(live);
+        // the journal prepares the next file of each copy in the background
+        Path journal = live(live).indexDirectories().get(0).resolve("journal");
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> Files.exists(journal.resolve("spare.a")) && Files.exists(journal.resolve("spare.b")));
         Map<Path, Long> files = files(jsonIndexDirectories().get(0));
         assertThat(files).isNotEmpty();
         int open = NodeShards.node().openShards();

@@ -33,6 +33,7 @@ import org.apache.lucene.index.IndexFormatTooOldException;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.MMapDirectory;
 import org.apache.lucene.store.NIOFSDirectory;
+import org.apache.lucene.util.Version;
 
 /**
  * The shards of one table, stored by Lucene.
@@ -90,6 +91,14 @@ public class LuceneShards implements ShardEngine.Factory
     ShardDirectory openDirectory(Path path) throws IOException
     {
         return new ShardDirectory(openLuceneDirectory(path), path, listener, syncStepBytes);
+    }
+
+    /**
+     * @return the version of Lucene that creates the shards
+     */
+    public static String version()
+    {
+        return Version.LATEST.toString();
     }
 
     @Override

@@ -111,6 +111,15 @@ public final class JournalDisks
     }
 
     /**
+     * @return the journals that are open
+     */
+    @VisibleForTesting
+    public Set<Journal> journals()
+    {
+        return Set.copyOf(journals);
+    }
+
+    /**
      * Drops the copies that have not synced a record in time, and adds copies where the journals lack some.
      */
     public void check()
