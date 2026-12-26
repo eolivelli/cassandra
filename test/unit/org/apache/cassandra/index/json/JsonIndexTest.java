@@ -94,10 +94,12 @@ import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.paxos.Paxos;
+import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.awaitility.Awaitility;
 
+import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -412,9 +414,19 @@ public class JsonIndexTest extends CQLTester
             Gossiper.instance.endpointStateMap.put(peer, new EndpointState(new HeartBeatState(1, 1)));
             Gossiper.instance.clusterVersionProvider.reset();
             assertRefused(String.format(CREATE, "i"),
-                          "A JSON index cannot be created now: gossip does not know the release of every node yet " +
-                          "(this lasts about a minute after a node starts); retry, or run the statement on another " +
-                          "node");
+                          "A JSON index cannot be created now: gossip does not know the release of the node " + peer +
+                          ": retry once this node has heard of it, or run the statement on another node");
+
+            // gossip knows the release of every node, the time that the minimum version waits to be sure has not passed
+            Gossiper.instance.injectApplicationState(peer, ApplicationState.RELEASE_VERSION,
+                                                     StorageService.instance.valueFactory.releaseVersion());
+            Gossiper.instance.clusterVersionProvider.reset();
+            Gossiper.instance.getMinVersion();
+            Gossiper.instance.setNotUpgradingSinceMillisUnsafe(currentTimeMillis() + TimeUnit.HOURS.toMillis(1));
+            assertThat(Gossiper.instance.getMinVersion()).isEqualTo(CassandraVersion.NULL_VERSION);
+            createDocumentIndex("quiet", "");
+            assertServing("quiet");
+            execute("DROP INDEX " + KEYSPACE + ".quiet");
         }
         finally
         {

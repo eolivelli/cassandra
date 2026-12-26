@@ -17,7 +17,9 @@
 package org.apache.cassandra.index.json.lifecycle;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 
@@ -26,9 +28,12 @@ import com.google.common.annotations.VisibleForTesting;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.index.json.space.ParseBounds;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.JsonIndexVerbs;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -36,7 +41,9 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 /**
@@ -144,10 +151,9 @@ public final class StatementRules
                                               mode + ": move the cluster to UPGRADING or NONE first");
 
         CassandraVersion minimum = Gossiper.instance.getMinVersion();
+        // also for a time after gossip has the release of every node, counted from the first question
         if (minimum == null || minimum.equals(CassandraVersion.NULL_VERSION))
-            throw new InvalidRequestException("A JSON index cannot be created now: gossip does not know the release " +
-                                              "of every node yet (this lasts about a minute after a node starts); " +
-                                              "retry, or run the statement on another node");
+            minimum = minimumRelease();
         if (!hasJsonIndex(minimum))
             throw new InvalidRequestException("A JSON index cannot be created while a node runs the release " +
                                               minimum + ": the first release with the JSON index is " + FIRST_RELEASE);
@@ -159,6 +165,35 @@ public final class StatementRules
         if (CassandraRelevantProperties.CUSTOM_INDEX_BUILD_DECIDER.getString() != null)
             throw new InvalidRequestException("A JSON index cannot be created with a custom index build decider (" +
                                               CassandraRelevantProperties.CUSTOM_INDEX_BUILD_DECIDER.getKey() + ')');
+    }
+
+    /**
+     * @return the oldest release that gossip knows of the nodes of the cluster, those that are down included
+     * @throws InvalidRequestException if it does not know that of a node
+     */
+    private static CassandraVersion minimumRelease()
+    {
+        Gossiper gossiper = Gossiper.instance;
+        CassandraVersion minimum = SystemKeyspace.CURRENT_VERSION;
+        Set<InetAddressAndPort> nodes = new HashSet<>(gossiper.getEndpoints());
+        // a member of the ring that gossip has not heard of
+        nodes.addAll(StorageService.instance.getTokenMetadata().getAllMembers());
+        nodes.remove(FBUtilities.getBroadcastAddressAndPort());
+        for (InetAddressAndPort node : nodes)
+        {
+            EndpointState state = gossiper.getEndpointStateForEndpoint(node);
+            // it has left or was removed
+            if (state != null && gossiper.isDeadState(state))
+                continue;
+            CassandraVersion release = state == null ? null : gossiper.getReleaseVersion(node);
+            if (release == null)
+                throw new InvalidRequestException("A JSON index cannot be created now: gossip does not know the " +
+                                                  "release of the node " + node + ": retry once this node has heard " +
+                                                  "of it, or run the statement on another node");
+            if (release.compareTo(minimum) < 0)
+                minimum = release;
+        }
+        return minimum;
     }
 
     /**
