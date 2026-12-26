@@ -31,6 +31,8 @@ import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DataRange;
@@ -45,10 +47,12 @@ import org.apache.cassandra.db.ReadExecutionController;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.Slices;
 import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
+import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.monitoring.Monitorable;
 import org.apache.cassandra.db.partitions.AbstractUnfilteredPartitionIterator;
 import org.apache.cassandra.db.partitions.ImmutableBTreePartition;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
@@ -90,9 +94,12 @@ import org.apache.cassandra.utils.NoSpamLogger;
  * {@code INDEX_NOT_AVAILABLE}. A stopped read never marks the shard failed. A shard that cannot be read fails the read
  * with {@code INDEX_NOT_AVAILABLE}; the engine applies its own failure rules to the error.
  * <p>
- * When the coordinator sent an {@link IndexReadRequest}, a search that reaches its end sets the
- * {@link IndexReadResult} of the answer: its ranges are complete, with the parts of them that no shard covers. A search
- * closed before its end, whose answer lacks rows, sets none.
+ * When the coordinator sent an {@link IndexReadRequest}, the search ends at the row or byte limit of the request, or
+ * once it has examined {@code max_docs_visited} documents or rejected {@code max_rejected_candidates} rows, at the end
+ * of the token where it reaches one of them. It sets the {@link IndexReadResult} of the answer: the token up to which
+ * it has returned every match, or none when its ranges are complete, and the parts of them that no shard covers. Only
+ * the rows that also pass the filter after the index count as returned, since the others are not in the answer. A
+ * search closed before its end, whose answer lacks rows, sets none.
  */
 final class JsonSearcher implements Index.Searcher
 {
@@ -112,6 +119,7 @@ final class JsonSearcher implements Index.Searcher
 
     private final ReadCommand command;
     private final JsonExpression expression;
+    private final RowFilter postIndexFilter;
     private final ReadShards shards;
     @Nullable
     private final IndexReadRequest request;
@@ -119,11 +127,13 @@ final class JsonSearcher implements Index.Searcher
     private final LongSupplier clock;
 
     /**
+     * @param postIndexFilter the rest of the filter of the command, which is applied to the rows after the search
      * @param request what the coordinator asked of this replica, or {@code null}
      * @param clock in nanoseconds, the approximate clock against which the read measures its timeout
      */
     JsonSearcher(ReadCommand command,
                  JsonExpression expression,
+                 RowFilter postIndexFilter,
                  ReadShards shards,
                  @Nullable IndexReadRequest request,
                  RunningQueries queries,
@@ -131,6 +141,7 @@ final class JsonSearcher implements Index.Searcher
     {
         this.command = command;
         this.expression = expression;
+        this.postIndexFilter = postIndexFilter;
         this.shards = shards;
         this.request = request;
         this.queries = queries;
@@ -279,6 +290,17 @@ final class JsonSearcher implements Index.Searcher
         @Nullable
         private DecoratedKey lastKey;
         private boolean closed;
+        // read once, so that they do not change during the search
+        private final long maxVisited;
+        private final int maxRejected;
+        private int returnedRows;
+        private long returnedBytes;
+        private int rejectedRows;
+        /** The documents examined by the sources released. */
+        private long visitedBefore;
+        private boolean allExhausted = true;
+        /** The search returns no match after this token; the greatest one when it goes on to the end of its ranges. */
+        private long lastToken = Long.MAX_VALUE;
 
         Matches(ReadExecutionController controller,
                 ReadStop stop,
@@ -297,6 +319,9 @@ final class JsonSearcher implements Index.Searcher
             this.start = start;
             this.table = command.metadata();
             this.store = Keyspace.openAndGetStore(table);
+            JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+            this.maxVisited = request == null ? Long.MAX_VALUE : settings.max_docs_visited;
+            this.maxRejected = settings.max_rejected_candidates;
         }
 
         @Override
@@ -321,8 +346,13 @@ final class JsonSearcher implements Index.Searcher
                         complete();
                         return false;
                     }
+                    // the engine does not ask for the matches it holds, nor the matcher for a row that is gone
+                    if (stop.getAsBoolean())
+                        throw new OperationStoppedException();
                     registered.phase(RunningQueries.Phase.READING);
                     next = readIfMatches(key);
+                    if (request != null && isLimitReached())
+                        lastToken = Math.min(lastToken, tokenOf(key));
                 }
                 return true;
             }
@@ -351,18 +381,30 @@ final class JsonSearcher implements Index.Searcher
             }
         }
 
+        private boolean isLimitReached()
+        {
+            return returnedRows >= request.rowLimit
+                   || returnedBytes >= request.byteLimit
+                   || rejectedRows >= maxRejected;
+        }
+
         /**
-         * The search reached its end, so the answer has every match of its ranges.
+         * The search reached its end: the answer has every match of its ranges up to the last token.
          */
         private void complete()
         {
+            // nothing is left after the last token
+            boolean wholeRanges = lastToken == Long.MAX_VALUE
+                                  || (allExhausted && heads.isEmpty() && nextPart == parts.size());
             close();
             if (request == null)
                 return;
             // from the creation of the request, on this node's clock: it includes the transit
             long created = command.creationTimeNanos();
             long queued = created < 0 ? 0 : TimeUnit.NANOSECONDS.toMillis(Math.max(0, start - created));
-            MessageParams.add(ParamType.INDEX_READ_RESULT, new IndexReadResult(null, notIndexed, List.of(), queued));
+            Token stopPosition = wholeRanges ? null : new LongToken(lastToken);
+            MessageParams.add(ParamType.INDEX_READ_RESULT,
+                              new IndexReadResult(stopPosition, notIndexed, List.of(), queued));
         }
 
         @Override
@@ -376,7 +418,7 @@ final class JsonSearcher implements Index.Searcher
         }
 
         /**
-         * @return the next key of the read that the index gives, null when there is none
+         * @return the next key of the read that the index gives, null when there is none up to the last token
          */
         @Nullable
         private DecoratedKey nextCandidate() throws IOException
@@ -387,13 +429,19 @@ final class JsonSearcher implements Index.Searcher
                 while (nextPart < parts.size()
                        && (heads.isEmpty() || parts.get(nextPart).first() <= tokenOf(heads.peek().key)))
                 {
+                    long first = parts.get(nextPart).first();
+                    // the parts that start with the first one are always searched, so that each request makes progress
+                    if (first > parts.get(0).first() && visited() >= maxVisited)
+                        lastToken = Math.min(lastToken, first - 1);
+                    if (first > lastToken)
+                        break;
                     Source source = open(parts.get(nextPart++));
                     if (advance(source))
                         heads.add(source);
                 }
-                Source source = heads.poll();
-                if (source == null)
+                if (heads.isEmpty() || tokenOf(heads.peek().key) > lastToken)
                     return null;
+                Source source = heads.poll();
                 DecoratedKey key = source.key;
                 if (advance(source))
                     heads.add(source);
@@ -424,6 +472,11 @@ final class JsonSearcher implements Index.Searcher
         {
             if (!source.cursor.next())
             {
+                if (!source.cursor.isExhausted())
+                {
+                    allExhausted = false;
+                    lastToken = Math.min(lastToken, source.cursor.stopToken());
+                }
                 release(source);
                 return false;
             }
@@ -437,10 +490,22 @@ final class JsonSearcher implements Index.Searcher
         }
 
         /**
+         * @return the documents examined so far
+         */
+        private long visited()
+        {
+            long visited = visitedBefore;
+            for (Source source : open)
+                visited += source.cursor.visited();
+            return visited;
+        }
+
+        /**
          * Starts the search of a part.
          */
         private Source open(Part part) throws IOException
         {
+            long visited = visited();
             ShardReader reader;
             try
             {
@@ -455,9 +520,12 @@ final class JsonSearcher implements Index.Searcher
             if (query == null)
                 query = new QueryBuilder(shards.documentSettings()).prepare(expression.ids().expression().filter(),
                                                                             expression.ids());
+            long left = Math.max(1, maxVisited - visited);
             // the paths are read after the reader, so that they cover every document it sees
+            int rowLimit = request == null ? command.limits().count() : request.rowLimit;
             SearchRequest search = SearchRequest.builder(query.bind(part.shard.dedicatedPaths()), part.tokens,
-                                                         Math.max(MIN_WINDOW_MATCHES, command.limits().count()))
+                                                         Math.max(MIN_WINDOW_MATCHES, rowLimit))
+                                                .maxVisited(left)
                                                 .stopped(stop)
                                                 .build();
             source.cursor = reader.search(search);
@@ -476,8 +544,15 @@ final class JsonSearcher implements Index.Searcher
                 partition = ImmutableBTreePartition.create(rows);
             }
             // a table of a JSON index has no clustering columns
-            if (!expression.matches(key, partition.getRow(Clustering.EMPTY), command.nowInSec(), stop))
+            Row row = partition.getRow(Clustering.EMPTY);
+            if (!expression.matches(key, row, command.nowInSec(), stop)
+                || (request != null && !postIndexFilter.isSatisfiedBy(table, key, row, command.nowInSec())))
+            {
+                rejectedRows++;
                 return null;
+            }
+            returnedRows++;
+            returnedBytes += row.dataSize();
             return partition.unfilteredIterator();
         }
 
@@ -490,7 +565,10 @@ final class JsonSearcher implements Index.Searcher
             SearchCursor searched = source.cursor;
             source.cursor = null;
             if (searched != null)
+            {
+                visitedBefore += searched.visited();
                 searched.close();
+            }
             try
             {
                 source.reader.close();

@@ -40,6 +40,7 @@ import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.Statement;
 import com.datastax.driver.core.exceptions.ReadTimeoutException;
+import org.apache.cassandra.Util;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
@@ -72,6 +73,7 @@ import org.apache.cassandra.index.json.lifecycle.TableIndexes;
 import org.apache.cassandra.index.json.matcher.JsonMatcher;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.locator.TokenMetadata;
@@ -197,6 +199,11 @@ public class JsonQueryTest extends CQLTester
     private void createTableAndIndex() throws Exception
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text, other int)");
+        createIndexOnDocuments();
+    }
+
+    private void createIndexOnDocuments() throws Exception
+    {
         indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
         index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
@@ -311,6 +318,118 @@ public class JsonQueryTest extends CQLTester
     private List<Integer> expected(String filter) throws Throwable
     {
         return expected(filter, row -> true);
+    }
+
+    /**
+     * A page or a limit of groups needs one row more than its groups, to know that the last one has ended.
+     */
+    @Test
+    public void testGroupsPastThePage() throws Throwable
+    {
+        createTableAndIndex();
+        writeRows();
+        refresh();
+        String filter = "{\"filter\": {\"name\": \"n1\"}}";
+        List<Integer> expected = expected(filter);
+        assertThat(expected).hasSize(ROWS / 5);
+        String groups = "SELECT k, count(other) FROM %s WHERE expr(" + indexName + ", '" + filter + "') GROUP BY k";
+        // the first request asks for more than a page, so only small pages need another one for the group after them
+        for (int page : new int[]{ 1, 2, 10 })
+        {
+            assertThat(keys(executeNetWithPaging(groups, page))).as("pages of " + page).isEqualTo(expected);
+            assertThat(keys(executeNetWithPaging(groups + " LIMIT 25", page))).as("pages of " + page)
+                                                                             .isEqualTo(expected.subList(0, 25));
+        }
+        assertThat(keys(executeNet(groups + " LIMIT 25"))).isEqualTo(expected.subList(0, 25));
+        assertThat(SearchSpace.node().reserved()).isZero();
+    }
+
+    /**
+     * Keys that share a token, with rows that do not match or are gone between them, in requests that end at a limit
+     * on the rows, on the documents visited or on the candidates rejected: every row comes once.
+     */
+    @Test
+    public void testLimitsAmongKeysOfOneToken() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k blob PRIMARY KEY, doc text)");
+        createIndexOnDocuments();
+        List<ByteBuffer> keys = new ArrayList<>();
+        for (int i = 0; i < 40; i++)
+        {
+            ByteBuffer key = ByteBufferUtil.bytes("key" + i);
+            keys.add(key);
+            for (byte b = 1; b <= 5 && i % 4 == 0; b++)
+                keys.add(Util.generateMurmurCollision(key, b));
+        }
+        List<ByteBuffer> matching = new ArrayList<>();
+        for (ByteBuffer key : keys)
+            execute("INSERT INTO %s (k, doc) VALUES (?, '{\"a\": 1}')", key);
+        refresh();
+        // the shards do not show these writes yet, so the reads reject some candidates
+        for (int i = 0; i < keys.size(); i++)
+        {
+            if (i % 7 == 3)
+                execute("INSERT INTO %s (k, doc) VALUES (?, '{\"a\": 2}')", keys.get(i));
+            else if (i % 11 == 5)
+                execute("DELETE FROM %s WHERE k = ?", keys.get(i));
+            else
+                matching.add(keys.get(i));
+        }
+        String query = "SELECT k FROM %s WHERE expr(" + indexName + ", '{\"filter\": {\"a\": 1}}')";
+        long maxVisited = settings().max_docs_visited;
+        int maxRejected = settings().max_rejected_candidates;
+        try
+        {
+            for (long visited : new long[]{ 1, 3, maxVisited })
+            {
+                for (int rejected : new int[]{ 1, 2, maxRejected })
+                {
+                    settings().max_docs_visited = visited;
+                    settings().max_rejected_candidates = rejected;
+                    for (int page : new int[]{ 1, 2, 3, 7, 5000 })
+                    {
+                        List<ByteBuffer> read = new ArrayList<>();
+                        for (com.datastax.driver.core.Row row : executeNetWithPaging(query, page))
+                            read.add(row.getBytes("k"));
+                        assertThat(read).as("visited %d, rejected %d, page %d", visited, rejected, page)
+                                        .containsExactlyInAnyOrderElementsOf(matching);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            settings().max_docs_visited = maxVisited;
+            settings().max_rejected_candidates = maxRejected;
+        }
+        assertThat(SearchSpace.node().reserved()).isZero();
+    }
+
+    /**
+     * When other queries hold the space of the node, a query waits for a while and is refused.
+     */
+    @Test
+    public void testReadRefusedWhenTheSearchSpaceIsFull() throws Throwable
+    {
+        createTableAndIndex();
+        writeRows();
+        refresh();
+        String query = "SELECT k FROM %s WHERE expr(" + indexName + ", '{}')";
+        long all = settings().search_space.toBytes();
+        SearchSpace.node().reserveAnyway(all);
+        try
+        {
+            long start = nanoTime();
+            assertThatThrownBy(() -> executeNet(query)).hasStackTraceContaining("search_space");
+            assertThat(TimeUnit.NANOSECONDS.toMillis(nanoTime() - start))
+            .isGreaterThanOrEqualTo(settings().search_queue_timeout.toMilliseconds());
+        }
+        finally
+        {
+            SearchSpace.node().release(all);
+        }
+        assertThat(executeNet(query).all()).hasSize(ROWS);
+        assertThat(SearchSpace.node().reserved()).isZero();
     }
 
     /**

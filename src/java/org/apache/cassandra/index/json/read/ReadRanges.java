@@ -29,9 +29,10 @@ import org.apache.cassandra.index.json.engine.TokenIntervals;
 
 /**
  * The key ranges of a range read, as the token intervals that the shards are searched in and as the exact bounds that
- * each key found must be in. The tokens of an interval are those of the bounds, also of a bound that excludes its key
- * or that is a key: the bounds then drop the keys of the first and last tokens that are outside. A token is the long
- * value of a Murmur3 token, which the index requires.
+ * each key found must be in. The tokens of an interval are those that a key in the bounds can have: a bound that
+ * excludes all the keys of its token leaves it out, so a read continued after a token does not search it again, and
+ * one at a key has the token of the key: the bounds then drop the keys that are outside. A token is the long value of
+ * a Murmur3 token, which the index requires.
  * <p>
  * The keys must be given in ascending order, as the searches find them.
  */
@@ -56,10 +57,28 @@ final class ReadRanges
         {
             long first = range.left.isMinimum() ? Long.MIN_VALUE : tokenOf(range.left.getToken());
             long last = range.right.isMinimum() ? Long.MAX_VALUE : tokenOf(range.right.getToken());
-            tokens.add(new TokenIntervals.Interval(first, last));
+            if (!range.left.isMinimum() && isBound(range.left, false))
+            {
+                if (first == Long.MAX_VALUE)
+                    continue;
+                first++;
+            }
+            // no key has the minimum token
+            if (!range.right.isMinimum() && isBound(range.right, true))
+                last--;
+            if (first <= last)
+                tokens.add(new TokenIntervals.Interval(first, last));
         }
         this.bounds = unwrapped;
-        this.intervals = TokenIntervals.of(tokens);
+        this.intervals = tokens.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(tokens);
+    }
+
+    /**
+     * @return whether the position is before all the keys of its token, or after them
+     */
+    private static boolean isBound(PartitionPosition position, boolean before)
+    {
+        return position instanceof Token.KeyBound && ((Token.KeyBound) position).isMinimumBound == before;
     }
 
     private static long tokenOf(Token token)

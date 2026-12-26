@@ -29,19 +29,28 @@ import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.dht.AbstractBounds;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexReadRequest;
 import org.apache.cassandra.index.IndexReadResult;
+import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.locator.EndpointsForRange;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.service.reads.range.RangeCommandIterator;
 import org.apache.cassandra.utils.concurrent.Future;
+
+import static org.apache.cassandra.config.CassandraRelevantProperties.RANGE_READ_ENDPOINT_GROUPING_ENABLED;
 
 /**
  * The plan of a range read with the custom expression of a JSON index: the searcher of the shards of this node, which
  * evaluates every row it returns with the matcher, so that the filter applied after it leaves the expression out. It
  * parses nothing, since a replica makes it while it reads the message. It accepts every index read result: their
  * tokens are Murmur3 by construction, and the index exists only on tables with that partitioner.
+ * <p>
+ * The coordinator continues each replica from the position where it stopped, and asks another replica for the ranges
+ * of one that fails, is slow or has not indexed them.
  */
 final class JsonQueryPlan implements Index.QueryPlan
 {
@@ -108,22 +117,35 @@ final class JsonQueryPlan implements Index.QueryPlan
         return results != 0 ? results : Integer.compare(1, other.getIndexes().size());
     }
 
+    /**
+     * @throws InvalidRequestException if this node does not group range reads by replica: only then the replicas are
+     * continued from where they stopped, and each request searches all the ranges of a replica
+     */
     @Override
     public void validate(ReadCommand command)
     {
+        if (!RangeCommandIterator.isEndpointGroupingEnabled())
+        {
+            String cause = DseCompat.enabled()
+                           ? "it is in DSE compatibility mode"
+                           : "the system property " + RANGE_READ_ENDPOINT_GROUPING_ENABLED.getKey() + " is false";
+            throw new InvalidRequestException("The JSON index " + index.getIndexMetadata().name + " cannot serve a " +
+                                              "range read on this node, which does not group range reads by replica: " +
+                                              cause);
+        }
         index.validate(command);
     }
 
     @Override
     public Index.Searcher searcherFor(ReadCommand command)
     {
-        return reads.searcherFor(command, expression, null);
+        return reads.searcherFor(command, expression, postIndexFilter, null);
     }
 
     @Override
     public Index.Searcher searcherFor(ReadCommand command, @Nullable IndexReadRequest request)
     {
-        return reads.searcherFor(command, expression, request);
+        return reads.searcherFor(command, expression, postIndexFilter, request);
     }
 
     @Override
@@ -136,30 +158,27 @@ final class JsonQueryPlan implements Index.QueryPlan
     @Override
     public boolean usesStopPositions()
     {
-        // off until the searcher stops at the limits of a request and reports where it stopped
-        return false;
+        return true;
     }
 
     @Override
     @Nullable
     public Index.RowSpace rowSpace()
     {
-        // only a coordinator that uses stop positions reserves rows
-        return null;
+        return SearchSpace.node();
     }
 
     @Override
     public boolean runsInOneRound(ReadCommand command)
     {
-        // off until the rows that a coordinator holds are bounded by a row space
-        return false;
+        // each node may hold less than a page, or nothing at all when this one has no shard to estimate from
+        return getEstimatedResultRows() < command.limits().count();
     }
 
     @Override
     public boolean retriesPerRange()
     {
-        // only a coordinator that uses stop positions retries
-        return false;
+        return true;
     }
 
     @Override

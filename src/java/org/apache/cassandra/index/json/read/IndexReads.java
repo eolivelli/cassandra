@@ -521,12 +521,14 @@ public final class IndexReads
 
     /**
      * @param expression of the filter of the command, the one of the plan
+     * @param postIndexFilter the rest of the filter of the command
      * @param request what the coordinator asked of this replica, or {@code null}
      * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression, or has no shard open
      * @throws IllegalStateException if the command is a single-partition read
      */
     Index.Searcher searcherFor(ReadCommand command,
                                RowFilter.CustomExpression expression,
+                               RowFilter postIndexFilter,
                                @Nullable IndexReadRequest request)
     {
         // the plan is made for range reads only, and short-read protection, which copies it into the commands for more
@@ -544,7 +546,7 @@ public final class IndexReads
         ReadShards open = shards.get();
         if (open == null)
             throw unavailable(table, "the index " + index.getIndexMetadata().name + " has no shard open");
-        return new JsonSearcher(command, parsed, open, request, queries, clock);
+        return new JsonSearcher(command, parsed, postIndexFilter, open, request, queries, clock);
     }
 
     /**

@@ -434,7 +434,9 @@ public class JsonIndexOptions
         checkRange("count_max_rows", count_max_rows, 1, Integer.MAX_VALUE);
         checkRange("search_max_moved", search_max_moved, 0, Integer.MAX_VALUE);
         checkRange("fetch_window", fetch_window, 1, Integer.MAX_VALUE);
-        checkPositive("search_space", search_space);
+        // the least that a read reserves
+        if (search_space.toBytes() < 64 * 1024)
+            throw invalid("search_space", "at least 64KiB", search_space);
         checkPositive("search_merge_space", search_merge_space);
         checkRange("search_threads", search_threads, 1, Integer.MAX_VALUE);
         checkRange("search_max_concurrent", search_max_concurrent, 1, Integer.MAX_VALUE);

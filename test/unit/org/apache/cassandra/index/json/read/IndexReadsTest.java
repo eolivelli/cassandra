@@ -122,6 +122,7 @@ import org.apache.cassandra.index.json.query.ReplicaExpression;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.index.json.shard.ShardPaths;
+import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.MessagingService;
@@ -913,7 +914,8 @@ public class IndexReadsTest extends CQLTester
     {
         List<Integer> keys = new ArrayList<>();
         try (ReadExecutionController controller = command.executionController();
-             UnfilteredPartitionIterator partitions = reads.searcherFor(command, expression, null).search(controller))
+             UnfilteredPartitionIterator partitions = reads.searcherFor(command, expression, RowFilter.none(), null)
+                                                          .search(controller))
         {
             while (partitions.hasNext())
             {
@@ -1084,8 +1086,8 @@ public class IndexReadsTest extends CQLTester
         MessageParams.reset();
         search(half, received(command("{}").forSubRange(wrapping, false)), request, Integer.MAX_VALUE);
         result = MessageParams.get(ParamType.INDEX_READ_RESULT);
-        // the token of a bound that excludes its keys is reported too: more than necessary, never less
-        assertThat(result.notIndexed).containsExactly(new Range<>(new LongToken((1L << 61) - 1),
+        // without the token of the bound, which excludes its keys
+        assertThat(result.notIndexed).containsExactly(new Range<>(new LongToken(1L << 61),
                                                                   new LongToken(Long.MAX_VALUE)));
         MessageParams.reset();
         assertThat(openReaders).hasValue(0);
@@ -1099,9 +1101,138 @@ public class IndexReadsTest extends CQLTester
                                                      List.of(new Range<>(new LongToken(1), new LongToken(2))),
                                                      List.of(new Range<>(new LongToken(3), new LongToken(4))), 0);
         assertThat(plan.onReadResult(FBUtilities.getBroadcastAddressAndPort(), result)).isNull();
-        // the searcher does not stop at the row and byte limits of a request, nor report a stop position: the
-        // coordinator must not send one
-        assertThat(plan.usesStopPositions()).isFalse();
+    }
+
+    @Test
+    public void testStopPositions() throws Exception
+    {
+        writeRows();
+        // candidates that the matcher rejects: their documents are not those of the rows
+        for (int k = 100; k < 120; k++)
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, '{\"name\": \"other\"}')", k);
+            indexDocument(k, document(k));
+        }
+        refresh();
+        long maxVisited = settings().max_docs_visited;
+        int maxRejected = settings().max_rejected_candidates;
+        try
+        {
+            for (String filter : List.of("{}",
+                                         "{\"filter\": {\"name\": \"n1\"}}",
+                                         "{\"filter\": {\"name\": \"none\"}}"))
+            {
+                int rows = expected(command(filter)).size();
+                assertRequests(filter, new IndexReadRequest(1000, 1 << 20, 0), 1);
+                // nothing is left after the last row
+                assertRequests(filter, new IndexReadRequest(Math.max(1, rows), 1 << 20, 0), 1);
+                assertRequests(filter, new IndexReadRequest(7, 1 << 20, 0), Math.max(1, (rows + 6) / 7));
+                assertRequests(filter, new IndexReadRequest(1000, 1, 0), Math.max(1, rows));
+                for (long visited : new long[]{ 1, 5, 50 })
+                {
+                    settings().max_docs_visited = visited;
+                    assertRequests(filter, new IndexReadRequest(1000, 1 << 20, 0), -1);
+                }
+                settings().max_docs_visited = maxVisited;
+                settings().max_rejected_candidates = 3;
+                assertRequests(filter, new IndexReadRequest(1000, 1 << 20, 0), -1);
+                settings().max_rejected_candidates = maxRejected;
+            }
+            // four candidates of this filter are rejected, each at the end of a request
+            settings().max_rejected_candidates = 1;
+            assertThat(readToTheEnd(command("{\"filter\": {\"name\": \"n1\"}}"),
+                                    new IndexReadRequest(1000, 1 << 20, 0), new ArrayList<>())).isBetween(4, 5);
+        }
+        finally
+        {
+            settings().max_docs_visited = maxVisited;
+            settings().max_rejected_candidates = maxRejected;
+        }
+        assertThat(openReaders).hasValue(0);
+    }
+
+    /** @param requests how many requests read all the rows, negative when it is not known */
+    private void assertRequests(String filter, IndexReadRequest request, int requests) throws Exception
+    {
+        List<Integer> keys = new ArrayList<>();
+        int sent = readToTheEnd(command(filter), request, keys);
+        assertThat(keys).as(filter).isEqualTo(expected(command(filter)));
+        if (requests >= 0)
+            assertThat(sent).as(filter).isEqualTo(requests);
+    }
+
+    /**
+     * Sends requests, each from where the previous one stopped.
+     *
+     * @return the number of requests
+     */
+    private int readToTheEnd(PartitionRangeReadCommand command, IndexReadRequest request, List<Integer> keys)
+    throws Exception
+    {
+        PartitionPosition end = command.dataRange().keyRange().right;
+        PartitionRangeReadCommand next = command;
+        Token last = null;
+        for (int requests = 1; ; requests++)
+        {
+            MessageParams.reset();
+            keys.addAll(search(reads, received(next), request, Integer.MAX_VALUE));
+            IndexReadResult result = MessageParams.get(ParamType.INDEX_READ_RESULT);
+            MessageParams.reset();
+            assertThat(result.notIndexed).isEmpty();
+            if (result.stopPosition == null)
+                return requests;
+            if (last != null)
+                assertThat(result.stopPosition).isGreaterThan(last);
+            last = result.stopPosition;
+            next = command.forSubRange(new Range<PartitionPosition>(last.maxKeyBound(), end), false);
+        }
+    }
+
+    @Test
+    public void testLimitsCountTheRowsOfTheWholeFilter() throws Exception
+    {
+        writeRows();
+        for (int k = 0; k < ROWS; k += 3)
+            execute("INSERT INTO %s (k, other) VALUES (?, 7)", k);
+        String text = formatQuery(select("{}") + " AND other = 7 ALLOW FILTERING");
+        SelectStatement statement = (SelectStatement) QueryProcessor.getStatement(text, ClientState.forInternalCalls());
+        PartitionRangeReadCommand command =
+            (PartitionRangeReadCommand) statement.getQuery(QueryOptions.DEFAULT, FBUtilities.nowInSeconds());
+        List<Integer> keys = new ArrayList<>();
+        assertThat(readToTheEnd(command, new IndexReadRequest(5, 1 << 20, 0), keys)).isEqualTo(ROWS / 3 / 5);
+        assertThat(keys).hasSize(ROWS / 3).allMatch(k -> k % 3 == 0);
+    }
+
+    @Test
+    public void testPlanOfTheCoordinator() throws Exception
+    {
+        writeRows();
+        PartitionRangeReadCommand command = command("{}");
+        Index.QueryPlan plan = reads.queryPlanFor(command.rowFilter(), false);
+        assertThat(plan.usesStopPositions()).isTrue();
+        assertThat(plan.retriesPerRange()).isTrue();
+        assertThat(plan.rowSpace()).isSameAs(SearchSpace.node());
+        plan.validate(command);
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        try
+        {
+            Index.QueryPlan ungrouped = plan;
+            assertThatThrownBy(() -> ungrouped.validate(command)).isInstanceOf(InvalidRequestException.class)
+                                                                 .hasMessageContaining("DSE compatibility mode");
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        }
+        // all the ranges at once when this node has less than a page
+        long estimate = plan.getEstimatedResultRows();
+        assertThat(estimate).isPositive();
+        assertThat(plan.runsInOneRound(command.withUpdatedLimit(DataLimits.cqlLimits((int) estimate)))).isFalse();
+        assertThat(plan.runsInOneRound(command.withUpdatedLimit(DataLimits.cqlLimits((int) estimate + 1)))).isTrue();
+        shardsOpen = false;
+        plan = reads.queryPlanFor(command("{\"filter\": {\"age\": 3}}").rowFilter(), false);
+        assertThat(plan.runsInOneRound(command.withUpdatedLimit(DataLimits.cqlLimits(1)))).isTrue();
     }
 
     @Test
@@ -1709,6 +1840,32 @@ public class IndexReadsTest extends CQLTester
             assertThat(search(monitored(filter))).as(filter).isEqualTo(expected);
             assertThat(openReaders).hasValue(0);
         }
+    }
+
+    /**
+     * Candidates whose rows are gone reach neither the matcher nor, once the engine holds them, the engine: the read
+     * still asks at each of them whether it must stop.
+     */
+    @Test
+    public void testReadOfDeletedRowsThatTimesOut() throws Exception
+    {
+        writeRows();
+        for (int k = 0; k < ROWS; k++)
+            execute("DELETE FROM %s WHERE k = ?", k);
+        AtomicLong questions = new AtomicLong();
+        clock = () -> {
+            questions.incrementAndGet();
+            return approxTime.now();
+        };
+        assertThat(search(monitored("{}"))).isEmpty();
+        long asked = questions.get();
+        assertThat(asked).isGreaterThan(ROWS);
+
+        AtomicLong half = new AtomicLong();
+        clock = () -> approxTime.now() + (half.incrementAndGet() > asked / 2 ? 2 * HOUR : 0);
+        assertThatThrownBy(() -> search(monitored("{}"))).isInstanceOf(QueryCancelledException.class);
+        assertThat(half.get()).isEqualTo(asked / 2 + 1);
+        assertThat(openReaders).hasValue(0);
     }
 
     /**

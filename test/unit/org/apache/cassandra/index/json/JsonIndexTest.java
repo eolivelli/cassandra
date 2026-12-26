@@ -639,6 +639,8 @@ public class JsonIndexTest extends CQLTester
         execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\": 1}')");
         createDocumentIndex("j", "");
         assertServing("j");
+        // the check after the opening reports building again, which would put back the entry removed below
+        index("j").lifecycle().initialization().get(1, TimeUnit.MINUTES);
         assertThat(filterForQuery(replicas, "j")).containsExactly(peer);
 
         // the same while its status is not known: the read reaches the replica, which has the row and refuses. The two

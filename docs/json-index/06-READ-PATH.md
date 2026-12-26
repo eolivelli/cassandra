@@ -127,10 +127,9 @@ answers with a failure.
 A joined sub-range can span tokens between the ranges asked of the replica. The coordinator therefore intersects a
 report with the ranges it asked of that replica before it uses or remembers it (section 10.6).
 
-A replica sets `INDEX_READ_RESULT` only when the request was sent and its search reached the end of its ranges: "ranges
-complete", with the parts that no shard of the node covers. A search closed before its end sets none. Until the plan
-uses stop positions, no request is sent and no result is set. Until incomplete marks exist, the list of incomplete
-sub-ranges is empty.
+A replica sets `INDEX_READ_RESULT` only when the request was sent and its search reached the end of its ranges, "ranges
+complete", or a limit, with the parts that no shard of the node covers. A search closed before its end sets none. Until
+incomplete marks exist, the list of incomplete sub-ranges is empty.
 
 Layout. Each value is a version byte (1), the length of the rest as an unsigned vint, then the fields in this order.
 Later versions only append fields; a reader ignores the bytes after those it knows, and accepts more sub-ranges than
@@ -876,7 +875,7 @@ The real state and its reason are in `system_views.json_index_status` ([section 
 - `isQueryable` is true for `BUILD_SUCCEEDED` and for `UNKNOWN`, as in SAI: a peer whose status a coordinator has
   not heard is tried, after those known to serve. A replica checks its own status on every read, so the worst case
   is a clean, retriable error. The coordinator asks another replica after such a refusal with the stop positions of
-  [section 10.3](#103-unsorted-filter-queries) (row 4.3 of the plan); until then the read fails, after its timeout.
+  [section 10.3](#103-unsorted-filter-queries).
 - **Startup.** The first gossip state of a node's new **gossip** generation contains its index statuses, with the JSON
   indexes as `FULL_REBUILD_STARTED` (today that state has none, and peers keep the statuses of before the restart). They
   replace the old ones at every peer in the same step that marks the node restarted, so no peer uses an old status and

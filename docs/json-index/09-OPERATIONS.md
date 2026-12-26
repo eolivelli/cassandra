@@ -206,7 +206,7 @@ Every limit and budget is configurable, except the constants listed near the end
 - **A setting arrives with the phase that reads it** ([section 16](10-PROJECT.md)): `generation_build_*` with phase 3;
   `search_*`, `fetch_margin`, `fetch_min_time` and `max_recheck_bytes` with phase 4; `aggregation_*` and
   `verify_max_rows` with phase 5; the vector table with phase 6. The rest is in the first release, with `search_space`,
-  `search_merge_space`, `search_max_moved` and `fetch_window`, which filter queries use too.
+  `search_merge_space`, `search_queue_timeout`, `search_max_moved` and `fetch_window`, which filter queries use too.
 
 **Frozen in the index options**
 
@@ -291,7 +291,7 @@ Every limit and budget is configurable, except the constants listed near the end
 | `filter_max_concurrent` | half of `concurrent_reads` | runtime | range reads with a JSON plan that run at once on the read stage; the next ones are parked without a thread ([section 10.3](06-READ-PATH.md)). Together they hold at most `filter_max_concurrent` × `filter_read_space` of heap, 1 GiB with 32 read threads and a 31 GB heap, 256 MiB with a 4 GB heap |
 | `filter_read_space` | 64 MiB, at most 1/256 of the heap | runtime | heap that one range read with a JSON plan holds in the shard it searches; it searches its shards one after the other. It counts 2 KiB per segment, the plans and iterators of the segments, the sets of documents they build and the matches held or read ahead. Beyond it the read releases segments and closes iterators, and is slower, never refused, but for a pattern whose set of documents does not fit and has no other way ([section 5.6](03-CQL.md)), or whose automaton does not fit ([section 5.7](03-CQL.md)): when the iterators along one path of its filter do not fit, it runs in reduced mode, counted by `ReadsInReducedMode` and logged at most once a minute, and may reach the read timeout. Exceptions: the matches of one token, and the internal deletions of purges and cleanups ([section 10.3](06-READ-PATH.md)) |
 | `max_docs_visited` | 10 million | runtime | per replica request of a range read; the request ends with a stop position and the coordinator continues |
-| `max_rejected_candidates` | 10,000 | runtime | as above; at least 10 × the page; placeholders are not counted |
+| `max_rejected_candidates` | 10,000 | runtime | as above; placeholders are not counted |
 | `max_recheck_rows` | 1,000 | runtime | per replica request, rows read again from the base table: the placeholders of a filter; for a sort, one budget of this size for the documents without a key (placeholders, cut, rejected) and another for superseded entries. Beyond it placeholders make their slices not indexed, cut and rejected documents make the range incomplete for sorts by path, and superseded entries end the answer (sections [10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md), [10.6](06-READ-PATH.md)) |
 | `max_recheck_bytes` | 64 MiB | runtime | per replica request of a sort: the size of the cut and rejected documents read again, with the same effect as the number ([section 10.4](06-READ-PATH.md)) |
 | `count_max_rows` | 1000 | runtime | rows that the aggregates of a range read may read on the row path: in the whole statement when it is not paged, has an `OFFSET` or has no `GROUP BY`, else on each client page |

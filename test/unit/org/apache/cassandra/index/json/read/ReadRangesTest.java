@@ -101,8 +101,7 @@ public class ReadRangesTest
     public void testTokenRangeExcludesItsLeftToken()
     {
         ReadRanges ranges = ranges(List.of(tokens(10, 20)));
-        // the interval has the left token, whose keys the bounds drop
-        assertThat(ranges.intervals()).isEqualTo(intervals(10, 20));
+        assertThat(ranges.intervals()).isEqualTo(intervals(11, 20));
         assertThat(contained(ranges, key(10, 1), key(11, 2), key(20, 3), key(21, 4)))
         .containsExactly(key(11, 2), key(20, 3));
     }
@@ -146,10 +145,27 @@ public class ReadRangesTest
     }
 
     @Test
+    public void testBoundsOfTokens()
+    {
+        PartitionPosition before = token(10).minKeyBound();
+        PartitionPosition after = token(20).minKeyBound();
+        ReadRanges ranges = ranges(List.of(new Range<>(before, after)));
+        assertThat(ranges.intervals()).isEqualTo(intervals(10, 19));
+        assertThat(contained(ranges, key(9, 0), key(10, 1), key(19, 2), key(20, 3)))
+        .containsExactly(key(10, 1), key(19, 2));
+
+        // what is left after the last token of the ring
+        PartitionPosition end = tokens(Long.MIN_VALUE, Long.MIN_VALUE).right;
+        ranges = ranges(List.of(new Range<>(token(Long.MAX_VALUE).maxKeyBound(), end)));
+        assertThat(ranges.intervals()).isEqualTo(TokenIntervals.NONE);
+        assertThat(contained(ranges, key(Long.MAX_VALUE, 1), key(Long.MIN_VALUE + 1, 2))).isEmpty();
+    }
+
+    @Test
     public void testWrappingRange()
     {
         ReadRanges ranges = ranges(List.of(tokens(100, -100)));
-        assertThat(ranges.intervals()).isEqualTo(intervals(Long.MIN_VALUE, -100, 100, Long.MAX_VALUE));
+        assertThat(ranges.intervals()).isEqualTo(intervals(Long.MIN_VALUE, -100, 101, Long.MAX_VALUE));
         assertThat(contained(ranges, key(-200, 1), key(-100, 2), key(0, 3), key(100, 4), key(150, 5)))
         .containsExactly(key(-200, 1), key(-100, 2), key(150, 5));
     }
@@ -159,7 +175,7 @@ public class ReadRangesTest
     {
         ReadRanges ranges = ranges(List.of(tokens(50, 60), tokens(-10, 0), tokens(0, 10)));
         // the ranges that touch are merged
-        assertThat(ranges.intervals()).isEqualTo(intervals(-10, 10, 50, 60));
+        assertThat(ranges.intervals()).isEqualTo(intervals(-9, 10, 51, 60));
         assertThat(contained(ranges, key(-10, 1), key(-5, 2), key(0, 3), key(10, 4), key(30, 5), key(50, 6),
                              key(55, 7), key(60, 8), key(61, 9)))
         .containsExactly(key(-5, 2), key(0, 3), key(10, 4), key(55, 7), key(60, 8));

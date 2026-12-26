@@ -330,6 +330,7 @@ public class JsonIndexOptionsTest
         assertInvalid("search_max_concurrent", 0, "json_index.search_max_concurrent must be at least 1, but was 0");
         assertInvalid("indexer_threads", 0, "json_index.indexer_threads must be at least 1, but was 0");
         assertInvalid("queue_space", "0MiB", "json_index.queue_space must be positive, but was 0MiB");
+        assertInvalid("search_space", "63KiB", "json_index.search_space must be at least 64KiB, but was 63KiB");
         assertInvalid("flush_wait_timeout", "14s", "json_index.flush_wait_timeout must be at least 15s, but was 14s");
         assertInvalid("merge_throughput", "0MiB/s", "json_index.merge_throughput must be positive, but was 0MiB/s");
         assertInvalid("admission_high_mark", 101, "json_index.admission_high_mark must be between 1 and 100, but was 101");
