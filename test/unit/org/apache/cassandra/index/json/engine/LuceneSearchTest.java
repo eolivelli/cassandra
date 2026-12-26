@@ -467,7 +467,48 @@ public class LuceneSearchTest extends LuceneSearchTester
             assertThat(reader.estimateMatches(longRange(LONG, Long.MIN_VALUE, Long.MAX_VALUE))).isEqualTo(1000);
             assertThat(reader.estimateMatches(longRange(LONG, 2000, 3000))).isZero();
             assertThat(reader.estimateMatches(longRange(LONG, 3, 2))).isZero();
-            assertThat(reader.estimateMatches(longRange(LONG, 0, 499))).isBetween(1L, 1000L);
+            assertThat(reader.estimateMatches(longRange(LONG, 0, 499))).isEqualTo(500);
+        }
+    }
+
+    /** A range of points is counted, whatever part of the leaves of the tree it takes. */
+    @Test
+    public void testEstimatesOfRangesOfPoints() throws Exception
+    {
+        int documents = 20_000;
+        ShardEngine engine = broadAndSelective(documents);
+        try (ShardReader reader = engine.acquireReader())
+        {
+            for (int matches : new int[]{ 1, 100, 10_000, documents })
+            {
+                for (int first = 0; first <= documents - matches; first += 997)
+                    assertThat(reader.estimateMatches(longRange(LONG, first, first + matches - 1)))
+                    .as("%s from %s", matches, first).isEqualTo(matches);
+            }
+            assertThat(reader.estimateMatches(longRange(LONG, documents - 1, Long.MAX_VALUE))).isEqualTo(1);
+            assertThat(reader.estimateMatches(longRange(LONG, Long.MIN_VALUE, -1))).isZero();
+            // the lead clause of a conjunction
+            assertThat(reader.estimateMatches(and(List.of(term(ANY, bytes("broad")), longRange(LONG, 700, 799)))))
+            .isEqualTo(100);
+        }
+    }
+
+    /** Leaves full of one value, which some of the ranges begin or end with. */
+    @Test
+    public void testEstimatesOfRangesOfRepeatedPoints() throws Exception
+    {
+        ShardEngine engine = create(lucene, "shard");
+        List<DocumentUpdate> updates = new ArrayList<>();
+        for (int token = 0; token < 9_000; token++)
+            updates.add(replace(token, FieldValue.ofLong(LONG, token / 3_000)));
+        apply(engine, updates);
+        engine.refresh();
+        try (ShardReader reader = engine.acquireReader())
+        {
+            assertThat(reader.estimateMatches(longRange(LONG, 1, 1))).isEqualTo(3_000);
+            assertThat(reader.estimateMatches(longRange(LONG, 0, 1))).isEqualTo(6_000);
+            assertThat(reader.estimateMatches(longRange(LONG, 1, 5))).isEqualTo(6_000);
+            assertThat(reader.estimateMatches(longs(LONG, List.of(0L, 2L)))).isEqualTo(6_000);
         }
     }
 

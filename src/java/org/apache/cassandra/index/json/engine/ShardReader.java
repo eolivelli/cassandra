@@ -90,15 +90,14 @@ public interface ShardReader extends AutoCloseable
      * field has values per document; otherwise the range counts as all the documents that have the field. A wildcard
      * counts as the range of the terms that begin with its literal start, whether its pattern accepts them or not: that
      * is more than its matches when the pattern accepts few of them, and can be less when the terms after the first 256
-     * have more documents than those. A range of points comes from the tree of the points, which counts half a leaf, up
-     * to 256 points, for each end of the range in a segment;</li>
+     * have more documents than those. A range of points counts them all;</li>
      * <li>a conjunction: the lowest estimate of its members;</li>
      * <li>a disjunction: the sum of its members, at most the documents of the view;</li>
      * <li>{@link QueryDescription#andNot}: that of the query that is included;</li>
      * <li>{@link QueryDescription#everyDocument}: the documents of the view; {@link QueryDescription#noDocument}:
      * 0.</li>
      * </ul>
-     * The work is bounded, to about 4,096 terms and values of points: after it, a query on a field is estimated from
+     * The work is bounded, to about 4,096 terms, and values and ranges of points: after it, a query on a field is estimated from
      * the statistics of the field, a set of terms as its number of values times the mean documents of a term of the
      * field, any other query as all the documents that have the field. A conjunction ends at a member estimated at 0,
      * and a disjunction when its sum reaches the documents of the view.
@@ -106,8 +105,8 @@ public interface ShardReader extends AutoCloseable
      * Tombstones are counted. The number can come from the largest segments, scaled to the documents of the view: it is
      * neither an upper nor a lower bound of the matches, and 0 does not prove that there is none. A scaled sum takes
      * the values that were not counted to be as frequent as those that were. The estimate is exact as defined here when
-     * the view is one segment without removed documents, no set or range passes 256 values or terms in it, no range is
-     * on points and the bound on the work is not reached.
+     * the view is one segment without removed documents, no set passes 256 values and no range 256 terms in it, and the
+     * bound on the work is not reached.
      */
     long estimateMatches(QueryDescription query) throws IOException;
 

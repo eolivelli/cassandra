@@ -17,7 +17,9 @@
 
 package org.apache.cassandra.index.json.read;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -41,9 +43,11 @@ import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.SecondaryIndexManager;
+import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
@@ -98,6 +102,54 @@ public class JsonRangeReadRetryTest extends TestBaseImpl
                 long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
                 assertThat(millis).as(level.name()).isLessThan(timeoutMillis(coordinator) / 3);
                 assertThat(refused).as(level.name()).hasPositiveValue();
+            }
+            assertNothingReserved(cluster);
+        }
+    }
+
+    /**
+     * The coordinator reads the ranges in one round when it expects no match, and a few at a time when it expects many.
+     */
+    @Test
+    public void testWrongEstimates() throws Throwable
+    {
+        try (Cluster cluster = start(Cluster.build(3).withTokenCount(4), Map.of("allow_create", true)))
+        {
+            cluster.schemaChange("ALTER KEYSPACE " + KEYSPACE + " WITH replication = " +
+                                 "{'class': 'SimpleStrategy', 'replication_factor': 2}");
+            for (int k = 0; k < ROWS; k++)
+                cluster.coordinator(1).execute(insert(k, k % 3 == 0 ? 2 : 1, 0), ConsistencyLevel.ALL);
+            int matches = 2 * ROWS / 3;
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
+                      .until(() -> cluster.coordinator(1).execute(SELECT, QUORUM).length == matches);
+            Object[][] all = cluster.coordinator(1).execute(SELECT, QUORUM);
+
+            AtomicInteger requests = new AtomicInteger();
+            cluster.filters().inbound().verbs(Verb.MULTI_RANGE_REQ.id).messagesMatching((from, to, message) -> {
+                requests.incrementAndGet();
+                return false;
+            }).drop();
+            for (int limit : new int[]{ 1, 7, matches - 1, matches, matches + 1 })
+            {
+                Object[][] expected = Arrays.copyOf(all, Math.min(limit, matches));
+                int[] sent = new int[2];
+                for (int i = 0; i < 2; i++)
+                {
+                    long estimate = i == 0 ? 0 : 1_000_000;
+                    cluster.get(1).runOnInstance(() -> {
+                        ByteBuffer filter = ByteBufferUtil.bytes("{\"filter\": {\"a\": 1}}");
+                        ((JsonIndex) indexes().getIndexByName(INDEX)).reads()
+                                                                    .keep(filter,
+                                                                          new IndexReads.Estimate(estimate, true));
+                    });
+                    requests.set(0);
+                    assertThat(cluster.coordinator(1).execute(SELECT + " LIMIT " + limit, QUORUM))
+                    .as("limit %s, estimate %s", limit, estimate).isEqualTo(expected);
+                    sent[i] = requests.get();
+                }
+                // the estimates were used: with the high one, the ranges are read in several rounds
+                if (limit > matches)
+                    assertThat(sent[1]).isGreaterThan(sent[0]);
             }
             assertNothingReserved(cluster);
         }

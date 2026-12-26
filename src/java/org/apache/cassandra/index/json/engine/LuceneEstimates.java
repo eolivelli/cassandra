@@ -37,8 +37,8 @@ import org.apache.lucene.util.BytesRef;
 
 /**
  * The estimates of {@link ShardReader#estimateMatches}. A query on a field is estimated on the largest segments, and
- * scaled to the documents of all of them: terms by their document frequencies, values of points by their count, ranges
- * of points by the estimate of their tree. After {@link #MAX_WORK}, the queries on fields are estimated from the
+ * scaled to the documents of all of them: terms by their document frequencies, values and ranges of points by their
+ * count. After {@link #MAX_WORK}, the queries on fields are estimated from the
  * statistics of their fields.
  */
 final class LuceneEstimates implements QueryDescription.Visitor<Long, IOException>
@@ -50,8 +50,9 @@ final class LuceneEstimates implements QueryDescription.Visitor<Long, IOExceptio
     static final int MAX_COUNTED_POINTS = CountedTermsQuery.MAX_COUNTED_TERMS;
 
     /**
-     * The terms looked up or enumerated, values of points counted and ranges of points estimated, over all segments,
-     * after which the queries on fields are estimated from the statistics of their fields.
+     * The terms looked up or enumerated, and values and ranges of points counted, over all segments, after which the
+     * queries on fields are estimated from the statistics of their fields. A value or a range reads at most two leaves
+     * of the tree of the points.
      */
     static final long MAX_WORK = 4_096;
 
@@ -207,9 +208,7 @@ final class LuceneEstimates implements QueryDescription.Visitor<Long, IOExceptio
             for (int i = 0; i < counted; i++)
             {
                 byte[] value = values.get(counted == size ? i : (int) ((long) i * size / counted));
-                Count count = new Count(value);
-                points.intersect(count);
-                sum += count.points;
+                sum += new Count(value, value).in(points);
             }
             work.add(counted);
             if (counted == size)
@@ -229,7 +228,7 @@ final class LuceneEstimates implements QueryDescription.Visitor<Long, IOExceptio
             if (points == null)
                 return 0;
             work.add(1);
-            return points.estimatePointCount(new Range(lower, upper));
+            return new Count(lower, upper).in(points);
         });
     }
 
@@ -254,55 +253,49 @@ final class LuceneEstimates implements QueryDescription.Visitor<Long, IOExceptio
     }
 
     /**
-     * The points between two bounds, inclusive, in one dimension.
+     * Counts the points between two bounds, inclusive, in one dimension. The parts of the tree that are inside tell
+     * their size, so only the leaves with an end of the range are read.
      */
-    private static class Range implements PointValues.IntersectVisitor
+    private static final class Count implements PointValues.IntersectVisitor
     {
         private final byte[] lower;
         private final byte[] upper;
+        private long points;
 
-        private Range(byte[] lower, byte[] upper)
+        private Count(byte[] lower, byte[] upper)
         {
             this.lower = lower;
             this.upper = upper;
         }
 
-        @Override
-        public void visit(int document)
+        long in(PointValues values) throws IOException
         {
+            count(values.getPointTree());
+            return points;
         }
 
-        @Override
-        public void visit(int document, byte[] point)
+        private void count(PointValues.PointTree tree) throws IOException
         {
-        }
-
-        boolean contains(byte[] point)
-        {
-            return Arrays.compareUnsigned(point, lower) >= 0 && Arrays.compareUnsigned(point, upper) <= 0;
-        }
-
-        @Override
-        public PointValues.Relation compare(byte[] min, byte[] max)
-        {
-            if (Arrays.compareUnsigned(max, lower) < 0 || Arrays.compareUnsigned(min, upper) > 0)
-                return PointValues.Relation.CELL_OUTSIDE_QUERY;
-            if (Arrays.compareUnsigned(min, lower) >= 0 && Arrays.compareUnsigned(max, upper) <= 0)
-                return PointValues.Relation.CELL_INSIDE_QUERY;
-            return PointValues.Relation.CELL_CROSSES_QUERY;
-        }
-    }
-
-    /**
-     * Counts the points of one value.
-     */
-    private static final class Count extends Range
-    {
-        private long points;
-
-        private Count(byte[] value)
-        {
-            super(value, value);
+            switch (compare(tree.getMinPackedValue(), tree.getMaxPackedValue()))
+            {
+                case CELL_INSIDE_QUERY:
+                    points += tree.size();
+                    return;
+                case CELL_OUTSIDE_QUERY:
+                    return;
+                default:
+                    if (!tree.moveToChild())
+                    {
+                        tree.visitDocValues(this);
+                        return;
+                    }
+                    do
+                    {
+                        count(tree);
+                    }
+                    while (tree.moveToSibling());
+                    tree.moveToParent();
+            }
         }
 
         @Override
@@ -314,8 +307,18 @@ final class LuceneEstimates implements QueryDescription.Visitor<Long, IOExceptio
         @Override
         public void visit(int document, byte[] point)
         {
-            if (contains(point))
+            if (Arrays.compareUnsigned(point, lower) >= 0 && Arrays.compareUnsigned(point, upper) <= 0)
                 points++;
+        }
+
+        @Override
+        public PointValues.Relation compare(byte[] min, byte[] max)
+        {
+            if (Arrays.compareUnsigned(max, lower) < 0 || Arrays.compareUnsigned(min, upper) > 0)
+                return PointValues.Relation.CELL_OUTSIDE_QUERY;
+            if (Arrays.compareUnsigned(min, lower) >= 0 && Arrays.compareUnsigned(max, upper) <= 0)
+                return PointValues.Relation.CELL_INSIDE_QUERY;
+            return PointValues.Relation.CELL_CROSSES_QUERY;
         }
     }
 
