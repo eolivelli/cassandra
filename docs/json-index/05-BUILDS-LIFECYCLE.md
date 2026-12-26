@@ -916,9 +916,10 @@ so it always covers them, with no separate record. Nothing about vector ids or s
    newest file: checkpoint, then records in sequence. If its checkpoint is damaged, start from the previous file and
    continue with the records of the newest. The sequences must then be contiguous, up to that of the lost checkpoint,
    which the header gives, and beyond: a newest file opened after a failed write holds in its checkpoint records that
-   are nowhere else, so a hole, or an unreadable header, means that the copy is **damaged**. Take the copy with the
-   highest pair (boot counter of the header, last sequence): a copy that was absent for a restart may have the higher
-   sequence, and is stale.
+   are nowhere else, so a hole, or an unreadable header, means that the copy is **damaged**. So does a previous file of
+   another boot, which may be that of a stale copy and end at that sequence by chance. A copy whose newest file has
+   another nonce or definition hash is not used. Take the copy with the highest pair (boot counter of the header, last
+   sequence): a copy that was absent for a restart may have the higher sequence, and is stale.
    - *A torn tail* is normal: at the first invalid record, if no later valid record says that its sequence was
      durable, the file ends there. The unsynced records of a batch may have reached the disk in any order.
    - If a later record proves it was durable, the copy is **damaged**.

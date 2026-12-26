@@ -482,6 +482,10 @@ public class JournalCrashTest
                 assertEquals(message, (long) journal.read(JournalState::lastSequence), last);
 
             JournalState state = JournalDirectories.replay(read);
+            StoredJournal stored = JournalDirectories.stored(image.files());
+            assertEquals(message + ", " + stored.message(), StoredJournal.Status.FOUND, stored.status());
+            assertEquals(message, last, stored.state().lastSequence());
+            assertEquals(message, state.checkpoint(), stored.state().checkpoint());
             state.resolve(live);
             // an end at the sequence of the checkpoint may have come before it or after it
             ModelView actual = new ModelView(state.checkpoint());

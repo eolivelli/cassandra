@@ -18,9 +18,11 @@ package org.apache.cassandra.index.json.journal;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -29,6 +31,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.distributed.shared.WithProperties;
@@ -116,6 +119,10 @@ final class JournalDirectories implements AutoCloseable
             properties.close();
         }
     }
+
+    /** Where the files of an image are written to be read by a startup. */
+    private static final FileSystem STORED = FileSystems.jimfs();
+    private static int storedCount;
 
     private static final Pattern FILE = Pattern.compile("(\\d+)((\\.[ab])?\\.log)");
 
@@ -225,6 +232,40 @@ final class JournalDirectories implements AutoCloseable
         if (newest == null)
             throw new AssertionError("No journal file can be read among " + files.keySet());
         return newest;
+    }
+
+    /**
+     * @return what a startup reads from these files
+     */
+    static StoredJournal stored(Map<Path, byte[]> files) throws IOException
+    {
+        Path root = Files.createDirectory(STORED.getPath("/stored-" + storedCount++));
+        try
+        {
+            TreeMap<Path, Path> directories = new TreeMap<>();
+            for (Map.Entry<Path, byte[]> file : files.entrySet())
+            {
+                Path directory = file.getKey().getParent();
+                Path copy = directories.get(directory);
+                if (copy == null)
+                {
+                    copy = Files.createDirectory(root.resolve(Integer.toString(directories.size())));
+                    directories.put(directory, copy);
+                }
+                Files.write(copy.resolve(file.getKey().getFileName().toString()), file.getValue());
+            }
+            return StoredJournal.read(JournalSamples.TABLE, JournalSamples.NONCE,
+                                      JournalSamples.header(1, 0, 1).definitionHash(), directories.values(),
+                                      JournalSamples.PARTITIONER);
+        }
+        finally
+        {
+            try (Stream<Path> written = Files.walk(root))
+            {
+                for (Path path : written.sorted(Comparator.reverseOrder()).toArray(Path[]::new))
+                    Files.delete(path);
+            }
+        }
     }
 
     static long lastSequence(JournalFiles.Read read)
