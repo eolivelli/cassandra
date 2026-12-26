@@ -16,13 +16,13 @@
 
 package org.apache.cassandra.index;
 
-import org.apache.cassandra.exceptions.InternalRequestExecutionException;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 
 /**
  * Thrown if a secondary index is not currently available because it is building.
  */
-public final class IndexBuildInProgressException extends RuntimeException implements InternalRequestExecutionException
+public final class IndexBuildInProgressException extends RuntimeException implements ExpectedReadFailure
 {
     /**
      * Creates a new <code>IndexIsBuildingException</code> for the specified index.

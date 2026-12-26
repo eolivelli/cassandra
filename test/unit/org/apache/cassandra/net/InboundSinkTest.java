@@ -208,7 +208,7 @@ public class InboundSinkTest
 
         failingSink(failure).accept(request());
         assertFailureResponses(RequestFailureReason.INDEX_NOT_AVAILABLE, 1);
-        assertLogged(Level.ERROR, failure.getMessage());
+        assertLogged(Level.WARN, "IndexNotAvailableException: " + failure.getMessage());
     }
 
     @Test

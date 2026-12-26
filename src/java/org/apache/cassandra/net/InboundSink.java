@@ -28,8 +28,6 @@ import net.openhft.chronicle.core.util.ThrowingConsumer;
 import org.apache.cassandra.db.filter.TombstoneOverwhelmingException;
 import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.RequestFailureReason;
-import org.apache.cassandra.index.IndexBuildInProgressException;
-import org.apache.cassandra.index.IndexNotAvailableException;
 import org.apache.cassandra.index.sai.utils.AbortedOperationException;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.utils.NoSpamLogger;
@@ -118,9 +116,7 @@ public class InboundSink implements InboundMessageHandlers.MessageConsumer
         if (t instanceof AbortedOperationException)
             return;
 
-        if (t instanceof TombstoneOverwhelmingException ||
-            t instanceof IndexNotAvailableException ||
-            t instanceof IndexBuildInProgressException)
+        if (t instanceof TombstoneOverwhelmingException)
         {
             noSpamLogger.error(t.getMessage());
         }

@@ -681,13 +681,18 @@ public class CustomIndexTest extends CQLTester
         NoSpamLogger.unsafeSetTicker(nowNanos::get);
         try
         {
+            Index index = getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
             RuntimeException[] failures = { new IndexOverloadedException("local refusal: overloaded"),
                                             new IndexResultTooLargeException("local refusal: too large"),
                                             new IndexRangeIncompleteException("local refusal: incomplete"),
+                                            new IndexNotAvailableException(index),
+                                            new IndexBuildInProgressException(index),
                                             new IllegalStateException("local read failed") };
             RequestFailureReason[] reasons = { RequestFailureReason.INDEX_OVERLOADED,
                                                RequestFailureReason.INDEX_RESULT_TOO_LARGE,
                                                RequestFailureReason.INDEX_RANGE_INCOMPLETE,
+                                               RequestFailureReason.INDEX_NOT_AVAILABLE,
+                                               RequestFailureReason.INDEX_BUILD_IN_PROGRESS,
                                                RequestFailureReason.UNKNOWN };
             for (int i = 0; i < failures.length; i++)
             {

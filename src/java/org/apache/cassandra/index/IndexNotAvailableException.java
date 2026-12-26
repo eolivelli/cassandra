@@ -18,13 +18,13 @@
 
 package org.apache.cassandra.index;
 
-import org.apache.cassandra.exceptions.InternalRequestExecutionException;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 
 /**
  * Thrown if a secondary index is not currently available.
  */
-public final class IndexNotAvailableException extends RuntimeException implements InternalRequestExecutionException
+public final class IndexNotAvailableException extends RuntimeException implements ExpectedReadFailure
 {
     /**
      * Creates a new <code>IndexNotAvailableException</code> for the specified index.
