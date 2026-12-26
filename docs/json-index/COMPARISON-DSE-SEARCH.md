@@ -141,7 +141,7 @@ fuzzy match on `running` does not find it. For patterns use `standard`, or a cha
 | N-grams and shingles, autocomplete | `EdgeNGram`, `Shingle`, `CJKBigram` | the same filters, with a `query_analyzer` of its own ([5.5](03-CQL.md)). That of a shingle index must give the shingles without the single words, else a single word is enough for a match ([5.7](03-CQL.md)) | designed, phase 3 |
 | Splitting of compound words | `WordDelimiter`, `DictionaryCompoundWord`, `PatternCaptureGroup` | the same filters; `$match` asks for every position, not for any ([5.5](03-CQL.md)) | designed, phase 3 |
 | Analysis that needs another Lucene module | ICU, Japanese, Chinese, `Stempel`, `Morfologik`, phonetic | the analyzers of Lucene's common analysis module are the supported set ([5.5](03-CQL.md)) | out of scope |
-| Analysis that needs a dictionary file | `Hunspell`, hyphenation | these filters are in the common analysis module, but an analyzer takes its data as arguments, not from files. Needed: dictionaries | to be designed |
+| Analysis that needs a dictionary file | `Hunspell`, hyphenation | analysis that depends on the dictionary of a language is not covered: an analyzer takes its data as arguments, not from files | out of scope |
 | Another analyzer for the query | `<analyzer type="query">` | `query_analyzer` ([5.5](03-CQL.md)) | designed, phase 3 |
 | Exact and analyzed search on one column | `copyField`, `c_exact:X` | every path is indexed as it is, with or without an analyzer ([5.3](03-CQL.md), [5.5](03-CQL.md)) | designed, phase 3 |
 | One column with several analyzers | several `copyField` | two analyzers on one path are refused ([5.5](03-CQL.md)). Needed: a path with several analyzers, and a way to name one | to be designed |
