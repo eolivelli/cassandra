@@ -32,11 +32,14 @@ public class StatementRulesTest
         // a pre-release of the first release, as the builds of the branch report
         assertThat(StatementRules.hasJsonIndex(new CassandraVersion("5.0.7.0-SNAPSHOT"))).isTrue();
         assertThat(StatementRules.hasJsonIndex(new CassandraVersion("5.0.7.1"))).isTrue();
-        assertThat(StatementRules.hasJsonIndex(new CassandraVersion("5.0.8"))).isTrue();
-        assertThat(StatementRules.hasJsonIndex(new CassandraVersion("5.1.0"))).isTrue();
-        assertThat(StatementRules.hasJsonIndex(new CassandraVersion("6.0.0"))).isTrue();
+        assertThat(StatementRules.hasJsonIndex(new CassandraVersion("5.0.8.0"))).isTrue();
+        assertThat(StatementRules.hasJsonIndex(new CassandraVersion("5.1.0.0"))).isTrue();
+        assertThat(StatementRules.hasJsonIndex(new CassandraVersion("6.0.0.0"))).isTrue();
 
+        // releases of Apache Cassandra
         assertThat(StatementRules.hasJsonIndex(new CassandraVersion("5.0.7"))).isFalse();
+        assertThat(StatementRules.hasJsonIndex(new CassandraVersion("5.0.8"))).isFalse();
+        assertThat(StatementRules.hasJsonIndex(new CassandraVersion("6.0.0"))).isFalse();
         assertThat(StatementRules.hasJsonIndex(new CassandraVersion("5.0.6.9"))).isFalse();
         assertThat(StatementRules.hasJsonIndex(new CassandraVersion("4.1.10"))).isFalse();
     }

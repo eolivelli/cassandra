@@ -29,6 +29,7 @@ import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.index.json.space.ParseBounds;
+import org.apache.cassandra.net.JsonIndexVerbs;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -53,13 +54,13 @@ public final class StatementRules
     /** The first major version of {@code storage_compatibility_mode} in which an index can be created. */
     private static final int MIN_STORAGE_MAJOR = 5;
     /**
-     * The first release with the JSON index. It is the release of this branch until the first release that ships the
-     * index, which fixes it for good. Every HCD 2 build gossips the same release, so the check refuses older releases
-     * but cannot detect an HCD 2 build without the index: {@code json_index.allow_create} stays false until every node
-     * has it.
+     * The first release with the JSON index, which has its verbs too. It is the release of this branch until the first
+     * release that ships the index, which fixes it for good. Every HCD 2 build gossips the same release, so the check
+     * refuses older releases but cannot detect an HCD 2 build without the index: {@code json_index.allow_create} stays
+     * false until every node has it.
      */
     @VisibleForTesting
-    static final CassandraVersion FIRST_RELEASE = new CassandraVersion("5.0.7.0");
+    static final CassandraVersion FIRST_RELEASE = JsonIndexVerbs.FIRST_RELEASE;
 
     private StatementRules()
     {
@@ -161,13 +162,15 @@ public final class StatementRules
     }
 
     /**
-     * @return whether a node of this release has the JSON index; a pre-release of the first release has it
+     * @param release the lowest one of the cluster. A node of Apache Cassandra with a higher number is not seen: a
+     * cluster of both is not supported
+     * @return whether a node of this release has the JSON index; a pre-release of the first release has it, a release
+     * of Apache Cassandra does not
      */
     @VisibleForTesting
     static boolean hasJsonIndex(CassandraVersion release)
     {
-        int patchOrder = release.compareTo(FIRST_RELEASE, true);
-        return patchOrder > 0 || patchOrder == 0 && release.hotfix >= FIRST_RELEASE.hotfix;
+        return JsonIndexVerbs.areInRelease(release);
     }
 
     private static void checkPathIndex(TableMetadata table,
