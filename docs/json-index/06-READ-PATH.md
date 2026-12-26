@@ -775,11 +775,42 @@ returns to service within that time.
 
 - They are used **before** the contacts are chosen, through a new method of the query plan,
   `filterReplicas(keyspace, consistencyLevel, range, endpoints)` (default: no change), called for each range after the
-  filter by status: a replica that lacks part of the range as "not indexed" is removed, one that is incomplete goes
-  last. When too few are left for the level (per datacenter for `EACH_QUORUM`), the replicas removed because of a
-  remembered range are put back and asked. The same method removes a replica whose release does not know the index
-  ([section 5.2](03-CQL.md)); that one is never put back.
-- Adjacent ranges whose replicas have different remembered states are not merged into one plan.
+  filter by status and the filter by affinity of the snitch, so it sees the candidates the read can really use: a
+  replica that lacks part of the range as "not indexed" is removed, one that is incomplete goes last. When too few are
+  left for the level (per datacenter for `EACH_QUORUM`), the replicas removed because of a remembered range are put back
+  and asked. The same method removes a replica whose release does not know the index ([section 5.2](03-CQL.md)); that
+  one is never put back. The method may remove and reorder candidates, never add one: an added replica fails the read
+  with an error that names the index. When too few are returned, the read fails with `UnavailableException`, whose
+  message names the replicas that the index excluded.
+- Adjacent ranges whose replicas have different remembered states are not merged into one plan: with stop positions two
+  plans are merged only when they have the same candidates in the same order, the same contacts and the same quorum.
+  This makes more plans. Mean number of plans of a read of the whole ring, with `SimpleStrategy`, RF 3, random tokens,
+  over 100 rings (*ring order*: the snitch keeps the order of the ring; *score order*: it sorts all the nodes in one
+  order):
+
+  | Nodes × tokens | Ranges | `ONE`, other reads | `QUORUM`, other reads | Stop positions, ring order | Stop positions, score order |
+  | :--- | ---: | ---: | ---: | ---: | ---: |
+  | 3 × 16 | 49 | 1 | 1 | 34 | 1 |
+  | 6 × 16 | 97 | 14 | 25 | 82 | 51 |
+  | 16 × 16 | 257 | 65 | 105 | 242 | 211 |
+
+  The plans are not the cost: the ranges of a round are grouped by replica, and each replica gets one **first** request
+  per round, whatever the number of plans; its continuations (section 10.3) add more. The cost is the number of
+  replicas asked. On 16 nodes × 16 tokens, simulated:
+
+  | Replicas asked | `ONE`, other reads | `ONE`, stop positions, ring / score order | `QUORUM`, other reads | `QUORUM`, stop positions, ring / score order |
+  | :--- | ---: | ---: | ---: | ---: |
+  | One round | 15.9 | 16.0 / 13.0 | 16.0 | 16.0 / 15.0 |
+  | First round of 8 ranges | 2.4 | 6.5 / 3.6 | 6.3 | 7.1 / 6.0 |
+  | Full ring in rounds of 8 ranges: requests | 64 | 208 / 112 | 185 | 229 / 189 |
+
+  A read in one round, as a filter with few matches is, pays nothing. The worst case is a filter with many matches at
+  `ONE` in ring order, whose first round asks up to 2.7 times more replicas. With `NetworkTopologyStrategy` and 3 racks
+  the conclusion is the same: in rounds of 8 ranges, 45 requests become 96 on 18 nodes at `ONE`, and 100 become 190 on
+  24 nodes in 2 datacenters at `LOCAL_QUORUM`, while in one round at `ONE` the read stays on the local rack and asks
+  fewer replicas (17.1 become 6.0). The rule stays strict: accepting another order of the same candidates, with the same
+  contacts and quorum, would be safe but gains nothing at `ONE` and little at `QUORUM` (227 plans for 242).
+
 - The search verb uses the same memory for its cover, and to ask directly with "accept incomplete" when every replica
   of a range is known to be incomplete.
 
