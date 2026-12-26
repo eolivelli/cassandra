@@ -188,6 +188,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.BUILD_ROW + "\")"),
+                   @BMRule(name = "a flush of the test keyspace",
+                           targetClass = "org.apache.cassandra.db.memtable.Flushing",
+                           targetMethod = "createFlushWriter",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "$1.getKeyspaceName().equals(\"" + CQLTester.KEYSPACE + "\")",
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.FLUSH + "\")"),
                    @BMRule(name = "a batch applied to a shard",
                            targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
                            targetMethod = "apply",
@@ -236,6 +243,7 @@ public class LiveShardsFailureTest extends CQLTester
     static final String DELETE_ALL = "deletion of every document";
     static final String TRUNCATE_COMMIT = "commit of a truncate";
     static final String BUILD_ROW = "row read by a build";
+    static final String FLUSH = "flush of the test keyspace";
     static final String APPLY = "apply of a batch";
     static final String UNCHARGE = "charges given back";
     static final String BASE_READ = "read of a row for a refresh entry";
@@ -902,6 +910,73 @@ public class LiveShardsFailureTest extends CQLTester
         {
             settings.shard_rebuild_backoff = backoff;
         }
+    }
+
+    /** The memtable of a flush that failed keeps its rows, which no build can read from the sstables. */
+    @Test
+    public void testBuildAfterAFailedFlush() throws Throwable
+    {
+        assertNotBuiltWithoutTheRowsOfAFlush(false);
+    }
+
+    @Test
+    public void testBuildWhoseFlushFails() throws Throwable
+    {
+        assertNotBuiltWithoutTheRowsOfAFlush(true);
+    }
+
+    private void assertNotBuiltWithoutTheRowsOfAFlush(boolean duringTheBuild) throws Throwable
+    {
+        requireNetwork();
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound backoff = settings.shard_rebuild_backoff;
+        settings.shard_rebuild_backoff = new DurationSpec.LongMillisecondsBound("10ms");
+        try
+        {
+            createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+            ColumnFamilyStore table = getCurrentColumnFamilyStore();
+            execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\":1}')");
+            table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+            execute("INSERT INTO %s (k, doc) VALUES (2, '{\"a\":1}')");
+            LiveShards shards;
+            try (Fault flush = FaultPoints.fail(FLUSH, () -> new IllegalStateException("disk full")))
+            {
+                if (!duringTheBuild)
+                {
+                    assertThatThrownBy(() -> table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS))
+                    .hasStackTraceContaining("disk full");
+                    flush.close();
+                }
+                shards = createIndexThatIsNotBuilt();
+                flush.awaitHit();
+            }
+
+            // the flushes work again, but none writes that memtable
+            long failed = shards.failedBuilds();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.failedBuilds() >= failed + 3);
+            JsonIndex index = (JsonIndex) table.indexManager.getIndexByName("docs");
+            assertThatThrownBy(() -> index.rebuild().get(1, TimeUnit.MINUTES))
+            .hasStackTraceContaining("left rows in its memtables");
+            assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            assertRefused("SELECT k FROM %s WHERE expr(docs, '{\"filter\": {\"a\": 1}}')",
+                          RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
+            assertThat(execute("SELECT k FROM %s")).hasSize(2);
+        }
+        finally
+        {
+            settings.shard_rebuild_backoff = backoff;
+        }
+    }
+
+    /** @return the shards of the new index, one build of which has failed */
+    private LiveShards createIndexThatIsNotBuilt() throws Throwable
+    {
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        LiveShards shards = Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                                      .until(() -> index.lifecycle().shards(), Objects::nonNull);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.failedBuilds() > 0);
+        return shards;
     }
 
     /** A build that the user stops is not tried again: the index stays building, until a truncate. */

@@ -20,24 +20,35 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 
 import com.google.common.base.Throwables;
+import net.bytebuddy.ByteBuddy;
+import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
+import net.bytebuddy.implementation.MethodDelegation;
+import net.bytebuddy.implementation.bind.annotation.Argument;
+import net.bytebuddy.implementation.bind.annotation.SuperCall;
 import org.junit.Test;
 
 import org.awaitility.Awaitility;
 
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.memtable.Flushing;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.io.sstable.SSTableMultiWriter;
 
+import static net.bytebuddy.matcher.ElementMatchers.named;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SUPERUSER_SETUP_DELAY_MS;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The JSON index of a node that stops and starts again: it answers with every row of the table, those that were in
@@ -81,6 +92,71 @@ public class JsonIndexRestartTest extends TestBaseImpl
             // the index goes on with the writes after the restart
             write(cluster, 2000, expected);
             awaitRows(cluster, expected);
+        }
+    }
+
+    /**
+     * The rows of a flush that failed are in no sstable: the index is not built without them, and the restart that
+     * writes them again from the commit log builds it.
+     */
+    @Test
+    public void testRestartAfterAFailedFlush() throws Throwable
+    {
+        try (WithProperties properties = new WithProperties().set(SUPERUSER_SETUP_DELAY_MS, 0);
+             Cluster cluster = init(Cluster.build(1)
+                                           .withInstanceInitializer((loader, node) -> FailedFlushes.install(loader))
+                                           .withConfig(config -> config.with(NETWORK, GOSSIP)
+                                                                       .set("storage_compatibility_mode", "NONE")
+                                                                       .set("json_index",
+                                                                            Map.of("allow_create", true,
+                                                                                   "shard_rebuild_backoff", "10ms")))
+                                           .start()))
+        {
+            // a failed flush is also an uncaught exception
+            cluster.setUncaughtExceptionsFilter(t -> Throwables.getStackTraceAsString(t).contains("disk full"));
+            cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, doc text)");
+            Set<Integer> expected = new TreeSet<>();
+            insert(cluster, 1, 1, expected);
+            IInvokableInstance node = cluster.get(1);
+            node.flush(KEYSPACE);
+            insert(cluster, 2, 1, expected);
+            node.runOnInstance(() -> FailedFlushes.fail = true);
+            assertThatThrownBy(() -> node.flush(KEYSPACE)).hasStackTraceContaining("disk full");
+            node.runOnInstance(() -> FailedFlushes.fail = false);
+
+            cluster.schemaChange("CREATE CUSTOM INDEX docs_index ON " + TABLE + " (doc) USING 'JsonIndex'");
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> node.logs().grep("The build of the JSON index of .* failed").getResult().size() > 2);
+            assertThatThrownBy(() -> cluster.coordinator(1).execute(QUERY, ONE))
+            .hasStackTraceContaining("INDEX_BUILD_IN_PROGRESS");
+
+            ClusterUtils.stopUnchecked(node);
+            node.startup();
+            assertThat(firstAnswer(cluster)).isEqualTo(expected);
+        }
+    }
+
+    public static class FailedFlushes
+    {
+        static volatile boolean fail;
+
+        static void install(ClassLoader loader)
+        {
+            new ByteBuddy().rebase(Flushing.class)
+                           .method(named("createFlushWriter"))
+                           .intercept(MethodDelegation.to(FailedFlushes.class))
+                           .make()
+                           .load(loader, ClassLoadingStrategy.Default.INJECTION);
+        }
+
+        @SuppressWarnings("unused")
+        public static SSTableMultiWriter createFlushWriter(@Argument(0) ColumnFamilyStore table,
+                                                           @SuperCall Callable<SSTableMultiWriter> flush)
+        throws Exception
+        {
+            if (fail && table.getKeyspaceName().equals(KEYSPACE))
+                throw new IllegalStateException("disk full");
+            return flush.call();
         }
     }
 
