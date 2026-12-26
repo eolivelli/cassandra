@@ -47,6 +47,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.index.internal.CustomCassandraIndex;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -283,6 +284,53 @@ public class CreateIndexStatementTest extends CQLTester
     }
 
     @Test
+    public void warningAboveTheSizeOfTheStatusesThatAnotherIndexAccepts() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, a text, b text, c text, d text)");
+        SizedStatusIndex.maxBytes = 0;
+        assertThat(executeNet("CREATE INDEX i1 ON %s (a)").getExecutionInfo().getWarnings()).isEmpty();
+        String createSized = "CREATE CUSTOM INDEX %s ON %%s (%s) USING '" + SizedStatusIndex.class.getName() + '\'';
+        assertThat(executeNet(String.format(createSized, "sized1", "b")).getExecutionInfo().getWarnings()).isEmpty();
+
+        // an index of the same class checks the size itself
+        assertThat(executeNet(String.format(createSized, "sized2", "c")).getExecutionInfo().getWarnings()).isEmpty();
+
+        String createOther = "CREATE INDEX IF NOT EXISTS i2 ON %s (d)";
+        int withoutIt = IndexStatusManager.maxStatusBytes();
+        int size = IndexStatusManager.maxStatusBytes(KEYSPACE, "i2");
+        assertThat(size).isGreaterThan(withoutIt);
+        SizedStatusIndex.maxBytes = size;
+        assertThat(executeNet(createOther).getExecutionInfo().getWarnings()).isEmpty();
+        assertThat(IndexStatusManager.maxStatusBytes()).isEqualTo(size);
+        dropIndex("DROP INDEX %s.i2");
+
+        SizedStatusIndex.maxBytes = size - 1;
+        assertThat(executeNet(createOther).getExecutionInfo().getWarnings())
+            .singleElement().asString().contains("With the new index i2 on " + KEYSPACE + '.' + currentTable())
+                                          .contains(size + " bytes, more than the " + (size - 1) +
+                                                    " that the index sized");
+        assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("i2")).isNotNull();
+
+        // nothing is created
+        assertThat(executeNet(createOther).getExecutionInfo().getWarnings()).isEmpty();
+    }
+
+    @Test
+    public void warningAboveTheSizeOfTheStatusesWithTwoClasses() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, a text, b text, c text, d text)");
+        SizedStatusIndex.maxBytes = 0;
+        String create = "CREATE CUSTOM INDEX ON %%s (%s) USING '%s'";
+        String sized = SizedStatusIndex.class.getName();
+        String other = OtherSizedStatusIndex.class.getName();
+        assertThat(executeNet(String.format(create, "a", sized)).getExecutionInfo().getWarnings()).isEmpty();
+        assertThat(executeNet(String.format(create, "b", other)).getExecutionInfo().getWarnings()).hasSize(1);
+        assertThat(executeNet(String.format(create, "c", other)).getExecutionInfo().getWarnings()).hasSize(1);
+        assertThat(executeNet(String.format(create, "d", sized)).getExecutionInfo().getWarnings())
+            .singleElement().asString().contains("With the new index on " + KEYSPACE + '.' + currentTable());
+    }
+
+    @Test
     public void errorsOfTheIndexClassReachTheClient() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
@@ -393,6 +441,39 @@ public class CreateIndexStatementTest extends CQLTester
         Map<String, String> copy = new HashMap<>(options);
         copy.remove("nonce");
         return copy;
+    }
+
+    /**
+     * An index that manages its build status and accepts a limited size of the gossiped statuses.
+     */
+    public static class SizedStatusIndex extends StubIndex
+    {
+        static volatile int maxBytes;
+
+        public SizedStatusIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public boolean managesOwnBuildStatus()
+        {
+            return true;
+        }
+
+        @Override
+        public int gossipStatusMaxBytes()
+        {
+            return maxBytes;
+        }
+    }
+
+    public static class OtherSizedStatusIndex extends SizedStatusIndex
+    {
+        public OtherSizedStatusIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
     }
 
     /**

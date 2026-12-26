@@ -156,7 +156,7 @@ public class InitialIndexStatusTest extends CQLTester
             VersionedValue longest = IndexStatusManager.instance.initialLocalIndexStatus();
             assertThat(longest.value).hasSize(MAX_GOSSIP_VALUE_LENGTH);
             assertThat(roundTrip(longest).value).isEqualTo(longest.value);
-            assertThat(warnings(appender)).isEmpty();
+            assertThat(appender.list).isEmpty();
 
             local.remove(padding);
             padding += 'i';
@@ -164,8 +164,8 @@ public class InitialIndexStatusTest extends CQLTester
             String tooLong = IndexStatusFormat.toLegacySerializedFormat(local);
             assertThat(tooLong).hasSize(MAX_GOSSIP_VALUE_LENGTH + 1);
             assertThat(IndexStatusManager.instance.initialLocalIndexStatus()).isNull();
-            assertThat(warnings(appender)).singleElement().asString()
-                                          .contains("too long to be gossiped (32768 characters)");
+            assertThat(messages(appender, Level.ERROR)).singleElement().asString()
+                                                       .contains("too long to be gossiped: 32768 bytes");
             assertThatThrownBy(() -> roundTrip(VersionedValue.unsafeMakeVersionedValue(tooLong, 1)))
                 .isInstanceOf(AssertionError.class);
 
@@ -178,8 +178,8 @@ public class InitialIndexStatusTest extends CQLTester
                 published.awaitLast(index, Index.Status.FULL_REBUILD_STARTED);
                 assertThat(published.values).singleElement().satisfies(v -> assertThat(v).isEqualTo(local));
             }
-            // one warning for the two
-            assertThat(warnings(appender)).hasSize(1);
+            // one error for the two
+            assertThat(appender.list).hasSize(1);
         }
         finally
         {
@@ -252,20 +252,20 @@ public class InitialIndexStatusTest extends CQLTester
         return getCurrentColumnFamilyStore().indexManager;
     }
 
-    private static String key(Index index)
+    static String key(Index index)
     {
         return KEYSPACE + '.' + index.getIndexMetadata().name;
     }
 
-    private static List<String> warnings(ListAppender<ILoggingEvent> appender)
+    static List<String> messages(ListAppender<ILoggingEvent> appender, Level level)
     {
-        List<String> warnings = new ArrayList<>();
+        List<String> messages = new ArrayList<>();
         for (ILoggingEvent event : appender.list)
         {
-            if (event.getLevel() == Level.WARN)
-                warnings.add(event.getFormattedMessage());
+            if (event.getLevel() == level)
+                messages.add(event.getFormattedMessage());
         }
-        return warnings;
+        return messages;
     }
 
     private static VersionedValue roundTrip(VersionedValue value) throws Exception
@@ -303,7 +303,7 @@ public class InitialIndexStatusTest extends CQLTester
     /**
      * Starts the gossiper and records the index statuses that this node publishes, until it is closed.
      */
-    private static final class Published implements IEndpointStateChangeSubscriber, AutoCloseable
+    static final class Published implements IEndpointStateChangeSubscriber, AutoCloseable
     {
         final List<Map<String, Index.Status>> values = new CopyOnWriteArrayList<>();
 
@@ -322,10 +322,20 @@ public class InitialIndexStatusTest extends CQLTester
 
         void awaitLast(Index index, Index.Status status)
         {
-            Util.spinAssertEquals(status, () -> last().get(key(index)), 60);
+            awaitLast(key(index), status);
         }
 
-        private Map<String, Index.Status> last()
+        void awaitLast(String index, Index.Status status)
+        {
+            Util.spinAssertEquals(status, () -> last().get(index), 60);
+        }
+
+        void await(int count)
+        {
+            Util.spinAssertEquals(count, values::size, 60);
+        }
+
+        Map<String, Index.Status> last()
         {
             return values.isEmpty() ? Collections.emptyMap() : values.get(values.size() - 1);
         }

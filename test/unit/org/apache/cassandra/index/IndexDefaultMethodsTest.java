@@ -205,6 +205,12 @@ public class IndexDefaultMethodsTest
     }
 
     @Test
+    public void gossipStatusMaxBytes()
+    {
+        assertThat(index.gossipStatusMaxBytes()).isEqualTo(Integer.MAX_VALUE);
+    }
+
+    @Test
     public void loggedExpressionMaxBytes()
     {
         assertThat(index.loggedExpressionMaxBytes()).isEqualTo(Integer.MAX_VALUE);

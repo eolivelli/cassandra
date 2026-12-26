@@ -605,6 +605,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             }
 
             Gossiper.instance.stop();
+            IndexStatusManager.instance.cancelSizeCheck();
             gossipActive = false;
         }
     }
@@ -5495,6 +5496,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             shutdownClientServers();
             transferHintsWrittenAfterLeaving(transferHints);
             Gossiper.instance.stop();
+            IndexStatusManager.instance.cancelSizeCheck();
             try
             {
                 MessagingService.instance().shutdown();
@@ -6189,6 +6191,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             if (DseCompat.isDse6() && Gossiper.instance.isEnabled())
                 DsePeers.sendDseVersionBeforeShutdown();
             Gossiper.instance.stop();
+            IndexStatusManager.instance.cancelSizeCheck();
             ActiveRepairService.instance().stop();
 
             logger.info("DRAINING: shutting down MessageService");

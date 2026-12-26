@@ -18,12 +18,15 @@
 
 package org.apache.cassandra.index;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nonnull;
@@ -34,9 +37,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.concurrent.ExecutorPlus;
+import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.gms.ApplicationState;
@@ -45,7 +50,11 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.Endpoints;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Keyspaces;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
@@ -64,7 +73,10 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
 public class IndexStatusManager
 {
     private static final Logger logger = LoggerFactory.getLogger(IndexStatusManager.class);
-    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.MINUTES);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1L, TimeUnit.HOURS);
+
+    /** The status with the longest name. */
+    private static final Index.Status LONGEST_STATUS = Index.Status.FULL_REBUILD_STARTED;
 
     public static final IndexStatusManager instance = new IndexStatusManager();
 
@@ -76,6 +88,27 @@ public class IndexStatusManager
      * A map of per-endpoint index statuses: the key of inner map is the identifier "keyspace.index"
      */
     public final Map<InetAddressAndPort, Map<String, Index.Status>> peerIndexStatus = new HashMap<>();
+
+    /**
+     * The identifiers "keyspace.index" of the local indexes that reported their status. The status map has only names,
+     * and the indexes cannot be looked up while publishing, which happens also while the keyspaces are being opened.
+     */
+    private final Set<String> selfReported = new HashSet<>();
+
+    private volatile int omittedStatuses;
+
+    private volatile boolean statusSent = true;
+
+    /** The last value submitted to the gossiper. */
+    @Nullable
+    private String lastSubmitted;
+
+    /**
+     * The next {@link #checkStatusSize}, or null when the last statuses serialized for gossip were complete, or when no
+     * local index manages its own build status.
+     */
+    @Nullable
+    private ScheduledFuture<?> sizeCheck;
 
     private IndexStatusManager() {}
 
@@ -89,7 +122,8 @@ public class IndexStatusManager
      */
     public <E extends Endpoints<E>> E filterForQuery(E liveEndpoints, Keyspace keyspace, Index.QueryPlan indexQueryPlan, ConsistencyLevel level)
     {
-        // UNKNOWN states are transient/rare; only a few replicas should have this state at any time. See CASSANDRA-19400
+        // UNKNOWN states are rare: transient ones, of a few replicas at any time (see CASSANDRA-19400), and those of
+        // indexes left out of the statuses of a node because these are too long to be gossiped
         Set<Replica> queryableNonSucceeded = new HashSet<>(4);
 
         Map<InetAddressAndPort, Index.Status> indexStatusMap = new HashMap<>();
@@ -179,6 +213,17 @@ public class IndexStatusManager
     }
 
     /**
+     * {@linkplain #propagateLocalIndexStatus Propagates} the status of an index that
+     * {@linkplain Index#managesOwnBuildStatus() manages its own build status}. While the statuses of this node are too
+     * long to be gossiped, the entries of such indexes that are built are left out.
+     */
+    synchronized void propagateReportedIndexStatus(String keyspace, String index, Index.Status status)
+    {
+        selfReported.add(identifier(keyspace, index));
+        propagateLocalIndexStatus(keyspace, index, status);
+    }
+
+    /**
      * Propagate a new index status to the ring. The new index status is added to the current index status map
      * and the whole map is sent to the ring as a {@link VersionedValue}.
      *
@@ -193,9 +238,14 @@ public class IndexStatusManager
         String keyspaceIndex = identifier(keyspace, index);
 
         if (status == Index.Status.DROPPED)
+        {
             statusMap.remove(keyspaceIndex);
+            selfReported.remove(keyspaceIndex);
+        }
         else
+        {
             statusMap.put(keyspaceIndex, status);
+        }
 
         publish(statusMap, false);
     }
@@ -206,7 +256,7 @@ public class IndexStatusManager
      * is not known yet, so the value is in the legacy format, unless the compact one is forced.
      *
      * @return null if no index of this node {@linkplain Index#managesOwnBuildStatus() manages its own build status},
-     * or if the value is too long to be gossiped or cannot be computed
+     * or if the value cannot be computed or is too long to be gossiped also without the built indexes that do
      */
     @Nullable
     public VersionedValue initialLocalIndexStatus()
@@ -219,9 +269,9 @@ public class IndexStatusManager
             String serialized;
             synchronized (this)
             {
-                serialized = IndexStatusFormat.toSerializedFormat(null, localIndexStatus());
+                serialized = serializeForGossip(null, localIndexStatus());
             }
-            return fitsInGossip(serialized) ? StorageService.instance.valueFactory.indexStatus(serialized) : null;
+            return serialized == null ? null : StorageService.instance.valueFactory.indexStatus(serialized);
         }
         catch (Exception e)
         {
@@ -240,12 +290,13 @@ public class IndexStatusManager
     {
         try
         {
-            if (!hasIndexWithOwnBuildStatus())
-                return;
-
+            boolean needed = hasIndexWithOwnBuildStatus();
             synchronized (this)
             {
-                publish(localIndexStatus(), true);
+                if (needed)
+                    publish(localIndexStatus(), true);
+                else if (selfReported.isEmpty())
+                    resetSizeState();
             }
         }
         catch (Exception e)
@@ -254,19 +305,77 @@ public class IndexStatusManager
         }
     }
 
-    private static boolean fitsInGossip(String serialized)
-    {
-        if (IndexStatusFormat.fitsInGossip(serialized))
-            return true;
-
-        noSpamLogger.warn("The index status is too long to be gossiped ({} characters): it is not sent, and the " +
-                          "peers use the last one they received until the next status change", serialized.length());
-        return false;
-    }
-
     private Map<String, Index.Status> localIndexStatus()
     {
         return peerIndexStatus.getOrDefault(FBUtilities.getBroadcastAddressAndPort(), Collections.emptyMap());
+    }
+
+    /**
+     * Publishes again the statuses of the local indexes, if what fits has changed: the compact format is used only once
+     * the minimum version of the cluster is known, a minute after the start. Runs every minute, only while the statuses
+     * are not sent, or not all of them.
+     */
+    @VisibleForTesting
+    void checkStatusSize()
+    {
+        boolean needed = true;
+        try
+        {
+            needed = hasIndexWithOwnBuildStatus();
+        }
+        catch (Exception e)
+        {
+            logger.warn("Unable to look for the indexes that manage their own build status", e);
+        }
+
+        synchronized (this)
+        {
+            // there may be a newer one, if this one started while it was cancelled
+            cancelSizeCheck();
+            // an index can be created, and report its status, after the search above
+            if (!needed && selfReported.isEmpty() || !Gossiper.instance.isEnabled())
+                return;
+
+            try
+            {
+                String serialized = serializeForGossip(Gossiper.instance.getMinVersion(), localIndexStatus());
+                if (serialized != null && !serialized.equals(lastSubmitted))
+                    submit(serialized);
+            }
+            catch (Exception e)
+            {
+                logger.warn("Unable to check the size of the index status", e);
+            }
+            finally
+            {
+                scheduleSizeCheck();
+            }
+        }
+    }
+
+    private void scheduleSizeCheck()
+    {
+        if (statusSent && omittedStatuses == 0)
+            cancelSizeCheck();
+        else if (sizeCheck == null && !ScheduledExecutors.optionalTasks.isShutdown())
+            sizeCheck = ScheduledExecutors.optionalTasks.schedule(this::checkStatusSize, 1, TimeUnit.MINUTES);
+    }
+
+    /**
+     * Called when gossip stops. {@link #publishLocalIndexStatus()} schedules the check again when it starts.
+     */
+    public synchronized void cancelSizeCheck()
+    {
+        if (sizeCheck != null)
+            sizeCheck.cancel(false);
+        sizeCheck = null;
+    }
+
+    @VisibleForTesting
+    @Nullable
+    public synchronized ScheduledFuture<?> sizeCheck()
+    {
+        return sizeCheck;
     }
 
     private static boolean hasIndexWithOwnBuildStatus()
@@ -291,7 +400,7 @@ public class IndexStatusManager
     }
 
     /**
-     * @param onlyIfItFits whether not to send a value too long to be gossiped
+     * @param onlyIfItFits whether not to send a value too long to be gossiped, also when no index reported its status
      */
     private void publish(Map<String, Index.Status> statusMap, boolean onlyIfItFits)
     {
@@ -303,21 +412,166 @@ public class IndexStatusManager
             if (Gossiper.instance.isEnabled())
             {
                 CassandraVersion minVersion = Gossiper.instance.getMinVersion();
-                String newSerializedStatusMap = IndexStatusFormat.toSerializedFormat(minVersion, statusMap);
-                if (onlyIfItFits && !fitsInGossip(newSerializedStatusMap))
-                    return;
-
-                statusPropagationExecutor.submit(() -> {
-                    // schedule gossiper update asynchronously to avoid potential deadlock when another thread is holding
-                    // gossiper taskLock.
-                    VersionedValue value = StorageService.instance.valueFactory.indexStatus(newSerializedStatusMap);
-                    Gossiper.instance.addLocalApplicationState(ApplicationState.INDEX_STATUS, value);
-                });
+                if (onlyIfItFits || !selfReported.isEmpty())
+                {
+                    String serialized = serializeForGossip(minVersion, statusMap);
+                    if (serialized != null)
+                        submit(serialized);
+                    scheduleSizeCheck();
+                }
+                else
+                {
+                    resetSizeState();
+                    submit(IndexStatusFormat.toSerializedFormat(minVersion, statusMap));
+                }
             }
         }
         catch (Exception e)
         {
             logger.warn("Unable to propagate index status: {}", e.getMessage());
+        }
+    }
+
+    private void resetSizeState()
+    {
+        omittedStatuses = 0;
+        statusSent = true;
+        cancelSizeCheck();
+    }
+
+    private void submit(String serialized)
+    {
+        lastSubmitted = serialized;
+        statusPropagationExecutor.submit(() -> {
+            // schedule gossiper update asynchronously to avoid potential deadlock when another thread is holding
+            // gossiper taskLock.
+            VersionedValue value = StorageService.instance.valueFactory.indexStatus(serialized);
+            Gossiper.instance.addLocalApplicationState(ApplicationState.INDEX_STATUS, value);
+        });
+    }
+
+    /**
+     * Serializes the statuses of the local indexes. If they are too long to be gossiped, entries of built indexes that
+     * report their own status are left out, in the order of their names: the peers read a missing entry as
+     * {@link Index.Status#UNKNOWN}, which such an index accepts by default, and prefer the other replicas.
+     *
+     * @return null if the statuses are too long also without these entries
+     */
+    @Nullable
+    private String serializeForGossip(@Nullable CassandraVersion minVersion, Map<String, Index.Status> statusMap)
+    {
+        String complete = IndexStatusFormat.toSerializedFormat(minVersion, statusMap);
+        if (IndexStatusFormat.fitsInGossip(complete))
+        {
+            omittedStatuses = 0;
+            statusSent = true;
+            return complete;
+        }
+
+        List<String> built = new ArrayList<>();
+        for (String index : selfReported)
+        {
+            if (statusMap.get(index) == Index.Status.BUILD_SUCCEEDED)
+                built.add(index);
+        }
+        Collections.sort(built);
+
+        String shortest = IndexStatusFormat.toSerializedFormat(minVersion, without(built, statusMap));
+        if (!IndexStatusFormat.fitsInGossip(shortest))
+        {
+            statusSent = false;
+            noSpamLogger.error("The index status is too long to be gossiped: {} bytes, {} without the {} built " +
+                               "indexes that can be left out, and the limit is {}. It is not sent, and the other " +
+                               "nodes keep the last one they received until this node sends one that fits. Drop " +
+                               "unused indexes.",
+                               TypeSizes.encodedUTF8Length(complete), TypeSizes.encodedUTF8Length(shortest),
+                               built.size(), IndexStatusFormat.MAX_GOSSIP_VALUE_LENGTH);
+            return null;
+        }
+
+        // the value is too long without the first tooFew entries, and fits without the first omitted ones
+        int tooFew = 0;
+        int omitted = built.size();
+        while (omitted - tooFew > 1)
+        {
+            int middle = (tooFew + omitted) >>> 1;
+            Map<String, Index.Status> kept = without(built.subList(0, middle), statusMap);
+            if (IndexStatusFormat.fitsInGossip(IndexStatusFormat.toSerializedFormat(minVersion, kept)))
+                omitted = middle;
+            else
+                tooFew = middle;
+        }
+
+        omittedStatuses = omitted;
+        statusSent = true;
+        noSpamLogger.warn("The index status is too long to be gossiped: {} bytes, and the limit is {}. It is sent " +
+                          "without {} built indexes, and the other nodes prefer other replicas to query them. Drop " +
+                          "unused indexes.",
+                          TypeSizes.encodedUTF8Length(complete), IndexStatusFormat.MAX_GOSSIP_VALUE_LENGTH, omitted);
+        return IndexStatusFormat.toSerializedFormat(minVersion, without(built.subList(0, omitted), statusMap));
+    }
+
+    private static Map<String, Index.Status> without(List<String> indexes, Map<String, Index.Status> statusMap)
+    {
+        Map<String, Index.Status> kept = new HashMap<>(statusMap);
+        for (String index : indexes)
+            kept.remove(index);
+        return kept;
+    }
+
+    /**
+     * @return how many built indexes are left out of the last gossiped statuses of this node, because of their size. It
+     * does not change while the statuses are not sent at all, see {@link #isStatusSent()}
+     */
+    public int getOmittedStatuses()
+    {
+        return omittedStatuses;
+    }
+
+    /**
+     * @return false while the statuses of this node are too long to be sent also without the entries that can be left
+     * out, so that the other nodes have older ones, or none
+     */
+    public boolean isStatusSent()
+    {
+        return statusSent;
+    }
+
+    /**
+     * @return the most bytes that the gossiped statuses of the indexes of the schema can take: in the legacy format,
+     * with the longest status
+     */
+    public static int maxStatusBytes()
+    {
+        return maxStatusBytes(new HashMap<>());
+    }
+
+    /**
+     * @return the same as {@link #maxStatusBytes()} once the schema also has the given index
+     */
+    public static int maxStatusBytes(String keyspace, String createdIndex)
+    {
+        Map<String, Index.Status> statusMap = new HashMap<>();
+        statusMap.put(identifier(keyspace, createdIndex), LONGEST_STATUS);
+        return maxStatusBytes(statusMap);
+    }
+
+    private static int maxStatusBytes(Map<String, Index.Status> statusMap)
+    {
+        addIndexes(Schema.instance.distributedKeyspacesWithLocalStrategy(), statusMap);
+        addIndexes(Schema.instance.getLocalKeyspaces(), statusMap);
+        return TypeSizes.encodedUTF8Length(IndexStatusFormat.toLegacySerializedFormat(statusMap));
+    }
+
+    private static void addIndexes(Keyspaces keyspaces, Map<String, Index.Status> statusMap)
+    {
+        for (KeyspaceMetadata keyspace : keyspaces)
+        {
+            for (TableMetadata table : keyspace.tables)
+            {
+                for (IndexMetadata index : table.indexes)
+                    statusMap.put(identifier(keyspace.name, index.name), LONGEST_STATUS);
+            }
         }
     }
 
@@ -356,7 +610,7 @@ public class IndexStatusManager
         return delta;
     }
 
-    private String identifier(String keyspace, String index)
+    private static String identifier(String keyspace, String index)
     {
         return keyspace + '.' + index;
     }

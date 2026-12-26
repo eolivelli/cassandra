@@ -45,6 +45,7 @@ import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.QualifiedName;
 import org.apache.cassandra.cql3.statements.RawKeyspaceAwareStatement;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget.Type;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.guardrails.Threshold;
@@ -53,12 +54,14 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.internal.CassandraIndex;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Keyspaces;
 import org.apache.cassandra.schema.Keyspaces.KeyspacesDiff;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
@@ -121,6 +124,10 @@ public final class CreateIndexStatement extends AlterSchemaStatement
     private static final String UNKNOWN_INDEX_WARNING = "Index %s was not created. Unknown custom index (%s) is not " +
                                                     "supported. Consult the docs on alternatives (SAI indexes, " +
                                                     "Secondary Indexes).";
+
+    private static final String INDEX_STATUS_SIZE_WARNING =
+        "With the new index %s the gossiped status of the indexes of the schema can take %d bytes, more than the %d " +
+        "that the index %s accepts: the nodes may send it without some of the indexes. Drop unused indexes.";
 
     @VisibleForTesting
     public static final Set<String> DSE_INDEXES = ImmutableSet.of(
@@ -289,7 +296,54 @@ public final class CreateIndexStatement extends AlterSchemaStatement
         if (isUnknownCustomIndexCreateStatement() && INDEX_UNKNOWN_IGNORE.getBoolean())
             return ImmutableSet.of(String.format(UNKNOWN_INDEX_WARNING, indexName, attrs.customClass));
 
-        return ImmutableSet.of();
+        String statusSizeWarning = diff.isEmpty() ? null : statusSizeWarning();
+        return statusSizeWarning == null ? ImmutableSet.of() : ImmutableSet.of(statusSizeWarning);
+    }
+
+    /**
+     * @return a warning if the schema has an index of another class that manages its build status, and the statuses of
+     * all the indexes, the created one included, can be longer than it accepts; or null. The class of the created index
+     * makes its own checks
+     */
+    @Nullable
+    private String statusSizeWarning()
+    {
+        Class<?> createdClass = customIndexClass();
+        int maxBytes = Integer.MAX_VALUE;
+        IndexMetadata limiting = null;
+        for (String name : Schema.instance.getKeyspaces())
+        {
+            Keyspace keyspace = Schema.instance.getKeyspaceInstance(name);
+            if (keyspace == null)
+                continue;
+
+            for (ColumnFamilyStore table : keyspace.getColumnFamilyStores())
+            {
+                for (Index index : table.indexManager.listIndexes())
+                {
+                    if (index.getClass() == createdClass || !index.managesOwnBuildStatus())
+                        continue;
+
+                    int accepted = index.gossipStatusMaxBytes();
+                    if (accepted < maxBytes)
+                    {
+                        maxBytes = accepted;
+                        limiting = index.getIndexMetadata();
+                    }
+                }
+            }
+        }
+        if (limiting == null)
+            return null;
+
+        int bytes = IndexStatusManager.maxStatusBytes();
+        if (bytes <= maxBytes)
+            return null;
+
+        String created = (indexName == null ? "" : indexName + ' ') + "on " + keyspaceName + '.' + tableName;
+        String warning = String.format(INDEX_STATUS_SIZE_WARNING, created, bytes, maxBytes, limiting.name);
+        logger.warn(warning);
+        return warning;
     }
 
     private void validateCustomIndexColumnName(String name)

@@ -50,7 +50,7 @@ public final class IndexStatusFormat
      * The longest gossiped value, in modified UTF-8 bytes, of which {@link TypeSizes#sizeof(String)} accepts to compute
      * the size. This is done for every message with the state of a node, also by the peers that relay it.
      */
-    private static final int MAX_GOSSIP_VALUE_LENGTH = Short.MAX_VALUE;
+    static final int MAX_GOSSIP_VALUE_LENGTH = Short.MAX_VALUE;
 
     /**
      * The longest string, in modified UTF-8 bytes, that {@link java.io.DataOutput#writeUTF(String)} can write.

@@ -490,6 +490,18 @@ public interface Index
     }
 
     /**
+     * The size of the gossiped statuses of all the indexes of a node above which creating an index of another class
+     * gives a warning. Called only when {@link #managesOwnBuildStatus()} is true.
+     *
+     * @return the size in bytes, {@link Integer#MAX_VALUE} for no warning
+     * @see IndexStatusManager#maxStatusBytes()
+     */
+    default int gossipStatusMaxBytes()
+    {
+        return Integer.MAX_VALUE;
+    }
+
+    /**
      * Starts a rebuild of the whole index. Called for a rebuild requested by the user, only when
      * {@link #managesOwnBuildStatus()} is true; the request waits for the returned future. An index that manages its
      * own build status must override this method: the default does nothing and succeeds.

@@ -1081,7 +1081,7 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
             if (current == status && queryableIndexes.contains(indexName) == queryable)
                 return;
 
-            IndexStatusManager.instance.propagateLocalIndexStatus(keyspace.getName(), indexName, status);
+            IndexStatusManager.instance.propagateReportedIndexStatus(keyspace.getName(), indexName, status);
             if (queryable ? queryableIndexes.add(indexName) : queryableIndexes.remove(indexName))
                 logger.info("Index [{}] became {}: it reported {}.", indexName, queryable ? "queryable" : "not-queryable", status);
         }

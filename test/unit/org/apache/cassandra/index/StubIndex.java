@@ -357,6 +357,13 @@ public class StubIndex implements Index
     }
 
     @Override
+    public int gossipStatusMaxBytes()
+    {
+        calls.record("gossipStatusMaxBytes");
+        return Index.super.gossipStatusMaxBytes();
+    }
+
+    @Override
     public int loggedExpressionMaxBytes()
     {
         calls.record("loggedExpressionMaxBytes");
