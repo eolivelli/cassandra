@@ -1128,10 +1128,10 @@ public final class Journal implements AutoCloseable
     }
 
     /**
-     * Asks every copy for a new file, whatever the size of the one it has.
+     * Asks every copy for a new file, whatever the size of the one it has. Its checkpoint has what no record says: the
+     * ends of the transactions.
      */
-    @VisibleForTesting
-    synchronized void requireNewFiles()
+    public synchronized void requireNewFiles()
     {
         for (JournalCopy copy : copies)
             copy.requireNewFile();

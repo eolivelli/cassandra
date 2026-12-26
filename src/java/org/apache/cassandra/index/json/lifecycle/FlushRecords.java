@@ -72,6 +72,7 @@ final class FlushRecords implements TableQueues.GapListener
     private final Journal journal;
     private final TableQueues queues;
     private final TableFlushes flushes;
+    private final Unrecorded unrecorded;
     private final MemtableEpochs epochs;
     /** The flushes whose record is written and whose epoch has not ended, by epoch. Guarded by this. */
     private final Map<Long, Flush> recorded = new HashMap<>();
@@ -82,12 +83,17 @@ final class FlushRecords implements TableQueues.GapListener
     /** Guarded by this. */
     private boolean isClosed;
 
-    FlushRecords(String table, Journal journal, TableQueues queues, TableFlushes flushes)
+    /**
+     * @param unrecorded told of a gap that is not recorded; a flush that is not leaves its epoch open, and its rows
+     * are in the shards
+     */
+    FlushRecords(String table, Journal journal, TableQueues queues, TableFlushes flushes, Unrecorded unrecorded)
     {
         this.table = table;
         this.journal = journal;
         this.queues = queues;
         this.flushes = flushes;
+        this.unrecorded = unrecorded;
         this.epochs = queues.epochs();
     }
 
@@ -128,6 +134,7 @@ final class FlushRecords implements TableQueues.GapListener
         {
             // the write that was dropped goes on
             failed("A gap", t);
+            unrecorded.mark("A gap");
         }
     }
 

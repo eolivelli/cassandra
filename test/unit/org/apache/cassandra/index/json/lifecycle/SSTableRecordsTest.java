@@ -503,24 +503,13 @@ public class SSTableRecordsTest extends CQLTester
         SSTableReader imported = importKeys(table, 10);
         assertThat(shards.sstableRecords().referenced()).containsExactly(imported.descriptor.id);
         table.truncateBlocking();
-        // the table is found without a row: nothing is pending but in the ranges to check, those of the drop and those
-        // of the import, which was not built
-        Awaitility.await().atMost(1, TimeUnit.MINUTES).untilAsserted(() -> {
-            List<Range<Token>> pending = new ArrayList<>();
-            for (PendingEntry entry : shards.pending())
-                pending.addAll(entry.ranges());
-            List<Range<Token>> toCheck = new ArrayList<>(ranges);
-            toCheck.addAll(wholeOf(imported));
-            assertThat(Range.normalize(pending)).isEqualTo(Range.normalize(toCheck));
-        });
-        assertThat(toCheck(shards)).containsOnlyKeys("RECONCILE INCOMPLETE", "IMPORT NOT_INDEXED");
-        assertThat(sources(shards)).isEmpty();
+        // the shards were emptied and the table is found without a row: there is nothing to check either
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.pending().isEmpty());
         assertThat(live(table)).isEmpty();
         assertThat(known(shards)).isEmpty();
         assertThat(state(shards).openTransactions()).isEmpty();
         assertThat(shards.sstableRecords().referenced()).isEmpty();
-        assertThat(toCheck(shards)).containsKeys("RECONCILE INCOMPLETE", "IMPORT NOT_INDEXED").hasSize(2);
-        assertThat(toCheck(shards).get("RECONCILE INCOMPLETE")).isEqualTo(ranges);
+        assertThat(shards.pending()).isEmpty();
     }
 
     /**
@@ -875,7 +864,8 @@ public class SSTableRecordsTest extends CQLTester
         options().flush_wait_timeout = new DurationSpec.LongMillisecondsBound("1h");
         long timeout = TimeUnit.HOURS.toNanos(1);
         SSTableRecords.WaitBudget budget = new SSTableRecords.WaitBudget(Clock.Global.clock());
-        SSTableRecords records = new SSTableRecords(table, shards.journal().journal(), budget);
+        SSTableRecords records = new SSTableRecords(table, shards.journal().journal(), new Unrecorded(() -> {}),
+                                                    budget);
         TimeUUID slow = TimeUUID.Generator.nextTimeUUID();
         try (Fault sync = FaultPoints.delay(SYNC_JOURNAL, 100))
         {

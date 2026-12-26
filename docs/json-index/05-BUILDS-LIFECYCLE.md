@@ -66,7 +66,9 @@ them. A token range of a target is in at most one running range window: the sche
 another of the same target.
 
 The `built` record carries these facts, the ids read and the start sequence, so a replay clears exactly what was cleared
-in memory.
+in memory, but for one thing: no record says that a drop has ended, and in a replay it is still open. So when a build
+ends the last ranges to check, every copy of the journal starts a new file, whose checkpoint has it. A crash before that
+brings these ranges back: they are built again, and nothing is lost.
 
 **A window fails for the slice of a shard** that was not open at some moment between the start of the window and that
 commit (it was closed, opened again, paused, or still *opening*, [section 6.5](04-WRITE-PATH.md)), or that dropped one
@@ -207,6 +209,13 @@ and the version rules skip the rows that the shard has. A build of this kind rea
 leaves out the ranges that have a checked entry, which stay pending. A build of the whole table also reads the pending
 sstables that a compaction has replaced and that are still referenced. A table found without a row when its shards open
 has nothing to read: its range build is recorded at once.
+
+**What ends the checked entries until the checked build exists.** When there is one, `nodetool rebuild_index` refuses
+the queries, ends those that run, empties the shards and builds the whole table: the range build then also ends the
+checked entries of before. A truncate empties the shards too. The same rebuild is needed after a change of the table
+went on without its record (an error, not a slow journal): the pending set may then lack what the shards lack, so the
+index answers no query until it. A stream or an import whose hook failed is recorded once the table has its sstables,
+and needs none.
 
 - **Cost.** A scan selects the sstables that meet the slice of its shard and references them until it ends, so those
   compacted meanwhile stay on disk. It takes the bytes it reads from the limit of the compactions

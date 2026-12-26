@@ -78,7 +78,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * A small sstable that is pending is referenced from its entry in the tracker until it is no longer pending, so that
  * its rows can be read, with the deletions that a compaction purges. When another one leaves the table, a
  * {@code pending} record turns its entries into ranges to check. What the builds read is no longer pending, but for the
- * ranges to check: a build adds the rows that the index lacks, and removes no document.
+ * ranges to check: a build adds the rows that the index lacks, and removes no document. One into shards that were
+ * emptied before (see {@link #emptied}) ends those too.
  * <p>
  * The operation waits for its record at most {@code flush_wait_timeout}, after the reads that make the one of received
  * sstables, which have a limit of their own. It goes on without it: a record that a crash loses is work for the next
@@ -106,6 +107,7 @@ final class SSTableRecords implements BuildRecords
 
     private final ColumnFamilyStore table;
     private final Journal journal;
+    private final Unrecorded unrecorded;
     private final WaitBudget rewrites;
     /** Held to compare the keys received with those of the table and to record them, which reads files. */
     private final Object receiving = new Object();
@@ -113,19 +115,28 @@ final class SSTableRecords implements BuildRecords
     private final Map<TimeUUID, List<SSTableReader>> arriving = new HashMap<>();
     /** The references to small pending sstables. Guarded by this. */
     private final Map<SSTableId, Ref<SSTableReader>> references = new HashMap<>();
+    /**
+     * The ranges to check of the records before this sequence hold no document that the table lacks: the shards were
+     * emptied after them. 0 before the first time. Guarded by this.
+     */
+    private long emptiedBefore;
     /** Guarded by this. */
     private boolean isClosed;
 
-    SSTableRecords(ColumnFamilyStore table, Journal journal)
+    /**
+     * @param unrecorded told of what is not recorded
+     */
+    SSTableRecords(ColumnFamilyStore table, Journal journal, Unrecorded unrecorded)
     {
-        this(table, journal, new WaitBudget(Clock.Global.clock()));
+        this(table, journal, unrecorded, new WaitBudget(Clock.Global.clock()));
     }
 
     @VisibleForTesting
-    SSTableRecords(ColumnFamilyStore table, Journal journal, WaitBudget rewrites)
+    SSTableRecords(ColumnFamilyStore table, Journal journal, Unrecorded unrecorded, WaitBudget rewrites)
     {
         this.table = table;
         this.journal = journal;
+        this.unrecorded = unrecorded;
         this.rewrites = rewrites;
     }
 
@@ -140,9 +151,16 @@ final class SSTableRecords implements BuildRecords
     }
 
     /**
-     * What the caller does goes on without the record.
+     * What the caller does goes on without the record: the index does not know what it lacks, and refuses its queries
+     * until it is built from empty shards.
      */
     private void failed(String what, Throwable t)
+    {
+        notRecorded(what, t);
+        unrecorded.mark(what);
+    }
+
+    private void notRecorded(String what, Throwable t)
     {
         if (t instanceof OutOfMemoryError)
             throw (OutOfMemoryError) t;
@@ -160,10 +178,11 @@ final class SSTableRecords implements BuildRecords
     {
         if (operation == OperationType.DROP_TABLE || inputs.isEmpty() && outputs.isEmpty())
             return;
+        // a transaction that removes nothing brings rows that the index has not seen
+        boolean isReceived = stream != null || inputs.isEmpty();
         try
         {
-            // a transaction that removes nothing brings rows that the index has not seen
-            if (stream != null || inputs.isEmpty())
+            if (isReceived)
                 await(recordReceived(transaction, ReceivedSSTables.kindOf(stream), outputs, false),
                       timeoutNanos());
             else if (DROPS.contains(operation))
@@ -173,7 +192,12 @@ final class SSTableRecords implements BuildRecords
         }
         catch (Throwable t)
         {
-            failed("The operation " + operation + ' ' + transaction, t);
+            String what = "The operation " + operation + ' ' + transaction;
+            // what is received is recorded once the table has it
+            if (isReceived)
+                notRecorded(what, t);
+            else
+                failed(what, t);
         }
     }
 
@@ -766,7 +790,8 @@ final class SSTableRecords implements BuildRecords
         }
         catch (Throwable t)
         {
-            failed("The build of " + slice, t);
+            // the entries stay
+            notRecorded("The build of " + slice, t);
         }
     }
 
@@ -787,13 +812,38 @@ final class SSTableRecords implements BuildRecords
         }
         catch (Throwable t)
         {
-            failed("The absence of rows", t);
+            notRecorded("The absence of rows", t);
         }
+    }
+
+    /**
+     * The shards were emptied, and what they had for the entries before the sequence is gone: the next builds end the
+     * ranges to check among them.
+     *
+     * @param before given by {@link #begin} before the shards were emptied
+     */
+    synchronized void emptied(long before)
+    {
+        emptiedBefore = before;
+    }
+
+    /** @return whether the shards may hold documents of rows that the table lacks */
+    boolean hasRangesToCheck()
+    {
+        return journal.read(state -> state.hasRangesToCheck(TARGET));
     }
 
     /** Guarded by this. */
     private void recordRangeBuilt(Range<Token> range, long begun)
     {
+        if (emptiedBefore > 0 && hasRangesToCheck())
+        {
+            journal.append(new JournalRecord.Built(CodedValue.of(JournalRecord.BuiltKind.RANGE_BUILD), TARGET,
+                                                   List.of(range), List.of(), Math.min(emptiedBefore, begun)));
+            // a replay does not know that the drops have ended, and leaves their ranges to check
+            if (!hasRangesToCheck())
+                journal.requireNewFiles();
+        }
         journal.append(state -> {
             List<Range<Token>> built = state.withoutThoseToCheck(TARGET, List.of(range));
             return built.isEmpty() ? null

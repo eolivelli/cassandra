@@ -1148,6 +1148,17 @@ public final class JournalState
         return left.ranges();
     }
 
+    /** @return whether the target has ranges to check, but for those of sstables */
+    public boolean hasRangesToCheck(Target target)
+    {
+        for (Key key : pending.keySet())
+        {
+            if (key.target.equals(target) && key.source == null && isChecked(key.mode))
+                return true;
+        }
+        return false;
+    }
+
     private static PendingEntry entryOf(Key key, Entry entry)
     {
         return new PendingEntry(key.target, entry.ranges.ranges(), key.source, key.mode, key.cause, key.report,

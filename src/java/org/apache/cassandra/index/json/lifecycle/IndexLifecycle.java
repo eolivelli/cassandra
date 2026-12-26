@@ -56,6 +56,7 @@ import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
 import org.apache.cassandra.index.json.read.IndexReads;
+import org.apache.cassandra.index.json.read.RunningQueries;
 import org.apache.cassandra.index.json.status.IndexStatus;
 import org.apache.cassandra.index.json.write.IndexWrites;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -562,7 +563,7 @@ public final class IndexLifecycle
     {
         LiveShards open = shards;
         boolean covers = open != null && checked && shardsFailure == null && awaited.isEmpty()
-                         && open.builds().isDone();
+                         && open.unrecordedChange() == null && open.builds().isDone();
         if (covers == covered)
             return;
         covered = covers;
@@ -588,6 +589,7 @@ public final class IndexLifecycle
 
     private synchronized void reportJournal()
     {
+        reportCoverage();
         reportStatus();
     }
 
@@ -765,20 +767,49 @@ public final class IndexLifecycle
     }
 
     /**
-     * Builds the rows of the table again, and goes on after a build that was stopped.
+     * Builds the rows of the table again, and goes on after a build that was stopped. When the shards may hold
+     * documents that the table lacks, or miss rows that the journal does not know of, they are emptied first, and the
+     * index refuses its queries until the build ends.
      *
      * @return completed when they are built, or with the reason why they are not
      * @see Index#rebuild()
      */
-    public synchronized Future<?> rebuild()
+    public Future<?> rebuild()
     {
         LiveShards open = shards;
+        if (open == null || !open.needsEmptyShards())
+            return rebuild(open, false);
+        long voids = voidChecks();
+        reportCoverage();
+        RunningQueries.node().end(table.metadata().id, "The JSON index is built again from empty shards");
+        // not under the lock: it waits for the shards
+        open.truncate(closeTimeoutMillis(), TimeUnit.MILLISECONDS);
+        String failure = open.queues().failure();
+        if (failure != null)
+            shardsFailed(failure);
+        else
+            emptied(open, voids);
+        return rebuild(open, true);
+    }
+
+    private synchronized void emptied(LiveShards open, long voids)
+    {
+        if (voids != this.voids || shards != open)
+            return;
+        checked = haveEarlierWritesEnded();
+        // the check that ran was voided, and asks for a build of its own
+        if (!checked)
+            new WritesCheck(open, voids, new AsyncPromise<>()).schedule();
+    }
+
+    private synchronized Future<?> rebuild(@Nullable LiveShards open, boolean isEmptied)
+    {
         if (open == null || shardsFailure != null)
             return ImmediateFuture.failure(new IllegalStateException(
                 "JSON index " + view.metadata().name + " on " + table.metadata() + " cannot be rebuilt: " +
                 (shardsFailure == null ? "it has no open shard" : shardsFailure)));
         // left by imports that failed, whose sstables may be in the table: the index waits for this build instead
-        boolean missesRows = !awaited.isEmpty();
+        boolean missesRows = isEmptied || !awaited.isEmpty();
         awaited.clear();
         findReceived(open);
         Future<?> rebuild = open.builds().rebuild(missesRows);

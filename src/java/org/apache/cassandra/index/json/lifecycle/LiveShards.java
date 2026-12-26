@@ -135,6 +135,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private final TableFlushes flushes;
     private final FlushRecords records;
     private final SSTableRecords sstables;
+    private final Unrecorded unrecorded;
     private final TableBuilds builds;
     private final TableEngineSettings settings;
     private final DocumentSettings documents;
@@ -161,6 +162,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                        TableFlushes flushes,
                        FlushRecords records,
                        SSTableRecords sstables,
+                       Unrecorded unrecorded,
                        TableBuilds builds,
                        TableEngineSettings settings,
                        DocumentSettings documents,
@@ -179,6 +181,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         this.flushes = flushes;
         this.records = records;
         this.sstables = sstables;
+        this.unrecorded = unrecorded;
         this.builds = builds;
         this.settings = settings;
         this.documents = documents;
@@ -197,8 +200,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      * @param writes of the index, which queue nothing yet
      * @param failed told once, with the reason, when a shard fails or a write is dropped without being indexed
      * @param buildEnded told when a build ends
-     * @param journalChanged told when {@link #journalFailure} changes, by a thread that must not wait nor take a
-     * lock
+     * @param journalChanged told when {@link #journalFailure} or {@link #unrecordedChange} changes, by a thread that
+     * must not wait nor take a lock
      */
     static LiveShards open(ColumnFamilyStore table,
                            IndexView view,
@@ -248,6 +251,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         TableFlushes flushes = null;
         FlushRecords records = null;
         SSTableRecords sstables = null;
+        Unrecorded unrecorded = new Unrecorded(journalChanged);
         try
         {
             for (int id = 0; id < planned.size(); id++)
@@ -291,10 +295,10 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             queues = TableQueues.of(table, view, pool, journal.bootCounter(), writes.metrics());
             queues.open(shardQueues, partitioner);
             flushes = new TableFlushes(queues, NodeFlushes.node(), journal.bootCounter(), journal::durableSequence);
-            records = new FlushRecords(name, journal.journal(), queues, flushes);
+            records = new FlushRecords(name, journal.journal(), queues, flushes, unrecorded);
             // before the first write, which a shard may drop
             queues.listenToGaps(records);
-            sstables = new SSTableRecords(table, journal.journal());
+            sstables = new SSTableRecords(table, journal.journal(), unrecorded);
             writes.open(queues);
             refreshes = RefreshScheduler.node().register(queues, settings::maxBufferedBytes, failed,
                                                          reason -> IndexReads.unavailable(table.metadata(), reason));
@@ -324,7 +328,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         logger.info("JSON index {} on {} opened {} shards in {}", view.metadata().name, name, shards.size(),
                     indexDirectories);
         return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, journal, queues, refreshes,
-                              flushes, records, sstables,
+                              flushes, records, sstables, unrecorded,
                               new TableBuilds(table, queues, view.column(), buildEnded, flushes, sstables), settings,
                               documents, node, writes);
     }
@@ -494,6 +498,16 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         return journal.failure();
     }
 
+    /**
+     * @return a change of the table that went on without its record, {@code null} when there is none: {@link #pending}
+     * then lacks what the index lacks, which answers no query until it is built from empty shards
+     */
+    @Nullable
+    public String unrecordedChange()
+    {
+        return unrecorded.change();
+    }
+
     /** @return what the journal records of the flushes of the table */
     FlushRecords records()
     {
@@ -514,6 +528,15 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     public List<PendingEntry> pending()
     {
         return sstables.pending();
+    }
+
+    /**
+     * @return whether a build of the whole table would leave the index unable to answer: the shards may hold documents
+     * that the table lacks, which a build does not remove, or lack what is not known
+     */
+    boolean needsEmptyShards()
+    {
+        return unrecorded.change() != null || sstables.hasRangesToCheck();
     }
 
     @Override
@@ -627,7 +650,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     /**
-     * Empties the shards for a truncate of the table, see {@link TableQueues#truncate}; nothing once the shards close.
+     * Empties the shards for a truncate of the table or a build from nothing, see {@link TableQueues#truncate};
+     * nothing once the shards close.
      * What touches a file runs on a thread of the node for truncates, and this returns after the timeout at the
      * latest: the shards that are not emptied then fail. The thread left behind goes on until the disk lets it: it
      * keeps the close of the shards waiting, and counts as work in the data directory. While it runs, the next
@@ -657,11 +681,18 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                     synchronized (changeLock)
                     {
                         sstables.truncating();
+                        // after its record, which has the ranges of the sstables no longer referenced
+                        long before = sstables.begin();
+                        long marks = unrecorded.marks();
                         queues.truncate(barriers, timeout, unit, journal.bootCounter(),
                                         journal.durableSequence());
                         // no shard has a document of them; an index that failed stays so until it is dropped
                         if (queues.failure() == null)
+                        {
                             records.retire(epochs);
+                            sstables.emptied(before);
+                            unrecorded.clear(marks);
+                        }
                     }
                     return null;
                 });

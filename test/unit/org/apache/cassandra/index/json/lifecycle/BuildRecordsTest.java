@@ -18,12 +18,16 @@ package org.apache.cassandra.index.json.lifecycle;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import org.awaitility.Awaitility;
 import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 import org.junit.After;
 import org.junit.Before;
@@ -41,6 +45,9 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.builds.TableBuilds;
+import org.apache.cassandra.index.json.engine.QueryDescription;
+import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
@@ -49,6 +56,7 @@ import org.apache.cassandra.index.json.journal.JournalHeader;
 import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.journal.StoredJournal;
 import org.apache.cassandra.index.json.journal.Target;
+import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.streaming.StreamOperation;
@@ -63,14 +71,22 @@ import static org.assertj.core.api.Assertions.assertThat;
  * nothing else.
  */
 @RunWith(BMUnitRunner.class)
-@BMRule(name = "a commit of a shard",
-        targetClass = "org.apache.cassandra.index.json.shard.IndexShard",
-        targetMethod = "commit",
-        targetLocation = FaultPointRule.AT_ENTRY,
-        action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" + BuildRecordsTest.COMMIT + "\")")
+@BMRules(rules = { @BMRule(name = "a commit of a shard",
+                           targetClass = "org.apache.cassandra.index.json.shard.IndexShard",
+                           targetMethod = "commit",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    BuildRecordsTest.COMMIT + "\")"),
+                   @BMRule(name = "the record of a drop",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.SSTableRecords",
+                           targetMethod = "recordDropped",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    BuildRecordsTest.DROP + "\")") })
 public class BuildRecordsTest extends CQLTester
 {
     static final String COMMIT = "commit of a shard";
+    static final String DROP = "record of a drop";
 
     @Rule
     public FaultRule faults = new FaultRule();
@@ -300,5 +316,88 @@ public class BuildRecordsTest extends CQLTester
         records.tableIsEmpty();
         assertThat(records.pending()).hasSize(1);
         assertThat(records.pending().get(0).mode().is(PendingEntry.Mode.CHECKED)).isTrue();
+
+        // unlike a rebuild that the user asks for, which first empties the shards
+        rebuildFromEmptyShards(shards);
+    }
+
+    /** @return the documents of the shards, those of rows that the table lacks included */
+    private static long documents(LiveShards shards) throws IOException
+    {
+        long documents = 0;
+        for (IndexShard shard : shards.shards())
+        {
+            shard.engine().refresh();
+            try (ShardReader reader = shard.engine().acquireReader())
+            {
+                documents += reader.count(QueryDescription.everyDocument(), TokenIntervals.ALL, () -> false);
+            }
+        }
+        return documents;
+    }
+
+    private void rebuildFromEmptyShards(LiveShards shards) throws Throwable
+    {
+        assertThat(shards.needsEmptyShards()).isTrue();
+        long rows = execute("SELECT k FROM %s").size();
+        JsonIndex rebuilt = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(index);
+        CompletableFuture<? extends Future<?>> rebuild;
+        try (Fault commit = FaultPoints.stop(COMMIT))
+        {
+            // the emptied shards are committed first
+            rebuild = CompletableFuture.supplyAsync(rebuilt::rebuild);
+            commit.awaitHit();
+            assertThat(status()).isNotEqualTo(Index.Status.BUILD_SUCCEEDED);
+        }
+        rebuild.get(1, TimeUnit.MINUTES).get(1, TimeUnit.MINUTES);
+        awaitBuilt();
+        assertThat(shards.needsEmptyShards()).isFalse();
+        // the new files say that the drops have ended
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> stored(shards).isEmpty());
+        assertThat(documents(shards)).isEqualTo(rows);
+    }
+
+    /** What went on without its record may be missed by the index and by the journal: no query is answered. */
+    @Test
+    public void testChangeWithoutARecord() throws Throwable
+    {
+        createDocuments();
+        insert(0, 100);
+        flush();
+        SSTableReader sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next();
+        LiveShards shards = createIndex();
+        awaitBuilt();
+        assertThat(shards.unrecordedChange()).isNull();
+        try (Fault drop = FaultPoints.fail(DROP, () -> new IllegalStateException("test")))
+        {
+            shards.sstableRecords().committing(TimeUUID.Generator.nextTimeUUID(), OperationType.REMOVE_UNREADEABLE,
+                                               null, List.of(sstable), List.of());
+            drop.awaitHit();
+        }
+        assertThat(shards.unrecordedChange()).isNotNull();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> status() != Index.Status.BUILD_SUCCEEDED);
+        rebuildFromEmptyShards(shards);
+        assertThat(shards.unrecordedChange()).isNull();
+    }
+
+    /** An addition that is not recorded before the table has its sstables is recorded then. */
+    @Test
+    public void testAdditionWithoutARecord() throws Throwable
+    {
+        createDocuments();
+        insert(0, 100);
+        flush();
+        SSTableReader sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next();
+        LiveShards shards = createIndex();
+        awaitBuilt();
+        SSTableRecords records = shards.sstableRecords();
+        // fails before the record
+        records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, StreamOperation.BOOTSTRAP,
+                           List.of(), Collections.singletonList(null));
+        assertThat(shards.unrecordedChange()).isNull();
+        assertThat(records.pending()).isEmpty();
+        records.added(List.of(sstable), false);
+        assertThat(shards.unrecordedChange()).isNull();
+        assertThat(status()).isEqualTo(Index.Status.BUILD_SUCCEEDED);
     }
 }
