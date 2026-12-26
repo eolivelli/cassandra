@@ -19,8 +19,10 @@ package org.apache.cassandra.index.json.lifecycle;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,9 +48,12 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.json.builds.TableBuilds;
+import org.apache.cassandra.index.json.builds.UnbuiltRanges;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
 import org.apache.cassandra.index.json.read.IndexReads;
 import org.apache.cassandra.index.json.status.IndexStatus;
@@ -59,12 +64,14 @@ import org.apache.cassandra.notifications.INotification;
 import org.apache.cassandra.notifications.INotificationConsumer;
 import org.apache.cassandra.notifications.MemtableDiscardedNotification;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
+import org.apache.cassandra.notifications.SSTableListChangedNotification;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaChangeListener;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.ViewMetadata;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.TimeUUID;
@@ -94,8 +101,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * writes that took no indexer before have ended, which a scheduled poll checks, and the table then has no sstable and
  * no memtable with a row, or a build has read its rows; after a truncate, the same. An sstable that the table gets
  * other than by a flush, as streaming and imports give, makes it building again until its rows are built, unless a
- * small repair streams it; a shard that fails or a write dropped without being indexed makes it failed. A change of the
- * schema of the table keeps what the index reports.
+ * small repair streams it, or a node that leaves or moves: only the tokens of such an sstable are then reported as not
+ * indexed by the reads (see {@link TableBuilds#unbuilt}). A shard that fails or a write dropped without being indexed
+ * makes it failed. A change of the schema of the table keeps what the index reports.
  * <p>
  * An inert index, outside a running node, registers and does nothing else: it opens nothing, starts nothing, listens
  * to nothing, reports nothing and deletes nothing.
@@ -181,6 +189,12 @@ public final class IndexLifecycle
      * index building until a rebuild or a truncate. Guarded by this.
      */
     private final Map<TimeUUID, Set<Descriptor>> awaited = new HashMap<>();
+    /**
+     * The same for the streams whose tokens alone are not indexed until the build. A stream that fails once the table
+     * has its sstables, as when their backup fails, tells nothing: its tokens stay refused until a rebuild or a
+     * truncate (see {@link #findReceived}). Guarded by this.
+     */
+    private final Map<TimeUUID, Set<Descriptor>> byRange = new HashMap<>();
     /** Completed when the last initialization task ends. */
     private volatile AsyncPromise<Void> initialization = new AsyncPromise<>();
 
@@ -527,8 +541,15 @@ public final class IndexLifecycle
     {
         if (voids != this.voids || shards != open)
             return;
-        if (!holdsNoRow)
+        if (holdsNoRow)
+        {
+            open.builds().tableIsEmpty();
+        }
+        else
+        {
+            findReceived(open);
             open.builds().buildTable();
+        }
         checked = true;
         reportCoverage();
     }
@@ -572,7 +593,8 @@ public final class IndexLifecycle
     /**
      * Records the flush, which waits for its record. For the other transactions, keeps which sstables a repair
      * streams, which the notification that the table has them does not say, and refuses the queries that would need
-     * those of another stream or of an import.
+     * those of another stream or of an import: those of their tokens for the streams of {@link #isRefusedByRange},
+     * else all.
      *
      * @see Index.Group#onSSTablesCommitting
      */
@@ -594,12 +616,59 @@ public final class IndexLifecycle
             sstablesCommitting(open, transactionId, operation, stream, inputs, outputs);
     }
 
-    private synchronized void sstablesCommitting(LiveShards open,
-                                                 TimeUUID transactionId,
-                                                 OperationType operation,
-                                                 @Nullable StreamOperation stream,
-                                                 Collection<SSTableReader> inputs,
-                                                 Collection<SSTableReader> outputs)
+    private void sstablesCommitting(LiveShards open,
+                                    TimeUUID transactionId,
+                                    OperationType operation,
+                                    @Nullable StreamOperation stream,
+                                    Collection<SSTableReader> inputs,
+                                    Collection<SSTableReader> outputs)
+    {
+        if (!isRefusedByRange(stream))
+        {
+            refuseByNode(open, transactionId, operation, stream, inputs, outputs);
+            return;
+        }
+        // looks for keys in the sstables, so without the lock
+        Map<Descriptor, TokenIntervals> tokens = tokensOf(outputs);
+        synchronized (this)
+        {
+            open.builds().unbuilt().add(tokens);
+            byRange.put(transactionId, descriptors(outputs));
+        }
+    }
+
+    /**
+     * After the end of these the other replicas of the ranges that a node receives are those that had them before, with
+     * their rows indexed: at most one replica of each range is new, but for a move in a small cluster. For the streams
+     * of a bootstrap or a rebuild a node receives all its ranges at once, and an import or a bulk load writes to every
+     * replica.
+     */
+    private static boolean isRefusedByRange(@Nullable StreamOperation stream)
+    {
+        return stream == StreamOperation.DECOMMISSION
+               || stream == StreamOperation.REGION_DECOMMISSION
+               || stream == StreamOperation.RESTORE_REPLICA_COUNT
+               || stream == StreamOperation.RELOCATION;
+    }
+
+    private static Map<Descriptor, TokenIntervals> tokensOf(Collection<SSTableReader> sstables)
+    {
+        List<Token> ring = StorageService.instance.getTokenMetadata().sortedTokens();
+        Map<Descriptor, TokenIntervals> tokens = new HashMap<>();
+        for (SSTableReader sstable : sstables)
+            tokens.put(sstable.descriptor, UnbuiltRanges.tokensOf(sstable, ring));
+        return tokens;
+    }
+
+    /**
+     * Refuses every query until the sstables of a stream or an import are built, except those of a small repair.
+     */
+    private synchronized void refuseByNode(LiveShards open,
+                                           TimeUUID transactionId,
+                                           OperationType operation,
+                                           @Nullable StreamOperation stream,
+                                           Collection<SSTableReader> inputs,
+                                           Collection<SSTableReader> outputs)
     {
         if (stream == StreamOperation.REPAIR || stream == StreamOperation.REGION_REPAIR)
         {
@@ -621,6 +690,9 @@ public final class IndexLifecycle
             open.records().aborted(transactionId);
         repaired.remove(transactionId);
         awaited.remove(transactionId);
+        Set<Descriptor> refused = byRange.remove(transactionId);
+        if (refused != null && open != null)
+            open.builds().unbuilt().remove(refused);
         reportCoverage();
     }
 
@@ -634,7 +706,8 @@ public final class IndexLifecycle
 
     /**
      * Asks for the build of the rows of sstables that the table got other than by a flush. The index refuses its
-     * queries until then, except for a repair that brings few rows (see {@link TableBuilds#isLargeRepair}): this
+     * queries until then, or those of the tokens of the sstables alone after a stream of
+     * {@link #isRefusedByRange}, except for a repair that brings few rows (see {@link TableBuilds#isLargeRepair}): this
      * replica lacked those rows, or had older versions of them, before the repair too, and the index of every replica
      * that a repair writes to would refuse at once. A failed build ends the exception.
      */
@@ -643,14 +716,20 @@ public final class IndexLifecycle
         Set<Descriptor> added = descriptors(notification.added);
         boolean smallRepair = repaired.values().remove(added);
         awaited.values().remove(added);
+        boolean tokensRefused = byRange.values().remove(added);
         LiveShards open = shards;
         if (open == null)
             return;
         List<SSTableReader> sstables = new ArrayList<>();
         for (SSTableReader sstable : notification.added)
             sstables.add(sstable);
+        TableBuilds.Coverage coverage = TableBuilds.Coverage.AWAITED;
+        if (tokensRefused)
+            coverage = TableBuilds.Coverage.BY_RANGE;
         // other repairs may have come since its transaction
-        open.builds().buildSSTables(sstables, !smallRepair || open.builds().isLargeRepair(sstables));
+        else if (smallRepair && !open.builds().isLargeRepair(sstables))
+            coverage = TableBuilds.Coverage.IGNORED;
+        open.builds().buildSSTables(sstables, coverage);
         reportCoverage();
     }
 
@@ -670,9 +749,48 @@ public final class IndexLifecycle
         // left by imports that failed, whose sstables may be in the table: the index waits for this build instead
         boolean missesRows = !awaited.isEmpty();
         awaited.clear();
+        findReceived(open);
         Future<?> rebuild = open.builds().rebuild(missesRows);
         reportCoverage();
         return rebuild;
+    }
+
+    /**
+     * Before a build of the whole table: gives it the sstables of the streams by range that the table has already,
+     * which the build reads. The others stay refused: their stream runs. One whose notification comes later is built
+     * again. Guarded by this.
+     */
+    private void findReceived(LiveShards open)
+    {
+        if (byRange.isEmpty())
+            return;
+        Set<Descriptor> live = descriptors(table.getLiveSSTables());
+        for (Set<Descriptor> received : byRange.values())
+        {
+            // the table gets all of them at once, or none
+            if (live.containsAll(received))
+                open.builds().sstablesFound(received);
+        }
+    }
+
+    /**
+     * Finds the sstables of the streams by range that leave the table, by a compaction or a truncate, without a
+     * notification that it had them.
+     */
+    private synchronized void sstablesRemoved(Collection<SSTableReader> removed)
+    {
+        LiveShards open = shards;
+        if (byRange.isEmpty() || open == null)
+            return;
+        Set<Descriptor> gone = descriptors(removed);
+        for (Iterator<Set<Descriptor>> i = byRange.values().iterator(); i.hasNext(); )
+        {
+            Set<Descriptor> received = i.next();
+            if (Collections.disjoint(received, gone))
+                continue;
+            open.builds().sstablesFound(received);
+            i.remove();
+        }
     }
 
     /**
@@ -697,6 +815,10 @@ public final class IndexLifecycle
                 sstablesAdded(added);
             else if (open != null)
                 open.records().flushed(added.memtable().get(), Lists.newArrayList(added.added));
+        }
+        else if (notification instanceof SSTableListChangedNotification)
+        {
+            sstablesRemoved(((SSTableListChangedNotification) notification).removed);
         }
         else if (notification instanceof MemtableDiscardedNotification)
         {

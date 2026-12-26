@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.lifecycle;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -137,8 +138,8 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
     }
 
     /**
-     * Every node that takes ranges of one that leaves refuses the queries, whatever their ranges, until it has built
-     * them. A build that is stopped goes on when the user asks for it.
+     * A node that takes ranges of one that leaves reports those as not indexed until it has built them, and the other
+     * replica of each answers. A build that is stopped goes on when the user asks for it.
      */
     @Test
     public void testQueriesDuringTheBuildsOfADecommission() throws Throwable
@@ -155,7 +156,7 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
             for (IInvokableInstance node : survivors)
                 holdBuilds(node, true);
             cluster.get(3).nodetoolResult("decommission", "--force").asserts().success();
-            assertRefused(cluster);
+            assertAnsweredAtOne(cluster, expected);
 
             for (IInvokableInstance node : survivors)
             {
@@ -164,10 +165,62 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
                 awaitBuild(node, false);
                 holdBuilds(node, false);
             }
-            assertRefused(cluster);
+            assertAnsweredAtOne(cluster, expected);
             for (IInvokableInstance node : survivors)
                 node.nodetoolResult("rebuild_index", KEYSPACE, "docs", "docs_index").asserts().success();
             // the coordinator learns the status of the other node by gossip
+            Awaitility.await().atMost(3, TimeUnit.MINUTES).ignoreExceptions()
+                      .until(() -> keys(cluster.coordinator(1).execute(QUERY, ALL)).equals(expected));
+        }
+    }
+
+    /**
+     * A node that takes the range that another one gives up by moving reports it as not indexed until it has built it,
+     * and the other replicas answer.
+     */
+    @Test
+    public void testQueriesDuringTheBuildsOfAMove() throws Throwable
+    {
+        try (Cluster cluster = cluster(4, 3))
+        {
+            Set<Integer> expected = new TreeSet<>();
+            for (int key = 0; key < 300; key++)
+            {
+                cluster.coordinator(1).execute(insert(key, 1, 10), ALL);
+                expected.add(key);
+            }
+            for (IInvokableInstance node : cluster)
+                holdBuilds(node, true);
+            // half of its part of the ring goes to node 1, and so gets node 3 as a new replica
+            long before = Long.parseLong(cluster.get(3).config().getString("initial_token"));
+            long own = Long.parseLong(cluster.get(4).config().getString("initial_token"));
+            String token = Long.toString(before + (own - before) / 2);
+            cluster.get(4).nodetoolResult("move", "--", token).asserts().success();
+
+            awaitBuild(cluster.get(3), true);
+            int refused = cluster.get(3).callOnInstance(() -> index().lifecycle().shards().unindexedRanges());
+            assertThat(refused).isPositive();
+            for (int coordinator = 1; coordinator <= 4; coordinator++)
+            {
+                for (ConsistencyLevel level : List.of(ONE, QUORUM))
+                {
+                    assertThat(keys(cluster.coordinator(coordinator).execute(QUERY, level)))
+                    .as("coordinator %s, %s", coordinator, level).isEqualTo(expected);
+                    assertThat(keys(cluster.coordinator(coordinator).execute(QUERY + " LIMIT 100", level)))
+                    .as("coordinator %s, %s", coordinator, level).hasSize(100);
+                    List<Integer> paged = new ArrayList<>();
+                    cluster.coordinator(coordinator).executeWithPaging(QUERY, level, 7)
+                           .forEachRemaining(row -> paged.add((Integer) row[0]));
+                    assertThat(paged).as("coordinator %s, %s", coordinator, level).hasSameSizeAs(expected);
+                    assertThat(new TreeSet<>(paged)).as("coordinator %s, %s", coordinator, level).isEqualTo(expected);
+                }
+                int from = coordinator;
+                assertThatThrownBy(() -> cluster.coordinator(from).execute(QUERY, ALL))
+                .satisfies(e -> assertThat(Throwables.getStackTraceAsString(e)).contains("INDEX_NOT_AVAILABLE"));
+            }
+
+            for (IInvokableInstance node : cluster)
+                holdBuilds(node, false);
             Awaitility.await().atMost(3, TimeUnit.MINUTES).ignoreExceptions()
                       .until(() -> keys(cluster.coordinator(1).execute(QUERY, ALL)).equals(expected));
         }
@@ -194,14 +247,20 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
         }
     }
 
-    private static void assertRefused(Cluster cluster)
+    /** The queries that need one replica of each range get every row, and those that need both are refused. */
+    private static void assertAnsweredAtOne(Cluster cluster, Set<Integer> expected)
     {
         for (int coordinator = 1; coordinator <= 2; coordinator++)
         {
             int from = coordinator;
-            assertThatThrownBy(() -> cluster.coordinator(from).execute(QUERY, ONE))
-            .satisfies(e -> assertThat(Throwables.getStackTraceAsString(e)).containsAnyOf("INDEX_BUILD_IN_PROGRESS",
-                                                                                         "INDEX_NOT_AVAILABLE"));
+            assertThat(keys(cluster.coordinator(from).execute(QUERY, ONE))).as("coordinator %s", from)
+                                                                           .isEqualTo(expected);
+            Set<Integer> paged = new TreeSet<>();
+            cluster.coordinator(from).executeWithPaging(QUERY, ONE, 7)
+                   .forEachRemaining(row -> paged.add((Integer) row[0]));
+            assertThat(paged).as("coordinator %s", from).isEqualTo(expected);
+            assertThatThrownBy(() -> cluster.coordinator(from).execute(QUERY, ALL))
+            .satisfies(e -> assertThat(Throwables.getStackTraceAsString(e)).contains("INDEX_NOT_AVAILABLE"));
         }
     }
 

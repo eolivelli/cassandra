@@ -56,6 +56,9 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         long failedBuilds();
 
         long readsInReducedMode();
+
+        /** @return the token ranges that the reads report as not indexed */
+        int unindexedRanges();
     }
 
     /**
@@ -82,6 +85,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         gauge("FailedShards", open, Shards::failedShards);
         gauge("BuildFailures", open, Shards::failedBuilds);
         gauge("ReadsInReducedMode", open, Shards::readsInReducedMode);
+        gauge("UnindexedRanges", open, Shards::unindexedRanges);
     }
 
     private void gauge(String name, Supplier<Shards> open, ToLongFunction<Shards> value)

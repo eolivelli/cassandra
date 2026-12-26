@@ -59,18 +59,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Changes of the nodes of a cluster with three replicas, while clients write and search through the nodes that stay:
- * every write is accepted and ends in the index of each of its replicas, and a search gives a right answer or fails
- * because an index is being built. The same is done with an SAI index, which never refuses.
+ * every write is accepted and ends in the index of each of its replicas, and every search gives a right answer, also
+ * while indexes are being built. The same is done with an SAI index.
  */
 public abstract class DataApiTopologyTester extends DataApiClusterTester
 {
     private static final Logger logger = LoggerFactory.getLogger(DataApiTopologyTester.class);
-
-    /**
-     * A node that receives sstables refuses all the searches of its JSON index until they are indexed. When it refuses
-     * only the ranges that it has received, set this to false: no search fails while two replicas of its ranges serve.
-     */
-    static final boolean REFUSES_BY_NODE = true;
 
     private static final int GROUPS = 50;
     private static final int GROUP_SIZE = 20;
@@ -142,12 +136,9 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
     /**
      * @param staying the nodes that the clients use, the first ones of the cluster
      * @param receiversOf the nodes that have received sstables once the change has ended
-     * @param quorumFails whether too few replicas are left for a quorum while the receivers refuse all searches
-     * @param oneFails whether no replica is left then
      */
     void test(Cluster cluster, IndexType index, int staying, Change change,
-              Function<Cluster, List<IInvokableInstance>> receiversOf,
-              boolean quorumFails, boolean oneFails) throws Throwable
+              Function<Cluster, List<IInvokableInstance>> receiversOf) throws Throwable
     {
         type = index;
         ExecutorService executor = Executors.newFixedThreadPool(4);
@@ -196,7 +187,7 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
             for (Future<?> worker : work)
                 worker.get();
 
-            assertOutcomes(quorumFails, oneFails);
+            assertOutcomes();
             assertIndexesComplete(cluster);
             assertNoErrorLogged(cluster);
         }
@@ -210,32 +201,10 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
         }
     }
 
-    private void assertOutcomes(boolean quorumFails, boolean oneFails)
+    private void assertOutcomes()
     {
         for (Outcome outcome : outcomes)
-        {
-            if (outcome.failure == null)
-                continue;
-            String description = outcome.phase + ": " + outcome.request + ": " + outcome.failure;
-            assertThat(outcome.request).as(description).startsWith("find");
-            assertThat(outcome.phase).as(description).isNotIn("before", "after");
-            assertThat(outcome.failure).as(description).startsWith("refused");
-            assertThat(type).as(description).isEqualTo(IndexType.JSON);
-            assertThat(REFUSES_BY_NODE).as(description).isTrue();
-            assertThat(outcome.request.contains("LOCAL_ONE") ? oneFails : quorumFails).as(description).isTrue();
-        }
-        if (type == IndexType.JSON && REFUSES_BY_NODE)
-        {
-            assertThat(failures(LOCAL_QUORUM) > 0).as("searches failed at LOCAL_QUORUM").isEqualTo(quorumFails);
-            assertThat(failures(LOCAL_ONE) > 0).as("searches failed at LOCAL_ONE").isEqualTo(oneFails);
-        }
-    }
-
-    private long failures(ConsistencyLevel level)
-    {
-        return outcomes.stream()
-                       .filter(outcome -> outcome.failure != null && outcome.request.endsWith(" " + level))
-                       .count();
+            assertThat(outcome.failure).as(outcome.phase + ": " + outcome.request).isNull();
     }
 
     /** @return whether the index of the node answers for all that the node holds */

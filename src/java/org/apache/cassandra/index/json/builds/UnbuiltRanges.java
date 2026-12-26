@@ -1,0 +1,121 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.builds;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
+
+/**
+ * The tokens for which the shards of a table may lack rows that the table has, or is about to have, by the sstable that
+ * brings the rows. The reads report them as not indexed.
+ * <p>
+ * An sstable is added before the table has it, and removed once the readers of the shards show its rows. A read that
+ * takes the tokens before it acquires its readers so never misses a row without reporting it.
+ */
+public final class UnbuiltRanges
+{
+    private static final Logger logger = LoggerFactory.getLogger(UnbuiltRanges.class);
+
+    private final String table;
+    /** Guarded by this. */
+    private final Map<Descriptor, TokenIntervals> bySSTable = new HashMap<>();
+    /** The tokens of all the sstables. Written with this held. */
+    private volatile TokenIntervals tokens = TokenIntervals.NONE;
+
+    /**
+     * @param table for the log
+     */
+    public UnbuiltRanges(String table)
+    {
+        this.table = table;
+    }
+
+    /**
+     * @return the parts of the ring that hold a key of the sstable, whole: the ranges that nodes exchange end at the
+     * tokens of the ring
+     * @param ring the tokens of the ring in ascending order
+     */
+    public static TokenIntervals tokensOf(SSTableReader sstable, List<Token> ring)
+    {
+        List<TokenIntervals.Interval> parts = new ArrayList<>();
+        DecoratedKey key = sstable.getFirst();
+        while (key != null)
+        {
+            int next = Collections.binarySearch(ring, key.getToken());
+            if (next < 0)
+                next = -next - 1;
+            // a key has a token above the minimum one, and a part excludes its left token
+            long first = next == 0 ? Long.MIN_VALUE : ring.get(next - 1).getLongValue() + 1;
+            if (next == ring.size())
+            {
+                parts.add(new TokenIntervals.Interval(first, Long.MAX_VALUE));
+                break;
+            }
+            Token last = ring.get(next);
+            parts.add(new TokenIntervals.Interval(first, last.getLongValue()));
+            key = sstable.firstKeyBeyond(last.maxKeyBound());
+        }
+        return TokenIntervals.of(parts);
+    }
+
+    public synchronized void add(Map<Descriptor, TokenIntervals> sstables)
+    {
+        bySSTable.putAll(sstables);
+        update();
+        logger.info("The JSON index of {} refuses {} token ranges until the rows of {} sstables received are built",
+                    table, tokens.intervals().size(), bySSTable.size());
+    }
+
+    /**
+     * @param sstables of which some may not be here
+     */
+    public synchronized void remove(Collection<Descriptor> sstables)
+    {
+        if (!bySSTable.keySet().removeAll(sstables))
+            return;
+        update();
+        if (bySSTable.isEmpty())
+            logger.info("The JSON index of {} refuses no token range any more", table);
+    }
+
+    /** Guarded by this. */
+    private void update()
+    {
+        List<TokenIntervals.Interval> all = new ArrayList<>();
+        for (TokenIntervals intervals : bySSTable.values())
+            all.addAll(intervals.intervals());
+        tokens = all.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(all);
+    }
+
+    public TokenIntervals tokens()
+    {
+        return tokens;
+    }
+}

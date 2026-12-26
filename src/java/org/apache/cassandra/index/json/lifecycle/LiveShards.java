@@ -59,6 +59,7 @@ import org.apache.cassandra.index.json.document.SortPath;
 import org.apache.cassandra.index.json.engine.LuceneShards;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.journal.CodedValue;
 import org.apache.cassandra.index.json.journal.FormatVersion;
 import org.apache.cassandra.index.json.journal.JournalState;
@@ -823,6 +824,18 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     public List<IndexShard> shards()
     {
         return shards;
+    }
+
+    @Override
+    public TokenIntervals notIndexed()
+    {
+        return builds.unbuilt().tokens();
+    }
+
+    @Override
+    public int unindexedRanges()
+    {
+        return notIndexed().intervals().size();
     }
 
     @VisibleForTesting

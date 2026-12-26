@@ -857,8 +857,9 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   cause of the table above are not counted: with 4 shards on a node, or one disk of two lost, the node keeps serving
   the rest.
 
-- **Until the journal exists** no range is reported: the index of a node is building, so not queryable, while it builds
-  the rows of a first build, a restart or any stream or import, except those of a small repair, during which it answers
+- **Until the journal exists** the only ranges reported are those that a node received because another one left or
+  moved, not indexed until they are built. For a first build, a restart and any other stream or import the index of the
+  node is building, so not queryable, until its rows are built, except for a small repair, during which it answers
   without them ([section 9.1](05-BUILDS-LIFECYCLE.md)).
 
 **Remembered ranges.** A coordinator remembers the ranges reported by each peer, with their kind, intersected with
@@ -877,11 +878,14 @@ returns to service within that time.
   one is never put back. The method may remove and reorder candidates, never add one: an added replica fails the read
   with an error that names the index. When too few are returned, the read fails with `UnavailableException`, whose
   message names the replicas that the index excluded.
-- Adjacent ranges whose replicas have different remembered states are not merged into one plan: with stop positions two
-  plans are merged only when they have the same candidates in the same order, the same contacts and the same quorum.
-  This makes more plans. Mean number of plans of a read of the whole ring, with `SimpleStrategy`, RF 3, random tokens,
-  over 100 rings (*ring order*: the snitch keeps the order of the ring; *score order*: it sorts all the nodes in one
-  order):
+- Adjacent ranges are never merged into one plan: a range is retried whole on another replica (section 10.3), and after
+  a node leaves a cluster of as many nodes as replicas, each of the replicas lacks another part of a merged range. A
+  plan with stop positions that does not retry merges only ranges with the same candidates in the same order, the same
+  contacts and the same quorum, which is what the columns *Stop positions* below count. A read of the JSON index has the
+  number of plans of the column *Ranges*, and the rounds of those columns: a round goes on past its number of ranges
+  while the next plan would have been merged with the last one. Mean number of plans of a read of the whole ring, with
+  `SimpleStrategy`, RF 3, random tokens, over 100 rings (*ring order*: the snitch keeps the order of the ring; *score
+  order*: it sorts all the nodes in one order):
 
   | Nodes × tokens | Ranges | `ONE`, other reads | `QUORUM`, other reads | Stop positions, ring order | Stop positions, score order |
   | :--- | ---: | ---: | ---: | ---: | ---: |

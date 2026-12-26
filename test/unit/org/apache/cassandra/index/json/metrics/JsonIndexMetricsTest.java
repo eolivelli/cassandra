@@ -91,6 +91,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "RefreshReadFailures",
                                                             "RejectedDocuments",
                                                             "ShardCommitTime",
+                                                            "UnindexedRanges",
                                                             "WritesRefusedByCoordinator");
 
     /** The same for the metrics of the node. */
@@ -399,7 +400,8 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("RefreshReadFailures", 8L),
                                                      Map.entry("FailedShards", 9L),
                                                      Map.entry("ReadsInReducedMode", 10L),
-                                                     Map.entry("BuildFailures", 11L));
+                                                     Map.entry("BuildFailures", 11L),
+                                                     Map.entry("UnindexedRanges", 12L));
             for (String name : values.keySet())
                 assertThat(gauge(name, "values")).as(name).isZero();
             open.set(new FixedValues());
@@ -544,6 +546,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public long readsInReducedMode()
         {
             return 10;
+        }
+
+        @Override
+        public int unindexedRanges()
+        {
+            return 12;
         }
     }
 }

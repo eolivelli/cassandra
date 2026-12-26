@@ -63,6 +63,7 @@ import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.query.QuerySort;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.net.Message;
@@ -328,6 +329,32 @@ public class SortSearchTest extends CQLTester
         }
         while (continueAfter != null);
         return keys;
+    }
+
+    @Test
+    public void tokensWhoseRowsAreNotBuiltAreReported() throws Throwable
+    {
+        writeRows();
+        flush();
+        TokenIntervals unbuilt = TokenIntervals.of(List.of(new TokenIntervals.Interval(-(1L << 61), 0),
+                                                           new TokenIntervals.Interval(1L << 62, Long.MAX_VALUE)));
+        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
+        index.lifecycle().shards().builds().unbuilt().add(Map.of(sstable, unbuilt));
+
+        List<Integer> expected = allRows(AGE.thenComparing(TOKEN));
+        expected.removeIf(k -> unbuilt.contains(token(k)));
+        assertThat(expected).isNotEmpty().hasSizeLessThan(ROWS);
+        SortRequest request = request(BY_AGE, null, null, 1000, MIB);
+        SortAnswer answer = answer(request);
+        assertThat(keys(answer)).isEqualTo(expected);
+        assertThat(answer.notIndexed).isEqualTo(unbuilt);
+        // only those that the request asks for
+        TokenIntervals asked = TokenIntervals.of(-1, 1L << 61);
+        assertThat(answer(with(request, request.table, asked, request.nowInSec)).notIndexed)
+        .isEqualTo(TokenIntervals.of(-1, 0));
+
+        index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
+        assertThat(read(BY_AGE, 1000, MIB)).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
     }
 
     @Test

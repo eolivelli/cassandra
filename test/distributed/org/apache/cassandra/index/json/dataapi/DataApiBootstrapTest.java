@@ -51,8 +51,7 @@ public class DataApiBootstrapTest extends DataApiTopologyTester
                      // it receives three quarters of the table
                      config.set("compaction_throughput", "512KiB/s");
                  }).startup(),
-                 all -> List.of(all.get(4)),
-                 false, false);
+                 all -> List.of(all.get(4)));
         }
     }
 }

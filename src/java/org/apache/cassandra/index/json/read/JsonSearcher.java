@@ -92,9 +92,11 @@ import org.apache.cassandra.utils.NoSpamLogger;
  * When the coordinator sent an {@link IndexReadRequest}, the search ends at the row or byte limit of the request, or
  * once it has examined {@code max_docs_visited} documents or rejected {@code max_rejected_candidates} rows, at the end
  * of the token where it reaches one of them. It sets the {@link IndexReadResult} of the answer: the token up to which
- * it has returned every match, or none when its ranges are complete, and the parts of them that no shard covers. Only
- * the rows that also pass the filter after the index count as returned, since the others are not in the answer. A
- * search closed before its end, whose answer lacks rows, sets none.
+ * it has returned every match, or none when its ranges are complete, and the parts of them that are not indexed: no
+ * shard covers them, or rows that this node received for them are not built yet. Without a request nothing reports such
+ * a part, and the read fails with {@code INDEX_NOT_AVAILABLE}. Only the rows that also pass the filter after the index
+ * count as returned, since the others are not in the answer. A search closed before its end, whose answer lacks rows,
+ * sets none.
  */
 final class JsonSearcher implements Index.Searcher
 {
@@ -167,6 +169,9 @@ final class JsonSearcher implements Index.Searcher
         {
             ReadStop stop = new ReadStop(command, clock, () -> query.endedBecause() != null);
             ReadRanges keys = ReadRanges.of(command);
+            // before any reader is acquired: a build removes its tokens once new readers show its rows
+            TokenIntervals unbuilt = shards.notIndexed();
+            TokenIntervals searched = ReadRanges.difference(keys.intervals(), unbuilt);
             List<Part> parts = new ArrayList<>();
             List<TokenIntervals.Interval> covered = new ArrayList<>();
             for (IndexShard shard : shards.shards())
@@ -176,7 +181,7 @@ final class JsonSearcher implements Index.Searcher
                 for (TokenIntervals slice : ReadRanges.sliceParts(commit.slice()))
                 {
                     covered.addAll(slice.intervals());
-                    TokenIntervals tokens = ReadRanges.intersection(slice, keys.intervals());
+                    TokenIntervals tokens = ReadRanges.intersection(slice, searched);
                     if (!tokens.intervals().isEmpty())
                     {
                         if (!checked)
@@ -187,7 +192,12 @@ final class JsonSearcher implements Index.Searcher
                 }
             }
             parts.sort((a, b) -> Long.compare(a.first(), b.first()));
-            TokenIntervals notIndexed = ReadRanges.difference(keys.intervals(), TokenIntervals.of(covered));
+            TokenIntervals indexed = ReadRanges.difference(TokenIntervals.of(covered), unbuilt);
+            TokenIntervals notIndexed = ReadRanges.difference(keys.intervals(), indexed);
+            // only a result reports them
+            if (request == null && !notIndexed.intervals().isEmpty())
+                throw IndexReads.unavailable(command.metadata(), "its JSON index is not built for a part of the " +
+                                                                 "ranges of the read on this node");
             return new Matches(controller, stop, query, keys, parts, ranges(notIndexed), start);
         }
         catch (RuntimeException | Error e)

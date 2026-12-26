@@ -52,6 +52,7 @@ import org.apache.cassandra.index.json.shard.ShardPaths;
 import org.apache.cassandra.index.json.write.QueueEntry;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableQueues;
+import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.ScannerList;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -82,12 +83,24 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * A build ends when its rows, and the base rows read again for them, are visible to the readers of the shards. One that
  * fails is tried again after {@code shard_rebuild_backoff}, doubled at each failure in a row up to an hour. One stopped
  * by the user, or by the shutdown of the node, is not: the shards miss rows until {@link #rebuild}, a truncate or the
- * next start. A truncate ends the build and forgets what was asked for.
+ * next start. A truncate ends the build and forgets what was asked for, but the tokens refused for it stay refused
+ * until the table is found empty or built again.
  * <p>
  * Thread-safe. The listener is called without the lock.
  */
 public final class TableBuilds implements AutoCloseable
 {
+    /** What refuses the reads that need the rows of an sstable added until they are built. */
+    public enum Coverage
+    {
+        /** The index of this node, which refuses every query: {@link #isDone} waits for the rows. */
+        AWAITED,
+        /** Its {@link #unbuilt} tokens, which the reads report as not indexed. */
+        BY_RANGE,
+        /** Nothing, unless their build fails or is stopped: they are few. */
+        IGNORED
+    }
+
     private static final Logger logger = LoggerFactory.getLogger(TableBuilds.class);
 
     /** How often a scan that waits looks whether it is stopped. */
@@ -111,6 +124,13 @@ public final class TableBuilds implements AutoCloseable
     private List<Refs<SSTableReader>> added = new ArrayList<>();
     /** The keys of the sstables added that no build has taken and that are not awaited. Guarded by this. */
     private long keysNotAwaited;
+    private final UnbuiltRanges unbuilt;
+    /** The sstables added whose tokens the end of the next build removes from the unbuilt ones. Guarded by this. */
+    private Set<Descriptor> received = new HashSet<>();
+    /** The sstables whose tokens only the end of a build of the whole table removes. Guarded by this. */
+    private Set<Descriptor> found = new HashSet<>();
+    /** Those from before the last truncate, until a look at the table tells whether it has rows. Guarded by this. */
+    private Set<Descriptor> receivedBeforeTruncate = new HashSet<>();
     /** The requests of a rebuild that no build has taken. Guarded by this. */
     private List<AsyncPromise<Void>> rebuilds = new ArrayList<>();
     /** The last build started, until it ends. Guarded by this. */
@@ -127,7 +147,7 @@ public final class TableBuilds implements AutoCloseable
     private int failuresInARow;
     /** Written with this held. */
     private volatile long failures;
-    /** Whether the shards miss rows that no build will read before a rebuild or a truncate. Guarded by this. */
+    /** Whether no build starts before a rebuild or a truncate. Guarded by this. */
     private boolean stopped;
     /** Guarded by this. */
     private boolean closed;
@@ -144,15 +164,45 @@ public final class TableBuilds implements AutoCloseable
         this.column = column;
         this.filter = ColumnFilter.selection(RegularAndStaticColumns.of(column));
         this.listener = listener;
+        this.unbuilt = new UnbuiltRanges(table.metadata().toString());
     }
 
     /**
      * @return whether the shards hold every row that a build was asked for, but for those of sstables that are not
-     * awaited
+     * awaited, whose tokens {@link #unbuilt} may have
      */
     public synchronized boolean isDone()
     {
-        return !closed && !stopped && !awaited && (running == null || running.cancelled || !running.awaited);
+        return !closed && !awaited && (running == null || running.cancelled || !running.awaited);
+    }
+
+    /**
+     * @return the tokens of the sstables whose ranges alone are refused until they are built. Whoever adds an sstable
+     * there gives it to {@link #buildSSTables} once the table has it, or removes it
+     */
+    public UnbuiltRanges unbuilt()
+    {
+        return unbuilt;
+    }
+
+    /**
+     * Tells of sstables that the table has, or had, and that {@link #buildSSTables} did not get: the end of a build of
+     * the whole table that starts from now on removes their tokens from the unbuilt ones, and so does a truncate that
+     * leaves the table empty. A build of other sstables does not read their rows.
+     */
+    public synchronized void sstablesFound(Collection<Descriptor> sstables)
+    {
+        if (!closed)
+            found.addAll(sstables);
+    }
+
+    /**
+     * Tells that the table was found without a row after the last truncate.
+     */
+    public synchronized void tableIsEmpty()
+    {
+        unbuilt.remove(receivedBeforeTruncate);
+        receivedBeforeTruncate.clear();
     }
 
     /**
@@ -160,6 +210,8 @@ public final class TableBuilds implements AutoCloseable
      */
     public synchronized void buildTable()
     {
+        received.addAll(receivedBeforeTruncate);
+        receivedBeforeTruncate.clear();
         whole = true;
         awaited = true;
         startNext();
@@ -180,9 +232,11 @@ public final class TableBuilds implements AutoCloseable
                                                                      " is closed"));
         AsyncPromise<Void> rebuild = new AsyncPromise<>();
         rebuilds.add(rebuild);
-        this.awaited |= awaited || stopped;
+        this.awaited |= awaited;
         stopped = false;
         cancelRetry();
+        received.addAll(receivedBeforeTruncate);
+        receivedBeforeTruncate.clear();
         whole = true;
         startNext();
         return rebuild;
@@ -223,14 +277,18 @@ public final class TableBuilds implements AutoCloseable
     /**
      * Builds the rows of sstables that the table has just got.
      *
-     * @param awaited whether {@link #isDone} waits for them
+     * @param coverage what refuses the reads that need them until then
      */
-    public synchronized void buildSSTables(Collection<SSTableReader> sstables, boolean awaited)
+    public synchronized void buildSSTables(Collection<SSTableReader> sstables, Coverage coverage)
     {
-        if (closed || stopped)
+        if (closed)
             return;
-        this.awaited |= awaited;
-        if (!awaited)
+        for (SSTableReader sstable : sstables)
+            received.add(sstable.descriptor);
+        awaited |= coverage == Coverage.AWAITED || (stopped && coverage == Coverage.IGNORED);
+        if (stopped)
+            return;
+        if (coverage == Coverage.IGNORED)
             keysNotAwaited += keysOf(sstables);
         Refs<SSTableReader> references = Refs.tryRef(sstables);
         if (references != null)
@@ -274,11 +332,17 @@ public final class TableBuilds implements AutoCloseable
     {
         if (closed || stopped || waitsToRetry || running != null || (!whole && added.isEmpty()))
             return;
-        running = new Build(whole, awaited, added, keysNotAwaited, rebuilds);
+        if (whole)
+        {
+            received.addAll(found);
+            found = new HashSet<>();
+        }
+        running = new Build(whole, awaited, added, keysNotAwaited, received, rebuilds);
         whole = false;
         awaited = false;
         added = new ArrayList<>();
         keysNotAwaited = 0;
+        received = new HashSet<>();
         rebuilds = new ArrayList<>();
         Threads.EXECUTOR.execute(running::start);
     }
@@ -289,6 +353,12 @@ public final class TableBuilds implements AutoCloseable
      */
     public synchronized void truncate()
     {
+        receivedBeforeTruncate.addAll(received);
+        received = new HashSet<>();
+        receivedBeforeTruncate.addAll(found);
+        found = new HashSet<>();
+        if (running != null)
+            receivedBeforeTruncate.addAll(running.received);
         forget();
         stopped = false;
     }
@@ -342,19 +412,24 @@ public final class TableBuilds implements AutoCloseable
             }
             else if (build.stopped)
             {
-                logger.warn("The build of the JSON index of {} stopped after {} rows: the index stays building until " +
-                            "nodetool rebuild_index, a truncate or a restart", table.metadata(), build.rows, failure);
+                logger.warn("The build of the JSON index of {} stopped after {} rows: the index refuses the queries " +
+                            "that need the rows it lacks until nodetool rebuild_index, a truncate or a restart",
+                            table.metadata(), build.rows, failure);
                 build.release();
                 releaseAdded();
                 stopped = true;
+                received.addAll(build.received);
+                awaited |= build.lacksOtherRows() || keysNotAwaited > 0;
                 asked = withThoseThatWait(asked);
                 outcome = new IllegalStateException("The build was stopped", failure);
             }
             else if (failure != null)
             {
-                // what it did not build is asked for again, and awaited: it may never be built
+                // what it did not build is asked for again, and awaited unless its tokens are refused: it may never be
+                // built
                 whole |= build.whole;
-                awaited = true;
+                received.addAll(build.received);
+                awaited |= build.lacksOtherRows();
                 added.addAll(build.added);
                 retryLater(failure);
                 asked = withThoseThatWait(asked);
@@ -363,6 +438,7 @@ public final class TableBuilds implements AutoCloseable
             else
             {
                 build.release();
+                unbuilt.remove(build.received);
                 failuresInARow = 0;
                 logger.info("Built the JSON index of {}: {} rows of {} in {} ms", table.metadata(), build.rows,
                             build.source, TimeUnit.NANOSECONDS.toMillis(nanoTime() - build.started));
@@ -448,6 +524,7 @@ public final class TableBuilds implements AutoCloseable
         private final boolean awaited;
         private final List<Refs<SSTableReader>> added;
         private final long keysNotAwaited;
+        private final Set<Descriptor> received;
         private final List<AsyncPromise<Void>> rebuilds;
         private final long started = nanoTime();
         /** The rows queued by the scans. */
@@ -467,14 +544,24 @@ public final class TableBuilds implements AutoCloseable
               boolean awaited,
               List<Refs<SSTableReader>> added,
               long keysNotAwaited,
+              Set<Descriptor> received,
               List<AsyncPromise<Void>> rebuilds)
         {
             this.whole = whole;
             this.awaited = awaited;
             this.added = added;
             this.keysNotAwaited = keysNotAwaited;
+            this.received = received;
             this.rebuilds = rebuilds;
             source = source(whole, added);
+        }
+
+        /**
+         * @return whether the shards may lack rows without this build that are not in the unbuilt ranges
+         */
+        boolean lacksOtherRows()
+        {
+            return awaited || keysNotAwaited > 0 || !rebuilds.isEmpty();
         }
 
         private static String source(boolean whole, List<Refs<SSTableReader>> added)

@@ -112,6 +112,7 @@ import org.apache.cassandra.index.json.engine.SearchRequest;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.journal.FormatVersion;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
@@ -169,6 +170,7 @@ public class IndexReadsTest extends CQLTester
     private final List<IndexShard> shards = new ArrayList<>();
     private final List<IndexShard> closed = new ArrayList<>();
     private volatile boolean shardsOpen = true;
+    private TokenIntervals notIndexed = TokenIntervals.NONE;
     private volatile long readBytes = 64L << 20;
     private volatile LongSupplier clock = approxTime::now;
     /** The name of the method of the engine that fails with an I/O error. */
@@ -253,6 +255,12 @@ public class IndexReadsTest extends CQLTester
             public List<IndexShard> shards()
             {
                 return shards;
+            }
+
+            @Override
+            public TokenIntervals notIndexed()
+            {
+                return notIndexed;
             }
 
             @Override
@@ -781,6 +789,12 @@ public class IndexReadsTest extends CQLTester
             }
 
             @Override
+            public TokenIntervals notIndexed()
+            {
+                return notIndexed;
+            }
+
+            @Override
             public DocumentSettings documentSettings()
             {
                 return documents;
@@ -1106,6 +1120,31 @@ public class IndexReadsTest extends CQLTester
                                                                   new LongToken(Long.MAX_VALUE)));
         MessageParams.reset();
         assertThat(openReaders).hasValue(0);
+
+        // rows not built yet: their tokens are not searched, and are reported with those that no shard covers
+        notIndexed = TokenIntervals.of(List.of(new TokenIntervals.Interval(Long.MIN_VALUE, -(1L << 62)),
+                                               new TokenIntervals.Interval(1, 1L << 61)));
+        Predicate<DecoratedKey> built = key -> !notIndexed.contains(key.getToken().getLongValue());
+        List<Integer> expected = expected(command("{}"), built);
+        assertThat(expected).isNotEmpty().hasSizeLessThan(ROWS);
+        assertThat(search(reads, received(command("{}")), request, Integer.MAX_VALUE)).isEqualTo(expected);
+        result = MessageParams.get(ParamType.INDEX_READ_RESULT);
+        assertThat(result.stopPosition).isNull();
+        assertThat(result.notIndexed).containsExactly(new Range<>(MIN, new LongToken(-(1L << 62))),
+                                                      new Range<>(new LongToken(0), new LongToken(1L << 61)));
+        MessageParams.reset();
+        search(half, received(command("{}")), request, Integer.MAX_VALUE);
+        result = MessageParams.get(ParamType.INDEX_READ_RESULT);
+        assertThat(result.notIndexed).containsExactly(new Range<>(MIN, new LongToken(-(1L << 62))),
+                                                      new Range<>(new LongToken(0), new LongToken(Long.MAX_VALUE)));
+        // without a request nothing reports them
+        assertThatThrownBy(() -> search(reads, command("{}"), Integer.MAX_VALUE))
+        .hasMessageContaining("is not built for a part of the ranges");
+        AbstractBounds<PartitionPosition> indexed = new Range<>(new LongToken(-(1L << 62)).maxKeyBound(),
+                                                                 new LongToken(0).maxKeyBound());
+        search(reads, command("{}").forSubRange(indexed, false), Integer.MAX_VALUE);
+        MessageParams.reset();
+        notIndexed = TokenIntervals.NONE;
     }
 
     @Test

@@ -24,8 +24,8 @@ import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.TokenSupplier;
 
 /**
- * One of four nodes leaves: the three others all receive rows. While they all index them no replica serves the searches
- * of a JSON index.
+ * One of four nodes leaves: the three others all receive rows. While they all index them each JSON index refuses only
+ * the ranges it has received, which the two other replicas serve.
  */
 public class DataApiDecommissionTest extends DataApiTopologyTester
 {
@@ -46,7 +46,7 @@ public class DataApiDecommissionTest extends DataApiTopologyTester
         try (Cluster cluster = startCluster(4, 4, TokenSupplier.evenlyDistributedTokens(4, 8)))
         {
             test(cluster, type, 3, () -> cluster.get(4).nodetoolResult("decommission").asserts().success(),
-                 all -> List.of(all.get(1), all.get(2), all.get(3)), true, true);
+                 all -> List.of(all.get(1), all.get(2), all.get(3)));
         }
     }
 }

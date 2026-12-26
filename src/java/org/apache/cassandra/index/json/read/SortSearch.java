@@ -171,11 +171,13 @@ final class SortSearch implements AutoCloseable
     /**
      * Gives each token of the request to one shard at most, since the slices of two shards can overlap.
      *
-     * @return the tokens that no shard has
+     * @return the tokens that are not indexed: no shard has them, or their rows are not built yet
      */
     private TokenIntervals addParts(ReadShards shards)
     {
-        TokenIntervals left = request.tokens;
+        // before any reader is acquired: a build removes its tokens once new readers show its rows
+        TokenIntervals unbuilt = ReadRanges.intersection(request.tokens, shards.notIndexed());
+        TokenIntervals left = ReadRanges.difference(request.tokens, unbuilt);
         for (IndexShard shard : shards.shards())
         {
             ShardCommitData commit = shard.lastCommit();
@@ -189,7 +191,9 @@ final class SortSearch implements AutoCloseable
             parts.add(new Part(shard, tokens));
             left = ReadRanges.difference(left, tokens);
         }
-        return left;
+        List<TokenIntervals.Interval> notIndexed = new ArrayList<>(left.intervals());
+        notIndexed.addAll(unbuilt.intervals());
+        return notIndexed.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(notIndexed);
     }
 
     /**
