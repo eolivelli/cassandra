@@ -18,10 +18,14 @@ package org.apache.cassandra.index.json.dataapi;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -35,6 +39,7 @@ import com.datastax.driver.core.DataType;
 import com.datastax.driver.core.PagingState;
 import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.ResultSetFuture;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.Session;
 import com.datastax.driver.core.SocketOptions;
@@ -46,7 +51,10 @@ import com.datastax.driver.core.policies.WhiteListPolicy;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexStatusFormat;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.utils.FBUtilities;
 
@@ -120,6 +128,71 @@ public abstract class DataApiClusterTester extends TestBaseImpl
         return node.callOnInstance(
         () -> String.valueOf(IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(),
                                                                         KEYSPACE, INDEX)));
+    }
+
+    /**
+     * Inserts documents {@code {"group": g, "text": ...}}, as many in each group, without conditions, and flushes them.
+     */
+    static void load(Cluster cluster, Client client, int groups, int groupSize)
+    {
+        Random random = new Random(1);
+        String insert = "INSERT INTO " + TABLE + " (key, tx_id, doc_json) VALUES (?, now(), ?)";
+        Queue<ResultSetFuture> pending = new ArrayDeque<>();
+        for (int i = 0; i < groups * groupSize; i++)
+        {
+            byte[] text = new byte[300];
+            random.nextBytes(text);
+            String id = "loaded" + i;
+            String members = "'group': " + i % groups + ", 'text': '" + Base64.getEncoder().encodeToString(text) + '\'';
+            pending.add(client.session.executeAsync(client.bind(insert, client.key(id), document(id, members))));
+            if (pending.size() > 100)
+                pending.remove().getUninterruptibly();
+        }
+        for (ResultSetFuture write : pending)
+            write.getUninterruptibly();
+        cluster.forEach(node -> node.flush(KEYSPACE));
+    }
+
+    static void awaitSeen(Cluster cluster, int node, String status)
+    {
+        for (int other = 1; other <= NODES; other++)
+        {
+            if (other != node && !cluster.get(other).isShutdown())
+                ClusterUtils.awaitRingStatus(cluster.get(other), cluster.get(node), status);
+        }
+    }
+
+    /**
+     * Waits as an operator can, with the statuses of the indexes that a node has from gossip, until that node knows
+     * that the index of another one is built. {@code nodetool gossipinfo} shows the same.
+     */
+    static void awaitBuilt(Client observer, IInvokableInstance node)
+    {
+        InetAddress address = node.config().broadcastAddress().getAddress();
+        Awaitility.await().atMost(2, TimeUnit.MINUTES).pollInterval(100, TimeUnit.MILLISECONDS).until(() -> {
+            for (Row row : observer.session.execute("SELECT address, index_status FROM system_views.gossip_info"))
+            {
+                String statuses = row.getString("index_status");
+                if (row.getInet("address").equals(address) && statuses != null)
+                    return IndexStatusFormat.fromSerializedFormat(statuses)
+                                            .get(KEYSPACE + '.' + INDEX) == Index.Status.BUILD_SUCCEEDED;
+            }
+            return false;
+        });
+    }
+
+    /**
+     * Makes the next builds of the node, which share the throughput of its compactions, last a minute or more, until
+     * {@link #endBuild}.
+     */
+    static void slowBuilds(IInvokableInstance node)
+    {
+        node.config().set("compaction_throughput", "32KiB/s");
+    }
+
+    static void endBuild(IInvokableInstance node)
+    {
+        node.nodetoolResult("setcompactionthroughput", "0").asserts().success();
     }
 
     /** The clients do not see every error of a node. */

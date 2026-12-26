@@ -24,16 +24,10 @@ import java.util.concurrent.TimeUnit;
 
 import org.awaitility.Awaitility;
 import org.junit.Test;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import com.datastax.driver.core.ConsistencyLevel;
-import com.datastax.driver.core.exceptions.ReadFailureException;
 
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
-import org.apache.cassandra.exceptions.RequestFailureReason;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -42,7 +36,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class DataApiNodeDownTest extends DataApiClusterTester
 {
-    private static final Logger logger = LoggerFactory.getLogger(DataApiNodeDownTest.class);
     private static final int ROWS = 120;
 
     /** The documents, by id, and the value of each. */
@@ -64,8 +57,7 @@ public class DataApiNodeDownTest extends DataApiClusterTester
 
                 clients.remove(2).close();
                 ClusterUtils.stopUnchecked(cluster.get(3));
-                ClusterUtils.awaitRingStatus(cluster.get(1), cluster.get(3), "Down");
-                ClusterUtils.awaitRingStatus(cluster.get(2), cluster.get(3), "Down");
+                awaitSeen(cluster, 3, "Down");
                 for (int i = 0; i < ROWS; i++)
                 {
                     Client writer = clients.get(i % 2);
@@ -76,11 +68,9 @@ public class DataApiNodeDownTest extends DataApiClusterTester
 
                 cluster.get(3).startup();
                 clients.add(new Client(cluster, 3));
-                for (int i = 0; i < 2; i++)
-                    ClusterUtils.awaitRingStatus(cluster.get(i + 1), cluster.get(3), "Up");
+                awaitSeen(cluster, 3, "Up");
                 ClusterUtils.awaitRingStatus(cluster.get(3), cluster.get(1), "Up");
                 ClusterUtils.awaitRingStatus(cluster.get(3), cluster.get(2), "Up");
-                logger.info("The index of the node that is back: {}", indexStatus(cluster.get(3)));
                 for (int i = 0; i < ROWS; i++)
                 {
                     write(clients.get(i % NODES), i);
@@ -92,35 +82,18 @@ public class DataApiNodeDownTest extends DataApiClusterTester
                           .until(() -> rows(cluster.get(3)) == model.size());
                 for (Client client : clients)
                     assertFinds(client);
-                logger.info("The index of the node that is back: {}", indexStatus(cluster.get(3)));
 
-                // only one replica serves now, unless the index of the third node is built
+                // the index of the third node is needed now, with the writes that the node missed
+                for (Client client : clients.subList(0, 2))
+                    awaitBuilt(client, cluster.get(3));
                 clients.remove(1).close();
                 ClusterUtils.stopUnchecked(cluster.get(2));
-                ClusterUtils.awaitRingStatus(cluster.get(1), cluster.get(2), "Down");
-                ClusterUtils.awaitRingStatus(cluster.get(3), cluster.get(2), "Down");
-                for (int i = 0; i < 10; i++)
+                awaitSeen(cluster, 2, "Down");
+                for (int i = 0; i < ROWS; i++)
                 {
-                    for (Client client : clients)
-                    {
-                        assertThat(client.findAt(ConsistencyLevel.LOCAL_ONE, fresh("{'v': 1}")))
-                        .containsExactlyInAnyOrderElementsOf(expected(1));
-                        try
-                        {
-                            assertThat(client.find(fresh("{'v': 1}")))
-                            .containsExactlyInAnyOrderElementsOf(expected(1));
-                        }
-                        catch (ReadFailureException e)
-                        {
-                            assertThat(e.getFailuresMap().values())
-                            .containsOnly(RequestFailureReason.INDEX_BUILD_IN_PROGRESS.code);
-                        }
-                        // the reads by key need no index
-                        String id = model.keySet().iterator().next();
-                        String filter = "{'v': " + model.get(id) + '}';
-                        assertThat(ids(client.execute(FIND_BY_KEY, client.key(id), filter(filter))))
-                        .containsExactly(id);
-                    }
+                    write(clients.get(i % 2), i);
+                    if (i % 4 == 0)
+                        assertFinds(clients.get((i / 4) % 2));
                 }
                 assertNoErrorLogged(cluster);
             }
