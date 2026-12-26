@@ -421,6 +421,17 @@ public final class TableBuilds implements AutoCloseable
         retry.cancel(false);
     }
 
+    /**
+     * Stops the threads of the builds of the node, once the builds of every table are closed. Waits for nothing.
+     *
+     * @return the executor to wait for
+     */
+    public static List<ExecutorPlus> stopNode()
+    {
+        Threads.EXECUTOR.shutdown();
+        return List.of(Threads.EXECUTOR);
+    }
+
     /** The threads that read the tables for the builds of the node, created with the first one. */
     private static final class Threads
     {
@@ -498,6 +509,12 @@ public final class TableBuilds implements AutoCloseable
             catch (Throwable t)
             {
                 failed(t);
+                ended(this);
+                return;
+            }
+            if (cancelled)
+            {
+                // the threads may take no task any more
                 ended(this);
                 return;
             }

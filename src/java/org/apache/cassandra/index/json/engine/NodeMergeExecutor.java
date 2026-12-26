@@ -139,6 +139,7 @@ public final class NodeMergeExecutor implements MergeExecutor
     private final Set<MergeTask> running = new LinkedHashSet<>();
     /** The turns of the tables that had a merge, kept while one of their merges may wait behind another table. */
     private final Map<String, Turn> turns = new HashMap<>();
+    private final List<Thread> threads = new ArrayList<>();
     private long order;
     private boolean shutdown;
 
@@ -164,8 +165,10 @@ public final class NodeMergeExecutor implements MergeExecutor
         for (int i = 0; i < count; i++)
         {
             boolean small = i == 0 && count > 1;
-            NamedThreadFactory.createThread(null, () -> work(small), "JsonIndexMerge:" + i, true).start();
+            threads.add(NamedThreadFactory.createThread(null, () -> work(small), "JsonIndexMerge:" + i, true));
         }
+        for (Thread thread : threads)
+            thread.start();
     }
 
     @Override
@@ -247,6 +250,13 @@ public final class NodeMergeExecutor implements MergeExecutor
                     return false;
                 TimeUnit.NANOSECONDS.timedWait(lock, left);
             }
+        }
+        for (Thread thread : threads)
+        {
+            // they have nothing left to do; zero would wait for ever
+            thread.join(Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - Clock.Global.nanoTime())));
+            if (thread.isAlive())
+                return false;
         }
         return true;
     }

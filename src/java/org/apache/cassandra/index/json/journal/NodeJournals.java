@@ -16,6 +16,11 @@
 
 package org.apache.cassandra.index.json.journal;
 
+import java.util.concurrent.TimeUnit;
+
+import javax.annotation.Nullable;
+
+import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.utils.Clock;
 
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
@@ -25,11 +30,12 @@ import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFac
  */
 public final class NodeJournals
 {
-    private static final class Holder
-    {
-        static final JournalDisks DISKS =
-            new JournalDisks(Clock.Global.clock(), executorFactory().scheduled(false, "JsonIndexJournalCheck"));
-    }
+    /** Guarded by the class. */
+    @Nullable
+    private static JournalDisks disks;
+    /** Checks the journals. Guarded by the class. */
+    @Nullable
+    private static ScheduledExecutorPlus checks;
 
     private NodeJournals()
     {
@@ -38,8 +44,35 @@ public final class NodeJournals
     /**
      * @return the threads that write the journals of every table, one per data directory
      */
-    public static JournalDisks disks()
+    public static synchronized JournalDisks disks()
     {
-        return Holder.DISKS;
+        if (disks == null)
+        {
+            checks = executorFactory().scheduled(false, "JsonIndexJournalCheck");
+            disks = new JournalDisks(Clock.Global.clock(), checks);
+        }
+        return disks;
+    }
+
+    /**
+     * Stops the threads of the journals of the node, once the journals are closed, see {@link JournalDisks#shutdown}.
+     *
+     * @return whether they ended within the time
+     */
+    public static boolean stopNode(long timeout, TimeUnit unit) throws InterruptedException
+    {
+        JournalDisks stopped;
+        ScheduledExecutorPlus executor;
+        synchronized (NodeJournals.class)
+        {
+            stopped = disks;
+            executor = checks;
+        }
+        if (stopped == null)
+            return true;
+        long deadline = Clock.Global.nanoTime() + unit.toNanos(timeout);
+        boolean ended = stopped.shutdown(unit.toNanos(timeout));
+        executor.shutdown();
+        return executor.awaitTermination(deadline - Clock.Global.nanoTime(), TimeUnit.NANOSECONDS) && ended;
     }
 }

@@ -17,9 +17,11 @@
 package org.apache.cassandra.index.json.write;
 
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
@@ -59,6 +61,8 @@ public final class NodeFlushes
     static final long POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
     private static volatile NodeFlushes node;
+    /** The threads of the commits of the node, by data directory. */
+    private static final Map<Path, ExecutorService> nodeExecutors = new ConcurrentHashMap<>();
 
     private final IndexerPool pool;
     private final LongSupplier clock;
@@ -119,8 +123,7 @@ public final class NodeFlushes
         warnOfFlushWriters(flushWriters);
         int directories = Math.max(1, DatabaseDescriptor.getAllDataFileLocations().length);
         int threads = Math.max(1, (settings.commit_threads + directories - 1) / directories);
-        Map<Path, Executor> executors = new ConcurrentHashMap<>();
-        Function<Path, Executor> commitExecutors = directory -> executors.computeIfAbsent(
+        Function<Path, Executor> commitExecutors = directory -> nodeExecutors.computeIfAbsent(
             directory, d -> executorFactory().pooled("JsonIndexCommit_" + directoryName(d), threads));
         IndexerPool pool = IndexerPool.node();
         node = new NodeFlushes(pool,
@@ -131,6 +134,18 @@ public final class NodeFlushes
                                pool::isCommitLogReplay,
                                Math.max(1, flushWriters - 1),
                                commitExecutors);
+    }
+
+    /**
+     * Stops the threads of the commits of the node, once the flushes of every table are closed. Waits for nothing.
+     *
+     * @return the executors to wait for
+     */
+    public static Collection<ExecutorService> stopNode()
+    {
+        for (ExecutorService executor : nodeExecutors.values())
+            executor.shutdown();
+        return nodeExecutors.values();
     }
 
     /**

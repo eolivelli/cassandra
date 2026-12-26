@@ -86,7 +86,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * (see {@link org.apache.cassandra.index.json.write.TableFlushes}), and the truncate task empties them. The shards are
  * closed by the invalidate task, at the drop of the index or of its table, which stops them and leaves the waits, the
  * close and the deletion of their files to a thread of its own, and by the unload task, which closes them and keeps
- * their files. Nothing closes them when the node shuts down: the process ends with them.
+ * their files. When the node stops, {@link NodeShutdown} closes them in the same way.
  * <p>
  * The index reports itself built, and so queryable, only when its shards cover the table: once they are open, the
  * writes that took no indexer before have ended, which a scheduled poll checks, and the table then has no sstable and
@@ -309,15 +309,27 @@ public final class IndexLifecycle
             if (shardsClosed || shards != null)
                 return false;
             initializedWith(current.role());
-            if (!current.handlesDocuments() || !awaitEarlierCloses(current.nonce()))
+            if (!current.handlesDocuments())
                 return false;
-            // before the writes are queued: a truncate that comes before the shards are published finds none
-            long voids = voids();
-            LiveShards opened = LiveShards.open(table, current, writes.get(), this::shardsFailed, this::reportCoverage);
-            if (!publish(opened))
+            LiveShards opened;
+            long voids;
+            try
             {
-                opened.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, false);
-                return false;
+                if (!NodeShutdown.opening(this) || !awaitEarlierCloses(current.nonce()))
+                    return false;
+                // before the writes are queued: a truncate that comes before the shards are published finds none
+                voids = voids();
+                opened = LiveShards.open(table, current, writes.get(), this::shardsFailed, this::reportCoverage);
+                if (!publish(opened))
+                {
+                    opened.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, false);
+                    return false;
+                }
+            }
+            finally
+            {
+                if (shards == null)
+                    NodeShutdown.closed(this);
             }
             if (voids == voids())
                 // at once: a row written after the opening is queued, but the look at the table takes it for missed
@@ -365,11 +377,12 @@ public final class IndexLifecycle
     }
 
     /**
-     * @return false when a drop or an unload came while the shards opened: they are not published
+     * @return false when a drop, an unload or the shutdown of the node came while the shards opened: they are not
+     * published
      */
     private synchronized boolean publish(LiveShards opened)
     {
-        if (shardsClosed)
+        if (shardsClosed || NodeShutdown.isStopping())
             return false;
         // subscribed before the check, so that an sstable is seen by one of them
         shards = opened;
@@ -671,13 +684,33 @@ public final class IndexLifecycle
         LiveShards open = unpublish();
         IndexView current = view;
         if (!deleteFiles)
-            closeUnpublished(open, current, false);
+            closeUnpublished(open, current, false, closeTimeoutMillis());
         else if (open != null || (current.options() != null && current.options().isDocumentIndex()))
         {
             // the schema may have replaced the index by another one of the same name since the shards opened
             String nonce = open == null ? current.nonce() : open.nonce();
-            closing = LiveShards.closeLater(table, nonce, open, () -> closeUnpublished(open, current, true));
+            closing = LiveShards.closeLater(table, nonce, open, () -> closeUnpublished(open, current, true, closeTimeoutMillis()));
         }
+    }
+
+    /**
+     * Closes the shards and keeps their files, when the node stops.
+     *
+     * @param timeout for what the shards still do, which then fails
+     */
+    void unload(long timeout, TimeUnit unit) throws IOException
+    {
+        closeUnpublished(unpublish(), view, false, unit.toMillis(timeout));
+    }
+
+    /**
+     * Stops the builds of the open shards, which then miss rows until the next start of the node. Waits for nothing.
+     */
+    synchronized void stopBuilds()
+    {
+        LiveShards open = shards;
+        if (open != null)
+            open.builds().close();
     }
 
     /**
@@ -689,6 +722,7 @@ public final class IndexLifecycle
     private synchronized LiveShards unpublish()
     {
         shardsClosed = true;
+        NodeShutdown.closed(this);
         LiveShards open = shards;
         if (open == null)
             return null;
@@ -704,12 +738,15 @@ public final class IndexLifecycle
     /**
      * Waits for the opening that runs, if any, which closes the shards it cannot publish.
      */
-    private void closeUnpublished(@Nullable LiveShards open, IndexView current, boolean deleteFiles) throws IOException
+    private void closeUnpublished(@Nullable LiveShards open,
+                                  IndexView current,
+                                  boolean deleteFiles,
+                                  long timeoutMillis) throws IOException
     {
         synchronized (shardsLock)
         {
             if (open != null)
-                open.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, deleteFiles);
+                open.close(timeoutMillis, TimeUnit.MILLISECONDS, deleteFiles);
             else if (deleteFiles)
                 LiveShards.deleteFiles(table, current.nonce());
         }

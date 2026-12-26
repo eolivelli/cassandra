@@ -392,8 +392,8 @@ public final class IndexerPool implements IoListener
     }
 
     /**
-     * @return the pool of the node, with {@code indexer_threads} threads, started with its detector of stalls. It is
-     * never stopped: it serves the tables registered with it until the process ends.
+     * @return the pool of the node, with {@code indexer_threads} threads, started with its detector of stalls. It
+     * serves the tables registered with it until {@link #stopNode}.
      */
     public static IndexerPool node()
     {
@@ -414,6 +414,17 @@ public final class IndexerPool implements IoListener
                                                                  TimeUnit.NANOSECONDS);
         new JsonIndexNodeMetrics(pool.metrics());
         node = pool;
+    }
+
+    /**
+     * Asks the threads of the pool of the node to stop, once no table is registered with it. Waits for nothing.
+     *
+     * @return the threads to wait for
+     */
+    public static List<Thread> stopNode()
+    {
+        IndexerPool pool = node;
+        return pool == null ? List.of() : pool.requestStop();
     }
 
     /** What the metrics of the node read, without the lock of the pool. */
@@ -502,6 +513,12 @@ public final class IndexerPool implements IoListener
     @VisibleForTesting
     public void stop() throws InterruptedException
     {
+        for (Thread thread : requestStop())
+            thread.join();
+    }
+
+    private List<Thread> requestStop()
+    {
         List<Thread> running;
         synchronized (this)
         {
@@ -510,8 +527,7 @@ public final class IndexerPool implements IoListener
             running = new ArrayList<>(started);
         }
         space.wakeUp();
-        for (Thread thread : running)
-            thread.join();
+        return running;
     }
 
     void register(TableQueues table)

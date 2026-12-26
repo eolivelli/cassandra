@@ -19,7 +19,9 @@ package org.apache.cassandra.index.json.read;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -69,6 +71,7 @@ public final class NodeSearches
     private final SearchExecutor executor;
     private final Function<ColumnFamilyStore, IndexReads> indexes;
     private final LongSupplier clock;
+    private volatile boolean stopped;
     private final Map<TimeUUID, Search> searches = new ConcurrentHashMap<>();
     /** The last searches cancelled, until no request of theirs can come any more. */
     private final Cache<TimeUUID, Boolean> cancelled =
@@ -104,20 +107,41 @@ public final class NodeSearches
     {
         @Nullable
         private static NodeSearches searches;
+        @Nullable
+        private static ExecutorService threads;
 
         static synchronized void install(Function<ColumnFamilyStore, IndexReads> indexes)
         {
             if (searches != null)
                 return;
             JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
-            int threads = settings.search_threads;
-            SearchExecutor executor = new SearchExecutor(executorFactory().pooled("JsonIndexSearch", threads), threads,
-                                                         settings.search_max_concurrent);
+            int count = settings.search_threads;
+            threads = executorFactory().pooled("JsonIndexSearch", count);
+            SearchExecutor executor = new SearchExecutor(threads, count, settings.search_max_concurrent);
             NodeSearches installed = new NodeSearches(executor, indexes, approxTime::now);
             JsonIndexVerbs.installSearch(SortRequest.serializer, SortAnswer.serializer, installed::receive);
             JsonIndexVerbs.installCancel(TimeUUID.Serializer.instance, message -> installed.cancel(message.payload));
             searches = installed;
         }
+
+        static synchronized List<ExecutorService> stop()
+        {
+            if (searches == null)
+                return List.of();
+            searches.stopped = true;
+            threads.shutdown();
+            return List.of(threads);
+        }
+    }
+
+    /**
+     * Refuses the searches from now on and stops their threads. Waits for nothing.
+     *
+     * @return the executor to wait for
+     */
+    public static List<ExecutorService> stopNode()
+    {
+        return Node.stop();
     }
 
     /** Where the end of a search goes: one call at most, and none when it was cancelled or its time was over. */
@@ -151,6 +175,11 @@ public final class NodeSearches
      */
     void search(SortRequest request, long deadline, Reply reply)
     {
+        if (stopped)
+        {
+            reply.failure(RequestFailureReason.INDEX_NOT_AVAILABLE);
+            return;
+        }
         Search search = new Search(request, deadline, reply);
         searches.put(request.id, search);
         // after the search can be found: a cancellation looks for it after it is remembered
@@ -342,6 +371,8 @@ public final class NodeSearches
 
         private void fail(Throwable failure)
         {
+            if (stopped && failure instanceof RejectedExecutionException)
+                failure = new IndexExpressionUnavailableException("The node stops: it searches no JSON index");
             if (failure instanceof ExpectedReadFailure)
             {
                 ExpectedReadFailure.logAtLimitedRate(failure);

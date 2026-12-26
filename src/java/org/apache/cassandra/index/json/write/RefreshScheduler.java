@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -130,6 +131,9 @@ public final class RefreshScheduler
     static final long MIN_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
     private static volatile RefreshScheduler node;
+    /** Runs the refreshes of the node. Guarded by the class. */
+    @Nullable
+    private static ExecutorService nodeExecutor;
 
     private final LongSupplier clock;
     private final Settings settings;
@@ -198,7 +202,7 @@ public final class RefreshScheduler
 
     /**
      * @return the scheduler of the node, whose timer ticks every {@code refresh_interval_ms} from the first call on,
-     * until the timer of the node takes no task any more. Nothing stops it before.
+     * until the timer of the node takes no task any more
      */
     public static RefreshScheduler node()
     {
@@ -253,11 +257,25 @@ public final class RefreshScheduler
             }
         };
         ScheduledExecutorPlus timer = ScheduledExecutors.scheduledTasks;
-        RefreshScheduler scheduler = new RefreshScheduler(() -> nanoTime(), settings,
-                                                          executorFactory().pooled("JsonIndexRefresh", threads),
+        nodeExecutor = executorFactory().pooled("JsonIndexRefresh", threads);
+        RefreshScheduler scheduler = new RefreshScheduler(() -> nanoTime(), settings, nodeExecutor,
                                                           (task, delay) -> timer.schedule(task, delay, TimeUnit.NANOSECONDS));
         scheduler.scheduleTick();
         node = scheduler;
+    }
+
+    /**
+     * Stops the threads of the refreshes of the node, once no table is registered: the ticks that follow start nothing.
+     * Waits for nothing.
+     *
+     * @return the executor to wait for
+     */
+    public static synchronized List<ExecutorService> stopNode()
+    {
+        if (nodeExecutor == null)
+            return List.of();
+        nodeExecutor.shutdown();
+        return List.of(nodeExecutor);
     }
 
     /** Runs a task once after a delay in nanoseconds. */

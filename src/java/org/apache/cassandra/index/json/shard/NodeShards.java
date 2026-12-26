@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.shard;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
@@ -32,8 +33,7 @@ import org.apache.cassandra.index.json.engine.NodeMergeExecutor;
  * What the open shards of all the tables of the node share: the executor of their merges, and their number, which
  * divides {@code indexing_buffer_space} between them.
  * <p>
- * The merges are not guarded: every merge starts when its turn comes, without a reservation of disk space, and the
- * executor is not shut down before the process ends.
+ * The merges are not guarded: every merge starts when its turn comes, without a reservation of disk space.
  * <p>
  * Thread-safe.
  */
@@ -78,6 +78,15 @@ public final class NodeShards implements MergeSettings
     {
         if (node == null)
             node = new NodeShards(DatabaseDescriptor.getRawConfig().json_index);
+    }
+
+    /**
+     * Stops the merges of the node for good, if it has any, see {@link MergeExecutor#shutdown}.
+     */
+    public static boolean stopMerges(long timeout, TimeUnit unit) throws InterruptedException
+    {
+        NodeShards current = node;
+        return current == null || current.merges.shutdown(timeout, unit);
     }
 
     public JsonIndexOptions settings()

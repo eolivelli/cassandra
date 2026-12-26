@@ -42,6 +42,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.concurrent.ExecutorPlus;
+import org.apache.cassandra.concurrent.ImmediateExecutor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DiskBoundaries;
 import org.apache.cassandra.db.Directories;
@@ -455,8 +456,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      * of dropped indexes. Those threads are a few, so that a close held by a stuck disk does not hold those of the
      * indexes dropped later. Two indexes that are created never share a nonce, but the schema of another node can bring
      * back an index that this one dropped, with its nonce: its opening waits for the {@link #closes} of the same files.
-     * A node that stops does not wait for them: the next opening of the table deletes the files left, unless the table
-     * was dropped too.
+     * A node that stops waits for them for a limited time: the next opening of the table deletes the files left, unless
+     * the table was dropped too. Once those threads have stopped, the close runs here.
      *
      * @param nonce that names the directories of the index
      * @param open the shards to stop, null when none is open
@@ -472,7 +473,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         CLOSES.put(files, closed);
         try
         {
-            Closer.EXECUTOR.submit(() -> {
+            Callable<Void> task = () -> {
                 try
                 {
                     close.run();
@@ -486,7 +487,11 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 }
                 closeEnded(files, closed, null);
                 return null;
-            });
+            };
+            if (!Closer.EXECUTOR.isShutdown())
+                Closer.EXECUTOR.submit(task);
+            else
+                ImmediateExecutor.INSTANCE.submit(task);
         }
         catch (Throwable t)
         {
@@ -494,6 +499,29 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             throw t;
         }
         return closed;
+    }
+
+    /**
+     * Closes the shards of an index on one of the threads for that, when the node stops.
+     */
+    static Future<?> submitClose(Close close)
+    {
+        return Closer.EXECUTOR.submit(() -> {
+            close.run();
+            return null;
+        });
+    }
+
+    /**
+     * Stops the threads that close and empty shards. Waits for nothing.
+     *
+     * @return the executors to wait for
+     */
+    static List<ExecutorPlus> stopNode()
+    {
+        Truncates.EXECUTOR.shutdown();
+        Closer.EXECUTOR.shutdown();
+        return List.of(Truncates.EXECUTOR, Closer.EXECUTOR);
     }
 
     private static void closeEnded(Pair<TableId, String> files, AsyncPromise<Void> closed, @Nullable Throwable failure)
