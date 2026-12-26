@@ -1174,9 +1174,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             if (!expression.isCustom())
                 continue;
             RowFilter.CustomExpression custom = (RowFilter.CustomExpression) expression;
-            Index index = custom.getTargetIndex() == null ? null : indexRegistry.getIndex(custom.getTargetIndex());
-            // an index that is gone cannot tell
-            if (index == null || index.expressionUsesPartitionKey(custom))
+            Index index = indexRegistry.getIndex(custom.getTargetIndex());
+            // it could have told whether the expression uses the key
+            checkNotNull(index, "The index %s was dropped", custom.getTargetIndex().name);
+            if (index.expressionUsesPartitionKey(custom))
                 throw new UnauthorizedException(format("User %s has no UNMASK nor SELECT_MASKED permission on table " +
                                                        "%s.%s, cannot query masked columns %s",
                                                        state.getUser().getName(), keyspace(), table(), masked));

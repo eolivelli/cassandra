@@ -675,9 +675,12 @@ public interface Index
      * Whether the custom expressions of this index must be evaluated on the rows, also on replicas. When true, an
      * expression read from a message is built through {@link #customExpressionForReplica} the first time it is
      * evaluated, and a range read with such an expression but without a query plan fails instead of scanning. A
-     * {@code SELECT} with such an expression also has restrictions of its own: on aggregates, {@code DISTINCT}, partial
-     * keys, other restricted columns and the consistency level. The audit log cuts the value of the expression when it
-     * is long.
+     * {@code SELECT} with such an expression also has restrictions of its own: on aggregates, an {@code OR} above the
+     * expression, {@code DISTINCT}, partial keys, other restricted columns and the consistency level. The audit log
+     * cuts the value of the expression when it is long.
+     * <p>
+     * Such an index declares the columns that its expressions read in {@link #customExpressionColumns()}: otherwise a
+     * statement that selects or restricts other columns can evaluate the rows without them.
      *
      * @return true if replicas evaluate the custom expressions of this index, false if they accept all rows
      */

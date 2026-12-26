@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.cql3.functions.masking;
 
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -29,6 +30,7 @@ import org.apache.cassandra.index.IndexPartitionKeysTest;
 import org.awaitility.core.ThrowingRunnable;
 
 import static java.lang.String.format;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Tests the {@link org.apache.cassandra.auth.Permission#SELECT_MASKED} permission.
@@ -382,8 +384,8 @@ public class SelectMaskedPermissionTest extends CQLTester
     }
 
     /**
-     * Any masked column of the partition key counts, and an index dropped while the statement is executed cannot tell
-     * that its expression does not use the key.
+     * Any masked column of the partition key counts. The statement fails when its index is dropped while it is
+     * executed, since the index cannot tell whether the expression uses the key.
      */
     @Test
     public void testCustomExpressionOnCompositePartitionKey() throws Throwable
@@ -401,7 +403,9 @@ public class SelectMaskedPermissionTest extends CQLTester
         IndexPartitionKeysTest.KeysIndex.onExpression = () -> dropIndex("DROP INDEX IF EXISTS %s." + index);
         try
         {
-            assertWithUser(() -> assertUnauthorizedQuery(withoutKey, "[k2]"));
+            assertWithUser(() -> assertThatThrownBy(() -> executeNet(withoutKey))
+                                 .isInstanceOf(InvalidQueryException.class)
+                                 .hasMessage("The index " + index + " was dropped"));
         }
         finally
         {
