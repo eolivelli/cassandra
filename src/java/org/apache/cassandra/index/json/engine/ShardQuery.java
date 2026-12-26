@@ -277,6 +277,12 @@ final class ShardQuery extends Query
         }
 
         @Override
+        public Node visitWildcard(QueryDescription.Wildcard query)
+        {
+            return field(query);
+        }
+
+        @Override
         public Node visitLongs(QueryDescription.Longs query)
         {
             return field(query);

@@ -102,6 +102,12 @@ final class DescriptionMatcher implements QueryDescription.Visitor<Boolean, Runt
     }
 
     @Override
+    public Boolean visitWildcard(QueryDescription.Wildcard query)
+    {
+        return anyTerm(query.field(), term -> query.accepts(term.array(), 0, term.length()));
+    }
+
+    @Override
     public Boolean visitLongs(QueryDescription.Longs query)
     {
         return any(query.field(), value -> query.values().contains(value.longValue()));

@@ -65,9 +65,11 @@ public interface ShardReader extends AutoCloseable
      * most the documents of the view. A document with two of them counts twice. Of a set of more than 256 values, 256
      * spread over the set are counted, and their sum is scaled to the size of the set. Of a range of more than 256
      * terms, the first 256 are counted, and their sum is scaled to the number of terms between the bounds when the
-     * field has values per document; otherwise the range counts as all the documents that have the field. A range of
-     * points comes from the tree of the points, which counts half a leaf, up to 256 points, for each end of the range
-     * in a segment;</li>
+     * field has values per document; otherwise the range counts as all the documents that have the field. A wildcard
+     * counts as the range of the terms that begin with its literal start, whether its pattern accepts them or not: that
+     * is more than its matches when the pattern accepts few of them, and can be less when the terms after the first 256
+     * have more documents than those. A range of points comes from the tree of the points, which counts half a leaf, up
+     * to 256 points, for each end of the range in a segment;</li>
      * <li>a conjunction: the lowest estimate of its members;</li>
      * <li>a disjunction: the sum of its members, at most the documents of the view;</li>
      * <li>{@link QueryDescription#andNot}: that of the query that is included;</li>

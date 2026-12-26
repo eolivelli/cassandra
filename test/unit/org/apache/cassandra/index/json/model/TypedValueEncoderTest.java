@@ -83,6 +83,8 @@ public class TypedValueEncoderTest
         assertHex(TypedValueEncoder.catchAllLength(status, 3), pathHash + "03" + "00000003");
         assertHex(TypedValueEncoder.catchAllStringsStart(status), pathHash + "01" + "50");
         assertHex(TypedValueEncoder.catchAllStringsEnd(status), pathHash + "01" + "51");
+        assertHex(TypedValueEncoder.catchAllStringElementsStart(status), pathHash + "02" + "50");
+        assertHex(TypedValueEncoder.stringsStart(), "50");
     }
 
     @Test

@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.index.json.engine;
 
+import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -53,6 +55,8 @@ public abstract class QueryDescription
         R visitTerms(Terms query) throws E;
 
         R visitTermRange(TermRange query) throws E;
+
+        R visitWildcard(Wildcard query) throws E;
 
         R visitLongs(Longs query) throws E;
 
@@ -107,6 +111,14 @@ public abstract class QueryDescription
 
     public abstract <R, E extends Exception> R accept(Visitor<R, E> visitor) throws E;
 
+    /**
+     * @return whether a conjunction in the query has a member that may be left out, see {@link And#mayBeLeftOut}
+     */
+    boolean hasMembersToLeaveOut()
+    {
+        return false;
+    }
+
     public static QueryDescription everyDocument()
     {
         return EVERY_DOCUMENT;
@@ -157,6 +169,51 @@ public abstract class QueryDescription
     {
         FieldValue.checkType(field, field.type().hasTerms());
         return new TermRange(field, lower, lower != null && lowerInclusive, upper, upper != null && upperInclusive);
+    }
+
+    /**
+     * The documents with a term that begins with some bytes.
+     *
+     * @param field of a type {@link FieldType#hasTerms with terms}
+     * @param start empty for every term
+     */
+    public static QueryDescription termsFrom(FieldDescription field, Bytes start)
+    {
+        return rangeFrom(field, start);
+    }
+
+    private static TermRange rangeFrom(FieldDescription field, Bytes start)
+    {
+        FieldValue.checkType(field, field.type().hasTerms());
+        byte[] next = start.array();
+        int length = next.length;
+        // no byte is above FF, so the first term after the range is shorter
+        while (length > 0 && next[length - 1] == (byte) 0xFF)
+            length--;
+        if (length == 0)
+            return new TermRange(field, start, true, null, false);
+        next = Arrays.copyOf(next, length);
+        next[length - 1]++;
+        return new TermRange(field, start, true, Bytes.wrap(next), false);
+    }
+
+    /**
+     * The documents with a string that matches a pattern, or that may match it when its term does not tell.
+     *
+     * @param field of type {@link FieldType#KEYWORD} or {@link FieldType#TERMS}
+     * @param prefix the bytes before the string in the terms of the strings, empty for none
+     * @param maxStringBytes the bytes of a string that a term holds, at least 1: a string of that many bytes in a term
+     * may be the beginning of a longer one
+     * @param certain whether to leave out the strings that may be the beginning of a longer one, rather than to take
+     * those of them after which the pattern can match
+     */
+    public static QueryDescription wildcard(FieldDescription field, Bytes prefix, WildcardPattern pattern,
+                                            int maxStringBytes, boolean certain)
+    {
+        FieldValue.checkType(field, field.type() == FieldType.KEYWORD || field.type() == FieldType.TERMS);
+        Preconditions.checkArgument(maxStringBytes > 0, "Strings of %s bytes", maxStringBytes);
+        return new Wildcard(field, Preconditions.checkNotNull(prefix), Preconditions.checkNotNull(pattern),
+                            maxStringBytes, certain);
     }
 
     /**
@@ -242,7 +299,23 @@ public abstract class QueryDescription
      */
     public static QueryDescription and(List<QueryDescription> members)
     {
-        return new And(checkMembers(members));
+        return and(members, new BitSet());
+    }
+
+    /**
+     * The documents that match all the members, some of which may be left out of a search.
+     *
+     * @param members at least one and at most {@link #MAX_CLAUSES}
+     * @param mayBeLeftOut the positions of the members for which {@link And#mayBeLeftOut} is true, not of all of them
+     */
+    public static QueryDescription and(List<QueryDescription> members, BitSet mayBeLeftOut)
+    {
+        Preconditions.checkArgument(mayBeLeftOut.length() <= members.size(),
+                                    "Member %s of %s may not be left out", mayBeLeftOut.length() - 1, members.size());
+        List<QueryDescription> checked = checkMembers(members);
+        Preconditions.checkArgument(mayBeLeftOut.cardinality() < checked.size(),
+                                    "All the %s members may not be left out", checked.size());
+        return new And(checked, (BitSet) mayBeLeftOut.clone());
     }
 
     /**
@@ -257,9 +330,14 @@ public abstract class QueryDescription
 
     /**
      * The documents that match one query and not another.
+     *
+     * @param excluded no conjunction in it has a member that {@link And#mayBeLeftOut may be left out}: it would exclude
+     * documents that do not match it
      */
     public static QueryDescription andNot(QueryDescription included, QueryDescription excluded)
     {
+        Preconditions.checkArgument(!excluded.hasMembersToLeaveOut(),
+                                    "A member of an excluded query may not be left out");
         return new AndNot(included, excluded);
     }
 
@@ -478,6 +556,85 @@ public abstract class QueryDescription
         }
     }
 
+    /**
+     * The strings that a pattern accepts. The term of a string is a prefix and the first bytes of the string.
+     */
+    public static final class Wildcard extends FieldQuery
+    {
+        private final Bytes prefix;
+        private final WildcardPattern pattern;
+        private final int maxStringBytes;
+        private final boolean certain;
+
+        private Wildcard(FieldDescription field, Bytes prefix, WildcardPattern pattern, int maxStringBytes,
+                         boolean certain)
+        {
+            super(field);
+            this.prefix = prefix;
+            this.pattern = pattern;
+            this.maxStringBytes = maxStringBytes;
+            this.certain = certain;
+        }
+
+        /**
+         * @return the terms among which the accepted ones are: those that begin with the prefix and with as much of the
+         * literal start of the pattern as a term holds
+         */
+        public TermRange range()
+        {
+            byte[] literal = pattern.literalStart().array();
+            int length = Math.min(literal.length, maxStringBytes);
+            byte[] start = Arrays.copyOf(prefix.array(), prefix.length() + length);
+            System.arraycopy(literal, 0, start, prefix.length(), length);
+            return rangeFrom(field(), Bytes.wrap(start));
+        }
+
+        /**
+         * @param term holds a term of the field at the offset, with that length
+         */
+        public boolean accepts(byte[] term, int offset, int length)
+        {
+            int start = offset + prefix.length();
+            int end = offset + length;
+            if (length < prefix.length() || !Arrays.equals(term, offset, start, prefix.array(), 0, prefix.length()))
+                return false;
+            if (end - start < maxStringBytes)
+                return pattern.matches(term, start, end - start);
+            return !certain && pattern.canMatchAfter(term, start, end - start);
+        }
+
+        @Override
+        public <R, E extends Exception> R accept(Visitor<R, E> visitor) throws E
+        {
+            return visitor.visitWildcard(this);
+        }
+
+        @Override
+        public boolean equals(Object other)
+        {
+            if (!(other instanceof Wildcard))
+                return false;
+            Wildcard that = (Wildcard) other;
+            return field().equals(that.field())
+                   && prefix.equals(that.prefix)
+                   && pattern.equals(that.pattern)
+                   && maxStringBytes == that.maxStringBytes
+                   && certain == that.certain;
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return Objects.hash(field(), prefix, pattern, maxStringBytes, certain);
+        }
+
+        @Override
+        public String toString()
+        {
+            return field() + " like " + pattern;
+        }
+    }
+
     public static final class LongRange extends RangeQuery<Long>
     {
         private LongRange(FieldDescription field, long lower, long upper)
@@ -535,6 +692,17 @@ public abstract class QueryDescription
         }
 
         @Override
+        boolean hasMembersToLeaveOut()
+        {
+            for (QueryDescription member : members)
+            {
+                if (member.hasMembersToLeaveOut())
+                    return true;
+            }
+            return false;
+        }
+
+        @Override
         public boolean equals(Object other)
         {
             return other != null && getClass() == other.getClass() && members.equals(((CompoundQuery) other).members);
@@ -555,9 +723,47 @@ public abstract class QueryDescription
 
     public static final class And extends CompoundQuery
     {
-        private And(List<QueryDescription> members)
+        private final BitSet mayBeLeftOut;
+
+        private And(List<QueryDescription> members, BitSet mayBeLeftOut)
         {
             super(members);
+            this.mayBeLeftOut = mayBeLeftOut;
+        }
+
+        /**
+         * @param member its position
+         * @return whether a search that {@link SearchRequest#mayLeaveMembersOut allows it} may take the documents that
+         * match the other members, because this one costs too much to read. At least one member is always searched:
+         * it is false for one of them.
+         */
+        public boolean mayBeLeftOut(int member)
+        {
+            return mayBeLeftOut.get(member);
+        }
+
+        @Override
+        boolean hasMembersToLeaveOut()
+        {
+            return !mayBeLeftOut.isEmpty() || super.hasMembersToLeaveOut();
+        }
+
+        @Override
+        public boolean equals(Object other)
+        {
+            return super.equals(other) && mayBeLeftOut.equals(((And) other).mayBeLeftOut);
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return 31 * super.hashCode() + mayBeLeftOut.hashCode();
+        }
+
+        @Override
+        public String toString()
+        {
+            return mayBeLeftOut.isEmpty() ? super.toString() : super.toString() + ", may leave out " + mayBeLeftOut;
         }
 
         @Override
@@ -590,6 +796,12 @@ public abstract class QueryDescription
         {
             this.included = included;
             this.excluded = excluded;
+        }
+
+        @Override
+        boolean hasMembersToLeaveOut()
+        {
+            return included.hasMembersToLeaveOut();
         }
 
         public QueryDescription included()

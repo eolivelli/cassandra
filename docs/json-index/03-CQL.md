@@ -860,6 +860,8 @@ at any level of the filter; that only adds candidates.
 - **A small token interval.** Without another member that leads, every valid document of the intervals (`U`) leads when
   1,000 × their number is below the terms read so far, and the operator is left to the matcher. A client that splits the
   ring in many `token()` ranges, and the last pages of a range, then do not read whole dictionaries for few rows.
+- **One member is always searched.** A conjunction whose members may all be left out, and a filter that may be left out
+  as a whole (a `$wildcard` alone, an `$or`, an exclusion), are searched as `U ∧ …`: `U` is the member that leads then.
 - **For range reads only**, where the matcher reads every candidate. `json_index_count`, `json_index_aggs` and every
   other search of the search verb ([section 10.4](06-READ-PATH.md)) never leave a member out, since nothing would reject
   what it lets through, and they answer `*` alone on a catch-all path with the string terms of the path, value and

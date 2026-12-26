@@ -21,6 +21,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -66,6 +67,7 @@ import static org.apache.cassandra.index.json.engine.QueryDescription.pointRange
 import static org.apache.cassandra.index.json.engine.QueryDescription.term;
 import static org.apache.cassandra.index.json.engine.QueryDescription.termRange;
 import static org.apache.cassandra.index.json.engine.QueryDescription.terms;
+import static org.apache.cassandra.index.json.engine.QueryDescription.wildcard;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.ANY;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.ANY_NUMBER;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.BOOLEAN;
@@ -434,6 +436,9 @@ public class LuceneSearchTest
         private ShardEngine luceneEngine;
         private ShardEngine referenceEngine;
         private long checks;
+        private long wildcards;
+        /** The wildcards that accept a term of the shape. */
+        private long acceptingWildcards;
 
         private RandomRun(long seed, Shape shape)
         {
@@ -491,6 +496,8 @@ public class LuceneSearchTest
                 }
                 refreshAndCheck();
                 assertThat(checks).isPositive();
+                assertThat(wildcards).as(context()).isPositive();
+                assertThat(acceptingWildcards).as(context()).isGreaterThan(wildcards / 2);
             }
             finally
             {
@@ -726,6 +733,8 @@ public class LuceneSearchTest
                     return termRange(field, lower, random.nextBoolean(), upper, random.nextBoolean());
                 }
                 case 5:
+                    if (random.nextInt(3) == 0)
+                        return randomWildcard();
                     return random.nextBoolean() ? marked(VALID)
                                                 : term(FieldDescription.KEY, randomKey().term());
                 case 6:
@@ -772,6 +781,39 @@ public class LuceneSearchTest
                 default:
                     return andNot(random.nextInt(3) == 0 ? everyDocument() : query(depth - 1), query(depth - 1));
             }
+        }
+
+        /**
+         * A pattern made of what follows a prefix in a term, whose strings may be cut.
+         */
+        private QueryDescription randomWildcard()
+        {
+            WildcardPattern.Builder pattern = WildcardPattern.builder();
+            byte[] term = randomTerm().array();
+            Bytes prefix = Bytes.wrap(Arrays.copyOf(term, random.nextInt(Math.min(2, term.length) + 1)));
+            for (int i = prefix.length(); i < term.length; i++)
+            {
+                byte literal = term[i];
+                int choice = random.nextInt(4);
+                if (choice == 0)
+                    pattern.anyCharacter();
+                else
+                    pattern.literal(literal);
+                if (choice == 1)
+                    pattern.anyString();
+            }
+            QueryDescription wildcard = wildcard(pick(List.of(ANY, STRING, ELEMENT)), prefix, pattern.build(),
+                                                 1 + random.nextInt(8), random.nextBoolean());
+            wildcards++;
+            for (Bytes candidate : shape.terms)
+            {
+                if (((QueryDescription.Wildcard) wildcard).accepts(candidate.array(), 0, candidate.length()))
+                {
+                    acceptingWildcards++;
+                    break;
+                }
+            }
+            return wildcard;
         }
 
         /**
@@ -1066,9 +1108,12 @@ public class LuceneSearchTest
         ShardEngine engine = broadAndSelective(20_000);
         QueryDescription termRange = termRange(STRING, bytes("s00001"), true, null, false);
         QueryDescription pointRange = longRange(LONG, 0, 10_000);
+        QueryDescription wildcard = wildcard(STRING, Bytes.wrap(),
+                                             WildcardPattern.builder().anyString().literal((byte) '5').build(), 100,
+                                             false);
         try (ShardReader reader = engine.acquireReader())
         {
-            for (QueryDescription query : List.of(termRange, pointRange))
+            for (QueryDescription query : List.of(termRange, pointRange, wildcard))
             {
                 CountingSignal signal = new CountingSignal();
                 try (SearchCursor cursor = reader.search(SearchRequest.builder(query, TokenIntervals.ALL, WINDOW)
@@ -1091,6 +1136,46 @@ public class LuceneSearchTest
             }
         }
         assertThat(engine.failure()).isNull();
+    }
+
+    /**
+     * A wildcard reads the terms that begin with its prefix and its literal start, and no other term of the field: the
+     * stop signal, asked every 16 terms, tells how many were read.
+     */
+    @Test
+    public void testWildcardsReadOnlyTheTermsOfTheirRange() throws Exception
+    {
+        ShardEngine engine = create(lucene, "shard");
+        List<DocumentUpdate> updates = new ArrayList<>();
+        for (int token = 0; token < 10_000; token++)
+        {
+            String own = String.format("%05d", token);
+            List<FieldValue> values = new ArrayList<>(List.of(FieldValue.ofBytes(STRING, bytes(own)),
+                                                              FieldValue.ofBytes(ANY, bytes("o" + own)),
+                                                              FieldValue.ofBytes(ANY, bytes("q" + own))));
+            // the path between two others
+            if (token < 100)
+                values.add(FieldValue.ofBytes(ANY, bytes("p" + own)));
+            updates.add(replace(token, values.toArray(new FieldValue[0])));
+        }
+        apply(engine, updates);
+        engine.refresh();
+        WildcardPattern noStart = WildcardPattern.builder().anyString().literal((byte) '5').build();
+        WildcardPattern start = WildcardPattern.builder().literal(bytes("001").array()).anyString().literal((byte) '5')
+                                               .build();
+        try (ShardReader reader = engine.acquireReader())
+        {
+            for (QueryDescription query : List.of(wildcard(ANY, bytes("p"), noStart, 100, false),
+                                                  wildcard(ANY, bytes("q"), start, 100, false),
+                                                  wildcard(STRING, Bytes.wrap(), start, 100, false)))
+            {
+                CountingSignal signal = new CountingSignal();
+                SearchRequest request = SearchRequest.builder(query, TokenIntervals.ALL, 100).stopped(signal).build();
+                assertThat(matches(reader, request)).hasSize(10);
+                // those of 100 terms, read once for the cost and once for the documents, and the others of the search
+                assertThat(signal.questions.get()).as(query.toString()).isBetween(2 * 100 / 16L, 60L);
+            }
+        }
     }
 
     /**
@@ -1237,6 +1322,33 @@ public class LuceneSearchTest
             // without values per document, a range beyond the terms that are counted is all the field
             assertThat(reader.estimateMatches(termRange(ANY, bytes("a01000"), true, bytes("a01999"), true)))
             .isEqualTo(20_000);
+        }
+    }
+
+    /**
+     * A wildcard costs, and is estimated at, the documents of the terms that begin with its literal start, so one with
+     * a selective start leads a conjunction with a broad term, and one without a start does not.
+     */
+    @Test
+    public void testWildcardsLeadByTheirLiteralStart() throws Exception
+    {
+        ShardEngine engine = broadAndSelective(20_000);
+        QueryDescription broad = term(ANY, bytes("broad"));
+        QueryDescription selective = term(ANY, bytes("a00125"));
+        WildcardPattern start = WildcardPattern.builder().literal(bytes("s001").array()).anyString()
+                                               .literal((byte) '5').build();
+        WildcardPattern noStart = WildcardPattern.builder().anyString().literal(bytes("0125").array()).build();
+        try (ShardReader reader = engine.acquireReader())
+        {
+            QueryDescription query = wildcard(STRING, Bytes.wrap(), start, 100, false);
+            assertThat(reader.estimateMatches(query)).isEqualTo(100);
+            assertThat(visited(reader, and(List.of(broad, query)), 10)).isLessThanOrEqualTo(20);
+            query = wildcard(STRING, Bytes.wrap(), noStart, 100, false);
+            assertThat(reader.estimateMatches(query)).isEqualTo(20_000);
+            assertThat(visited(reader, query, 2)).isLessThanOrEqualTo(4);
+            assertThat(visited(reader, and(List.of(selective, query)), 1)).isLessThanOrEqualTo(2);
+            assertThat(visited(reader, and(List.of(broad, andNot(everyDocument(), query))), 19_998))
+            .isLessThanOrEqualTo(20_000);
         }
     }
 

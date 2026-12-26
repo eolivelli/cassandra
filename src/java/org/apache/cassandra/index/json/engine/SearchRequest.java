@@ -28,6 +28,7 @@ public final class SearchRequest
     private final QueryDescription query;
     private final TokenIntervals intervals;
     private final boolean withTombstones;
+    private final boolean mayLeaveMembersOut;
     private final int maxWindowMatches;
     private final long maxVisited;
     private final BooleanSupplier stopped;
@@ -37,6 +38,7 @@ public final class SearchRequest
         this.query = builder.query;
         this.intervals = builder.intervals;
         this.withTombstones = builder.withTombstones;
+        this.mayLeaveMembersOut = builder.mayLeaveMembersOut;
         this.maxWindowMatches = builder.maxWindowMatches;
         this.maxVisited = builder.maxVisited;
         this.stopped = builder.stopped;
@@ -66,6 +68,16 @@ public final class SearchRequest
     public boolean withTombstones()
     {
         return withTombstones;
+    }
+
+    /**
+     * @return true when the matches can be candidates only: a conjunction of the query may then leave out, in a
+     * segment, the members for which {@link QueryDescription.And#mayBeLeftOut} is true. False (the default) when
+     * nothing checks the matches of the search.
+     */
+    public boolean mayLeaveMembersOut()
+    {
+        return mayLeaveMembersOut;
     }
 
     /**
@@ -103,6 +115,7 @@ public final class SearchRequest
         private final TokenIntervals intervals;
         private final int maxWindowMatches;
         private boolean withTombstones = false;
+        private boolean mayLeaveMembersOut = false;
         private long maxVisited = Long.MAX_VALUE;
         private BooleanSupplier stopped = () -> false;
 
@@ -117,6 +130,12 @@ public final class SearchRequest
         public Builder withTombstones()
         {
             this.withTombstones = true;
+            return this;
+        }
+
+        public Builder mayLeaveMembersOut()
+        {
+            this.mayLeaveMembersOut = true;
             return this;
         }
 

@@ -390,6 +390,12 @@ class InMemoryShardReader implements ShardReader
         }
 
         @Override
+        public Boolean visitWildcard(QueryDescription.Wildcard query)
+        {
+            return anyTerm(query.field(), term -> query.accepts(term.array(), 0, term.length()));
+        }
+
+        @Override
         public Boolean visitLongs(QueryDescription.Longs query)
         {
             return anyLong(query.field(), query.values()::contains);
@@ -480,6 +486,12 @@ class InMemoryShardReader implements ShardReader
         public Long visitTermRange(QueryDescription.TermRange query)
         {
             return matches(query);
+        }
+
+        @Override
+        public Long visitWildcard(QueryDescription.Wildcard query)
+        {
+            return matches(query.range());
         }
 
         @Override

@@ -493,6 +493,62 @@ public class QueryBuilderTest
     }
 
     /**
+     * The strings that begin with a literal, as the value and as elements of an array, in the fields of both kinds of
+     * paths. A literal of eight bytes or more takes the strings with the same first eight.
+     */
+    @Test
+    public void testStringsThatBeginWithALiteral() throws Exception
+    {
+        byte[] value = TypedValueEncoder.catchAllStringsStart(HASH);
+        byte[] element = TypedValueEncoder.catchAllStringElementsStart(HASH);
+        byte[] typed = TypedValueEncoder.stringsStart();
+        assertThat(QueryBuilder.stringsFrom(Fields.CATCH_ALL, value, "", MAX_EXACT_BYTES))
+        .isEqualTo(termRange(Fields.CATCH_ALL, Bytes.wrap(value), true,
+                             Bytes.wrap(TypedValueEncoder.catchAllStringsEnd(HASH)), false));
+        byte[] elementsEnd = element.clone();
+        elementsEnd[elementsEnd.length - 1] = 0x51;
+        assertThat(QueryBuilder.stringsFrom(Fields.CATCH_ALL, element, "", MAX_EXACT_BYTES))
+        .isEqualTo(termRange(Fields.CATCH_ALL, Bytes.wrap(element), true, Bytes.wrap(elementsEnd), false));
+        assertThat(QueryBuilder.stringsFrom(A.elements, typed, "", MAX_EXACT_BYTES))
+        .isEqualTo(termRange(A.elements, Bytes.wrap((byte) 0x50), true, Bytes.wrap((byte) 0x51), false));
+        String[] documents = { "\"ab\"", "\"abc\"", "\"ac\"", "\"a\"", "\"abcdefghij\"", "\"abcdefgi\"",
+                               "5", "true", "null", "{\"ab\":1}", "[]" };
+        for (Kind kind : Kind.values())
+        {
+            DocumentBuilder builder = new DocumentBuilder(settings(), paths(kind));
+            for (String literal : List.of("", "ab", "abcdefgh", "abcdefghxy"))
+            {
+                String start = literal.substring(0, Math.min(literal.length(), MAX_EXACT_BYTES));
+                QueryDescription values = or(stringsFrom(kind, new byte[0], value, literal, A.strings));
+                QueryDescription elements = or(stringsFrom(kind, typed, element, literal, A.elements));
+                for (String json : documents)
+                {
+                    boolean expected = json.startsWith("\"" + start);
+                    DocumentDescription alone = RandomQueriesTest.document(builder, "k", 1, "{\"a\":" + json + '}');
+                    DocumentDescription inArray = RandomQueriesTest.document(builder, "k", 1,
+                                                                             "{\"a\":[0," + json + "]}");
+                    String context = kind + " " + literal + " " + json;
+                    assertThat(DescriptionMatcher.matches(values, alone)).as(context).isEqualTo(expected);
+                    assertThat(DescriptionMatcher.matches(elements, alone)).as(context).isFalse();
+                    assertThat(DescriptionMatcher.matches(values, inArray)).as(context).isFalse();
+                    assertThat(DescriptionMatcher.matches(elements, inArray)).as(context).isEqualTo(expected);
+                }
+            }
+        }
+    }
+
+    private static List<QueryDescription> stringsFrom(Kind kind, byte[] dedicatedPrefix, byte[] catchAllPrefix,
+                                                      String literal, FieldDescription dedicated)
+    {
+        List<QueryDescription> queries = new ArrayList<>();
+        if (kind.hasDedicated())
+            queries.add(QueryBuilder.stringsFrom(dedicated, dedicatedPrefix, literal, MAX_EXACT_BYTES));
+        if (kind.hasCatchAll())
+            queries.add(QueryBuilder.stringsFrom(Fields.CATCH_ALL, catchAllPrefix, literal, MAX_EXACT_BYTES));
+        return queries;
+    }
+
+    /**
      * A prepared query gives in each shard the query of its set of dedicated paths.
      */
     @Test

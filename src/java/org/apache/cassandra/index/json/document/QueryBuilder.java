@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.document;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -25,6 +26,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.FieldDescription;
@@ -801,6 +804,21 @@ public final class QueryBuilder
                        : QueryDescription.termRange(Fields.CATCH_ALL,
                                                     Bytes.wrap(TypedValueEncoder.catchAllStringsStart(pathHash)), true,
                                                     bound, isInclusive);
+    }
+
+    /**
+     * The documents with a string that begins with a literal. When the literal is at least as long as the strings in
+     * the terms, they are those with a string that has its term.
+     *
+     * @param prefix the bytes before a string in the terms of the strings
+     */
+    @VisibleForTesting
+    static QueryDescription stringsFrom(FieldDescription field, byte[] prefix, String literal, int maxExactBytes)
+    {
+        byte[] string = Encodings.stringTerm(literal, maxExactBytes);
+        byte[] start = Arrays.copyOf(prefix, prefix.length + string.length);
+        System.arraycopy(string, 0, start, prefix.length, string.length);
+        return QueryDescription.termsFrom(field, Bytes.wrap(start));
     }
 
     /**

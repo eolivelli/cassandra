@@ -146,6 +146,25 @@ public final class TypedValueEncoder
         return withPrefix(tagged(AFTER_STRINGS, CATCH_ALL_PREFIX_LENGTH, 0), pathHash, KIND_VALUE);
     }
 
+    /**
+     * The start, inclusive, of the terms of all the strings that are elements of the array at a catch-all path. The
+     * term of a string is the {@link #catchAllElement}.
+     *
+     * @param pathHash the {@link Encodings#pathHash} of the array
+     */
+    public static byte[] catchAllStringElementsStart(byte[] pathHash)
+    {
+        return withPrefix(tagged(STRING, CATCH_ALL_PREFIX_LENGTH, 0), pathHash, KIND_ELEMENT);
+    }
+
+    /**
+     * The start, inclusive, of the typed values of all the strings.
+     */
+    public static byte[] stringsStart()
+    {
+        return tagged(STRING, 0, 0);
+    }
+
     private static byte[] withPrefix(byte[] term, byte[] pathHash, byte kind)
     {
         System.arraycopy(pathHash, 0, term, 0, Encodings.HASH_LENGTH);

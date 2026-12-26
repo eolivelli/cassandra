@@ -171,13 +171,24 @@ final class LuceneQueries implements QueryDescription.Visitor<Query, RuntimeExce
         }
         BytesRef lower = refOrNull(query.lower());
         BytesRef upper = refOrNull(query.upper());
-        Query index = CountedTermsQuery.range(new TermsBetweenQuery(name, lower, query.isLowerInclusive(), upper,
-                                                                    query.isUpperInclusive()));
+        Query index = CountedTermsQuery.range(between(query));
         if (query.field().type() != FieldType.KEYWORD)
             return index;
         return new IndexOrDocValuesQuery(index, SortedSetDocValuesField.newSlowRangeQuery(name, lower, upper,
                                                                                           query.isLowerInclusive(),
                                                                                           query.isUpperInclusive()));
+    }
+
+    static TermsBetweenQuery between(QueryDescription.TermRange range)
+    {
+        return new TermsBetweenQuery(range.field().name(), refOrNull(range.lower()), range.isLowerInclusive(),
+                                     refOrNull(range.upper()), range.isUpperInclusive());
+    }
+
+    @Override
+    public Query visitWildcard(QueryDescription.Wildcard query)
+    {
+        return CountedTermsQuery.wildcard(new WildcardTermsQuery(query, between(query.range())));
     }
 
     private static boolean isInside(QueryDescription.TermRange range, Bytes term)

@@ -50,9 +50,9 @@ import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.DocIdSetBuilder;
 
 /**
- * A range or a set of terms whose cost in a segment is the number of documents it counts, see
- * {@link #countSet} and {@link #countRange}. The cost that Lucene gives it can be about the size of the field when a
- * few documents match, so it would not lead a conjunction that it should lead.
+ * A range or a set of terms, or the terms of a wildcard, whose cost in a segment is the number of documents it counts,
+ * see {@link #countSet} and {@link #countRange}. The cost that Lucene gives it can be about the size of the field when
+ * a few documents match, so it would not lead a conjunction that it should lead.
  * <p>
  * Its scorer reads the postings of up to {@link SegmentMatcher#MAX_POSTINGS} terms as a disjunction, and builds a set
  * of the documents of more terms, as the rewrites of Lucene do; it tells the size of that set, see
@@ -64,14 +64,18 @@ final class CountedTermsQuery extends Query
     static final int MAX_COUNTED_TERMS = 256;
 
     private final MultiTermQuery terms;
-    /** The values of a set, sorted, or null for a range. */
+    /** The values of a set, sorted, or null for a range or a wildcard. */
     @Nullable
     private final List<BytesRef> values;
+    /** The range whose documents are the cost, or null for a set. */
+    @Nullable
+    private final TermsBetweenQuery range;
 
-    private CountedTermsQuery(MultiTermQuery terms, @Nullable List<BytesRef> values)
+    private CountedTermsQuery(MultiTermQuery terms, @Nullable List<BytesRef> values, @Nullable TermsBetweenQuery range)
     {
         this.terms = terms;
         this.values = values;
+        this.range = range;
     }
 
     /**
@@ -79,12 +83,20 @@ final class CountedTermsQuery extends Query
      */
     static CountedTermsQuery set(String field, List<BytesRef> values)
     {
-        return new CountedTermsQuery(new TermInSetQuery(field, values), values);
+        return new CountedTermsQuery(new TermInSetQuery(field, values), values, null);
     }
 
     static CountedTermsQuery range(TermsBetweenQuery range)
     {
-        return new CountedTermsQuery(range, null);
+        return new CountedTermsQuery(range, null, range);
+    }
+
+    /**
+     * Its cost is that of all the terms among which the wildcard accepts some.
+     */
+    static CountedTermsQuery wildcard(WildcardTermsQuery wildcard)
+    {
+        return new CountedTermsQuery(wildcard, null, wildcard.range());
     }
 
     /**
@@ -206,7 +218,7 @@ final class CountedTermsQuery extends Query
 
     private long count(LeafReader segment) throws IOException
     {
-        return values == null ? countRange(segment, (TermsBetweenQuery) terms, null)
+        return values == null ? countRange(segment, range, null)
                               : countSet(segment, terms.getField(), values, null);
     }
 

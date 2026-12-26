@@ -25,6 +25,7 @@ import java.lang.reflect.Type;
 import java.lang.reflect.WildcardType;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
@@ -43,6 +44,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class EngineDescriptionsTest
 {
     private static final FieldDescription STRING = FieldDescription.of("s:p", FieldType.KEYWORD);
+    private static final FieldDescription ELEMENT = FieldDescription.of("c:p", FieldType.KEYWORD);
     private static final FieldDescription NUMBER = FieldDescription.of("d:p", FieldType.DOUBLE);
     private static final FieldDescription LENGTH = FieldDescription.of("n:p", FieldType.INT);
     private static final FieldDescription POINT = FieldDescription.of("_anyn", FieldType.BYTES_POINT);
@@ -216,6 +218,177 @@ public class EngineDescriptionsTest
         .isEqualTo(QueryDescription.and(List.of(terms, range)))
         .isNotEqualTo(QueryDescription.or(List.of(terms, range)));
         assertThat(QueryDescription.andNot(terms, range)).isNotEqualTo(QueryDescription.andNot(range, terms));
+    }
+
+    /**
+     * The terms that begin with some bytes: up to those bytes with the last one below FF plus one.
+     */
+    @Test
+    public void testTermsFrom()
+    {
+        assertThat(QueryDescription.termsFrom(STRING, bytes(0x50, 0x61)))
+        .isEqualTo(QueryDescription.termRange(STRING, bytes(0x50, 0x61), true, bytes(0x50, 0x62), false));
+        assertThat(QueryDescription.termsFrom(STRING, bytes(0x50, 0xFF, 0xFF)))
+        .isEqualTo(QueryDescription.termRange(STRING, bytes(0x50, 0xFF, 0xFF), true, bytes(0x51), false));
+        assertThat(QueryDescription.termsFrom(STRING, bytes(0x7F)))
+        .isEqualTo(QueryDescription.termRange(STRING, bytes(0x7F), true, bytes(0x80), false));
+        for (Bytes open : List.of(bytes(), bytes(0xFF)))
+        {
+            assertThat(QueryDescription.termsFrom(STRING, open))
+            .isEqualTo(QueryDescription.termRange(STRING, open, true, null, false));
+        }
+        assertInvalid(() -> QueryDescription.termsFrom(NUMBER, A));
+    }
+
+    @Test
+    public void testWildcards()
+    {
+        WildcardPattern pattern = WildcardPattern.builder().literal((byte) 'a', (byte) 'b').anyString().build();
+        QueryDescription wildcard = QueryDescription.wildcard(STRING, bytes(0x50), pattern, 3, false);
+        assertThat(wildcard).isEqualTo(QueryDescription.wildcard(STRING, bytes(0x50), pattern, 3, false))
+                            .hasSameHashCodeAs(QueryDescription.wildcard(STRING, bytes(0x50), pattern, 3, false))
+                            .isNotEqualTo(QueryDescription.wildcard(ELEMENT, bytes(0x50), pattern, 3, false))
+                            .isNotEqualTo(QueryDescription.wildcard(STRING, bytes(), pattern, 3, false))
+                            .isNotEqualTo(QueryDescription.wildcard(STRING, bytes(0x50),
+                                                                    WildcardPattern.builder().build(), 3, false))
+                            .isNotEqualTo(QueryDescription.wildcard(STRING, bytes(0x50), pattern, 4, false))
+                            .isNotEqualTo(QueryDescription.wildcard(STRING, bytes(0x50), pattern, 3, true))
+                            .hasToString("s:p like a pattern of 3 symbols");
+        assertInvalid(() -> QueryDescription.wildcard(NUMBER, bytes(), pattern, 3, false));
+        assertInvalid(() -> QueryDescription.wildcard(TEXT, bytes(), pattern, 3, false));
+        assertInvalid(() -> QueryDescription.wildcard(STRING, bytes(), pattern, 0, false));
+    }
+
+    /**
+     * The literal start is cut like the string of a term, after the prefix.
+     */
+    @Test
+    public void testRangeOfAWildcard()
+    {
+        WildcardPattern pattern = WildcardPattern.builder().literal((byte) 'a', (byte) 'b').anyCharacter().build();
+        assertThat(range(bytes(), pattern, 3)).isEqualTo(QueryDescription.termsFrom(STRING, bytes('a', 'b')));
+        assertThat(range(bytes(0x50), pattern, 2))
+        .isEqualTo(QueryDescription.termsFrom(STRING, bytes(0x50, 'a', 'b')));
+        assertThat(range(bytes(0x50), pattern, 1)).isEqualTo(QueryDescription.termsFrom(STRING, bytes(0x50, 'a')));
+        WildcardPattern any = WildcardPattern.builder().anyString().literal((byte) 'a').build();
+        assertThat(range(bytes(0x02, 0x50), any, 3))
+        .isEqualTo(QueryDescription.termRange(STRING, bytes(0x02, 0x50), true, bytes(0x02, 0x51), false));
+        assertThat(range(bytes(), any, 3)).isEqualTo(QueryDescription.termsFrom(STRING, bytes()));
+    }
+
+    private static QueryDescription range(Bytes prefix, WildcardPattern pattern, int maxStringBytes)
+    {
+        return ((QueryDescription.Wildcard) QueryDescription.wildcard(STRING, prefix, pattern, maxStringBytes, false))
+               .range();
+    }
+
+    private static boolean accepts(boolean certain, int... term)
+    {
+        WildcardPattern pattern = WildcardPattern.builder().literal((byte) 'a').anyString().literal((byte) 'b').build();
+        byte[] array = new byte[term.length + 2];
+        System.arraycopy(bytes(term).array(), 0, array, 1, term.length);
+        return ((QueryDescription.Wildcard) QueryDescription.wildcard(STRING, bytes(0x50), pattern, 3, certain))
+               .accepts(array, 1, term.length);
+    }
+
+    /**
+     * A string as long as a term holds may be the beginning of a longer one.
+     */
+    @Test
+    public void testTermsThatAWildcardAccepts()
+    {
+        for (boolean certain : new boolean[]{ false, true })
+        {
+            assertThat(accepts(certain, 0x50, 'a', 'b')).isTrue();
+            assertThat(accepts(certain, 0x50, 'a', 'c')).isFalse();
+            assertThat(accepts(certain, 0x51, 'a', 'b')).isFalse();
+            assertThat(accepts(certain, 0x50, 'c', 'a', 'b')).isFalse();
+            assertThat(accepts(certain, 0x50)).isFalse();
+            assertThat(accepts(certain)).isFalse();
+            assertThat(accepts(certain, 0x50, 'a', 'c', 'c')).isEqualTo(!certain);
+            assertThat(accepts(certain, 0x50, 'a', 'c', 'b')).isEqualTo(!certain);
+        }
+    }
+
+    private static BitSet positions(int... positions)
+    {
+        BitSet set = new BitSet();
+        for (int position : positions)
+            set.set(position);
+        return set;
+    }
+
+    @Test
+    public void testMembersThatMayBeLeftOut()
+    {
+        QueryDescription first = QueryDescription.term(STRING, A);
+        QueryDescription second = QueryDescription.term(STRING, B);
+        List<QueryDescription> members = List.of(first, second);
+        BitSet positions = positions(1);
+        QueryDescription.And and = (QueryDescription.And) QueryDescription.and(members, positions);
+        positions.set(0);
+        assertThat(and.mayBeLeftOut(0)).isFalse();
+        assertThat(and.mayBeLeftOut(1)).isTrue();
+        assertThat(and).isEqualTo(QueryDescription.and(members, positions(1)))
+                       .hasSameHashCodeAs(QueryDescription.and(members, positions(1)))
+                       .isNotEqualTo(QueryDescription.and(members, positions(0)))
+                       .isNotEqualTo(QueryDescription.and(members));
+        assertThat(QueryDescription.and(members)).isEqualTo(QueryDescription.and(members, positions()));
+        assertInvalid(() -> QueryDescription.and(members, positions(2)));
+        // at least one member is searched
+        assertInvalid(() -> QueryDescription.and(members, positions(0, 1)));
+        assertInvalid(() -> QueryDescription.and(List.of(first), positions(0)));
+        assertThat(and).hasToString("And[s:p in 1 values, s:p in 1 values], may leave out {1}");
+        assertThat(QueryDescription.and(members)).hasToString("And[s:p in 1 values, s:p in 1 values]");
+    }
+
+    /**
+     * An excluded query that matched more documents would exclude documents that match.
+     */
+    @Test
+    public void testMembersOfAnExcludedQueryMayNotBeLeftOut()
+    {
+        QueryDescription term = QueryDescription.term(STRING, A);
+        QueryDescription and = QueryDescription.and(List.of(term, term), positions(0));
+        List<QueryDescription> queries = List.of(and, QueryDescription.or(List.of(term, and)),
+                                                 QueryDescription.and(List.of(term, and)),
+                                                 QueryDescription.and(List.of(QueryDescription.or(List.of(and)))),
+                                                 QueryDescription.andNot(and, term));
+        for (QueryDescription query : queries)
+        {
+            assertInvalid(() -> QueryDescription.andNot(term, query));
+            assertThat(QueryDescription.andNot(query, term)).isNotNull();
+        }
+        assertThat(QueryDescription.andNot(term, QueryDescription.and(List.of(term, term)))).isNotNull();
+    }
+
+    /**
+     * Leaving out a member of a disjunction would lose its documents: only a conjunction can say it of its members, and
+     * of a whole disjunction.
+     */
+    @Test
+    public void testADisjunctionMayBeLeftOutAsAWhole()
+    {
+        QueryDescription term = QueryDescription.term(STRING, A);
+        QueryDescription or = QueryDescription.or(List.of(term, term));
+        assertThat(((QueryDescription.And) QueryDescription.and(List.of(term, or), positions(1))).mayBeLeftOut(1))
+        .isTrue();
+    }
+
+    @Test
+    public void testMembersAreNotLeftOutByDefault()
+    {
+        SearchRequest.Builder request = SearchRequest.builder(QueryDescription.everyDocument(), TokenIntervals.ALL, 1);
+        assertThat(request.build().mayLeaveMembersOut()).isFalse();
+        assertThat(request.mayLeaveMembersOut().build().mayLeaveMembersOut()).isTrue();
+    }
+
+    private static Bytes bytes(int... values)
+    {
+        byte[] bytes = new byte[values.length];
+        for (int i = 0; i < values.length; i++)
+            bytes[i] = (byte) values[i];
+        return Bytes.wrap(bytes);
     }
 
     @Test

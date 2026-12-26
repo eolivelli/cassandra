@@ -345,11 +345,17 @@ final class LuceneEstimates implements QueryDescription.Visitor<Long, IOExceptio
     {
         if (work.isOver())
             return fromStatistics(query.field(), 0);
-        TermsBetweenQuery range = new TermsBetweenQuery(query.field().name(), LuceneQueries.refOrNull(query.lower()),
-                                                        query.isLowerInclusive(),
-                                                        LuceneQueries.refOrNull(query.upper()),
-                                                        query.isUpperInclusive());
+        TermsBetweenQuery range = LuceneQueries.between(query);
         return scaled(segment -> CountedTermsQuery.countRange(segment, range, work));
+    }
+
+    /**
+     * The estimate of the range of the terms among which the pattern accepts some.
+     */
+    @Override
+    public Long visitWildcard(QueryDescription.Wildcard query) throws IOException
+    {
+        return visitTermRange(query.range());
     }
 
     @Override
