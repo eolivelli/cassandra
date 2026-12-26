@@ -228,7 +228,8 @@ public class JsonRangeReadRetryTest extends TestBaseImpl
     public void testRowsCompletedFromSilentReplicas() throws Throwable
     {
         Cluster.Builder builder = Cluster.build(3).withTokenCount(4);
-        try (Cluster cluster = start(builder, Map.of("allow_create", true, "fetch_window", 8,
+        // node 1, slow on a loaded machine, would be replaced by the third node, and no row would be left to complete
+        try (Cluster cluster = start(builder, Map.of("allow_create", true, "fetch_window", 8, "search_max_moved", 0,
                                                      "search_space", "2MiB", "search_merge_space", "256KiB")))
         {
             // large newer versions on the silent replicas: first, so that no read of the statement was large before
