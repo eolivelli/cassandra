@@ -16,8 +16,8 @@ limitations under the License.
 
 # JsonIndex and DSE Search
 
-A goal of the JSON index is to answer **every query pattern of DSE Search** (`solr_query`), on a JSON column, and to do
-it faster and with fewer resources than DSE Search and SAI. This page is the list of the patterns, where each one
+A goal of the JSON index is to answer **every query pattern of DSE Search**, on a JSON column and in its own query
+syntax, and to do it faster and with fewer resources than DSE Search and SAI. This page is the list of the patterns, where each one
 stands in the design, and what is still to be designed. The patterns of the first two tables are those that the
 index benchmark of the team runs today on SAI, DSE Search and the OpenSearch index, each verified against a closed-form
 model; the third table is what DSE Search does beyond them.
@@ -64,20 +64,20 @@ release.
 | Pattern | DSE Search | JSON index | Phase |
 | :--- | :--- | :--- | :--- |
 | Wildcards: suffix, infix, single character | `c:*abc`, `c:a?c` | `$wildcard`, on the whole string. Without a literal start it can read every distinct string of the path, at most `max_wildcard_terms` per shard and request; cheap with a wildcard index ([section 5.6](03-CQL.md)) | 1; 3 for the index |
-| Wildcards that ignore case | a pattern on a `LowerCaseStrField` | **a gap**: case counts in `$wildcard`, and `$match` with a `lowercase` filter takes no pattern. Not designed: **waits for a decision of the owner**. It would not change the format | |
+| Wildcards that ignore case | a pattern on a `LowerCaseStrField` | **not in this version**: case counts in `$wildcard`, and `$match` with a `lowercase` filter takes no pattern. Adding it later would not change the format | |
 | Deep paging | `cursorMark`, driver paging | token paging for filters; the cursor of sorted queries | 1; 4 |
 | Count | `count(*)`, `numFound` | `count(*)` bounded by `count_max_rows`; `json_index_count` | 1; 4 |
 | Range facets, statistics | `facet.range`, `stats` | histogram, date histogram and metric aggregations | 5 |
 | Relevance ranking | score of the query | BM25 on `$lexical` ([section 14](07-SEARCH.md)) | 6 |
 | Fuzzy match | `c:word~1` | **to be designed** | |
-| Regular expression | `c:/ab.*c/` | **a gap**, not designed: **waits for a decision of the owner**. An error today ([section 5.2](03-CQL.md)) | |
+| Regular expression | `c:/ab.*c/` | **to be designed**. An error today ([section 5.2](03-CQL.md)) | |
 | Proximity: words within a distance | `"w1 w2"~3` | **to be designed**, with phrases | |
-| Boosts in a query, function queries | `c:v^2`, `{!func}` | **to be designed** or left out | |
+| Boosts in a query, function queries | `c:v^2`, `{!func}` | **to be designed** | |
 | Pivot facets | `facet.pivot` | nested aggregations: **to be designed** | |
-| Highlighting | `hl` | **to be designed** or left out | |
+| Highlighting | `hl` | **to be designed** | |
 | Geospatial: distance, bounding box, shapes | spatial field types, `{!geofilt}` | **to be designed** | |
-| Joins between tables of a partition | `{!join}` | **to be designed** or left out | |
-| The query text itself | Lucene query syntax in `q` and `fq` | JSON operators only; a translation of `solr_query` is **to be decided** | |
+| Joins between tables of a partition | `{!join}` | **to be designed** | |
+| The query text itself | Lucene query syntax in `q` and `fq` | JSON operators only. `solr_query` and its syntax are **out of scope**: every pattern has a form in the index's own syntax | |
 
 ## Differences that a comparison must state
 
