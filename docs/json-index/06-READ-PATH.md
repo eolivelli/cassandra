@@ -923,8 +923,8 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   the incomplete one can have a newer version that matches and that it has not indexed. The warning is given once for
   each response, and starts with "The answer of the JSON index". Preferring other replicas, and `strict`, come later
   (row 5.19 of the plan).
-- **A read of one partition** has no message in which a replica can report a range, so a replica refuses it when its key
-  is in a range not indexed or incomplete.
+- **A read of one partition** has nothing to report: it reads the base row without the index
+  ([section 10.2](06-READ-PATH.md)), so a range not indexed or incomplete does not matter to it.
 - **For one vector index only.** A range can be indexed in Lucene while its vectors are not in the store yet
   ([section 14.2](07-SEARCH.md)). Its report then carries the name of the vector index, and only queries sorted by that
   index use it; the range serves every other query.
