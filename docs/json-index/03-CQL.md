@@ -214,7 +214,11 @@ operator    = ( "$eq" | "$ne" ) ":" literal
             | "$exists" ":" boolean
             | "$size" ":" integer
             | "$hasValue" ":" literal                          a member of the object has this value
+            | "$elemMatch" ":" ( filter | "{" elemop { "," elemop } "}" )
+                                                               one element meets them all, section 5.8
             | pattern
+elemop      = "$eq", "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$nin", "$size" as in operator, or pattern;
+              or "$elemMatch" alone
 pattern     = "$wildcard" ":" string                           section 5.6
             | "$regexp" ":" string                             section 5.7
             | "$fuzzy" ":" ( string | object )                 section 5.7
@@ -226,11 +230,10 @@ literal     = null | ordered | array | object
 extended    = { "$date": n } | { "$uuid": "s" } | { "$objectId": "s" }
 ```
 
-Everything else is an error, with the JSON path that failed. In particular there is no `$nor`, `$elemMatch` or
-`$regex` (the operator is `$regexp`, section 5.7). `$wildcard` and `$hasValue` are in the first release. `$fuzzy` and
-`$regexp` come at the end of phase 2, `$match`, `$phrase` and `$word` are phase 3, `json_index_count` phase 4,
-`json_index_aggs` phase 5; an earlier release rejects them with an error that names the feature, as it does the keys of
-later phases.
+Everything else is an error, with the JSON path that failed. In particular there is no `$nor` or `$regex` (the operator
+is `$regexp`, section 5.7). `$wildcard` and `$hasValue` are in the first release. `$elemMatch`, `$fuzzy` and `$regexp`
+come at the end of phase 2, `$match`, `$phrase` and `$word` are phase 3, `json_index_count` phase 4, `json_index_aggs`
+phase 5; an earlier release rejects them with an error that names the feature, as it does the keys of later phases.
 
 - **An object as operand** is decided in this order:
   1. empty: equality with the empty object;
@@ -241,7 +244,8 @@ later phases.
 - **Inside a literal** a member name starting with `$` is legal only in an extended value. An operator object is not
   a literal: `{"a": {"$in": [{"$gt": 1}]}}` is an error. `$binary` is not a filter literal.
 - **`$not`** exists at the logical level only and takes one filter: `{"$not": {"a": 1, "b": 2}}` negates the
-  conjunction, `{"a": {"$not": ..}}` is an error, `{"$not": {}}` matches nothing.
+  conjunction, `{"a": {"$not": ..}}` is an error, `{"$not": {}}` matches nothing. The logical level includes the operand
+  of an `$elemMatch` that is a filter.
 - **Integers** (`$size`, `skip`, `v`) are numbers whose canonical value ([section 4.4](02-DOCUMENT-MODEL.md)) is a
   `long` of 0 or more: `2.0` and `1e1` are accepted. A `v` other than 1 is an error that names the versions known.
 - A number that is unrepresentable ([section 4.4](02-DOCUMENT-MODEL.md)) is an error, except in `after`, where a
@@ -281,9 +285,10 @@ segment. The path `""` is an error. A segment that starts with `$` is an error, 
 | Limit | Default | Counts |
 | :--- | :--- | :--- |
 | `max_in_values` | 100, at most 1,000 | values of one `$in`, `$nin` or `$all` |
-| `max_filter_properties` | 64, at most 100 | operators in the filter as written, each implicit `$eq` included |
-| `max_filter_objects` | 256, at most 1,000 | filter objects as written, empty ones included: the value of `filter`, each member of an `$and` or `$or`, the operand of each `$not` |
-| `max_filter_depth` | 16 | nested `$and`, `$or`, `$not`, as written; one directly in `filter` has depth 1 |
+| `max_filter_properties` | 64, at most 100 | operators in the filter as written, each implicit `$eq` included, `$elemMatch` and those inside it too |
+| `max_filter_objects` | 256, at most 1,000 | filter objects as written, empty ones included: the value of `filter`, each member of an `$and` or `$or`, the operand of each `$not` and of each `$elemMatch` that is a filter |
+| segments of one path that can be an array position | 4, a constant | canonical all-digit segments (`0`, `17`) as written, in the whole path from the root: those in the paths of the `$elemMatch` operators around it are included. Each can be a position or a member name (section 5.3) |
+| `max_filter_depth` | 16 | nested `$and`, `$or`, `$not`, `$elemMatch`, as written; one directly in `filter` has depth 1 |
 | `max_pattern_bytes`, `max_filter_patterns` | 256, at most 1,000; 4, at most 16 | bytes of one pattern or `$fuzzy` value; `$wildcard`, `$regexp` and `$fuzzy` operators in the filter, those in a `$word` included (sections 5.6, 5.7) |
 
 A replica applies the largest values that the settings allow, as constants: 1,000 values in a list, 100 operators, 16
@@ -307,8 +312,8 @@ A BM25 or vector key must be the only key. `{}` and `[]` mean no sort. Anything 
 
 **`$not` is not a logical complement.** As in the Data API it is pushed down to each operator: `$eq`↔`$ne`,
 `$in`↔`$nin`, `$gt`→`$lte`, `$gte`→`$lt`, `$lt`→`$gte`, `$lte`→`$gt`, `$and`↔`$or`; `$exists`, `$size`, `$hasValue`,
-the patterns and the operators on analyzed text become their negation, and `$all` becomes "lacks at least one of the
-values". So `{"$not": {"a": {"$gt": 5}}}` does not match a row without `a`. Two `$not` cancel out.
+`$elemMatch`, the patterns and the operators on analyzed text become their negation, and `$all` becomes "lacks at least
+one of the values". So `{"$not": {"a": {"$gt": 5}}}` does not match a row without `a`. Two `$not` cancel out.
 
 A row whose document is null, invalid or deleted matches **nothing**, negations included.
 
@@ -387,6 +392,8 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | `R(p, op, v)`, string | the same, a string | term range on `s:p` | term range on `_any` between the ends of (path, "value", tag `50`) |
 | `R(p, op, v)`, boolean | the same, a boolean; false before true | the set of the at most two terms inside it, in `b:p` | the set of the at most two terms inside it, of kind "value", in `_any` |
 | `RE(p, range)`, string | array at `p` has a string element in the range | term range on `c:p`, between `50 ‖` the bounds | term range on `_any` between `50 ‖` the bounds after (path, "element") |
+| `RE(p, S)`, any type | array at `p` has an element in the set `S` of typed values | terms of `c:p`, section 5.8 | terms of kind "element" in `_any`, section 5.8 |
+| `EM(p, F)` | array at `p` has an element that passes the filter `F` | section 5.8, on the catch-all fields | the same |
 | `Cut(p)`, `Cut⁺(p)`, `CutX(n)` | content is incomplete | one set query on `_trunc` ([section 4.5](02-DOCUMENT-MODEL.md)) | the same |
 | `U` | JSON is valid, or was too long to be parsed | term in `_doc` | the same |
 
@@ -400,6 +407,22 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 - **Catch-all numbers and dates in ranges.** `_anyn` names the path by 63 bits of its hash, so a range on a catch-all
   path can have false candidates: the numbers or dates of another path whose hash starts with the same 63 bits. Such a
   pair is found with about 10^10 hashes.
+- **A known position on a catch-all path.** The terms of `_any` for a value below an array do not have its positions in
+  their hash ([section 4.7](02-DOCUMENT-MODEL.md)). A segment of the path of an operator that can be a position is
+  therefore looked up in two ways: `addr.3.city` is the term of `addr.*.city` with the position 3, or the term of a
+  member named `3`. A document has at most one of the two. A path from the root with four such segments, the most that
+  is accepted (section 5.2), has 16 readings; a block on `_any` is the OR of them, and a negation subtracts them all.
+  For each segment of the shard and each kind, a reading is first tested with one seek at `H16(PA) ‖ kind`: when no term
+  begins so, it is left out. Usually one reading remains, so a set of 1,000 values costs 1,000 lookups and not 16,000. A
+  segment of 2,097,152 or more is a member name only.
+  - Equality, `$in`, `$size` and booleans look up whole terms. A range of strings or a pattern reads the terms of
+    **every** position and drops those of the others, so it costs up to the length of the array more. What it reports as
+    cost and as row estimate adds up the terms of the wanted position alone, among the 256 that are counted, and is
+    scaled by them: otherwise a worse clause could lead.
+  - `{"tags": "a"}` names the array itself. Its element terms have no position unless the array is inside another one,
+    and it costs what it did.
+  - `_anyn`, `_exists`, `_null` and `_trunc` have one form, the path as written: `$exists`, null, ranges on numbers and
+    dates, and the marks of `Cut` need no second lookup.
 - **Extreme dates**: `$gt` of `Long.MAX_VALUE` and `$lt` of `Long.MIN_VALUE` match nothing; the bound is not computed.
 - **Ranges and sets of points** (`d:p`, `l:p`, `t:p`) are the `newRangeQuery` and `newSetQuery` of the field classes,
   which build an `IndexOrDocValuesQuery`.
@@ -432,9 +455,10 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | `$eq` | array, object | `V ∨ Cut` | none | the value equals the operand as a whole, in member order; an array that contains it does not match |
 | `$in` | list | `V` of each value, `∨ E` of each scalar and null, `∨ Cut⁺` | capped string | one of the values matches as with `$eq`, except that null also matches an array with a null element |
 | `$all` | list | `(∧ over the values of (V ∨ E for a scalar or null, E for an array or object)) ∨ Cut⁺` | capped string | each value equals an element of the array or, for a scalar or null, the value itself |
-| `$gt` `$gte` `$lt` `$lte` | number, string, boolean, date | `R ∨ Cut` | a bound that is a capped string, a large `long` or 2^63 | the value has the type of the operand and compares as asked. Elements of an array are not looked at |
+| `$gt` `$gte` `$lt` `$lte` | number, string, boolean, date | `R ∨ Cut` | a bound that is a capped string, a large `long` or 2^63 | the value has the type of the operand and compares as asked. Elements of an array are not looked at: `$elemMatch` does that |
 | `$exists: true` | | `X ∨ Cut` | none | the path exists; `null` exists |
 | `$size` | n | `N ∨ Cut` | none | the value is an array of `n` elements |
+| `$elemMatch` | section 5.8 | `RE ∨ Cut⁺` or `EM ∨ Cut⁺` | as the operators inside; any row when the condition is left to the matcher (section 5.6) | the value is an array, and one of its elements passes the whole operand |
 | `$hasValue` | any literal | `M ∨ Cut⁺` on a value path, `X ∨ Cut` on any other | none; on another path any row that has the path | the value is an object, and one of its members, at any name, has a value equal to the operand as a whole |
 | `$match`, `$phrase`, `$word` | section 5.7 | sections 5.5, 5.7 | none; for `$word` any row when the condition is left to the matcher | sections 5.5, 5.7 |
 | `$wildcard` | pattern | section 5.6 | capped string; any row when the condition is left to the matcher (section 5.6) | a string at the path, or a direct string element of an array there, matches the whole pattern |
@@ -446,6 +470,7 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | not `$all` | list | `U −` the AND of the `$all` row | with a capped string in the list: `U` | not `$all` |
 | `$exists: false` | | `U − X` | none | the path does not exist |
 | not `$size` | n | `U − N` | none | not an array of `n` elements |
+| not `$elemMatch` | section 5.8 | `U −` the documents where an element passes for certain | the marks in `_trunc`, capped strings; any row when a condition inside has no certain form | not `$elemMatch` |
 | not `$hasValue` | any literal | `U − M` on a value path, `U` on any other | none; on another path any row | not `$hasValue` |
 | `$and`, `$or` | filters | AND, OR of the candidates | | all, one |
 
@@ -489,6 +514,7 @@ Examples:
 | Filter | Matches | Does not match |
 | :--- | :--- | :--- |
 | `{"a": 5}` | `{"a": 5}`, `{"a": 5.0}`, `{"a": [1, 5]}` | `{"a": "5"}`, `{"a": [[5]]}` |
+| `{"a.x": 5}` | `{"a": {"x": 5}}` | `{"a": [{"x": 5}]}`: `a.0.x`, or `$elemMatch` |
 | `{"a": null}` | `{"a": null}` | `{}`, `{"a": [null]}` |
 | `{"a": {"$in": [null]}}`, `{"a": {"$all": [null]}}` | `{"a": null}`, `{"a": [null]}` | `{}` |
 | `{"a": {"x": 1}}` | `{"a": {"x": 1}}` | `{"a": [{"x": 1}]}`, `{"a": {"x": 1, "y": 2}}` |
@@ -510,9 +536,9 @@ leaf; a conjunction or disjunction has at most 1,024 members (the largest filter
 **The rules above were checked with an executable model** of the walk, the fields, the queries and the matcher: 180
 million (document, filter) pairs over 450,000 random documents, a quarter of them over a limit, in shards that merge
 while they are written, gave no missed row, and no accepted document was cut. `$hasValue`, its rule for over-limit
-members and the patterns were not in that model. The property test of phase 1 does the same with the real classes, and
-covers over-limit arrays, "both" paths, hashed paths, a sort path declared while a full shard of the old generation is
-written, every operand type and every negation.
+members, `$elemMatch` and the patterns were not in that model. The property test of phase 1 does the same with the real
+classes, and covers over-limit arrays, "both" paths, hashed paths, a sort path declared while a full shard of the old
+generation is written, every operand type and every negation.
 
 ### 5.4 `_id`
 
@@ -557,7 +583,7 @@ written, every operand type and every negation.
 | `$ne`, `$nin` | `U −` the set of terms |
 | `$gt`, `$gte`, `$lt`, `$lte` | `R` on the typed fields `s:_id`, `d:_id` with `l:_id`, `b:_id`, `t:_id`, for the types below that have an order |
 | `$exists` | constant: a row always has its key |
-| a null operand, also inside a list, `$size`, `$all`, `$hasValue`, `$match`, `$phrase`, `$word`, `$wildcard`, `$regexp`, `$fuzzy`, a path below `_id` | an error |
+| a null operand, also inside a list, `$size`, `$all`, `$hasValue`, `$elemMatch`, `$match`, `$phrase`, `$word`, `$wildcard`, `$regexp`, `$fuzzy`, a path below `_id` | an error |
 
 **Literals.** Equality is byte equality of the serialized key, in the index and in the matcher. The literal is
 converted to the key type from its **text**, not from its canonical number. A literal of another kind than the table
@@ -771,7 +797,9 @@ answer:
 
 - **It reads the terms of the range of `lit`** in `s:p` and in `c:p` (after the tag `50`), or in `_any` after (path,
   kind "value" or "element", tag `50`), and keeps those that the walk accepts. On a catch-all path it reads the strings
-  of that path only, never the field.
+  of that path only, never the field; below an array those of every position. There the walk, the length that says
+  whether a term is capped, and the operators of section 5.7 see the string alone, without its end and its positions,
+  and an automaton takes the two bytes `00 FF` for U+0000 ([section 4.7](02-DOCUMENT-MODEL.md)).
 - **A capped term** (one whose string part has exactly `max_exact_bytes` bytes, [section 4.7](02-DOCUMENT-MODEL.md)) is
   kept when it is the *beginning* of a string that the pattern accepts: once the head is matched and a `*` follows,
   always, since the rest can be in the part that is not stored; otherwise when no byte of it contradicts the pattern.
@@ -803,7 +831,8 @@ answer:
 
 **The budget of terms.** `max_pattern_terms` (default 10 million, from 1 million to 100 million, read by the replica at
 each request) is the number of terms that one request may read for its patterns (`$wildcard`, and the `$regexp` and
-`$fuzzy` of section 5.7), added up over the operators and the segments.
+`$fuzzy` of section 5.7) and for its `$elemMatch` (section 5.8, which says what counts), added up over the operators and
+the segments.
 
 - **It is a budget per shard.** When the next shard does not fit in what is left, and the request has finished at least
   one, it ends there with its stop position, as at `max_docs_visited`, and the coordinator continues it: the next
@@ -886,6 +915,7 @@ at any level of the filter; that only adds candidates.
 | a member of a conjunction | all of `W ∨ Cut⁺`, both forms on a "both" path |
 | inside an `$or` that is a member of a conjunction | the whole `$or`, never one of its members |
 | negated, a member of a conjunction | the whole `U − …`, never something inside its subtracted side |
+| an `$elemMatch`, a member of a conjunction | all of it, `Cut⁺` included, or a condition inside its operand as section 5.8 says |
 | no other member of a conjunction leads | nothing: the terms are read, but for the small token interval below |
 
 - `W` alone is never taken out of a disjunction, not even out of `W ∨ Cut⁺`: every match without a mark in `_trunc`
@@ -1177,8 +1207,11 @@ all the pattern operators of a request.
   `prefix_length` of 0. It gives the range whose cost is reported.
 - **The terms are read by seeks.** Lucene's `AutomatonTermsEnum` runs over the counted, stoppable enumeration with the
   automaton in which **every** state that can still lead to a match accepts. It then stops at each term that is the
-  *beginning* of a match, which capped terms cut anywhere need, and jumps over the rest. The true automaton decides on
-  each: a whole term must be accepted, a capped one is a candidate.
+  *beginning* of a match, which capped terms cut anywhere need, and jumps over the rest. Below an array
+  ([section 4.7](02-DOCUMENT-MODEL.md)) this automaton goes from every state, those in the middle of a code point
+  included, on the byte `00` to a state that takes one byte below `80` and then any bytes: a capped term goes on there
+  with its end and its positions, and would be jumped over. The true automaton decides on each: a whole term must be
+  accepted, a capped one is a candidate.
 - **A seek counts as 10 terms** in the budget and in the comparison with the candidates of the lead, as in section 5.6:
   0.4 to 1.6 µs against 0.08 to 0.14 µs for the next term (measured, warm cache; with a cold one a seek can be a read of
   the disk).
@@ -1279,6 +1312,293 @@ and scores for these operators are not designed, nor are patterns on `_id`, word
 of a text, and "at least so many of these words". Only a pattern on `_id` may need a change of the format. Several
 `$word` in an `$and` test several words, at any distance.
 
+### 5.8 Conditions on the elements of an array
+
+```sql
+-- one address is in Rome and has this zip code
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"addr": {"$elemMatch": {"city": "Rome", "zip": 100}}}}');
+-- one number of the array is between 1 and 5
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"nums": {"$elemMatch": {"$gte": 1, "$lte": 5}}}}');
+-- an address in Rome and an address in Paris
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"$and": [
+  {"addr": {"$elemMatch": {"city": "Rome"}}}, {"addr": {"$elemMatch": {"city": "Paris"}}} ]}}');
+-- no address in Rome
+SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"$not": {"addr": {"$elemMatch": {"city": "Rome"}}}}}');
+```
+
+`$elemMatch` comes at the end of phase 2; the first release does not wait for it. It needs no option and no declared
+path: it works on every array of every table. What it needs of the format is in format 1.0: the position of an element
+is at the end of the terms of `_any` ([section 4.7](02-DOCUMENT-MODEL.md)).
+
+**Without it, arrays are not traversed.** An array of objects has the paths `addr.0.city`, `addr.1.city`, and no value
+at `addr.city`: a positive operator on `addr.city` matches no such row, and a negated one matches them all. Two
+conditions on `addr.0.city` and `addr.0.zip` are on one element, but its position must be known. Nor do ranges look at
+elements (section 5.3). None of this changes.
+
+**Two forms.** The members of the operand decide:
+
+| Operand of `$elemMatch` | Form | True for an element when |
+| :--- | :--- | :--- |
+| a filter: paths, `$and`, `$or`, `$not` | on the members of the element | the filter holds, its paths read from the element |
+| operators: `$eq` `$ne` `$gt` `$gte` `$lt` `$lte` `$in` `$nin` `$wildcard` `$size` `$regexp` `$fuzzy`, or one `$elemMatch` alone | on the element itself | all of them hold for the element as a value |
+
+- **The row matches when the value at the path is an array and at least one of its elements passes, alone, the whole
+  operand.** Anything that is not an array does not match, nor does an empty array.
+- **The filter form is defined by positions**: with `addr`, the operand `F` holds when there is a position `i` of the
+  array for which `F`, with `addr.i.` put before each of its paths, matches the row. So every rule of section 5.3 holds
+  inside, on equality with arrays, null, types and missing paths, and there is no second set of rules.
+  - A negated condition is true for an element without the member, or that is no object: `{"city": {"$ne": "Rome"}}`
+    matches `[{"zip": 1}]` and `[5]`. `{"city": {"$exists": true, "$ne": "Rome"}}` asks for the member. MongoDB skips
+    the elements that are neither objects nor arrays.
+  - `{}` is true for every element, so it asks for an array that is not empty.
+  - `_id` is an ordinary member there, not the partition key.
+  - `$match`, `$phrase` and `$word` are errors inside: an analyzer makes one text of all the elements ([section
+    5.5](03-CQL.md)). A path that starts with `$` is an error too.
+- **The operator form looks at the element as a whole, never inside it**: `{"a": {"$elemMatch": {"$eq": 1}}}` does not
+  match `[[1]]`, as `{"a": 1}` does not. For an array of arrays, `{"$elemMatch": {"$elemMatch": {"$gt": 5}}}`.
+  `{"$size": 2}` asks for an element that is an array of two. `$all`, `$exists` and `$hasValue` are errors there, with
+  the message "not in this version"; `{"$elemMatch": {}}` is the way to ask that there is an element.
+- **Nested arrays of objects** nest the operator:
+  `{"orders": {"$elemMatch": {"id": 7, "lines": {"$elemMatch": {"sku": "A", "qty": {"$gt": 1}}}}}}` asks for one line of
+  one order.
+- **Limits.** Each operator inside counts in `max_filter_properties` and `max_filter_patterns`, and so does `$elemMatch`
+  in the first; its operand counts as a filter object in the filter form, and each `$elemMatch` as a level in
+  `max_filter_depth`. There is no new setting.
+
+| Filter | Matches | Does not match |
+| :--- | :--- | :--- |
+| `{"a": {"$elemMatch": {"x": 1, "y": 2}}}` | `{"a": [{"y": 2, "x": 1, "z": 0}]}`, `{"a": [{"x": [1, 3], "y": 2}]}` | `{"a": [{"x": 1}, {"y": 2}]}`, `{"a": {"x": 1, "y": 2}}` |
+| `{"a": {"$elemMatch": {"x": 1}}}` | `{"a": [{"x": 1}]}` | `{"a": {"0": {"x": 1}}}`: an object with a member named `0` |
+| `{"a": {"$elemMatch": {"$size": 2}}}` | `{"a": [[1, 2]]}` | `{"a": [1, 2]}` |
+| `{"a": {"$elemMatch": {"$gt": 1, "$lt": 5}}}` | `{"a": [0, 3]}` | `{"a": [0, 9]}`, `{"a": 3}`, `{"a": ["3"]}`, `{"a": [[3]]}` |
+| `{"a": {"$elemMatch": {"$ne": 5}}}` | `{"a": [5, 6]}`, `{"a": [null]}` | `{"a": [5]}`, `{"a": []}`, `{}` |
+| `{"$not": {"a": {"$elemMatch": {"$gt": 5}}}}` | `{"a": [1]}`, `{"a": []}`, `{"a": 9}`, `{}` | `{"a": [1, 9]}` |
+| `{"a": {"$elemMatch": {"x": {"$exists": false}}}}` | `{"a": [{"x": 1}, {}]}` | `{"a": [{"x": 1}]}`, `{}` |
+
+**What the usual questions become:**
+
+| Question | Filter |
+| :--- | :--- |
+| conditions met by the same element | one `$elemMatch` |
+| conditions met by any elements, the same or not | an `$and` of one `$elemMatch` for each |
+| no element is in Rome | `$not` around the `$elemMatch`; rows without the array, without elements or with a value that is no array match too |
+| one element is not in Rome | `{"addr": {"$elemMatch": {"city": {"$ne": "Rome"}}}}` |
+| the member is missing in an element | `{"addr": {"$elemMatch": {"zip": {"$exists": false}}}}` |
+| the member is missing in every element | `{"$not": {"addr": {"$elemMatch": {"zip": {"$exists": true}}}}}`; rows without the array, without elements or with a value that is no array match too |
+| every element is in Rome | no element is not: `{"$not": {"addr": {"$elemMatch": {"city": {"$ne": "Rome"}}}}}`, beside `{"addr": {"$elemMatch": {}}}` to leave out the rows without elements |
+| the array has elements | `{"addr": {"$elemMatch": {}}}` |
+| more than 3 elements | `{"addr": {"$elemMatch": {}}, "addr.3": {"$exists": true}}`; the second alone also matches an object with a member named `3` |
+
+"Every element" has no operator of its own. The rewrite with a range has a trap: "no element is at most 5" is also true
+of an element that is a string, since ranges do not mix types. The number of the elements that match cannot be asked.
+
+**Why ranges keep looking at the value alone.** `{"a": {"$gt": 5}}` does not match `{"a": [9]}`, although `{"a": 9}` as
+an equality does.
+
+- It is the rule of the Data API, whose operators this syntax takes ([section 15](03-CQL.md)). MongoDB and DSE Search
+  look at the elements.
+- On an array, two ranges beside each other would each be met by an element of its own: `{"$gt": 1, "$lt": 5}` would
+  match `[0, 9]`. DSE Search does this. `$elemMatch` says which is meant.
+- A negated range is the opposite range, and on an array both could hold.
+- So no filter changes its result, and nothing is migrated. Who comes from DSE Search or MongoDB gets no error but an
+  empty answer, and writes `$elemMatch`.
+
+**Candidates of the operator form.** The element terms already hold every direct element with its type: `c:p` on a
+dedicated path, `_any` of kind "element" on a catch-all one. All the conditions are on one element, that is on **one
+term**, so they are tested together: `RE(p, S)` is the documents with an element term in the set `S` that satisfies them
+all.
+
+| Type of the bound | Terms of `S`, after the path and the kind on a catch-all path |
+| :--- | :--- |
+| string | between `50 ‖` the bounds; a capped bound becomes inclusive |
+| number | two ranges: `30 ‖ SL` for the `long`s between the bounds, `31 ‖ SD` for the `double`s. Exact for every number, large `long`s included, since a canonical `double` is never an integer that a `long` holds |
+| date | `40 ‖ SL` |
+| boolean | the at most two terms |
+
+- `$eq` and `$in` give single terms; `$ne`, `$nin` and the patterns beside them remove terms. A capped term is kept when
+  the whole string may satisfy the conditions. A set that cannot hold a value (`{"$gt": 5, "$lt": 1}`, or bounds of two
+  types) is a query without documents. A pattern reads its terms as in sections 5.6 and 5.7, on the element terms alone.
+- Candidates: `RE(p, S) ∨ Cut⁺(p)`.
+- **`$ne`, `$nin` and `$size`** that no other condition stands beside but one another use the positions, `EM` as below,
+  with `V` in place of `V ∨ E`: a `$binary`, or a number that is unrepresentable, has no element term, and differs from
+  every operand.
+- **`$size` beside another operator**: beside `$eq` or `$in` it keeps the literals that are arrays of that length;
+  beside a range or a pattern the set is empty. The hash of an array in an element term does not tell its length.
+- A numeric range reads terms, not points. Each document that a range reads counts in the budget (below). On 300,000
+  documents of 20 numbers, about 4.5 million distinct ones among 6 million: 0.8 ms for 61 documents, 4 to 6 ms for 1% of
+  the values and 0.14 s for half of them, against 0.3, 1 and 7 ms with points (measured). Behind a selective clause, and
+  for a page of frequent matches, a dedicated path reads the doc values of `c:p` instead. Points with doc values for the
+  elements would add about 310 bytes to such a document, which has 290 for its element terms and doc values (measured).
+  Counting half of the values of a billion such documents would take about 470 s of one thread without points, and 23 s
+  with them (scaled). They are left out: they can come later as an option of a path index, with its generation, for the
+  tables that ask for it.
+
+**Candidates of the filter form: conditions joined on the position.** The members of an element are values at paths of
+their own, `addr.3.city`, on the catch-all fields, so the index knows which element holds what. `EM(p, F)` is a **query
+class of the index**:
+
+`EM(p, F) = A(p) ∧ ∨ over i < K of ( X(p.i) ∧ F(p.i) )`, and the candidates are `EM(p, F) ∨ Cut⁺(p)`
+
+- **`A(p)`**, the value at `p` is an array, is every document with a length at `p`: the documents that have the field
+  `n:p`, or the union of the terms of kind "length" of the path, one for each different length and outer position, both
+  on a "both" path. `_exists`, `_null` and `_anyn` have the same path for an element `3` and for a member named `3`, so
+  without this test an object with a member named `0` would pass. It is asked at each level of a nested `$elemMatch`,
+  for `EM` and for `$ne` and `$nin` alone, on the positive and on the subtracted side. `RE` does not need it: only
+  arrays write element terms.
+- **`F(p.i)`** is the filter translated by section 5.3 with `p.i.` before its paths, the marks of `Cut` included, for
+  the paths of a vector index inside an element. A `$elemMatch` inside is an `EM` or an `RE` of its own. The terms of
+  `_trunc` are read once per segment when they are at most 1,000; without one below `p` the marks are not looked up
+  again. Otherwise **the documents with a mark that the `Cut` of a condition of `F` names, at any position, are
+  candidates at once**. The condition has no term there, so its positions do not lead to them: rows with the mark
+  `items.0.embedding`, left by a vector index that was dropped, would be lost. A mark whose path is hashed counts as one
+  that is named; with more than 1,000 terms every document with a mark does.
+- **`K`** is the greatest length of an array at `p` in the segment, and at most `max_indexed_values`, since no later
+  element is indexed: the largest point of `n:p`, or the greatest term of kind "length" of the path in `_any`, both on a
+  "both" path. That term is found by seeks at doubling lengths and then between the last two, about 2 × log2(`K`), or by
+  reading the lengths when `A(p)` reads them. No match is beyond `K`: an array whose length was not indexed is marked in
+  `_trunc`.
+
+**Which positions are looked at:**
+
+- **Conditions read from `_any` give their positions**: equalities, but with null, ranges on strings and booleans,
+  `$size` and patterns. The terms of one path and value are next to each other, one for each position, so a condition is
+  **one seek per segment**, whatever the length of the arrays and the number of levels around it, and the terms that
+  follow. Two conditions are joined on equal positions, in a nested `$elemMatch` on the outer ones, and the documents of
+  the two terms are intersected.
+- **What the join keeps.** Two equalities at the same level are merged on the bytes of `Pos`, whose order is the same in
+  both lists though it is not that of the numbers, so nothing is kept in memory. A condition with many values, a range
+  of strings or a pattern, or one at another level, is read once, and each of its terms is intersected with the
+  documents left at its position. Those are kept, position by position, and only shrink. They count in
+  `filter_read_space`; when they do not fit, the operator is answered as over the budget (below).
+- When such a condition is met by every match of `F`, the least frequent one leads: only its positions are looked at,
+  and neither `K`, `X(p.i)` nor `A(p)` is read, because such a term is written below an array only.
+- **The other conditions**, on null, `$exists`, ranges on numbers and dates and the negated ones, are looked up at each
+  position that is left: `_exists`, `_null` and `_anyn` name the path with its position. When no condition gives
+  positions, they are looked up at each of the `K`.
+- **`{}`** is `A(p)` without the length 0, and no position is read.
+- **An operand that is only negated** (`{"city": {"$ne": "Rome"}}`, `{"$ne": 5}`): an array that has elements and none
+  with the value passes at once, without its positions: `A(p)` without the length 0, minus the documents that have the
+  value at some position. Only the documents that have it are looked at position by position. On the subtracted side a
+  capped string that may be the value counts as the value.
+
+**How it is searched**: up to 32 positions stay open as clauses, and only advance to the candidates of another member
+that leads. With more, or with a range on numbers or dates, which has no doc values on catch-all fields, the class goes
+through the positions one at a time and keeps **one set of documents**, at most a bit per document of the segment, so
+its memory does not grow with `K`. The set is kept while the request searches the shard and counts in
+`filter_read_space`, as that of a pattern (section 5.6). The next page builds it again. That is cheap when a condition
+gives the positions; a page whose operand has only ranges on numbers or negations costs what a count does.
+
+**Cost.** On 400,000 documents in 5 segments (6 for the ranges alone), 99.9% with 20 objects of 4 members and 0.1% with
+1,000, so that every segment has a long array; warm cache, one thread, one machine (measured). A page is one of 4 KiB
+that the query reads, what a cold cache pays:
+
+| Filter inside `$elemMatch` | Time | Pages |
+| :--- | :--- | :--- |
+| a city (1 in 1,000) and a zip code (1 in 1,000) | 1.3 ms | 42 |
+| a city that no document has, and a zip code | 0.08 ms | 17 |
+| a kind (1 in 5) and a zip code | 9.6 ms | 329 |
+| **a city and a range that holds 10% of the numbers** | 27.9 ms | 2,855 |
+| the same, the range from terms | 62.9 ms | 1,286 |
+| that range alone, 20 positions looked at | 19 ms | not counted |
+| the same, 1,000 positions | 133 ms | not counted |
+| that range alone from terms, for the subtracted side, 20 positions | 49 ms | not counted |
+| a city that is not X (1 in 1,000), by the rule on negated operands | 2.0 ms | 70 |
+| a kind that is not X (1 in 5), by the same rule | 22.8 ms | 426 |
+| a city that is not X, every position read, 20 and 1,000 of them | 27.3 and 37.7 ms | 347 and 2,416 |
+
+A node with 12 shards of 50 segments ([section 18.1](08-SCALABILITY.md)) answers the first in about 0.16 s of one
+thread, and in 0.5 s with a cold cache (scaled, 0.1 ms per page). For a billion documents the range alone takes about 48
+s of one thread, and the city that is not X 5 s by the rule, 68 s without it (scaled).
+
+**An equality does not make a range on numbers beside it cheap.** A common value is at every usual position, and at each
+the range reads all the documents that it holds in the segment, whoever has the value: a city and the range cost more
+than the range alone. With 20 reviews in each of the 83 million documents of a shard and 40% of the stars at 4 or more,
+`{"author": "ann", "stars": {"$gte": 4}}` would read 660 million documents, which count as 66 million, over the default
+budget, however rare the author is.
+
+**So a condition inside the operand may be left to the matcher**, in a range read and on the positive side only, when it
+is a member of a conjunction and another member of it gives the positions: as soon as its work at one position counts
+for more than 1,000 × the documents that the others leave there, or the budget is spent. That only adds candidates:
+here, the rows with a review by `ann`. Never inside a negated `$elemMatch` or a nested one that is subtracted, and never
+in a count, an aggregation or a sort.
+
+**What bounds it**: `max_pattern_terms` (section 5.6). These count, on both sides of a negation:
+
+| Work | Counts as |
+| :--- | :--- |
+| a lookup of a term or of a range of points, at one position | a seek, 10 terms |
+| a term read: positions, ranges of strings, patterns, ranges on numbers of the subtracted side | 1 |
+| 10 documents read by a range, by `RE`, by `A(p)`, by `X(p.i)`, `$exists` or a null | 1 |
+
+- 1,000 positions, two conditions looked up at each and 50 segments are 1 million, a tenth of the default.
+- **When another member leads**, the operator is left to the matcher, where section 5.6 allows it, as soon as this count
+  is over 1,000 × the documents of the lead in the segment, whatever it is made of. Beside a clause with one document,
+  the range of 10% above took 2.7 ms, about 7 s for a billion documents (scaled): with this rule it stops at a count of
+  1,000.
+- **Over the budget** a range read leaves the whole operator, `EM ∨ Cut⁺`, to the matcher where section 5.6 allows it.
+  Otherwise it fails with `INDEX_RESULT_TOO_LARGE` and a message that names the setting and the path. The way out is a
+  selective condition, inside the operand or beside it.
+- **A count, an aggregation or a sort leaves nothing out**, so when one shard needs more than the budget it fails with
+  the same error. The limit is real: at the size above, a count with an equality and a wide range fails at the default.
+  The ways out are a narrower range, a higher `max_pattern_terms`, at most 100 million, which the 66 million fit, and
+  reading the rows with a filter query in place of counting them. This is the case for which points or ordinals in a
+  path index can come later.
+- **The deadline** is asked at each position, and inside one as in every enumeration of terms and points ([section
+  10.3](06-READ-PATH.md)).
+
+**Negated**: `$not` is not pushed into the operand; it asks that **no element** passes. The candidates are `U −` the
+documents where one passes **for certain**. Two rules make the subtracted side certain:
+
+1. A document with a mark that the positive form looks at, `Cut⁺(p)` or a `Cut` inside, is never subtracted.
+2. Inside, each condition is replaced by one that holds for certain: a capped string that may differ is not a match of a
+   positive condition, and is one of the values that a negated condition excludes; a range on numbers or dates reads the
+   terms of `_any` between its bounds, by the table above with kind "value", all the positions in one pass, since
+   `_anyn` can hold the point of another path. What has no certain form (`$hasValue`, a pattern over the budget) makes
+   the whole operator subtract nothing: the candidates are `U`.
+
+Outside `$elemMatch` the rule stays that `$not` never subtracts a range.
+
+**Counts, aggregations and sorts** have no matcher. The index answers `$elemMatch` alone, same element included, so
+nothing is refused but what is refused outside it, `$hasValue` on a path that is not a value path, which no path inside
+an array is. The result differs from a full scan by the same documents as in section 5.3: those in `_trunc`, capped
+strings, and in the filter form the approximate bounds of large `long`s and the points of another path. Sort keys and
+aggregation values do not change: an array is one group in a sort, and an aggregation takes the values of **all** the
+elements of a matching row, not only of the element that matched.
+
+**The matcher** goes through the elements in order, applies the operand to each and stops at the first that passes: at
+most the elements × the conditions, on a tree that is already parsed. It asks for the deadline every 1,024 elements. A
+row estimate is the sum over the positions of the rarest condition of each.
+
+**Why the position is at the end of the terms.** What was compared: bytes on documents with an array of 20 objects of 9
+members, 2,758 bytes each with the position inside the hashed path, merged to one segment; the query for a city and a
+zip code on the 400,000 documents above; the figures of the ordinal are from another run on the same data (measured,
+Lucene 9.8, one shared machine):
+
+| Structure | Bytes per document | Query | Same element decided by |
+| :--- | :--- | :--- | :--- |
+| The position inside the hashed path | none | 1.7 ms when the longest array has 20 elements; 22.5 ms and 2,272 pages at 1,000 | the index, every operator |
+| **The position at the end of the term** | **+173 (6%)**; +3 with 4 members | **1.3 ms, 42 pages, whatever the length** | the index, every operator |
+| The first, and the ordinal of the element as the position of a term without it | +1,304 (47%) | 0.9 ms, 47 pages | the index; ranges read every term between the bounds with its positions |
+| The first, and terms of the member without the position | +1,018 (37%) | not timed | the matcher: counts, aggregations, sorts and negations could not be answered |
+| The first, and a term per pair of members | +11,665 (4.2 times more) | not timed: one term | the index, for two equalities only |
+| A Lucene document per element (block join) | −167 | not timed | the index |
+
+- **With the position inside the hashed path** each position is somewhere else in the dictionary, and each is a lookup
+  per condition and segment, up to the longest array of the segment: a segment of millions of documents has one near
+  `max_array_length`. For 600 segments and 1,000 positions that is about 2.7 s of one thread, and 27 s with a cold cache
+  (scaled), over the timeout of 10 s, for a filter that two rare values make selective.
+- **At the end of the term** the positions of a value are neighbours. Only paths below an array pay, a few bytes for
+  each term. Indexing the member terms of the 9 members took from nothing to a third more CPU in several runs on a busy
+  machine, those of 4 members about the same. It is measured again before the freeze.
+- **A document per element breaks the rest of the index**, which has one Lucene document per row: 21 documents for a row
+  here, and Lucene allows 2^31 in a shard. Upserts by `_pk`, soft deletes, the live-document counts, `_token` as index
+  sort, placeholders, expiration and the merge policy all count or replace documents one at a time; a vector or a sort
+  key would be on the parent and the filter on the children. One nested array inside another needs one more level of
+  children.
+- **The ordinal as the position of a term** is as fast, for eight times the bytes and a second field to keep right. If
+  ranges ever need it, it can come as a path index, with its generation, for the tables that ask for it; nothing is
+  reserved for it.
+
 ## 15. Data API coverage
 
 | Data API | Index |
@@ -1314,6 +1634,8 @@ Differences from the Data API:
   - `$wildcard` (section 5.6), `$regexp`, `$fuzzy`, `$phrase`, `$word` (section 5.7) and `$hasValue` (section 5.3) are
     additions: the Data API has no operator for patterns, phrases, or the values of a map. They answer the text patterns
     of DSE Search ([COMPARISON-DSE-SEARCH.md](COMPARISON-DSE-SEARCH.md));
+  - `$elemMatch` (section 5.8), with MongoDB's name, is an addition: the Data API has no condition on one element of an
+    array. Ranges look at the value alone, as in the Data API; those of MongoDB look at the elements too;
   - `_id` is accepted under `$or` and several times;
   - an empty `$in` under `$or` matches nothing; the Data API drops the clause;
   - `$uuid` elements of an array are typed strings; the Data API hashes them as objects.

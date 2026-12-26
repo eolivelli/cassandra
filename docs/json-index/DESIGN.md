@@ -141,6 +141,11 @@ SELECT * FROM shop.products WHERE expr(products_idx, '{"filter": {
   "discount": {"$exists": false},
   "status": {"$nin": ["retired", "draft"]} }}');
 
+-- one element of an array meets several conditions: a review of 4 stars or more by one author;
+-- the author leads, and the index leaves the stars to the check of the row when they are too many to read
+SELECT * FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"reviews": {"$elemMatch": {"author": "ann", "stars": {"$gte": 4}}}}}');
+
 -- patterns on exact strings: * is any sequence, ? one character; the whole value must match
 SELECT * FROM shop.products
  WHERE expr(products_idx, '{"filter": {"brand": "acme", "name": {"$wildcard": "*trail*"}}}');

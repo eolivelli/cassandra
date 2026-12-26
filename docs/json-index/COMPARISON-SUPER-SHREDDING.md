@@ -103,6 +103,7 @@ listed in [section 15](03-CQL.md) of the design.
 | `$eq`, `$in`, `$all` on scalars | `array_contains CONTAINS` | typed field or array-element terms |
 | `$ne`, `$nin` | `NOT CONTAINS` | complement inside the valid documents |
 | `$gt` .. `$lte` | range on a map entry | points, term ranges |
+| `$elemMatch` (not in the Data API) | none | the terms of `_any`, joined on the position at their end; element terms |
 | object and array equality | hash in `query_text_values` | hash field |
 | `$exists`, `$size`, null | `exist_keys`, `array_size`, `query_null_values` | dedicated terms and points |
 | `$or` | one statement, SAI `OR` | one Lucene boolean query |
