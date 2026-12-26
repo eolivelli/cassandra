@@ -1197,7 +1197,7 @@ public class IndexPartitionKeysTest extends CQLTester
      * An index whose expressions evaluate the rows on the replicas and may yield partition keys. Its group plans
      * range reads only.
      */
-    public static final class KeysIndex extends StubIndex
+    public static class KeysIndex extends StubIndex
     {
         static volatile int window = 1;
         static volatile boolean evaluates = true;

@@ -637,6 +637,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                          indexedKeys == null && restrictions.isKeyRange());
             validateMaskedPartitionKey(rowFilter, indexRegistry, state);
         }
+        RowFilter.CustomExpression ordering = orderingExpression(rowFilter, indexRegistry);
+        if (ordering != null)
+            validateOrderingExpression(ordering, rowFilter, options.getConsistency(), userOffset, aggregationSpec);
 
         ReadQuery query;
 
@@ -653,6 +656,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
         // If there's a secondary index that the command can use, have it validate the request parameters.
         query.maybeValidateIndexes();
+
+        if (ordering != null && !query.isEmpty())
+            return indexRegistry.getIndex(ordering.getTargetIndex())
+                                .orderedQuery(ordering, (PartitionRangeReadQuery) query);
 
         return query;
     }
@@ -1112,6 +1119,49 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         checkFalse(range && consistency == ConsistencyLevel.NODE_LOCAL,
                    "An expression of the index %s is supported at NODE_LOCAL only in a read of partitions by key",
                    index);
+    }
+
+    /**
+     * @return the first custom expression at the first level of the filter whose index orders the rows by it, or
+     * {@code null}
+     */
+    @Nullable
+    private RowFilter.CustomExpression orderingExpression(RowFilter rowFilter, IndexRegistry indexRegistry)
+    {
+        if (!restrictions.hasExternalRestrictions())
+            return null;
+        for (RowFilter.Expression expression : rowFilter.root().expressions())
+        {
+            if (!expression.isCustom())
+                continue;
+            RowFilter.CustomExpression custom = (RowFilter.CustomExpression) expression;
+            Index index = custom.getTargetIndex() == null ? null : indexRegistry.getIndex(custom.getTargetIndex());
+            if (index != null && index.evaluatesCustomExpressions() && index.ordersRows(custom))
+                return custom;
+        }
+        return null;
+    }
+
+    /**
+     * Refuses what a statement cannot have beside an expression by which an index orders the rows.
+     */
+    private void validateOrderingExpression(RowFilter.CustomExpression ordering, RowFilter rowFilter,
+                                            ConsistencyLevel consistency, int userOffset,
+                                            AggregationSpecification aggregationSpec)
+    {
+        String index = ordering.getTargetIndex().name;
+        checkFalse(rowFilter.expressions().size() > 1 || restrictions.hasPartitionKeyRestrictions(),
+                   "An expression of the index %s that sorts the rows must be the only restriction", index);
+        // the forms of ORDER BY are refused before for lack of a partition key or of an index
+        checkFalse(!parameters.orderings.isEmpty(),
+                   "ORDER BY is not supported with an expression of the index %s that sorts the rows", index);
+        checkFalse(aggregationSpec != null,
+                   "Aggregates and GROUP BY are not supported with an expression of the index %s that sorts the rows",
+                   index);
+        checkFalse(userOffset != NO_OFFSET,
+                   "OFFSET is not supported with an expression of the index %s that sorts the rows", index);
+        checkFalse(consistency.isSerialConsistency(),
+                   "%s is not supported with an expression of the index %s that sorts the rows", consistency, index);
     }
 
     /**

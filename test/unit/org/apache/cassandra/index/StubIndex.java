@@ -350,6 +350,20 @@ public class StubIndex implements Index
     }
 
     @Override
+    public boolean ordersRows(RowFilter.CustomExpression expression)
+    {
+        calls.record("ordersRows", expression);
+        return Index.super.ordersRows(expression);
+    }
+
+    @Override
+    public ReadQuery orderedQuery(RowFilter.CustomExpression expression, PartitionRangeReadQuery range)
+    {
+        calls.record("orderedQuery", expression, range);
+        return Index.super.orderedQuery(expression, range);
+    }
+
+    @Override
     public AggregateBound aggregateBound()
     {
         calls.record("aggregateBound");

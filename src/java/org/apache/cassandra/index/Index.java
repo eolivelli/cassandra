@@ -46,9 +46,11 @@ import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.PartitionPosition;
+import org.apache.cassandra.db.PartitionRangeReadQuery;
 import org.apache.cassandra.db.RangeTombstone;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
+import org.apache.cassandra.db.ReadQuery;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.WriteOptions;
@@ -777,6 +779,38 @@ public interface Index
     default boolean expressionUsesPartitionKey(RowFilter.CustomExpression expression)
     {
         return false;
+    }
+
+    /**
+     * Whether a custom expression of this index gives the rows an order. A statement with such an expression has no
+     * other restriction, order, aggregate nor {@code OFFSET}, and is executed by {@link #orderedQuery}. Such an
+     * expression yields no {@link #partitionKeysFor partition keys}. Called each time the statement is executed, only
+     * if the index evaluates its expressions on rows ({@link #evaluatesCustomExpressions()}).
+     *
+     * @param expression a custom expression of this index, made by {@link #customExpressionFor}
+     */
+    default boolean ordersRows(RowFilter.CustomExpression expression)
+    {
+        return false;
+    }
+
+    /**
+     * The query that a statement executes in place of a range read, for an expression that {@link #ordersRows}. Its
+     * partitions are returned in the order in which it gives them, and its pager decides where the pages end and what
+     * their paging state holds.
+     * <p>
+     * Its {@link ReadQuery#limits()} are those of {@code range}: the statement decides by them whether it needs a pager,
+     * and does not cut the rows itself. An internal statement calls {@link ReadQuery#executeInternal}. The paging state
+     * that a client sends can be of another statement, and is then refused with an {@link InvalidRequestException}.
+     *
+     * @param expression a custom expression of this index, made by {@link #customExpressionFor}
+     * @param range the read of the whole ring that the statement would execute without the order
+     * @throws InvalidRequestException if the index does not support the statement
+     */
+    default ReadQuery orderedQuery(RowFilter.CustomExpression expression, PartitionRangeReadQuery range)
+    throws InvalidRequestException
+    {
+        throw new UnsupportedOperationException(getClass().getName() + " does not order rows");
     }
 
     /**

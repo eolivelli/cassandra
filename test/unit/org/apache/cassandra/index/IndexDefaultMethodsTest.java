@@ -196,6 +196,13 @@ public class IndexDefaultMethodsTest
     }
 
     @Test
+    public void orderedQuery()
+    {
+        assertThat(index.ordersRows(expression)).isFalse();
+        assertThatThrownBy(() -> index.orderedQuery(expression, null)).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
     public void aggregateBound()
     {
         assertThat(index.aggregateBound()).isNull();
