@@ -165,12 +165,13 @@ public class VersionMapTest
             DocumentKey key = DocumentBuilder.key(bytes, i * 7919L);
             DocumentVersion version = DocumentVersion.of(i, Long.MAX_VALUE, 0, Long.MAX_VALUE, json);
             DocumentDescription document = placeholder
-                                           ? builder.placeholder(key, null, builder.withoutVectors())
+                                           ? builder.placeholder(key, null, false, builder.withoutVectors())
                                            : builder.document(key, new DocumentStamp(version, 3, false), json, false,
                                                               PathIndexer.NONE);
             // the vectors of a document are its own, as the map entry takes them from it
-            PathIndexValues values = PathIndexValues.vectorsOf(vectors ? builder.placeholder(key, null, ownVector(i))
-                                                                       : document);
+            PathIndexValues values = PathIndexValues.vectorsOf(vectors
+                                                               ? builder.placeholder(key, null, false, ownVector(i))
+                                                               : document);
             versions.put(key, new VersionMap.Entry(placeholder ? null : version, placeholder ? 0 : 3, placeholder,
                                                    false, values));
         }

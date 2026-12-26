@@ -1546,6 +1546,7 @@ public final class ShardQueue
         long gcBefore = table.rows().gcBefore(nowInSeconds);
         Predicate<DocumentVersion> mayBePurged = version -> VersionRules.mayBePurged(version, nowInSeconds, gcBefore);
         LongPredicate hasEnded = table.epochs()::hasEnded;
+        boolean isReplay = pool.isCommitLogReplay();
         try (Lookup lookup = new Lookup())
         {
             for (QueueEntry entry : batch)
@@ -1574,7 +1575,8 @@ public final class ShardQueue
                 DocumentVersion version = VersionRules.versionOf(entry);
                 VersionRules.Outcome outcome = VersionRules.decide(version, entry.epoch(), stored, hasEnded,
                                                                     mayBePurged);
-                if (outcome.needsRefresh())
+                // the table does not have every row yet during the replay of the commit log
+                if (outcome.needsRefresh() && !(isReplay && stored.isPlaceholder()))
                     refreshes.add(entry);
                 if (outcome == VersionRules.Outcome.PLACEHOLDER)
                     changes.put(key, placeholder(entry, key, stored, isStored));
@@ -1898,11 +1900,11 @@ public final class ShardQueue
         if (vectors == null)
         {
             // the vector fields are those of the view of the last refresh, which the engine copies
-            DocumentDescription placeholder = builder.placeholder(key, null, PathIndexValues.NONE);
+            DocumentDescription placeholder = builder.placeholder(key, null, false, PathIndexValues.NONE);
             return new Change(key, null, isStored, new VersionMap.Entry(null, 0, true, false, null),
                               DocumentUpdate.replaceKeepingVectors(placeholder));
         }
-        DocumentDescription placeholder = builder.placeholder(key, null, vectors);
+        DocumentDescription placeholder = builder.placeholder(key, null, false, vectors);
         return new Change(key, null, isStored, placeholder, isStored ? DocumentUpdate.replace(placeholder)
                                                                       : DocumentUpdate.add(placeholder));
     }

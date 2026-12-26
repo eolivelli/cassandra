@@ -1015,7 +1015,7 @@ public class SortSearchTest extends CQLTester
         for (int k : rowsOf(shard, 3))
         {
             DocumentKey key = DocumentBuilder.key(Int32Type.instance.decompose(k), token(k));
-            placeholders.add(DocumentUpdate.replace(builder.placeholder(key, null, builder.withoutVectors())));
+            placeholders.add(DocumentUpdate.replace(builder.placeholder(key, null, false, builder.withoutVectors())));
         }
         shard.engineBehindTheQueue().apply(placeholders);
         shard.engineBehindTheQueue().refresh();

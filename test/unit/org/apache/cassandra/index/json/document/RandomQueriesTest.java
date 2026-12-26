@@ -466,7 +466,7 @@ public class RandomQueriesTest
                 }
                 else if (i == DOCUMENTS + 1)
                 {
-                    DocumentDescription placeholder = builder.placeholder(DocumentBuilder.key(key, i), null,
+                    DocumentDescription placeholder = builder.placeholder(DocumentBuilder.key(key, i), null, false,
                                                                           PathIndexValues.NONE);
                     shard.rows.add(new Row(RowKind.RECHECKED, key, "placeholder", placeholder));
                 }

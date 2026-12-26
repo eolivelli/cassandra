@@ -500,7 +500,8 @@ public class ShardQueueVersionsTest
                                                       shard.shard.dedicatedPaths());
         DocumentVersion version = VersionRules.versionOf(entry(1, value(10, "{}")));
         PathIndexValues vector = PathIndexValues.builder().vector(NONCE, 7, 9).build();
-        shard.shard.engine().apply(List.of(DocumentUpdate.replace(builder.placeholder(key(1), version, vector))));
+        shard.shard.engine().apply(List.of(DocumentUpdate.replace(builder.placeholder(key(1), version, false,
+                                                                                      vector))));
         assertThat(queue.refresh()).isTrue();
         shard.applied.clear();
 
@@ -553,7 +554,7 @@ public class ShardQueueVersionsTest
         Cell<?> cell = value(10, "{\"a\":1}");
         DocumentVersion version = VersionRules.versionOf(entry(1, cell));
         for (int key = 1; key <= 3; key++)
-            shard.shard.engine().apply(List.of(DocumentUpdate.replace(builder.placeholder(key(key), version,
+            shard.shard.engine().apply(List.of(DocumentUpdate.replace(builder.placeholder(key(key), version, false,
                                                                                           PathIndexValues.NONE))));
         queue.refresh();
         shard.applied.clear();
@@ -708,5 +709,33 @@ public class ShardQueueVersionsTest
             if (epoch == 2)
                 fixture.table.endEpoch(epoch);
         }
+    }
+
+    /**
+     * A replayed write that a placeholder does not give way to leaves it, and the row is not read: the table does not
+     * have every row yet.
+     */
+    @Test
+    public void testPlaceholderDuringTheReplay() throws Exception
+    {
+        open();
+        DocumentBuilder builder = new DocumentBuilder(DocumentSettings.builder().limits(LIMITS).build(),
+                                                      shard.shard.dedicatedPaths());
+        DocumentVersion version = VersionRules.versionOf(entry(1, value(10, "{}")));
+        for (int key = 1; key <= 2; key++)
+            shard.shard.engine().apply(List.of(DocumentUpdate.replace(builder.placeholder(key(key), version, false,
+                                                                                          PathIndexValues.NONE))));
+        queue.refresh();
+        fixture.pool.writePrepared(true);
+        offer(entry(1, value(9, "{}")), Lane.LIVE);
+        drain(1);
+        assertThat(fixture.rows.reads()).isZero();
+        assertThat(storedVersion(1)).isNull();
+        fixture.pool.writePrepared(false);
+        fixture.rows.put(entry(2, value(10, "{}")), 0);
+        offer(entry(2, value(9, "{}")), Lane.LIVE);
+        drain(1);
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+        assertThat(storedVersion(2)).isEqualTo(version);
     }
 }

@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.Set;
 import javax.annotation.Nullable;
 
+import com.google.common.base.Preconditions;
+
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.DocumentKey;
@@ -166,19 +168,24 @@ public final class DocumentBuilder
      * be made again.
      *
      * @param version of the document it replaces, or {@code null} to keep none
+     * @param isLate whether the document it replaces is late; false when it keeps no version
      * @param pathIndexValues the vectors of the document it replaces; a vector index that is missing has no field.
      * The text is not used
      */
     public DocumentDescription placeholder(DocumentKey key,
                                            @Nullable DocumentVersion version,
+                                           boolean isLate,
                                            PathIndexValues pathIndexValues)
     {
+        Preconditions.checkArgument(version != null || !isLate, "A late placeholder without a version");
         List<FieldValue> values = new ArrayList<>();
         if (version != null)
             addVersion(version, values);
         addTimes(NEVER, NEVER, NO_EPOCH, values);
         values.add(FieldValue.mark(Fields.RECHECK));
         values.add(FieldValue.mark(Fields.REINDEX));
+        if (isLate)
+            values.add(FieldValue.mark(Fields.LATE));
         values.addAll(pathIndexValues.vectorFields);
         return DocumentDescription.document(key, values);
     }

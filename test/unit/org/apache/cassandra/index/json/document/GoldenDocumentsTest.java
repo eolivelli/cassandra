@@ -402,11 +402,11 @@ public class GoldenDocumentsTest
         DocumentVersion neverExpires = DocumentVersion.of(TIMESTAMP, Long.MAX_VALUE, 0, Long.MAX_VALUE, legacy);
         add("cell with an invalid deletion time", settingsLine(all, ""), "{}",
             builder.document(KEY, new DocumentStamp(neverExpires, EPOCH, false), legacy, true, PathIndexer.NONE));
-        add("placeholder without a version", all, builder.placeholder(KEY, null, PathIndexValues.builder().noVector(VECTOR)
-                                                                                           .build()));
+        add("placeholder without a version", all,
+            builder.placeholder(KEY, null, false, PathIndexValues.builder().noVector(VECTOR).build()));
         add("placeholder that keeps the version and the vector", all,
-            builder.placeholder(KEY, stamp(ByteBufferUtil.bytes("{}"), false).version, vector));
-        add("placeholder during a backfill", all, builder.placeholder(KEY, null, PathIndexValues.NONE));
+            builder.placeholder(KEY, stamp(ByteBufferUtil.bytes("{}"), false).version, false, vector));
+        add("placeholder during a backfill", all, builder.placeholder(KEY, null, false, PathIndexValues.NONE));
         add("key of 1,024 bytes", all, builder.tombstone(DocumentBuilder.key(ByteBuffer.allocate(1024), 0),
                                                     DELETION));
         add("key of 1,025 bytes", all, builder.tombstone(DocumentBuilder.key(ByteBuffer.allocate(1025), 0),

@@ -879,7 +879,7 @@ public class DocumentBuilderTest
         DocumentStamp stamp = new DocumentStamp(DocumentVersion.of(1, 2, 0, 4, null), 6, false);
         assertThat(fields(builder.tombstone(KEY, stamp))).isEmpty();
         assertThat(fields(builder.rejected(KEY, stamp))).containsExactly("_recheck");
-        assertThat(fields(builder.placeholder(KEY, null, PathIndexValues.NONE)))
+        assertThat(fields(builder.placeholder(KEY, null, false, PathIndexValues.NONE)))
         .containsExactly("_recheck", "_reindex");
     }
 
@@ -908,7 +908,7 @@ public class DocumentBuilderTest
     {
         settings.vectorIndexes(List.of(NONCE));
         DocumentBuilder builder = new DocumentBuilder(settings.build(), paths);
-        DocumentDescription placeholder = builder.placeholder(KEY, null, PathIndexValues.NONE);
+        DocumentDescription placeholder = builder.placeholder(KEY, null, false, PathIndexValues.NONE);
         assertThat(DescriptionPrinter.print(placeholder))
         .containsExactly("term 006b6579", "key 6b6579", "token " + hex(5),
                          "_ldt INDEXED_LONG_VALUE " + hex(Long.MAX_VALUE),
@@ -917,13 +917,13 @@ public class DocumentBuilderTest
                          "_recheck MARK 01", "_reindex MARK 01");
 
         DocumentVersion version = DocumentVersion.of(1, 2, 3, 4, null);
-        placeholder = builder.placeholder(KEY, version, PathIndexValues.builder().vector(NONCE, 9, 8).build());
+        placeholder = builder.placeholder(KEY, version, false, PathIndexValues.builder().vector(NONCE, 9, 8).build());
         assertThat(values(placeholder, "_ver")).containsExactly(Bytes.wrap(version.encode()).toString());
         assertThat(values(placeholder, "_ldt")).containsExactly(hex(Long.MAX_VALUE));
         assertThat(values(placeholder, "_vord:" + NONCE)).containsExactly(hex(9));
         assertThat(values(placeholder, "_vvh:" + NONCE)).containsExactly(hex(8));
 
-        placeholder = builder.placeholder(KEY, null, PathIndexValues.builder().noVector(NONCE).build());
+        placeholder = builder.placeholder(KEY, null, false, PathIndexValues.builder().noVector(NONCE).build());
         assertThat(values(placeholder, "_vord:" + NONCE)).containsExactly(hex(-1));
     }
 }
