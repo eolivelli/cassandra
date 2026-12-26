@@ -247,8 +247,9 @@ no result, and the coordinator does not hand the plan the result of an answer th
   least one. In place of a replica that was replaced, its substitute for the range is asked; one that is down now is
   replaced by substitute rule 5.
 - **Substitute rules.** An attempt is replaced when it fails with a retriable reason (`INDEX_NOT_AVAILABLE`,
-  `INDEX_BUILD_IN_PROGRESS`, `INDEX_OVERLOADED`, a lost connection, which reaches the coordinator as `TIMEOUT`, and
-  `NODE_DOWN`), unless less than 100 ms are left before the deadline: the statement then fails with that reason, a
+  `INDEX_BUILD_IN_PROGRESS`, `INDEX_OVERLOADED`, a lost connection, which reaches the coordinator as `TIMEOUT`,
+  `NODE_DOWN`, and `UNKNOWN_TABLE` or `INCOMPATIBLE_SCHEMA`, from a replica that has not applied the schema of the table
+  yet), unless less than 100 ms are left before the deadline: the statement then fails with that reason, a
   timeout as such, rather than with a late retry. One that is slow (below) gets substitutes and stays open. An answer
   that the plan refuses with a retriable reason (`onReadResult`) is a failure of the attempt; its rows are not used.
   The grouped coordinator allows one request context per endpoint today; continuations and retries add more.

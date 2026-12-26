@@ -618,6 +618,41 @@ public class StopPositionCoordinatorTest extends CQLTester
     }
 
     /**
+     * A consumer that reads past the rows that the coordinator was asked for, as a limit on groups does to end its last
+     * group, gets every row, instead of waiting for an answer that no replica was asked for.
+     */
+    @Test
+    public void readPastTheRowsWanted() throws Throwable
+    {
+        for (ConsistencyLevel consistency : new ConsistencyLevel[]{ ConsistencyLevel.ONE, ConsistencyLevel.QUORUM })
+        {
+            Config config = new Config();
+            config.nodes = 3;
+            config.tokensPerNode = 4;
+            config.rf = 3;
+            config.consistency = consistency;
+            Space space = new Space(4 * FLOOR, 4 * FLOOR);
+            StopIndex.space = space;
+            sim = new Sim(config, new Random(19));
+            StopPositionCoordinator coordinator = sim.coordinator(command(), 10);
+            List<DecoratedKey> keys = new ArrayList<>();
+            try
+            {
+                coordinator.start(true);
+                consume(coordinator, keys, Integer.MAX_VALUE);
+            }
+            finally
+            {
+                coordinator.close();
+            }
+            assertEquals(new ArrayList<>(sim.expected().keySet()), keys);
+            assertTrue(keys.size() > 15);
+            assertEquals(0, space.total);
+            sim.stop();
+        }
+    }
+
+    /**
      * A filter with no match and a small bound of documents visited per request: each replica makes one pass over
      * its ranges, whatever the number of tokens.
      */

@@ -912,7 +912,8 @@ public class StopPositionRetriesTest extends CQLTester
             RequestFailureReason[] retriable = { RequestFailureReason.INDEX_NOT_AVAILABLE,
                                                  RequestFailureReason.INDEX_BUILD_IN_PROGRESS,
                                                  RequestFailureReason.INDEX_OVERLOADED, RequestFailureReason.TIMEOUT,
-                                                 RequestFailureReason.NODE_DOWN };
+                                                 RequestFailureReason.NODE_DOWN, RequestFailureReason.UNKNOWN_TABLE,
+                                                 RequestFailureReason.INCOMPATIBLE_SCHEMA };
             faults.put(node, fault);
             faultsFrom.put(node, from);
             reasons.put(node, retriable[random.nextInt(retriable.length)]);

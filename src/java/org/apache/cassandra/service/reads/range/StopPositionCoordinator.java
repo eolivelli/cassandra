@@ -194,7 +194,6 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     private final Transport transport;
     private final Dispatcher.RequestTime requestTime;
     private final QueryInfoTracker.ReadTracker readTracker;
-    private final int rowsWanted;
     private final long expectedBytes;
     private final IntConsumer onRangesComplete;
     private final LongSupplier clock;
@@ -202,6 +201,8 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     private final int vnodeRanges;
 
     // guarded by this
+    // grows when the consumer reads past it
+    private int rowsWanted;
     private RowReservation reservation;
     private final Map<InetAddressAndPort, RequestFailureReason> failures = new HashMap<>();
     // why other replicas were asked in place of these; only reported when the read fails
@@ -239,7 +240,8 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     /**
      * @param command the range read
      * @param replicaPlans the ranges of the round, in token order
-     * @param rowsWanted the rows that the round should return at most
+     * @param rowsWanted the rows that the round should return, to size its requests; a consumer can read more, as a
+     * limit on groups does to know that its last group has ended
      * @param expectedBytes the bytes that the round is expected to hold, to size its first reservation
      * @param onRangesComplete called with the vnode ranges completed each time ranges are emitted to their end
      */
@@ -442,6 +444,10 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             int completed = 0;
             synchronized (this)
             {
+                // the consumer has all the rows it was expected to want and asks for more: one row at a time, which
+                // suits groups of one row
+                if (rowsEmitted >= rowsWanted && rowsPending == 0)
+                    rowsWanted = rowsEmitted + 1;
                 toSend = schedule();
                 if (toSend.isEmpty())
                 {
@@ -1157,6 +1163,9 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             case INDEX_NOT_AVAILABLE:
             case INDEX_BUILD_IN_PROGRESS:
             case INDEX_OVERLOADED:
+            // a replica that has not applied the schema of the table yet
+            case UNKNOWN_TABLE:
+            case INCOMPATIBLE_SCHEMA:
             // a lost connection fails the request with a timeout
             case TIMEOUT:
             case NODE_DOWN:
