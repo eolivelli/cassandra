@@ -534,7 +534,7 @@ public class SortSearchTest extends CQLTester
         SortRequest valid = request(BY_AGE, null, null, 10, MIB);
         assertThat(answer(valid).entries).isEmpty();
         assertThat(failure(with(valid, TableId.generate(), valid.tokens, valid.nowInSec)))
-        .isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        .isEqualTo(RequestFailureReason.UNKNOWN_TABLE);
         assertThat(failure(request("{}", null, null, 10, MIB))).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
         // it would answer without the writes that the query waits for
         assertThat(failure(request("{\"sort\": {\"age\": 1}, \"refresh\": \"wait_for\"}", null, null, 10, MIB)))
@@ -606,6 +606,26 @@ public class SortSearchTest extends CQLTester
         runAll();
         assertThat(outcome.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
         assertThat(outcome.calls).isEqualTo(1);
+    }
+
+    /** One that runs, one that waits for a slot and one that is not prepared. */
+    @Test
+    public void searchesOfATableDroppedMeanwhile() throws Throwable
+    {
+        writeRows();
+        searches = searches(4, 1);
+        Outcome running = start(request(BY_AGE, null, null, 10, MIB));
+        started.poll().run();
+        Outcome waiting = start(request(BY_AGE, null, null, 10, MIB));
+        started.pollLast().run();
+        Outcome unprepared = start(request(BY_AGE, null, null, 10, MIB));
+        execute("DROP TABLE %s");
+        runAll();
+        for (Outcome outcome : List.of(running, waiting, unprepared))
+        {
+            assertThat(outcome.failure).isEqualTo(RequestFailureReason.UNKNOWN_TABLE);
+            assertThat(outcome.calls).isEqualTo(1);
+        }
     }
 
     @Test

@@ -65,6 +65,7 @@ import org.apache.cassandra.index.json.journal.JournalState;
 import org.apache.cassandra.index.json.journal.KnownSSTable;
 import org.apache.cassandra.index.json.journal.Shard;
 import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
+import org.apache.cassandra.index.json.read.IndexReads;
 import org.apache.cassandra.index.json.read.ReadShards;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
@@ -288,7 +289,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             // before the first write, which a shard may drop
             queues.listenToGaps(records);
             writes.open(queues);
-            refreshes = RefreshScheduler.node().register(queues, settings::maxBufferedBytes, failed);
+            refreshes = RefreshScheduler.node().register(queues, settings::maxBufferedBytes, failed,
+                                                         reason -> IndexReads.unavailable(table.metadata(), reason));
         }
         catch (Throwable t)
         {

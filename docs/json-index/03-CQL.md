@@ -367,7 +367,8 @@ for any message that has both.
 A read that fails on a replica is a `ReadFailure`. **Version 4 of the native protocol carries the number of failures and
 no reason**: a client sees that the read failed, not that an index was building or overloaded. Version 5 carries a code
 for each replica: `INDEX_NOT_AVAILABLE` 6, `INDEX_BUILD_IN_PROGRESS` 503, `INDEX_OVERLOADED` 505,
-`INDEX_RESULT_TOO_LARGE` 506, `INDEX_RANGE_INCOMPLETE` 507.
+`INDEX_RESULT_TOO_LARGE` 506, `INDEX_RANGE_INCOMPLETE` 507. A read that runs or waits when its table is dropped fails with
+`UNKNOWN_TABLE` 501, as one that comes after the drop, and with `INDEX_NOT_AVAILABLE` when only the index is dropped.
 
 **Version gates.** DDL is gated on the minimum version of the cluster. `Gossiper.getMinVersion()` does not give it for a
 minute counted from the first question; the oldest release of the nodes in gossip and in the ring is then used, and a

@@ -958,7 +958,7 @@ public class PressureTest
 
         // a tick of the refreshes asks the full shard for its merges, with nothing written
         RefreshScheduler scheduler = new RefreshScheduler(() -> 0, noRefresh(), Runnable::run, (task, delay) -> {});
-        scheduler.register(fixture.table, () -> Long.MAX_VALUE, reason -> {});
+        scheduler.register(fixture.table, () -> Long.MAX_VALUE, reason -> {}, IllegalStateException::new);
         merges.set(true);
         scheduler.tick(1);
         measure();

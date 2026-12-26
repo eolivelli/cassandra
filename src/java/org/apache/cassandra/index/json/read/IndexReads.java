@@ -50,6 +50,7 @@ import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexReadRequest;
@@ -316,8 +317,14 @@ public final class IndexReads
         return nonces;
     }
 
-    static IndexExpressionUnavailableException unavailable(TableMetadata table, String reason)
+    /**
+     * @return the failure of a read that the index cannot serve. The table may have been dropped meanwhile, which closes
+     * the index: the read then fails as one that comes after the drop.
+     */
+    public static RuntimeException unavailable(TableMetadata table, String reason)
     {
+        if (ColumnFamilyStore.getIfExists(table.id) == null)
+            return new TableNotFoundException(table.id);
         return new IndexExpressionUnavailableException("A read of " + table + " cannot be served: " + reason);
     }
 

@@ -40,6 +40,7 @@ import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
@@ -281,10 +282,11 @@ public final class NodeSearches implements SortCoordinator.Searches
                 if (isStopped())
                     throw new OperationStoppedException();
                 ColumnFamilyStore table = ColumnFamilyStore.getIfExists(request.table);
-                IndexReads index = table == null ? null : indexes.apply(table);
+                if (table == null)
+                    throw new TableNotFoundException(request.table);
+                IndexReads index = indexes.apply(table);
                 if (index == null)
-                    throw new IndexExpressionUnavailableException("The table " + request.table +
-                                                                  " has no JSON index on this node");
+                    throw IndexReads.unavailable(table.metadata(), "it has no JSON index on this node");
                 SortSearch prepared = index.sortSearch(table, request, this::isStopped);
                 search = prepared;
                 List<Runnable> tasks = prepared.tasks();

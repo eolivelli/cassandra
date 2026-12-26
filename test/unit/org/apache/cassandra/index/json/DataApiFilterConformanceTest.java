@@ -1134,7 +1134,10 @@ public class DataApiFilterConformanceTest extends CQLTester
         assertRefused("{\"filter\": {\"a\": 1}, \"strict\": true}", "", "does not support strict reads", "strict");
     }
 
-    /** What ends the table under a query that waits ends the wait. */
+    /**
+     * What ends the table under a query that waits ends the wait. The client can tell a table that was dropped from one
+     * without its index.
+     */
     @Test
     public void testTableChangesWhileAQueryWaits() throws Throwable
     {
@@ -1149,14 +1152,14 @@ public class DataApiFilterConformanceTest extends CQLTester
         executeNet("INSERT INTO %s (k, doc) VALUES ('a', '{\"a\": 1}')");
         ResultSetFuture dropped = parkedQuery(select("k"), waits);
         dropIndex("DROP INDEX %s." + indexName);
-        assertThatThrownBy(dropped::getUninterruptibly).isInstanceOf(ReadFailureException.class);
+        assertFails(dropped, RequestFailureReason.INDEX_NOT_AVAILABLE);
         assertThat(RefreshScheduler.node().waits()).isZero();
 
         createTableAndIndex("text", "");
         executeNet("INSERT INTO %s (k, doc) VALUES ('a', '{\"a\": 1}')");
         dropped = parkedQuery(select("k"), waits);
         dropTable("DROP TABLE %s");
-        assertThatThrownBy(dropped::getUninterruptibly).isInstanceOf(ReadFailureException.class);
+        assertFails(dropped, RequestFailureReason.UNKNOWN_TABLE);
         assertThat(RefreshScheduler.node().waits()).isZero();
     }
 
@@ -1178,6 +1181,14 @@ public class DataApiFilterConformanceTest extends CQLTester
         {
             settings().refresh_wait_max_requests = maxWaits;
         }
+    }
+
+    private static void assertFails(ResultSetFuture answer, RequestFailureReason reason)
+    {
+        assertThatThrownBy(answer::getUninterruptibly)
+        .isInstanceOfSatisfying(ReadFailureException.class,
+                                e -> assertThat(e.getFailuresMap().values())
+                                     .containsOnly(reason.codeForNativeProtocol()));
     }
 
     private ResultSetFuture parkedQuery(String query, String expression)

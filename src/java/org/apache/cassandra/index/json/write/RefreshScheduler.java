@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
@@ -47,7 +48,6 @@ import org.apache.cassandra.concurrent.ScheduledExecutorPlus;
 import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
-import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.json.engine.EngineFailedException;
 import org.apache.cassandra.index.json.engine.ShardRole;
@@ -324,15 +324,17 @@ public final class RefreshScheduler
      * @param bufferShare the share of {@code indexing_buffer_space} of each shard of the table, asked at every tick
      * @param failed told once, with the reason, when a shard of the table has failed or a write of the table was
      * dropped without being indexed; when it throws, it is told again at the next tick
+     * @param refusals gives the failure of a read that cannot wait, from the reason
      * @return what stops these refreshes
      */
-    public Refreshes register(TableQueues table, LongSupplier bufferShare, Consumer<String> failed)
+    public Refreshes register(TableQueues table, LongSupplier bufferShare, Consumer<String> failed,
+                              Function<String, RuntimeException> refusals)
     {
         long now = clock.getAsLong();
         List<ShardRefresh> shards = new ArrayList<>();
         for (ShardQueue queue : table.queues())
             shards.add(new ShardRefresh(queue, now));
-        Refreshes refreshes = new Refreshes(table, shards, bufferShare, failed);
+        Refreshes refreshes = new Refreshes(table, shards, bufferShare, failed, refusals);
         tables.add(refreshes);
         return refreshes;
     }
@@ -739,6 +741,7 @@ public final class RefreshScheduler
         private final List<ShardRefresh> shards;
         private final LongSupplier bufferShare;
         private final Consumer<String> failed;
+        private final Function<String, RuntimeException> refusals;
         /** Guarded by this. */
         private boolean closed;
         /** The works of shards of the table that have started and not ended. Guarded by this. */
@@ -751,13 +754,14 @@ public final class RefreshScheduler
         private final AtomicBoolean wakeScheduled = new AtomicBoolean();
 
         private Refreshes(TableQueues queues, List<ShardRefresh> shards, LongSupplier bufferShare,
-                          Consumer<String> failed)
+                          Consumer<String> failed, Function<String, RuntimeException> refusals)
         {
             this.queues = queues;
             this.table = queues.toString();
             this.shards = shards;
             this.bufferShare = bufferShare;
             this.failed = failed;
+            this.refusals = refusals;
         }
 
         /**
@@ -841,10 +845,9 @@ public final class RefreshScheduler
          * @param deadlineNanos of the read, in the time of {@code Clock.Global.nanoTime()}
          * @return {@code null} when they show it now. Otherwise a future that succeeds once they do, and fails with an
          * {@link IndexOverloadedException} after {@code refresh_max_interval_ms}, at the deadline or when the node
-         * stops, or with an {@link IndexExpressionUnavailableException} when the table misses documents or closes its
-         * shards
+         * stops, or as the table refuses it when it misses documents or closes its shards
          * @throws IndexOverloadedException when {@code refresh_wait_max_requests} reads wait already
-         * @throws IndexExpressionUnavailableException when the table misses documents or has closed its shards
+         * @throws RuntimeException the refusal of the table when it misses documents or has closed its shards
          */
         @Nullable
         public Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos)
@@ -856,7 +859,7 @@ public final class RefreshScheduler
                 if (read.test(shard.queue.shard()) && !VisibilityWait.isVisible(shard.queue, since))
                     behind.add(shard.queue);
             }
-            IndexExpressionUnavailableException refusal = refusal();
+            RuntimeException refusal = refusal();
             if (refusal != null)
                 throw refusal;
             if (behind.isEmpty())
@@ -893,7 +896,7 @@ public final class RefreshScheduler
          * @return why the watermarks of the shards prove nothing, null when they do
          */
         @Nullable
-        private IndexExpressionUnavailableException refusal()
+        private RuntimeException refusal()
         {
             if (isClosed())
                 return unavailable("its shards are closed");
@@ -901,10 +904,9 @@ public final class RefreshScheduler
             return failure == null ? null : unavailable(failure);
         }
 
-        private IndexExpressionUnavailableException unavailable(String reason)
+        private RuntimeException unavailable(String reason)
         {
-            return new IndexExpressionUnavailableException("A read of " + table + " cannot wait for a refresh of its " +
-                                                           "JSON index: " + reason);
+            return refusals.apply("it cannot wait for a refresh of its JSON index: " + reason);
         }
 
         /**

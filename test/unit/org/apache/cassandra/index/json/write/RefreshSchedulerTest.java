@@ -173,7 +173,8 @@ public class RefreshSchedulerTest
             fixture.addShard(directory, role, 10);
         table = fixture.open();
         scheduler = scheduler(pending::add);
-        registered = scheduler.register(table, () -> bufferShare, failed::add);
+        registered = scheduler.register(table, () -> bufferShare, failed::add,
+                                        IndexExpressionUnavailableException::new);
     }
 
     private RefreshScheduler scheduler(Executor executor)
@@ -679,7 +680,8 @@ public class RefreshSchedulerTest
 
         stopping = false;
         RefreshScheduler other = scheduler(pending::add);
-        RefreshScheduler.Refreshes closing = other.register(table, () -> bufferShare, failed::add);
+        RefreshScheduler.Refreshes closing = other.register(table, () -> bufferShare, failed::add,
+                                                            IndexExpressionUnavailableException::new);
         Future<?> atClose = closing.awaitVisible(any -> true, NO_DEADLINE);
         assertThat(closing.close(0, TimeUnit.MILLISECONDS)).isTrue();
         assertThat(atClose.cause()).isInstanceOf(IndexExpressionUnavailableException.class);
@@ -997,7 +999,7 @@ public class RefreshSchedulerTest
         QueueFixture other = new QueueFixture(folder.newFolder().toPath(), 1, 1L << 30, Long.MAX_VALUE, 1,
                                               this::factory);
         other.addShard("data1", ShardRole.SERVING, 10);
-        scheduler.register(other.open(), () -> bufferShare, told);
+        scheduler.register(other.open(), () -> bufferShare, told, IndexExpressionUnavailableException::new);
         return other;
     }
 
@@ -1304,7 +1306,8 @@ public class RefreshSchedulerTest
         assertThat(fixture.pool.isStalled(shard.dataDirectory)).isTrue();
         // from another scheduler, which does not know that the directory has work
         RefreshScheduler second = scheduler(pending::add);
-        RefreshScheduler.Refreshes again = second.register(table, () -> bufferShare, failed::add);
+        RefreshScheduler.Refreshes again = second.register(table, () -> bufferShare, failed::add,
+                                                           IndexExpressionUnavailableException::new);
         assertThat(second.tick(3).isDone()).isTrue();
         assertThat(pending).isEmpty();
         beforeMerge = () -> {};
@@ -1610,7 +1613,8 @@ public class RefreshSchedulerTest
         scheduler = scheduler(task -> {
             throw new RejectedExecutionException("shut down");
         });
-        RefreshScheduler.Refreshes refused = scheduler.register(queues, () -> bufferShare, failed::add);
+        RefreshScheduler.Refreshes refused = scheduler.register(queues, () -> bufferShare, failed::add,
+                                                                IndexExpressionUnavailableException::new);
         change(fixture.shards.get(0));
         Future<?> done = scheduler.tick(INTERVAL);
         assertThat(done.isDone()).isTrue();
