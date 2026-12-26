@@ -117,6 +117,17 @@ final class SortMessages
         return size;
     }
 
+    /**
+     * Reads the ordinal of a value, written as a byte.
+     */
+    static <E extends Enum<E>> E readEnum(DataInputPlus in, E[] values) throws IOException
+    {
+        int ordinal = in.readUnsignedByte();
+        if (ordinal >= values.length)
+            throw new IOException("A message of the JSON index has the unknown value " + ordinal);
+        return values[ordinal];
+    }
+
     private static void writeBytes(Bytes bytes, DataOutputPlus out) throws IOException
     {
         ByteBufferUtil.writeWithVIntLength(ByteBuffer.wrap(bytes.array()), out);

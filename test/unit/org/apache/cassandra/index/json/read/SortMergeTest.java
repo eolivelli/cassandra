@@ -32,7 +32,6 @@ import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.SortOrder;
 import org.apache.cassandra.index.json.engine.SortPosition;
-import org.apache.cassandra.index.json.engine.TokenIntervals;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -132,7 +131,8 @@ public class SortMergeTest
                 for (SortPosition entry : apart.getOrDefault(request.replica, List.of()))
                     entries.add(new SortAnswer.Entry(entry, true));
             }
-            answers.add(new SortAnswer(entries, bound, TokenIntervals.NONE));
+            answers.add(new SortAnswer(entries, bound, List.of(), List.of(), Map.of(),
+                                       SortAnswer.Counters.NONE));
         }
         return answers;
     }

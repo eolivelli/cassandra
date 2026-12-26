@@ -58,7 +58,17 @@ final class SortRequest
     final SortPosition continueAfter;
     final int maxEntries;
     final long maxBytes;
+    /**
+     * Whether the ranges whose index may lack a few rows are searched; false to leave them out and report them. The
+     * answer lists them in both cases.
+     */
+    final boolean acceptIncomplete;
     final long nowInSec;
+    /**
+     * Since the statement started, for a query that waits for a refresh: the replica takes it off its own clock, so no
+     * clock is compared between nodes.
+     */
+    final long elapsedNanos;
 
     SortRequest(TimeUUID id,
                 TableId table,
@@ -68,10 +78,13 @@ final class SortRequest
                 @Nullable SortPosition continueAfter,
                 int maxEntries,
                 long maxBytes,
-                long nowInSec)
+                boolean acceptIncomplete,
+                long nowInSec,
+                long elapsedNanos)
     {
         Preconditions.checkArgument(maxEntries > 0, "A request for %s entries", maxEntries);
         Preconditions.checkArgument(maxBytes > 0, "A request for %s bytes", maxBytes);
+        Preconditions.checkArgument(elapsedNanos >= 0, "A request sent %s ns after its statement", elapsedNanos);
         this.id = id;
         this.table = table;
         this.expression = expression;
@@ -80,7 +93,9 @@ final class SortRequest
         this.continueAfter = continueAfter;
         this.maxEntries = maxEntries;
         this.maxBytes = maxBytes;
+        this.acceptIncomplete = acceptIncomplete;
         this.nowInSec = nowInSec;
+        this.elapsedNanos = elapsedNanos;
     }
 
     static final class Serializer implements IVersionedSerializer<SortRequest>
@@ -101,7 +116,9 @@ final class SortRequest
             SortMessages.writePosition(request.continueAfter, out);
             out.writeUnsignedVInt32(request.maxEntries);
             out.writeUnsignedVInt(request.maxBytes);
+            out.writeBoolean(request.acceptIncomplete);
             out.writeUnsignedVInt(request.nowInSec);
+            out.writeUnsignedVInt(request.elapsedNanos);
         }
 
         @Override
@@ -115,6 +132,8 @@ final class SortRequest
                                    SortMessages.readPosition(in),
                                    SortMessages.readPosition(in),
                                    in.readUnsignedVInt32(),
+                                   in.readUnsignedVInt(),
+                                   in.readBoolean(),
                                    in.readUnsignedVInt(),
                                    in.readUnsignedVInt());
         }
@@ -131,7 +150,9 @@ final class SortRequest
                    + SortMessages.positionSize(request.continueAfter)
                    + TypeSizes.sizeofUnsignedVInt(request.maxEntries)
                    + TypeSizes.sizeofUnsignedVInt(request.maxBytes)
-                   + TypeSizes.sizeofUnsignedVInt(request.nowInSec);
+                   + TypeSizes.BOOL_SIZE
+                   + TypeSizes.sizeofUnsignedVInt(request.nowInSec)
+                   + TypeSizes.sizeofUnsignedVInt(request.elapsedNanos);
         }
     }
 }

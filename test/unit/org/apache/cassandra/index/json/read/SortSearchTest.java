@@ -75,6 +75,12 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
+import static org.apache.cassandra.index.json.read.SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT;
+import static org.apache.cassandra.index.json.read.SortAnswer.Reason.INCOMPLETE;
+import static org.apache.cassandra.index.json.read.SortAnswer.Reason.NOT_INDEXED;
+import static org.apache.cassandra.index.json.read.SortAnswer.Reason.NOT_OWNED;
+import static org.apache.cassandra.index.json.read.SortAnswer.Scope.ALL_QUERIES;
+import static org.apache.cassandra.index.json.read.SortAnswer.Scope.SORTS_BY_PATH;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -258,13 +264,14 @@ public class SortSearchTest extends CQLTester
                                 .customExpressionFor(currentTableMetadata(), ByteBufferUtil.bytes(expression))
                                 .getValue();
         return new SortRequest(TimeUUID.Generator.nextTimeUUID(), currentTableMetadata().id, value, TokenIntervals.ALL,
-                               pageStart, continueAfter, maxEntries, maxBytes, FBUtilities.nowInSeconds());
+                               pageStart, continueAfter, maxEntries, maxBytes, false, FBUtilities.nowInSeconds(), 0);
     }
 
     private static SortRequest with(SortRequest request, TableId table, TokenIntervals tokens, long nowInSec)
     {
         return new SortRequest(request.id, table, request.expression, tokens, request.pageStart,
-                               request.continueAfter, request.maxEntries, request.maxBytes, nowInSec);
+                               request.continueAfter, request.maxEntries, request.maxBytes, request.acceptIncomplete,
+                               nowInSec, request.elapsedNanos);
     }
 
     private Outcome start(SortRequest request, long deadline)
@@ -324,7 +331,7 @@ public class SortSearchTest extends CQLTester
         {
             SortAnswer answer = answer(request(expression, null, continueAfter, maxEntries, maxBytes));
             assertThat(answer.entries.size()).isLessThanOrEqualTo(maxEntries);
-            assertThat(answer.notIndexed.intervals()).isEmpty();
+            assertThat(answer.excluded).isEmpty();
             keys.addAll(keys(answer));
             continueAfter = answer.bound;
         }
@@ -348,11 +355,14 @@ public class SortSearchTest extends CQLTester
         SortRequest request = request(BY_AGE, null, null, 1000, MIB);
         SortAnswer answer = answer(request);
         assertThat(keys(answer)).isEqualTo(expected);
-        assertThat(answer.notIndexed).isEqualTo(unbuilt);
+        assertThat(answer.excluded).hasSize(1);
+        assertThat(answer.excluded.get(0).reason).isEqualTo(NOT_INDEXED);
+        assertThat(answer.excluded.get(0).tokens).isEqualTo(unbuilt);
         // only those that the request asks for
         TokenIntervals asked = TokenIntervals.of(-1, 1L << 61);
-        assertThat(answer(with(request, request.table, asked, request.nowInSec)).notIndexed)
-        .isEqualTo(TokenIntervals.of(-1, 0));
+        answer = answer(with(request, request.table, asked, request.nowInSec));
+        assertThat(answer.excluded).hasSize(1);
+        assertThat(answer.excluded.get(0).tokens).isEqualTo(TokenIntervals.of(-1, 0));
 
         index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
         assertThat(read(BY_AGE, 1000, MIB)).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
@@ -1057,7 +1067,7 @@ public class SortSearchTest extends CQLTester
                 long maxBytes = random.nextInt(3) == 0 ? 1 + random.nextInt(4000) : MIB;
                 SortRequest request = request(expression, pageStart, bound, maxEntries, maxBytes);
                 SortAnswer answer = ask(with(request, request.table, tokens, request.nowInSec));
-                assertThat(answer.notIndexed.intervals()).as(description).isEmpty();
+                assertThat(answer.excluded).as(description).isEmpty();
                 int inPlace = 0;
                 SortPosition lastInPlace = null;
                 for (SortAnswer.Entry entry : answer.entries)
@@ -1200,14 +1210,19 @@ public class SortSearchTest extends CQLTester
                                                           new TokenIntervals.Interval(1, Long.MAX_VALUE)));
         SortRequest request = new SortRequest(TimeUUID.Generator.nextTimeUUID(), TableId.generate(),
                                               ByteBufferUtil.bytes("expression"), tokens, before, position, 10,
-                                              MIB, 77);
+                                              MIB, true, 77, 1_000_000);
         SortRequest read = (SortRequest) received(Message.out(Verb.JSON_INDEX_SEARCH_REQ, request)).payload;
         assertThat(read).usingRecursiveComparison().isEqualTo(request);
 
+        List<SortAnswer.Report> excluded = List.of(new SortAnswer.Report(tokens, NOT_OWNED, ALL_QUERIES),
+                                                   new SortAnswer.Report(tokens, NOT_INDEXED, ALL_QUERIES));
+        List<SortAnswer.Report> incomplete = List.of(new SortAnswer.Report(tokens, INCOMPLETE, SORTS_BY_PATH));
         for (SortAnswer answer : List.of(new SortAnswer(List.of(new SortAnswer.Entry(before, false),
                                                                 new SortAnswer.Entry(position, true)), position,
-                                                        tokens),
-                                         new SortAnswer(List.of(), null, TokenIntervals.NONE)))
+                                                        excluded, incomplete, Map.of(UNSORTED_DOCUMENTS_LEFT_OUT, 300L),
+                                                        new SortAnswer.Counters(1, 200, 3, 4_000_000_000L, 5)),
+                                         new SortAnswer(List.of(), null, List.of(), List.of(), Map.of(),
+                                                        SortAnswer.Counters.NONE)))
         {
             Message<?> message = Message.out(Verb.JSON_INDEX_SEARCH_REQ, request).responseWith(answer);
             assertThat(received(message).payload).usingRecursiveComparison().isEqualTo(answer);
@@ -1220,6 +1235,26 @@ public class SortSearchTest extends CQLTester
         DataInputBuffer in = new DataInputBuffer(new byte[]{ 2 });
         assertThatThrownBy(() -> SortRequest.serializer.deserialize(in, MessagingService.current_version))
         .isInstanceOf(IncompatibleSchemaException.class);
+    }
+
+    @Test
+    public void unknownReasonIsRefused() throws IOException
+    {
+        SortAnswer answer = new SortAnswer(List.of(), null,
+                                           List.of(new SortAnswer.Report(TokenIntervals.NONE, NOT_OWNED, ALL_QUERIES)),
+                                           List.of(), Map.of(), SortAnswer.Counters.NONE);
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            SortAnswer.serializer.serialize(answer, out, MessagingService.current_version);
+            byte[] bytes = out.toByteArray();
+            // version, entries, bound, reports, tokens, reason
+            assertThat(bytes[5]).isEqualTo((byte) NOT_OWNED.ordinal());
+            bytes[5] = 100;
+            assertThatThrownBy(() -> SortAnswer.serializer.deserialize(new DataInputBuffer(bytes),
+                                                                       MessagingService.current_version))
+            .isInstanceOf(IOException.class)
+            .hasMessageContaining("unknown value 100");
+        }
     }
 
     /** Before anything is allocated for it. */
@@ -1251,15 +1286,38 @@ public class SortSearchTest extends CQLTester
                                                   random.nextBoolean() ? null : position(random),
                                                   random.nextBoolean() ? null : position(random),
                                                   1 + random.nextInt(Integer.MAX_VALUE), 1 + (random.nextLong() >>> 1),
-                                                  random.nextLong() >>> random.nextInt(63) >>> 1);
+                                                  random.nextBoolean(), number(random), number(random));
             Message<SortRequest> message = Message.out(Verb.JSON_INDEX_SEARCH_REQ, request);
             assertThat(received(message).payload).usingRecursiveComparison().isEqualTo(request);
             List<SortAnswer.Entry> entries = new ArrayList<>();
             for (int e = random.nextInt(5); e > 0; e--)
                 entries.add(new SortAnswer.Entry(position(random), random.nextBoolean()));
-            SortAnswer answer = new SortAnswer(entries, random.nextBoolean() ? null : position(random), tokens(random));
+            Map<SortAnswer.Note, Long> notes = random.nextBoolean()
+                                               ? Map.of()
+                                               : Map.of(UNSORTED_DOCUMENTS_LEFT_OUT, number(random));
+            SortAnswer answer = new SortAnswer(entries, random.nextBoolean() ? null : position(random),
+                                               reports(random), reports(random), notes,
+                                               new SortAnswer.Counters(random.nextInt(Integer.MAX_VALUE),
+                                                                       number(random), number(random),
+                                                                       number(random), number(random)));
             assertThat(received(message.responseWith(answer)).payload).usingRecursiveComparison().isEqualTo(answer);
         }
+    }
+
+    /** Of any size, not negative. */
+    private static long number(Random random)
+    {
+        return random.nextLong() >>> random.nextInt(63) >>> 1;
+    }
+
+    private static List<SortAnswer.Report> reports(Random random)
+    {
+        List<SortAnswer.Report> reports = new ArrayList<>();
+        for (int r = random.nextInt(3); r > 0; r--)
+            reports.add(new SortAnswer.Report(tokens(random),
+                                              SortAnswer.Reason.values()[random.nextInt(3)],
+                                              SortAnswer.Scope.values()[random.nextInt(2)]));
+        return reports;
     }
 
     private static byte[] bytes(Random random, int max)

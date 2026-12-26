@@ -489,9 +489,14 @@ public class SortedQueryTest extends CQLTester
             cancelled.add(id);
         }
 
-        void answer(@Nullable SortPosition bound, TokenIntervals notIndexed)
+        void answer(@Nullable SortPosition bound, SortAnswer.Reason... excluded)
         {
-            answers.add(reply -> reply.answer(new SortAnswer(List.of(), bound, notIndexed)));
+            List<SortAnswer.Report> reports = new ArrayList<>();
+            for (SortAnswer.Reason reason : excluded)
+                reports.add(new SortAnswer.Report(TokenIntervals.of(reports.size(), reports.size()), reason,
+                                                  SortAnswer.Scope.ALL_QUERIES));
+            answers.add(reply -> reply.answer(new SortAnswer(List.of(), bound, reports, List.of(), Map.of(),
+                                                             SortAnswer.Counters.NONE)));
         }
 
         SortedQuery query()
@@ -523,10 +528,17 @@ public class SortedQueryTest extends CQLTester
 
     /** The rows of these ranges would be missing without a sign. */
     @Test
-    public void testRangesNotIndexed()
+    public void testRangesNotSearched()
     {
+        for (SortAnswer.Reason reason : SortAnswer.Reason.values())
+        {
+            FakeSearches searches = new FakeSearches();
+            searches.answer(null, reason);
+            searches.assertFailure(reason == SortAnswer.Reason.INCOMPLETE ? RequestFailureReason.INDEX_RANGE_INCOMPLETE
+                                                                          : RequestFailureReason.INDEX_NOT_AVAILABLE);
+        }
         FakeSearches searches = new FakeSearches();
-        searches.answer(null, TokenIntervals.of(1, 5));
+        searches.answer(null, SortAnswer.Reason.INCOMPLETE, SortAnswer.Reason.NOT_INDEXED);
         searches.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
     }
 
@@ -535,8 +547,8 @@ public class SortedQueryTest extends CQLTester
     {
         SortPosition bound = new SortPosition(List.of(Bytes.wrap((byte) 1)), 5, Bytes.wrap((byte) 1));
         FakeSearches searches = new FakeSearches();
-        searches.answer(bound, TokenIntervals.NONE);
-        searches.answer(bound, TokenIntervals.NONE);
+        searches.answer(bound);
+        searches.answer(bound);
         searches.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
         assertThat(searches.requests).hasSize(2);
     }
@@ -577,7 +589,8 @@ public class SortedQueryTest extends CQLTester
         FakeSearches searches = new FakeSearches();
         searches.answers.add(reply -> {
             ring.updateNormalToken(new Murmur3Partitioner.LongToken(77), other);
-            reply.answer(new SortAnswer(List.of(), null, TokenIntervals.NONE));
+            reply.answer(new SortAnswer(List.of(), null, List.of(), List.of(), Map.of(),
+                                        SortAnswer.Counters.NONE));
         });
         try
         {

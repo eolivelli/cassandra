@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -444,7 +445,11 @@ final class SortSearch implements AutoCloseable
         entries.addAll(outOfPlace);
         entries.sort((a, b) -> sort.order().compare(a.position, b.position));
         SortPosition bound = best.isExhausted() ? null : found.get(found.size() - 1);
-        return new SortAnswer(entries, bound, notIndexed);
+        List<SortAnswer.Report> excluded = new ArrayList<>();
+        if (!notIndexed.intervals().isEmpty())
+            excluded.add(new SortAnswer.Report(notIndexed, SortAnswer.Reason.NOT_INDEXED,
+                                               SortAnswer.Scope.ALL_QUERIES));
+        return new SortAnswer(entries, bound, excluded, List.of(), Map.of(), SortAnswer.Counters.NONE);
     }
 
     @Override

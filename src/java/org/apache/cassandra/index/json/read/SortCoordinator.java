@@ -217,8 +217,9 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
         SortPosition from = request.continueAfter;
         SortRequest message = new SortRequest(TimeUUID.Generator.nextTimeUUID(), table.id,
                                               expression.getValue().duplicate(), TokenIntervals.ALL, pageStart, from,
-                                              request.maxEntries, Math.max(1, memory.free() / 2),
-                                              range.nowInSec());
+                                              request.maxEntries, Math.max(1, memory.free() / 2), false,
+                                              range.nowInSec(),
+                                              Math.max(0, preciseTime.now() - requestTime.startedAtNanos()));
         Search search = new Search();
         try
         {
@@ -234,11 +235,23 @@ final class SortCoordinator implements SortMerge.Replicas, SortMerge.Rows<Filter
         if (search.failure != null)
             throw failure(consistency, search.failure);
         SortAnswer answer = search.answer;
+        // their rows would be missing without a sign, and no other replica has them
+        if (!answer.excluded.isEmpty())
+            throw failure(consistency, reason(answer.excluded));
         // a search that does not advance would be repeated for ever
-        if (!answer.notIndexed.intervals().isEmpty()
-            || answer.bound != null && from != null && sort.order().compare(answer.bound, from) <= 0)
+        if (answer.bound != null && from != null && sort.order().compare(answer.bound, from) <= 0)
             throw failure(consistency, RequestFailureReason.INDEX_NOT_AVAILABLE);
         return answer;
+    }
+
+    private static RequestFailureReason reason(List<SortAnswer.Report> excluded)
+    {
+        for (SortAnswer.Report report : excluded)
+        {
+            if (report.reason != SortAnswer.Reason.INCOMPLETE)
+                return RequestFailureReason.INDEX_NOT_AVAILABLE;
+        }
+        return RequestFailureReason.INDEX_RANGE_INCOMPLETE;
     }
 
     static RuntimeException failure(ConsistencyLevel consistency, RequestFailureReason reason)
