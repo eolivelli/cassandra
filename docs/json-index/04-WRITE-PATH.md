@@ -169,15 +169,36 @@ shard is the highest of:
 - the time one indexer thread needs to drain the shard's queue, over a third of `flush_wait_timeout`;
 - the time all the queues of the node need, over the indexer threads together, against the same third. Without this
   term thirty shards, each within its own bound, would take longer than the timeout on eight threads;
-- the bytes used by the table over its share of `queue_space`. Every table is guaranteed an equal share of half of it,
-  never less than its `max_document_bytes` + 128 KiB for the key and the overhead, and competes for the rest, so one
-  table cannot close the queue of another. `CREATE INDEX` is refused when these minimums would add up to more than that
-  half ([section 20](09-OPERATIONS.md)). An entry larger than the space left is taken when its table has nothing queued;
+- the bytes used by the table over its share of `queue_space`, what it holds and what it can still take. Every table
+  is guaranteed an equal share of half of it, never less than its `max_document_bytes` + 128 KiB for the key and the
+  overhead, and competes for the rest, so one table cannot close the queue of another. `CREATE INDEX` is refused when
+  these minimums would add up to more than that half ([section 20](09-OPERATIONS.md)). An entry larger than the space
+  left is taken when its table has nothing queued;
 - the merge backlog: of the segments that a merge can still reduce, those below half of `max_segment_size`, the ones
   beyond what the merge policy allows for their bytes; the smallest of them give its bytes. A fully merged shard has
   none, whatever the size of its flushes, so the backlog measures how far the merges lag. The merge policy leaves the
   larger segments alone, so a large shard is not behind because of them. The term is 100% when the backlog is above
   1.5 × the **effective backlog limit** (below), which closes admission, and 0 below.
+
+An entry of a kind that a shard has not measured lately counts for the average service time of the node, 100 µs while
+nothing is measured. One batch at most doubles the estimate of a kind, and the batches that a pause of the process hits
+together count as one, so a cold start or a pause does not fill a queue by itself. A shard whose batches are all a
+hundred times slower is known after seven to ten of them, some seconds; what it takes meanwhile can pass the wait of a
+flush, which then leaves a gap. A batch is slow when it takes more than twice the estimate, and counts for twice the
+estimate; one that starts after a slow one has ended, with at most 32 fast ones since, and is slow too, doubles the
+estimate itself, up to the average time measured. The limits of the estimate:
+
+- a shard a hundred times slower that takes 2,000 to 5,000 writes per second holds 36 to 114 seconds of work when
+  admission closes, more than a flush waits for;
+- a shard a thousand times slower fills its queue before it is known to be slow;
+- a shard that stops for a moment once a second or more rarely, with more than 32 fast batches in between, is never
+  known to be slow: its estimate stays near the time of the fast batches.
+
+The shares of the lanes keep the real times. A refresh entry whose read waits for a stalled directory is no work of the
+shard until the stall ends.
+
+The second and the fourth term are measured once a second by the indexer pool, with the statistics of the shards; the
+first and the third are kept ready by the threads that change them. A write reads them all without a lock.
 
 The queue is **full** at 100% on the first or the third term, or on the second for the shards that hold more than the
 average of it. A serving shard also **counts as full** when its merge backlog passes 3 × the effective backlog limit,
@@ -197,8 +218,8 @@ merge policy allows.
 
 | Budget | In segments |
 | :--- | :--- |
-| Maps: `max_mapped_files_percent` of the `vm.max_map_count` read at startup. The rest is the reserve for the sstables | divided by 25 maps per segment |
-| Reader state: 1/8 of the heap | divided by the average reader state per segment of the open shards, 1 MB when there is none |
+| Maps: `max_mapped_files_percent` of the `vm.max_map_count` read at startup. The rest is the reserve for the sstables and their SAI components | divided by 25 maps per segment |
+| Reader state: 1/8 of the heap | divided by the average reader state per segment of the open shards, 1 MB while no segment is open for reading |
 
 - It is computed at startup, whenever the number of open shards of the node changes, and once a minute, because new
   paths and large segments change it too; the shards of a generation or of a rebuild count as soon as they are open.
@@ -227,6 +248,8 @@ Once what is already queued has been applied, no new segment is made until the m
   gives its thread back, and the slice stays pending. Otherwise a few full shards would stop the builds of all the
   others.
 - A shard that is being built beside a serving one reports no pressure.
+- A shard that a truncate empties has no backlog from the start of the truncate: the writes queued meanwhile are not
+  dropped for the segments that it deletes.
 - **A full shard merges without a write.** Lucene looks for merges after a flush that wrote something, after a merge and
   on `maybeMerge()`, not when a writer is opened; and a full shard flushes nothing. The index therefore calls
   `maybeMerge()` when it opens a writer, and again at every tick of the refresh scheduler while the shard counts as full
@@ -242,15 +265,15 @@ never creates a hint.
 
 | Write | Shard under pressure |
 | :--- | :--- |
-| Client write, **on its coordinator**, in `Index.validate` | refused with `OverloadedException` when **more than half of the key's replicas in the coordinator's datacenter** are above `admission_high_mark` (default 60%): nothing is persisted on any replica, nothing is hinted, the client backs off |
-| Commit log replay (`FOR_COMMITLOG_REPLAY`) | waits for space while the shard makes progress: nothing else uses the mutation stage then. When a directory the shard needs is stalled (below), or after `flush_wait_timeout` without space, the entry is dropped and marks a gap, as for any other write: a stuck index disk does not stop the node from starting |
+| Client write, **on its coordinator**, in `Index.validate` | refused with `OverloadedException` when **more than half of the key's replicas in the coordinator's datacenter** are at or above `admission_high_mark` (default 60%): nothing is persisted on any replica, nothing is hinted, the client backs off |
+| Commit log replay (`FOR_COMMITLOG_REPLAY`) | waits for space while the shard makes progress: nothing else uses the mutation stage then. It waits too while the shard is full by the time it needs, so what a flush finds queued fits in its wait; only the merge backlog drops an entry that has its room. The writes of a table get their space in the order in which they asked, so small ones do not hold up a large one for ever. When a directory the shard needs is stalled (below), or when the shard has applied nothing for `flush_wait_timeout`, measured per shard and not per entry, the entry is dropped and marks a gap, as for any other write: a stuck index disk does not stop the node from starting. Another shard of the table that is stuck gets a gap for the epochs it holds, which gives its space to the writes of the healthy shards |
 | Every other write that reaches a replica: client writes, hints, batchlog, read repair, Paxos commits, streams through the write path | applied, and never waits. When the queue is full the entry is dropped and the shard has a **gap** (section 6.5) |
 
 - **When it is tested.** A statement or a batch calls `Index.validate` before its first message, a logged batch before
   its batchlog write. An LWT calls it inside the Paxos round, after the prepare and the read and **before the
   proposal**: nothing was proposed, the refusal costs that round, and the next round supersedes the ballot left behind.
-- **Reported pressure.** A replica whose shard is above `admission_high_mark` adds to its response the table, the token
-  slice of the shard and the pressure, as an entry of the message's custom parameters, which older nodes skip
+- **Reported pressure.** A replica whose shard is at or above `admission_high_mark` adds to its response the table, the
+  token slice of the shard and the pressure, as an entry of the message's custom parameters, which older nodes skip
   ([section 13](10-PROJECT.md), C9). Every response to a client write carries it, those of Paxos commits included: a
   table written only by LWTs has no other. Hints and read repair need none, and the answer of the leader of a counter
   write carries nothing. The entry is not sent to a node older than 4.0. An index takes part only when
@@ -383,7 +406,8 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   read. The batch is cut to its bound with the rows read: once one more would pass it, the read stops, and the refresh
   entries left out go back to their places in their lanes. A thread in a base read counts as a thread of each directory of the sstables it reads, beside the one of its
   shard, and with several directories the reads of one never take the last thread. A stalled directory takes one
-  read at a time, a probe; only a read that succeeds ends the stall, and a directory without shards is kept while it
+  read at a time, a probe, and after a probe that failed the next one waits a second; only a read that succeeds ends
+  the stall, and a directory without shards is kept while it
   is stalled. A refresh entry that is not started stays queued, out of its lane, until a stall ends or a read leaves
   such a directory, then goes back to its place; when it carries an epoch, the flush does not wait for it and leaves
   a gap.
@@ -703,10 +727,11 @@ switched out, the shards start writing their indexing buffers on the indexer thr
 
 Until the journal records the flushes, the hook writes nothing and waits for nothing: an epoch ends when its memtable
 is discarded after the flush, which forgets its budget and its gaps, and no build covers a gap, so an entry dropped by
-a gap makes the index fail, as any dropped write does; its reason says that a flush of the table could not wait for
-the index. That includes a healthy shard whose refresh entry of E waits for a stalled directory. Builds of gaps turn
-this failure into an index that builds and is not queryable. Until the indexer learns from the replayed writes that
-commit log replay runs, a parked write ends the wait of a flush during replay too.
+a gap makes the index fail, as any dropped write does; its reason tells how many of them the shard dropped for other
+writes of the same memtable that it misses. That includes a healthy shard whose refresh entry of E waits for a stalled
+directory. Builds of gaps turn this failure into an index that builds and is not queryable. Commit log replay is known
+by the options of the replayed writes: it runs from the first of them until another write reaches a table with an index,
+and meanwhile a parked write does not end the wait of a flush.
 
 - **A task that fails** gives a gap for E to every shard that is not done, and fails every shard when it does not know
   E yet, as nothing else covers their writes of the memtable. It may hand the failure to `JVMStabilityInspector`, and
@@ -1186,7 +1211,7 @@ What happens in the base table without telling the index:
 | `json_index_shards` | …, `generation`, `shard` | `start_token`, `end_token`, `directory`, `state` (building, serving, opening, failed, paused), `failure_reason`, `attempts`, `documents`, `pending_documents`, `segments`, `size`, `queue_delay_ms`, `pressure`, `refresh_lag_ms`, `has_gap`, `build_progress` |
 | `json_index_pending` | …, `target`, `entry` | `source` (an sstable, or null), `ranges`, `mode`, `cause`, `report`, `since` |
 | `json_index_vector_stores` (with vector search) | …, `index_name`, `directory` | `segments`, `vectors`, `dead_percent`, `queue`, `bulk_log_vectors` |
-| `json_index_queries` | `query_id` alone | the index queries running on the node: `keyspace_name`, `table_name`, `kind`, `expression` (cut), `age_ms`, `phase`, `documents_visited`, `wildcard_terms` (read so far for `$wildcard`, [section 5.6](03-CQL.md)) |
+| `json_index_queries` | `query_id` alone | the index queries running on the node: `keyspace_name`, `table_name`, `kind`, `expression` (cut), `age_ms`, `phase`, `documents_visited`, `pattern_terms` (read so far for the patterns, [sections 5.6, 5.7](03-CQL.md)) |
 
 - The index size is part of `tablestats`.
 

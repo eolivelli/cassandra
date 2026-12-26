@@ -629,6 +629,7 @@ characters, so a name or a path may hold any character. Numbers are in decimal, 
 | `format` | `major.minor`, each a number |
 | `generation` | the id of the generation |
 | `path_indexes` | for each path index of the generation, in the increasing order of their names by UTF-16 units: its name and its nonce, two strings |
+| `value_paths` | the paths of the option `value_paths` of the document index, in its order, strings; empty when none. Those of a path index with `values` follow from its nonce in `path_indexes` |
 | `shard` | the id of the shard |
 | `parents` | the ids of the shards it was made from or will replace, separated by commas; empty when none |
 | `state` | `building` or `serving` |
@@ -763,11 +764,12 @@ so it always covers them, with no separate record. Nothing about vector ids or s
     both sources have.
   - The manifest of the store records the slice as not scanned **before** such a shard commits again: that commit names
     the vector index, so a crash after it would otherwise hide the hole.
-- The names and nonces of the path indexes show it for a **wildcard index** ([section 5.6](03-CQL.md)). They are those
-  that the writer maintains and, for a shard that was opened, only those that the opened commit has too. A release that
-  does not support the index has it in no generation (section 9.4), so the commits it writes do not name it, and no
-  later commit of the shard names it again. A merged shard has what both sources have. The generation of such a shard
-  counts as one without the index: a new one is built, and patterns are answered from the terms meanwhile.
+- The names and nonces of the path indexes show it for a **wildcard index** ([section 5.6](03-CQL.md)) and for one with
+  `values` ([section 5.1](03-CQL.md)). They are those that the writer maintains and, for a shard that was opened, only
+  those that the opened commit has too. A release that does not support the index has it in no generation (section 9.4),
+  so the commits it writes do not name it, and no later commit of the shard names it again. A merged shard has what both
+  sources have. The generation of such a shard counts as one without the index: a new one is built, and patterns are
+  answered from the terms, and `$hasValue` by the matcher, meanwhile.
 
 **Startup.** In this order, before commit log replay:
 
@@ -881,15 +883,18 @@ directory that no journal record names is deleted, never adopted.
 
 ### 9.4 Path indexes and generations
 
-A Lucene document cannot gain an indexed field in place, so **adding** a path index with an analyzer, `sortable` or
-`wildcard` builds a new generation; **the current one keeps serving every query that does not use the new index**, and
-every `$wildcard`, which works without its index. A vector index is built and dropped without a new generation
-([section 14.2](07-SEARCH.md)). A codec change is not a generation either ([section 19](09-OPERATIONS.md)).
+A Lucene document cannot gain an indexed field in place, so **adding** a path index with an analyzer, `sortable`,
+`wildcard` or `values` builds a new generation; **the current one keeps serving every query that does not use the new
+index**, and every `$wildcard` and `$hasValue`, which work without their index; a `$hasValue` without a matcher waits
+for it: its replica fails with `INDEX_NOT_AVAILABLE` until the generation serves. A vector index is built and dropped
+without a new generation ([section 14.2](07-SEARCH.md)). A codec change is not a generation either
+([section 19](09-OPERATIONS.md)).
 
 **Dropping needs no build.** When an analyzer or a sort path is dropped, queries that use it are rejected at once;
-when a wildcard index is dropped, patterns are answered from the terms at once. In every case the writers stop producing
-its fields, and the generation keeps serving. The terms already written cost disk until the next build of the shard, or
-`nodetool json_index rebuild`, writes its documents without them. Three rules make this safe:
+when a wildcard index is dropped, patterns are answered from the terms at once, and when value paths are, `$hasValue` by
+the matcher. In every case the writers stop producing its fields, and the generation keeps serving. The terms already
+written cost disk until the next build of the shard, or `nodetool json_index rebuild`, writes its documents without
+them. Three rules make this safe:
 
 - a generation contains path indexes **by nonce**: an index created again under the same name or on the same path is
   not in the generation, so it is built as any new index and never reads the old fields;
