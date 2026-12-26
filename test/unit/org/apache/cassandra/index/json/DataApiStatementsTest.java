@@ -75,9 +75,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * The statements of the Data API on a collection stored as a table with one JSON column and a JSON index, sent through
  * the native protocol as the Data API sends them: prepared, at {@code LOCAL_QUORUM} and {@code LOCAL_SERIAL}.
- * <p>
- * The tests whose names end with {@code KnownGap} assert what the index does today where the Data API needs something
- * else; they fail when that changes.
  */
 public class DataApiStatementsTest extends CQLTester
 {
@@ -167,7 +164,8 @@ public class DataApiStatementsTest extends CQLTester
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> {
             try
             {
-                return net("SELECT key FROM %s WHERE " + EXPR + " LIMIT 1", "{}").isExhausted();
+                net("SELECT key FROM %s WHERE " + EXPR + " LIMIT 1", "{}");
+                return true;
             }
             catch (ReadFailureException e)
             {
@@ -667,36 +665,49 @@ public class DataApiStatementsTest extends CQLTester
     }
 
     /**
-     * A write that comes before the index has checked that its table is empty leaves it building, although the write is
-     * indexed: nothing builds an index yet. The failure of a read tells it, and a truncate ends it.
+     * A write that comes before the index serves is found, whether the shards are open or not yet.
      */
     @Test
-    public void testWriteBeforeTheIndexServesKnownGap() throws Throwable
+    public void testWriteBeforeTheIndexServes() throws Throwable
     {
         createTable("CREATE TABLE IF NOT EXISTS %s " + TABLE);
-        // a write that runs holds the check back, whatever the speed of the machine is
+        insert("before", "{'v': 1}");
+        // a write that runs holds the check of the opening back, whatever the speed of the machine is
         try (OpOrder.Group write = Keyspace.writeOrder.start())
         {
             createJsonIndex("");
             Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> index().lifecycle().shards() != null);
-            insert("a", "{'_id': 'a', 'v': 1}");
+            insert("during", "{'v': 1}");
+            assertThat(status()).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            assertThatThrownBy(() -> find("{'v': 1}")).isInstanceOf(ReadFailureException.class);
+            // a read by key works
+            assertThat(ids(net("SELECT key FROM %s WHERE key = ? AND " + EXPR, key("during"), filter("{'v': 1}"))))
+            .containsExactly("during");
         }
-        index().lifecycle().initialization().get(1, TimeUnit.MINUTES);
-        awaitIndexed();
-        assertThat(index().lifecycle().shards().queues().queues().stream().mapToLong(ShardQueue::pendingBytes).sum())
-        .isPositive();
-        refresh();
-        assertThat(status()).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
-        assertThatThrownBy(() -> find("{'v': 1}")).isInstanceOf(ReadFailureException.class);
-        // a read by key works
-        assertThat(ids(net("SELECT key FROM %s WHERE key = ? AND " + EXPR, key("a"), filter("{'v': 1}"))))
-        .containsExactly("a");
-
-        net("TRUNCATE TABLE %s");
         awaitServing();
-        insert("a", "{'_id': 'a', 'v': 1}");
+        insert("after", "{'v': 1}");
         refresh();
-        assertThat(find("{'v': 1}")).containsExactly("a");
+        assertThat(find("{'v': 1}")).containsExactlyInAnyOrder("before", "during", "after");
+    }
+
+    /** A collection that is created and written at once, without a wait between the statements. */
+    @Test
+    public void testWritesAtOnceAfterTheCreation() throws Throwable
+    {
+        for (int round = 0; round < 50; round++)
+        {
+            createTable("CREATE TABLE IF NOT EXISTS %s " + TABLE);
+            createJsonIndex("");
+            insert("a", "{'v': 1}");
+            insert("b", "{'v': 1}");
+            assertThat(net(UPDATE, json("{'v': 2}"), key("b"), transaction("b")).wasApplied()).isTrue();
+            awaitServing();
+            refresh();
+            assertThat(find("{'v': 1}")).as("round %s", round).containsExactly("a");
+            assertThat(find("{'v': 2}")).as("round %s", round).containsExactly("b");
+            assertThat(index().lifecycle().shards().queues().droppedEntries()).isZero();
+            net("DROP TABLE %s");
+        }
     }
 
     @Test
@@ -724,15 +735,15 @@ public class DataApiStatementsTest extends CQLTester
         refresh();
         assertThat(find("{'v': 1}")).containsExactly("c");
 
-        // the index dropped, and created again on a table without rows
+        // the index dropped, and created again on the table with its row
         execute("DROP INDEX " + KEYSPACE + ".\"" + INDEX + '"');
         assertThatThrownBy(() -> find("{}")).isInstanceOf(InvalidQueryException.class);
-        net("TRUNCATE TABLE %s");
         createJsonIndex("");
         awaitServing();
+        assertThat(find("{'v': 1}")).containsExactly("c");
         insert("d", "{'_id': 'd', 'v': 1}");
         refresh();
-        assertThat(find("{'v': 1}")).containsExactly("d");
+        assertThat(find("{'v': 1}")).containsExactlyInAnyOrder("c", "d");
     }
 
     // ---- errors ----
@@ -924,10 +935,8 @@ public class DataApiStatementsTest extends CQLTester
     @Test
     public void testReadFailuresOnTheWire() throws Throwable
     {
-        createTable("CREATE TABLE IF NOT EXISTS %s " + TABLE);
-        net("INSERT INTO %s (key, tx_id, doc_json) VALUES (?, now(), ?)", key("a"), "{}");
-        createJsonIndex("");
-        index().lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        createCollection();
+        index().status().building();
         assertReadFailure(RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
         index().status().failed("a test");
         assertReadFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);

@@ -118,6 +118,40 @@ public class DataApiCoordinatorsTest extends TestBaseImpl
         }
     }
 
+    /** The rows are found again after a restart, from sstables and from the commit log. */
+    @Test
+    public void testRestart() throws Throwable
+    {
+        try (Cluster cluster = init(Cluster.build(1)
+                                           .withDynamicPortAllocation(true)
+                                           .withConfig(config -> config.with(NETWORK, GOSSIP)
+                                                                       .set("storage_compatibility_mode", "NONE")
+                                                                       .set("json_index",
+                                                                            Map.of("allow_create", true,
+                                                                                   "refresh_interval_ms", 100,
+                                                                                   "refresh_max_interval_ms", 200)))
+                                           .start(), 1))
+        {
+            cluster.schemaChange("CREATE TABLE " + TABLE + " (key frozen<tuple<tinyint, text>> PRIMARY KEY, " +
+                                 "tx_id timeuuid, doc_json text)");
+            cluster.schemaChange("CREATE CUSTOM INDEX docs_doc_json ON " + TABLE + " (doc_json) USING 'JsonIndex'");
+            for (int i = 0; i < ROWS; i++)
+            {
+                cluster.coordinator(1).execute("INSERT INTO " + TABLE + " (key, tx_id, doc_json) VALUES " +
+                                               "((1, 'd" + i + "'), now(), '{\"v\": 1}')",
+                                               org.apache.cassandra.distributed.api.ConsistencyLevel.ONE);
+                if (i == ROWS / 2)
+                    cluster.get(1).flush(KEYSPACE);
+            }
+            cluster.get(1).shutdown().get(1, TimeUnit.MINUTES);
+            cluster.get(1).startup();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
+                      .until(() -> cluster.coordinator(1)
+                                          .execute(FIND, org.apache.cassandra.distributed.api.ConsistencyLevel.ONE,
+                                                   filter(1)).length == ROWS);
+        }
+    }
+
     private static com.datastax.driver.core.Cluster connect(Cluster cluster, int node)
     {
         InetAddress address = cluster.get(node).config().broadcastAddress().getAddress();
