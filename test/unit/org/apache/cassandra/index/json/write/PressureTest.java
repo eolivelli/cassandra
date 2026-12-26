@@ -957,7 +957,7 @@ public class PressureTest
         assertThat(fixture.table.droppedEntries()).isEqualTo(1);
 
         // a tick of the refreshes asks the full shard for its merges, with nothing written
-        RefreshScheduler scheduler = new RefreshScheduler(() -> 0, noRefresh(), Runnable::run);
+        RefreshScheduler scheduler = new RefreshScheduler(() -> 0, noRefresh(), Runnable::run, (task, delay) -> {});
         scheduler.register(fixture.table, () -> Long.MAX_VALUE, reason -> {});
         merges.set(true);
         scheduler.tick(1);
@@ -989,6 +989,12 @@ public class PressureTest
             public long minBytes()
             {
                 return Long.MAX_VALUE;
+            }
+
+            @Override
+            public long waitDelayNanos()
+            {
+                return 0;
             }
 
             @Override

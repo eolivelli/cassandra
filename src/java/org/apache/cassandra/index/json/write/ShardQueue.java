@@ -2021,6 +2021,15 @@ public final class ShardQueue
     }
 
     /**
+     * @return whether a refresh that starts now shows every entry queued until this time, in the time of
+     * {@code Clock.Global.nanoTime()}: none is left to apply
+     */
+    boolean hasAppliedUntil(long nanos)
+    {
+        return oldestQueuedNanos() > nanos;
+    }
+
+    /**
      * @return the enqueue time of the oldest entry queued, taken or waiting for its read, now when there is none
      */
     private synchronized long oldestQueuedNanos()
@@ -2327,6 +2336,14 @@ public final class ShardQueue
     boolean isBacklogFull()
     {
         return backlogFull;
+    }
+
+    /**
+     * @return whether the merge backlog is over the effective limit, see {@link #updateBacklog}
+     */
+    boolean isBacklogOverLimit()
+    {
+        return backlogOverLimit;
     }
 
     /**

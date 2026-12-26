@@ -216,6 +216,7 @@ public class DataApiFilterConformanceTest extends CQLTester
             Config config = DatabaseDescriptor.loadConfig();
             config.json_index.refresh_interval_ms = (int) INTERVAL_MS;
             config.json_index.refresh_max_interval_ms = (int) INTERVAL_MS;
+            config.json_index.refresh_wait_delay_ms = (int) INTERVAL_MS;
             return config;
         });
         CQLTester.setUpClass();

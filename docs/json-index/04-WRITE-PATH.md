@@ -583,16 +583,37 @@ Two ways around the lag:
   visible", which also advances on an idle shard.
   - **The time that a replica uses.** A request that carries no elapsed time waits for `T` = the time at which the
     replica looks at it. This is later than the start of the query, so it is safe too, but each round and each page of
-    a statement waits again when writes go on. The elapsed time comes with the row and byte limits of a request (row
-    4.3 of the plan). A query that waits sends all its ranges in the first round: the coordinator does not estimate
-    its matches, since the writes that it waits for are missing from an estimate.
+    a statement waits again when writes go on, about `refresh_wait_delay_ms` each time. The elapsed time comes with
+    the row and byte limits of a request (row 4.3 of the plan). A query that waits sends all its ranges in the first
+    round: the coordinator does not estimate its matches, since the writes that it waits for are missing from an
+    estimate.
   - **Parking.** A request that arrives before the watermark passes `T` is parked **without a thread**. The test runs
     before the read opens its execution controller, at every place where a replica starts a request: the read verb
     handler, the local read of the coordinator, and the search verb. The request is submitted again to the read stage
     when every shard it needs has passed `T`, with its tracing session, client warnings, sensors and original
     deadline.
-  - **A parked request asks for a refresh**: the scheduler refreshes the shards it waits for at the next
-    `refresh_interval_ms`, whatever they have pending. The search thread itself still never refreshes.
+  - **A shard with nothing pending answers at once**: when it has applied no change since its last refresh and holds no
+    entry queued before `T`, its watermark passes `T` without a refresh.
+  - **A parked request asks for a refresh**: `refresh_wait_delay_ms` (default 50) after the first request starts to
+    wait, the scheduler refreshes the shards waited for whose entries are applied, whatever they have pending. All the
+    requests that wait by then share that refresh. A request that arrives while a refresh runs waits for the next one,
+    a delay later. A query just after a write therefore waits about the delay and the refreshes of the shards that it
+    reads, one after the other in a data directory, not a `refresh_interval_ms`. The search thread itself still never
+    refreshes. While something they wait for is not applied, or the data directory of the shard is busy with a
+    refresh, the scheduler looks again after the delay, or after 10 ms when the delay is lower.
+  - **What it costs.** A shard is refreshed for parked requests at most once per delay: at most 1000 /
+    `refresh_wait_delay_ms` = 20 more small segments per second, only while requests wait for that shard and writes
+    reach it. A shard that takes no write makes none. With 10 segments per merge this is an estimated 2 more small
+    merges per second for the shard, each of them of what was written in half a second; a regular refresh is not due
+    until an interval after such a refresh. Each refresh also copies the live-document bitsets of the segments that lost
+    a document since the last one, up to 125 MB on a dense node whose updates touch the whole key space
+    ([section 18.1](08-SCALABILITY.md)): raise the delay there.
+  - **How it is pushed back.** A shard whose merge backlog is over the effective limit (section 6.3) is not refreshed
+    after the delay: its requests wait for the ticks, one refresh per `refresh_interval_ms`, until the merges have
+    caught up. The backlog closes admission only above 1.5 times the limit and makes the shard full above 3 times, so
+    the refreshes for parked requests slow down well before a write is refused or dropped.
+  - **Pages.** Each page is a request of its own and waits only for what was queued when it is asked: about a delay
+    while writes go on, nothing otherwise. The paging state carries nothing for it.
   - **Limits.** At most `refresh_wait_max_requests` parked requests, for at most `refresh_max_interval_ms` each, and
     never beyond their own deadline; beyond either limit the replica fails the read with `INDEX_OVERLOADED` and the
     coordinator tries another one. **Until row 4.3 of the plan the query fails.** The coordinator gives an attempt

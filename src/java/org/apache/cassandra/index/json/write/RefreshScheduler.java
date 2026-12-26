@@ -20,7 +20,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -92,8 +92,12 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * again before it ends: ticks do not pile up.
  * <p>
  * A read can wait until the shards that it reads show what was queued to them before it (see
- * {@link Refreshes#awaitVisible}): these shards are refreshed at every tick until then, whatever they have pending. The
- * waits end after a refresh or at a tick, and fail once the node stops.
+ * {@link Refreshes#awaitVisible}). It wakes the scheduler for its table {@code refresh_wait_delay_ms} later: the shards
+ * waited for whose entries are applied are refreshed then, whatever they have pending, and all the reads that wait share
+ * that refresh. A shard is refreshed for the reads that wait at most once per delay. While they are not visible, the
+ * table is woken again after the same delay; a shard whose merge backlog is over its limit is left to the ticks, which
+ * refresh the shards waited for too. The waits end after a refresh, at a wake or at a tick, and fail once the node
+ * stops.
  * <p>
  * A refresh or a merge request that fails is counted and logged at a limited rate, and the shard is due again at a
  * later tick. Nothing that a shard or a table throws stops the others. When the engine has failed, in a refresh or in
@@ -118,11 +122,19 @@ public final class RefreshScheduler
     @VisibleForTesting
     static final long SLOW_NANOS = TimeUnit.SECONDS.toNanos(10);
 
+    /**
+     * The least time between a wake and the next one for the same reads, when {@code refresh_wait_delay_ms} is lower:
+     * what they wait for is not applied yet, or the work of its data directory runs.
+     */
+    @VisibleForTesting
+    static final long MIN_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
+
     private static volatile RefreshScheduler node;
 
     private final LongSupplier clock;
     private final Settings settings;
     private final Executor executor;
+    private final Timer timer;
     private final Predicate<ShardQueue> countsAsFull;
     private final List<Refreshes> tables = new CopyOnWriteArrayList<>();
     /** The data directories whose work runs. */
@@ -144,6 +156,9 @@ public final class RefreshScheduler
         /** @return {@code refresh_min_bytes} */
         long minBytes();
 
+        /** @return {@code refresh_wait_delay_ms}, in nanoseconds */
+        long waitDelayNanos();
+
         /** @return {@code refresh_wait_max_requests} */
         int maxWaits();
 
@@ -155,26 +170,29 @@ public final class RefreshScheduler
      * A scheduler for which a shard counts as full when its merge backlog says so.
      */
     @VisibleForTesting
-    RefreshScheduler(LongSupplier clock, Settings settings, Executor executor)
+    RefreshScheduler(LongSupplier clock, Settings settings, Executor executor, Timer timer)
     {
-        this(clock, settings, executor, ShardQueue::isBacklogFull);
+        this(clock, settings, executor, timer, ShardQueue::isBacklogFull);
     }
 
     /**
      * @param clock in nanoseconds, which decides when a shard is due
      * @param settings of the refreshes
      * @param executor where the work of the shards runs
+     * @param timer of the ticks and of the wakes
      * @param countsAsFull whether a shard counts as full, asked at every tick
      */
     @VisibleForTesting
     public RefreshScheduler(LongSupplier clock,
                             Settings settings,
                             Executor executor,
+                            Timer timer,
                             Predicate<ShardQueue> countsAsFull)
     {
         this.clock = clock;
         this.settings = settings;
         this.executor = executor;
+        this.timer = timer;
         this.countsAsFull = countsAsFull;
     }
 
@@ -217,6 +235,12 @@ public final class RefreshScheduler
             }
 
             @Override
+            public long waitDelayNanos()
+            {
+                return TimeUnit.MILLISECONDS.toNanos(options.refresh_wait_delay_ms);
+            }
+
+            @Override
             public int maxWaits()
             {
                 return options.refresh_wait_max_requests;
@@ -228,16 +252,17 @@ public final class RefreshScheduler
                 return StorageService.instance.isShutdown();
             }
         };
-        RefreshScheduler scheduler = new RefreshScheduler(() -> nanoTime(), settings,
-                                                          executorFactory().pooled("JsonIndexRefresh", threads));
         ScheduledExecutorPlus timer = ScheduledExecutors.scheduledTasks;
-        scheduler.scheduleTick((tick, delay) -> timer.schedule(tick, delay, TimeUnit.NANOSECONDS));
+        RefreshScheduler scheduler = new RefreshScheduler(() -> nanoTime(), settings,
+                                                          executorFactory().pooled("JsonIndexRefresh", threads),
+                                                          (task, delay) -> timer.schedule(task, delay, TimeUnit.NANOSECONDS));
+        scheduler.scheduleTick();
         node = scheduler;
     }
 
     /** Runs a task once after a delay in nanoseconds. */
     @VisibleForTesting
-    interface Timer
+    public interface Timer
     {
         void schedule(Runnable task, long delayNanos);
     }
@@ -248,7 +273,7 @@ public final class RefreshScheduler
      * as at the shutdown of the node, ends the ticks.
      */
     @VisibleForTesting
-    void scheduleTick(Timer timer)
+    void scheduleTick()
     {
         try
         {
@@ -264,7 +289,7 @@ public final class RefreshScheduler
                 }
                 finally
                 {
-                    scheduleTick(timer);
+                    scheduleTick();
                 }
             }, settings.intervalNanos());
         }
@@ -308,6 +333,24 @@ public final class RefreshScheduler
         List<Runnable> inspections = new ArrayList<>();
         for (Refreshes table : tables)
             attempt(table, () -> table.collect(now, due, inspections), inspections);
+        return start(due, inspections);
+    }
+
+    /**
+     * Starts the refreshes of the shards of a table that reads wait for and that are not skipped.
+     */
+    private synchronized void wake(Refreshes table)
+    {
+        long now = clock.getAsLong();
+        Map<Path, List<Work>> due = new LinkedHashMap<>();
+        List<Runnable> inspections = new ArrayList<>();
+        attempt(table, () -> table.collectWaitedFor(now, due, inspections), inspections);
+        start(due, inspections);
+    }
+
+    /** Guarded by this. */
+    private Future<?> start(Map<Path, List<Work>> due, List<Runnable> inspections)
+    {
         List<Future<?>> started = new ArrayList<>();
         for (Map.Entry<Path, List<Work>> directory : due.entrySet())
         {
@@ -336,7 +379,7 @@ public final class RefreshScheduler
         catch (Throwable t)
         {
             failures.increment();
-            noSpamLogger.warn("A tick of the refreshes failed for {}; it is tried again at the next one: {}", of, t);
+            noSpamLogger.warn("The refreshes failed for {}; they are tried again at the next tick: {}", of, t);
             inspections.add(() -> JVMStabilityInspector.inspectThrowable(t));
         }
     }
@@ -483,14 +526,27 @@ public final class RefreshScheduler
     private static final class ShardRefresh
     {
         final ShardQueue queue;
-        /** Used by the ticks only. */
+        /** Guarded by the scheduler. */
         long lastRefreshNanos;
+        /** Whether it was refreshed for the reads that wait, at {@link #lastWaitRefreshNanos}. Guarded by the scheduler. */
+        boolean refreshedForWaits;
+        long lastWaitRefreshNanos;
         final AtomicBoolean engineFailed = new AtomicBoolean();
 
         ShardRefresh(ShardQueue queue, long lastRefreshNanos)
         {
             this.queue = queue;
             this.lastRefreshNanos = lastRefreshNanos;
+        }
+
+        void refreshesAt(long now, boolean forWaits)
+        {
+            lastRefreshNanos = now;
+            if (forWaits)
+            {
+                refreshedForWaits = true;
+                lastWaitRefreshNanos = now;
+            }
         }
     }
 
@@ -673,6 +729,8 @@ public final class RefreshScheduler
         private boolean toldFailed;
         /** Added to under this, before the close. */
         private final Set<VisibilityWait> waits = ConcurrentHashMap.newKeySet();
+        /** Whether the timer has a wake of the table to run: one serves all the reads that wait. */
+        private final AtomicBoolean wakeScheduled = new AtomicBoolean();
 
         private Refreshes(TableQueues queues, List<ShardRefresh> shards, LongSupplier bufferShare,
                           Consumer<String> failed)
@@ -696,10 +754,65 @@ public final class RefreshScheduler
                 attempt(shard.queue, () -> checkEngine(shard, inspections), inspections);
             attempt(this, this::tellFailure, inspections);
             long share = bufferShare.getAsLong();
-            Set<ShardQueue> waitedFor = waitedFor();
+            Map<ShardQueue, Long> waitedFor = waitedFor();
             for (ShardRefresh shard : shards)
-                attempt(shard.queue, () -> collect(shard, now, share, waitedFor.contains(shard.queue), due), inspections);
+                attempt(shard.queue, () -> collect(shard, now, share, waitedFor.get(shard.queue), due), inspections);
             attempt(this, this::endWaits, inspections);
+        }
+
+        /**
+         * Adds the refreshes of the shards of the table that reads wait for, by data directory.
+         */
+        private void collectWaitedFor(long now, Map<Path, List<Work>> due, List<Runnable> inspections)
+        {
+            // an entry applied before the last refresh ended may have left its queue since
+            endWaits();
+            Map<ShardQueue, Long> waitedFor = waitedFor();
+            for (ShardRefresh shard : shards)
+                attempt(shard.queue, () -> collectWaitedFor(shard, now, waitedFor.get(shard.queue), due), inspections);
+        }
+
+        private void collectWaitedFor(ShardRefresh shard, long now, @Nullable Long waitedSince,
+                                      Map<Path, List<Work>> due)
+        {
+            ShardQueue queue = shard.queue;
+            if (isClosed() || shard.engineFailed.get() || busyDirectories.containsKey(queue.dataDirectory())
+                || queue.isBacklogOverLimit() || !isDueForWaits(shard, now, waitedSince))
+                return;
+            long since = now - shard.lastRefreshNanos;
+            shard.refreshesAt(now, true);
+            due.computeIfAbsent(queue.dataDirectory(), directory -> new ArrayList<>())
+               .add(new Work(this, shard, true, false, false, since));
+        }
+
+        private void scheduleWake(long delayNanos)
+        {
+            if (!wakeScheduled.compareAndSet(false, true))
+                return;
+            try
+            {
+                timer.schedule(this::wake, delayNanos);
+            }
+            catch (RejectedExecutionException e)
+            {
+                wakeScheduled.set(false);
+                logger.debug("No refresh for the reads of {} that wait: the timer takes no task", table, e);
+            }
+        }
+
+        private void wake()
+        {
+            // first: a read that starts to wait from now on has a wake of its own, one delay later
+            wakeScheduled.set(false);
+            try
+            {
+                RefreshScheduler.this.wake(this);
+            }
+            finally
+            {
+                if (!waits.isEmpty())
+                    scheduleWake(Math.max(settings.waitDelayNanos(), MIN_RETRY_NANOS));
+            }
         }
 
         /**
@@ -750,6 +863,7 @@ public final class RefreshScheduler
                 }
                 waits.add(wait);
             }
+            scheduleWake(settings.waitDelayNanos());
             // a refresh that ended meanwhile did not find it
             endWaits(Collections.singleton(wait));
             return wait.visible;
@@ -776,17 +890,17 @@ public final class RefreshScheduler
         }
 
         /**
-         * @return the shards that do not show yet what a read waits for
+         * @return the shards that do not show yet what a read waits for, with the start of the longest of these waits
          */
-        private Set<ShardQueue> waitedFor()
+        private Map<ShardQueue, Long> waitedFor()
         {
-            Set<ShardQueue> behind = new HashSet<>();
+            Map<ShardQueue, Long> behind = new HashMap<>();
             for (VisibilityWait wait : waits)
             {
                 for (ShardQueue shard : wait.shards)
                 {
                     if (!VisibilityWait.isVisible(shard, wait.sinceNanos))
-                        behind.add(shard);
+                        behind.merge(shard, wait.sinceNanos, Math::min);
                 }
             }
             return behind;
@@ -887,7 +1001,11 @@ public final class RefreshScheduler
             toldFailed = true;
         }
 
-        private void collect(ShardRefresh shard, long now, long share, boolean waitedFor, Map<Path, List<Work>> due)
+        /**
+         * @param waitedSince the start of the longest wait for the shard, null when no read waits for it
+         */
+        private void collect(ShardRefresh shard, long now, long share, @Nullable Long waitedSince,
+                             Map<Path, List<Work>> due)
         {
             if (isClosed() || shard.engineFailed.get())
                 return;
@@ -898,14 +1016,25 @@ public final class RefreshScheduler
                 return;
             long since = now - shard.lastRefreshNanos;
             boolean overMemory = queue.isOverMemoryShare(share);
-            boolean refresh = overMemory || waitedFor || isDue(queue, since);
+            boolean forWaits = isDueForWaits(shard, now, waitedSince);
+            boolean refresh = overMemory || forWaits || isDue(queue, since);
             boolean merge = countsAsFull.test(queue) && !queue.shard().engine().hasPendingMerges();
             if (!refresh && !merge)
                 return;
             if (refresh)
-                shard.lastRefreshNanos = now;
+                shard.refreshesAt(now, forWaits);
             due.computeIfAbsent(queue.dataDirectory(), directory -> new ArrayList<>())
                .add(new Work(this, shard, refresh, merge, overMemory, since));
+        }
+
+        /**
+         * @return whether a refresh shows what a read waits for, one delay at least after the last refresh for a wait
+         */
+        private boolean isDueForWaits(ShardRefresh shard, long now, @Nullable Long waitedSince)
+        {
+            return waitedSince != null
+                   && (!shard.refreshedForWaits || now - shard.lastWaitRefreshNanos >= settings.waitDelayNanos())
+                   && shard.queue.hasAppliedUntil(waitedSince);
         }
 
         private boolean isDue(ShardQueue queue, long since)

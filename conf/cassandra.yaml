@@ -1882,6 +1882,9 @@ transparent_data_encryption_options:
   # refresh_interval_ms: 1000
   # refresh_min_bytes: 1048576
   # refresh_max_interval_ms: 5000
+  ## A request that waits for a refresh has the shards that it reads refreshed after this delay, once per delay at most.
+  ## Between 0, at once, and refresh_interval_ms. Default: 50, at most refresh_interval_ms.
+  # refresh_wait_delay_ms: 50
   ## Requests that may wait for a refresh at once.
   # refresh_wait_max_requests: 1024
   ## How long the index keeps deletions, unless the gc_grace_seconds of the table is lower.

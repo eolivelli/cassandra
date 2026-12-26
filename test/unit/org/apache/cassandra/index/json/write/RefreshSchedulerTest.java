@@ -97,6 +97,7 @@ public class RefreshSchedulerTest
     private long interval = INTERVAL;
     private long maxInterval = 5 * INTERVAL;
     private long minBytes;
+    private long waitDelay;
     private int maxWaits = 2;
     private boolean stopping;
     /** Called when a read is about to wait, after it has looked at its shards. */
@@ -116,6 +117,13 @@ public class RefreshSchedulerTest
     private volatile Consumer<Throwable> policy = failure -> {};
     /** What the work of the scheduler threw. */
     private final List<Throwable> thrown = new ArrayList<>();
+    /** The wakes that the timer has to run, and their delays. */
+    private final List<Runnable> wakes = new ArrayList<>();
+    private final List<Long> delays = new ArrayList<>();
+    private final RefreshScheduler.Timer timer = (task, delay) -> {
+        wakes.add(task);
+        delays.add(delay);
+    };
     private long now;
     private QueueFixture fixture;
     private RefreshScheduler scheduler;
@@ -191,6 +199,12 @@ public class RefreshSchedulerTest
             }
 
             @Override
+            public long waitDelayNanos()
+            {
+                return waitDelay;
+            }
+
+            @Override
             public int maxWaits()
             {
                 try
@@ -210,7 +224,7 @@ public class RefreshSchedulerTest
                 return stopping;
             }
         };
-        return new RefreshScheduler(() -> now, settings, executor, queue -> full.test(queue));
+        return new RefreshScheduler(() -> now, settings, executor, timer, queue -> full.test(queue));
     }
 
     /** Applies a new document to each shard, which the shard does not show until it is refreshed. */
@@ -473,6 +487,109 @@ public class RefreshSchedulerTest
         assertThat(refreshes).hasValue(1);
         assertThat(wait.isDone()).isFalse();
         pending.remove(0).run();
+        assertThat(wait.isSuccess()).isTrue();
+    }
+
+    private void runWakes()
+    {
+        List<Runnable> tasks = new ArrayList<>(wakes);
+        wakes.clear();
+        for (Runnable task : tasks)
+            task.run();
+        runPending();
+    }
+
+    /** The reads that wait share one refresh, a delay after the first of them, before any tick. */
+    @Test
+    public void testReadsThatWaitShareARefresh() throws Exception
+    {
+        register();
+        minBytes = Long.MAX_VALUE;
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        waitDelay = TimeUnit.MILLISECONDS.toNanos(50);
+        // nothing is pending: no wait
+        assertThat(registered.awaitVisible(any -> true, NO_DEADLINE)).isNull();
+        assertThat(wakes).isEmpty();
+
+        changeAll();
+        Future<?> first = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> second = registered.awaitVisible(any -> true, NO_DEADLINE);
+        assertThat(delays).containsExactly(waitDelay);
+        assertThat(first.isDone()).isFalse();
+        now = waitDelay;
+        runWakes();
+        assertThat(first.isSuccess()).isTrue();
+        assertThat(second.isSuccess()).isTrue();
+        assertThat(refreshes).hasValue(2);
+        // the wake after it finds no read, and is the last one
+        runWakes();
+        assertThat(wakes).isEmpty();
+        assertThat(refreshes).hasValue(2);
+    }
+
+    /** However often reads wait, a shard is refreshed for them once per delay, by the wakes and the ticks together. */
+    @Test
+    public void testOneRefreshForWaitsPerDelay() throws Exception
+    {
+        register();
+        minBytes = Long.MAX_VALUE;
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        waitDelay = TimeUnit.MILLISECONDS.toNanos(50);
+        change(fixture.shards.get(0));
+        registered.awaitVisible(any -> true, NO_DEADLINE);
+        assertThat(tick(1)).isEqualTo(1);
+
+        change(fixture.shards.get(0));
+        Future<?> wait = registered.awaitVisible(any -> true, NO_DEADLINE);
+        now = waitDelay;
+        runWakes();
+        assertThat(tick(now)).isZero();
+        assertThat(wait.isDone()).isFalse();
+        now = waitDelay + 1;
+        runWakes();
+        assertThat(wait.isSuccess()).isTrue();
+        assertThat(refreshes).hasValue(2);
+    }
+
+    /** A refresh shows nothing of what is queued: the scheduler looks again a little later, also with a delay of 0. */
+    @Test
+    public void testWaitForAnEntryNotApplied() throws Exception
+    {
+        register();
+        minBytes = Long.MAX_VALUE;
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        change(shard);
+        fixture.write(shard.key(written), "{\"a\":1}");
+        Future<?> wait = registered.awaitVisible(any -> true, NO_DEADLINE);
+        assertThat(delays).containsExactly(0L);
+        runWakes();
+        assertThat(refreshes).hasValue(0);
+        assertThat(delays).containsExactly(0L, RefreshScheduler.MIN_RETRY_NANOS);
+        applyQueued(shard.queue);
+        runWakes();
+        assertThat(refreshes).hasValue(1);
+        assertThat(wait.isSuccess()).isTrue();
+    }
+
+    /** A shard with too many small segments makes no more of them for the reads that wait than one per tick. */
+    @Test
+    public void testShardOverItsBacklogIsRefreshedByTheTicks() throws Exception
+    {
+        register();
+        minBytes = Long.MAX_VALUE;
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        change(shard);
+        shard.queue.measure();
+        shard.queue.updateBacklog(-1);
+        assertThat(shard.queue.isBacklogOverLimit()).isTrue();
+        Future<?> wait = registered.awaitVisible(any -> true, NO_DEADLINE);
+        runWakes();
+        runWakes();
+        assertThat(refreshes).hasValue(0);
+        assertThat(wakes).hasSize(1);
+        assertThat(tick(INTERVAL)).isEqualTo(1);
         assertThat(wait.isSuccess()).isTrue();
     }
 
@@ -1585,6 +1702,12 @@ public class RefreshSchedulerTest
             }
 
             @Override
+            public long waitDelayNanos()
+            {
+                return waitDelay;
+            }
+
+            @Override
             public int maxWaits()
             {
                 return maxWaits;
@@ -1595,8 +1718,8 @@ public class RefreshSchedulerTest
             {
                 return false;
             }
-        }, pending::add);
-        failing.scheduleTick(timer);
+        }, pending::add, timer);
+        failing.scheduleTick();
         assertThat(ticks).hasSize(1);
         assertThat(delays).containsExactly(INTERVAL);
 

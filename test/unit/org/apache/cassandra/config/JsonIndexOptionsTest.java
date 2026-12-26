@@ -94,6 +94,7 @@ public class JsonIndexOptionsTest
         described("queue_space", "1/32 of the heap, at most 2 GiB", 128 * MIB, 992 * MIB, 992 * MIB);
         described("parse_space", "30/1024 of the heap, at least 120 MiB", 120 * MIB, 930 * MIB, 930 * MIB);
         described("refresh_queue_space", "1/128 of the heap", 32 * MIB, 248 * MIB, 248 * MIB);
+        described("refresh_wait_delay_ms", "50, at most `refresh_interval_ms`", 50, 50, 50);
         described("build_queue_space", "1/32 of the heap", 128 * MIB, 992 * MIB, 992 * MIB);
         described("build_share", "20% of indexer time", 20, 20, 20);
         described("indexing_buffer_space", "1/16 of the heap", 256 * MIB, 1984 * MIB, 1984 * MIB);
@@ -325,6 +326,7 @@ public class JsonIndexOptionsTest
         assertInvalid("admission_high_mark", 0, "json_index.admission_high_mark must be between 1 and 100, but was 0");
         assertInvalid("purge_max_clock_jump", "0s", "json_index.purge_max_clock_jump must be at least 1ms, but was 0s");
         assertInvalid("refresh_interval_ms", 5001, "json_index.refresh_max_interval_ms must be at least refresh_interval_ms (5001), but was 5000");
+        assertInvalid("refresh_wait_delay_ms", 1001, "json_index.refresh_wait_delay_ms must be between 0 and 1000, but was 1001");
         assertInvalid("max_recheck_bytes", "0MiB", "json_index.max_recheck_bytes must be positive, but was 0MiB");
         assertInvalid("search_threads", 0, "json_index.search_threads must be at least 1, but was 0");
         assertInvalid("search_max_concurrent", 0, "json_index.search_max_concurrent must be at least 1, but was 0");
@@ -341,6 +343,16 @@ public class JsonIndexOptionsTest
         assertInvalid("max_filter_objects", 1001, "json_index.max_filter_objects must be between 1 and 1000, but was 1001");
         assertInvalid("gossip_status_max_bytes", 32768,
                       "json_index.gossip_status_max_bytes must be between 0 and 32767, but was 32768");
+    }
+
+    @Test
+    public void delayOfTheWaitsFollowsTheRefreshInterval()
+    {
+        Config config = YamlConfigurationLoader.fromMap(ImmutableMap.of("json_index", ImmutableMap.of("refresh_interval_ms", 20)), Config.class);
+        config.data_file_directories = new String[1];
+        config.json_index.applyDefaults(config, 4 * GIB, 8);
+        config.json_index.validate();
+        assertThat(config.json_index.refresh_wait_delay_ms).isEqualTo(20);
     }
 
     private static void assertInvalid(String name, Object value, String message)

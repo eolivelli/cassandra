@@ -162,6 +162,13 @@ public class JsonIndexOptions
     public volatile long refresh_min_bytes = MIB;
     public volatile int refresh_max_interval_ms = 5000;
 
+    /**
+     * How long after a request starts to wait for a refresh the shards that it waits for are refreshed. Default: 50, at
+     * most {@link #refresh_interval_ms}.
+     */
+    @Nullable
+    public volatile Integer refresh_wait_delay_ms;
+
     /** Requests that may wait for a refresh at once. */
     public volatile int refresh_wait_max_requests = 1024;
 
@@ -346,6 +353,8 @@ public class JsonIndexOptions
         if (search_merge_space == null)
             search_merge_space = bytes(Math.min(64 * MIB, search_space.toBytes() / 4));
 
+        if (refresh_wait_delay_ms == null)
+            refresh_wait_delay_ms = Math.min(50, refresh_interval_ms);
         if (max_indexed_tables == null)
             max_indexed_tables = (int) Math.min(32, queue_space.toBytes() / 2 / (4 * MIB));
 
@@ -402,6 +411,7 @@ public class JsonIndexOptions
         checkRange("refresh_min_bytes", refresh_min_bytes, 0, Long.MAX_VALUE);
         if (refresh_max_interval_ms < refresh_interval_ms)
             throw invalid("refresh_max_interval_ms", "at least refresh_interval_ms (" + refresh_interval_ms + ')', refresh_max_interval_ms);
+        checkRange("refresh_wait_delay_ms", refresh_wait_delay_ms, 0, refresh_interval_ms);
         checkRange("refresh_wait_max_requests", refresh_wait_max_requests, 0, Integer.MAX_VALUE);
 
         checkRange("merge_threads", merge_threads, 1, Integer.MAX_VALUE);
