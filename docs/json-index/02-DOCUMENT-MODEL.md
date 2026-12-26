@@ -137,7 +137,8 @@ the hashes and the analyzers need the whole document. Nothing is emitted while p
 `_id` is parsed and checked, but it is not in the tree. The size of a tree is in [section 6.3](04-WRITE-PATH.md).
 
 **Model.** Arrays are **not** traversed implicitly: an object inside an array has the path `a.0.b`, never `a.b`.
-Ranges and sort apply to the value at the exact path. For the value at path `p`:
+Ranges and sort apply to the value at the exact path. A condition on some element of an array is `$elemMatch`
+([section 5.8](03-CQL.md)), which uses these paths. For the value at path `p`:
 
 | Value | Dedicated path | Catch-all path (section 4.5) |
 | :--- | :--- | :--- |
@@ -302,8 +303,10 @@ declared paths is limited too ([section 5.1](03-CQL.md)).
   in canonical form, **dates**, and the hashes of arrays and objects. A null value is in `_null` only; a null
   **element** is a term of kind "element", so `{"a": null}` and `{"a": [null]}` differ. The terms of kind "member" hold
   the path of the object and the value, not the name; only `$hasValue` reads them, whether the object is on a dedicated
-  path or not. Equality, `$in`, `$all`, `$size`, negations, and ranges on strings and booleans use it: the order inside
-  one path and tag is that of the values. Numbers have two tags, `long` and `double`, so their ranges use `_anyn`;
+  path or not. **Below an array** the hash is that of the path without its array positions, and they are at the end of
+  the term: the terms of one value at every position are neighbours. Equality, `$in`, `$all`, `$size`, negations, and
+  ranges on strings and booleans use it: the order inside one path and tag is that of the values. Numbers have two tags,
+  `long` and `double`, so their ranges use `_anyn`;
 - `_anyn` serves **ranges on numbers and dates only**: one point per number or date, **one dimension of 16 bytes**, a
   64-bit prefix for path and type followed by the 8-byte sortable value. A range is one interval query. A collision of
   two prefixes only adds candidates. One dimension is merged by merge sort and measured about twice as fast as a
@@ -356,8 +359,9 @@ the index options at creation, with the Data API's definitions and defaults wher
   counts 0, its dot counts 1. For a member of the root the term of rule 1 below is "cut below" the root.
 - A top-level `_id` is not counted at all, nor anything inside it, except in `max_parsed_values`.
 - With these ranges and those of [section 5.1](03-CQL.md) no term can reach Lucene's limit of 32,766 bytes: the longest
-  is a capped string (8,192 bytes, plus 18). Paths over 64 bytes are hashed in terms (section 4.7). Analyzed tokens are
-  limited in the token stream ([section 5.5](03-CQL.md)).
+  is a capped string, 8,192 bytes plus 18, and below arrays, when it is all U+0000, 16,384 plus 19 and at most 3 for
+  each level of `max_depth`. Paths over 64 bytes are hashed in terms (section 4.7). Analyzed tokens are limited in the
+  token stream ([section 5.5](03-CQL.md)).
 - `max_analyzed_tokens` (default 10,000, range 100 – 1,000,000) is frozen with them and counts the tokens of one
   document in one path index. It is **not validated**: the document is accepted and its first tokens are indexed
   ([section 5.5](03-CQL.md)). Validating it would run every analyzer on the coordinator for each write, and creating an
@@ -416,7 +420,7 @@ not `null`, an object, a `$binary` or an unrepresentable number.
 | Set | Terms | Used by |
 | :--- | :--- | :--- |
 | `Cut(p)` | cut at `p`; cut at, and cut below, every proper ancestor of `p`, the root included | every positive operator on `p` |
-| `Cut⁺(p)` | `Cut(p)` and cut below `p` | the operators that read **element terms**: `$eq` with a scalar, `$in`, `$all`, `$wildcard`, `$regexp`, `$fuzzy`; and the one that reads **member terms**, `$hasValue` |
+| `Cut⁺(p)` | `Cut(p)` and cut below `p` | the operators that read **element terms**: `$eq` with a scalar, `$in`, `$all`, `$wildcard`, `$regexp`, `$fuzzy`, `$elemMatch`; and the one that reads **member terms**, `$hasValue` |
 | `CutX(n)` | analysis cut `n`; cut at the root | `$match`, `$phrase` and `$word` on index `n` |
 
 No mark names a path of more than `max_depth` segments, so `Cut(p)` has no term of a longer path.
@@ -448,9 +452,9 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 | `l:p` | `LongField`: point + `SORTED_NUMERIC` doc values | 0–1 | equality on large `long`s |
 | `t:p` | `LongField` | 0–1 | equality and ranges on dates |
 | `b:p` | terms + `NumericDocValuesField`: two field instances | 0–1 | equality and ranges on booleans |
-| `c:p` | `KeywordField` | 0–many | equality on array elements |
+| `c:p` | `KeywordField` | 0–many | equality on array elements; `$elemMatch` on the elements themselves |
 | `h:p` | terms | 0–1 | whole-value equality on arrays and objects |
-| `n:p` | `IntField`: point + `SORTED_NUMERIC` doc values | 0–1 | `$size` |
+| `n:p` | `IntField`: point + `SORTED_NUMERIC` doc values | 0–1 | `$size`; the longest array of a segment, for `$elemMatch` |
 | `o:p` | terms + `SortedDocValuesField`: two field instances | 1 when `_doc` is present | sort ([section 10.4](06-READ-PATH.md)) |
 | `an:p`, `at:p` | `SortedNumericDocValuesField` | 0–many | numeric and date aggregations ([section 11](06-READ-PATH.md)) |
 | `as:p` | `SortedSetDocValuesField` | 0–many | terms and cardinality aggregations: **every** scalar but null, typed, so that large integers keep distinct keys |
@@ -558,7 +562,7 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | `_dead` | 1 |
 | `_exists`, `_null` | `PT(p)` |
 | `_trunc` | `01` ‖ `PT(q)` cut at; `02` ‖ `PT(q)` cut below; `03` ‖ the 16 bytes of the nonce, analysis cut |
-| `_any` | `H16(P(p))` ‖ kind ‖ payload. Kind `01`, value: `TV(v)`. Kind `02`, element: `TV(e)`. Kind `03`, array length: `I4`. Kind `04`, member, with the path of the object: `TV(v)` of the value of the member when it has at most 17 bytes, else `51` ‖ `H16`(all the UTF-8 bytes of the string, not capped). As for the hashes of containers, two values with the same 128 bits would be taken for equal, in a count too, which has no matcher; none is expected by chance, and to make one on purpose takes about 2^64 attempts |
+| `_any` | `H16(P(p))` ‖ kind ‖ payload; below an array `H16(PA(p))` ‖ kind ‖ payload ‖ `Pos(p)`, below. Kind `01`, value: `TV(v)`. Kind `02`, element: `TV(e)`. Kind `03`, array length: `I4`. Kind `04`, member, with the path of the object, which is never below an array: `TV(v)` of the value of the member when it has at most 17 bytes, else `51` ‖ `H16`(all the UTF-8 bytes of the string, not capped). As for the hashes of containers, two values with the same 128 bits would be taken for equal, in a count too, which has no matcher; none is expected by chance, and to make one on purpose takes about 2^64 attempts |
 | `_anyn` | `H8(P(p))` with its last bit set to 0 for a number and to 1 for a date ‖ `SD` of the number, or `SL` of the date |
 | `s:p` | `cap(s)` |
 | `b:p` | term `00` or `01`; doc value 0 or 1 |
@@ -573,6 +577,33 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | `xp:<n>` | the position of the path in the `path` option, from 0, 2 bytes, ‖ the token. The position is fixed because the option is frozen, and unlike a path it cannot run into the token |
 | `g:<n>:p` | the UTF-8 bytes of three consecutive code points of the whole string, of the value or of a direct string element, its end counting as a last code point `FE`; `FF` when grams of one of these strings are missing. How many are written is not part of the format ([section 5.6](03-CQL.md)) |
 | `_vord:<n>`, `_vvh:<n>` | the vector id as a `long` (boot counter in the high 24 bits, sequence in the other 40), or -1 for "no vector"; `H8` of the 4-byte `float` bits of each component in order, as a `long` ([section 14.2](07-SEARCH.md)) |
+
+**Terms of `_any` below an array.** The positions are not in the hash but at the end of the term, so that the terms of
+one value at every position are neighbours in the dictionary: a condition on some element of an array is one seek per
+segment, not one for each position ([section 5.8](03-CQL.md)).
+
+- `PA(p)`: `P(p)` with the segment `*` in place of each **array position**. A member name that is exactly `*` is written
+  `&*` in `PA`, and only there. An all-digit **member name** stays as it is. A path without an array position and
+  without such a member has `PA(p)` = `P(p)`, so its terms are the plain ones.
+- `Pos(p)`: the array positions of `p`, from the outermost to the innermost. A position below 128 is one byte; any other
+  is three bytes of 7 bits, the highest first, the last one with its high bit set. So the positions are read from the
+  end of the term, and their number is that of the segments `*` in `PA(p)`. Three bytes hold 2,097,151; no element after
+  the first 250,000 is indexed.
+- **The end of a string**: when `Pos(p)` is not empty, `cap(s)` in the payload has each byte `00` written as `00 FF`,
+  and ends with `00`. The cap is applied before. The other payloads have a fixed length for their tag and need no end.
+- **Which terms have positions**: those of kind "value" of every value inside an array, its elements themselves
+  included; those of kind "element" and "length" of an array that is inside another one. The elements of an array that
+  is in no other are at the path of the array: `{"tags": ["a"]}` gives the element term of `tags` without a position,
+  which `{"tags": "a"}` looks up, and the value `"a"` of `tags.*` with the position 0. No other term without a position
+  is written for a value below an array. A value path is never below an array, so kind "member" has no positions.
+- **Order and bounds.** For one path, kind and tag, the terms are in the order of the values, then of their positions,
+  which need not be that of the numbers. The first byte of `Pos` is below `80`. So the terms of a payload `x`, with its
+  end, are those from `x`, included, to `x ‖ 80`, excluded, and a range starts at its lower bound `x`, or at `x ‖ 80`
+  without it, and ends before `y ‖ 80`, or before `y` without it. The strings that begin with `s` start at `s` without
+  its end, and end before `s` with its last byte plus one. Every bound is written with `00 FF` for `00`, and the plus
+  one comes before that: for an `s` that ends with U+0000, `00` becomes `01`.
+- `_anyn`, `_exists`, `_null` and `_trunc` hold the path with its positions, as `P(p)`: there an element `3` and a
+  member named `3` are the same path.
 
 **Sort key**, in the order of [section 10.4](06-READ-PATH.md):
 
@@ -613,6 +644,15 @@ compare in the wrong order. Compared pairwise on 4,000 numbers, the byte order i
 | `_any`, `"status": "active"` | `073c1634c496cdb649d1afe0a312bbb4` `01` `50616374697665` |
 | `_any`, `status`, element null | `073c1634c496cdb649d1afe0a312bbb4` `02` `10` |
 | `_any`, `status`, length 3 | `073c1634c496cdb649d1afe0a312bbb4` `03` `00000003` |
+| `_any`, `addr.0.city`, `[{"city": "Rome"}]` | `733ba33f4ae224b54a70400d65410c88` `01` `50526f6d6500` `00` |
+| `_any`, the same at position 300 | `733ba33f4ae224b54a70400d65410c88` `01` `50526f6d6500` `0002ac` |
+| `_any`, `addr.3.city`, `3` being a member name | `5bed142322d75d4d67dbbd61c69ed3df` `01` `50526f6d65` |
+| `_any`, `addr.3.tags`, the array inside the element 3, element `"a"` | `85a7a1ddb1e48d726c6c0e65640e8f15` `02` `506100` `03` |
+| `_any`, the same array, length 2 | `85a7a1ddb1e48d726c6c0e65640e8f15` `03` `00000002` `03` |
+| `_any`, `orders.2.lines.130.sku`, both positions, `"A\u0000"` | `b8e5c854a93f716f97b701f2426c39fd` `01` `504100ff00` `02` `000182` |
+| `_any`, `{"*": 1}` | `28dea304ff96287d25fa580d8c928a44` `01` `308000000000000001` |
+| `_any`, `addr.3.tags`, the same array, element null | `85a7a1ddb1e48d726c6c0e65640e8f15` `02` `10` `03` |
+| `_any`, `addr.0.city`, a capped string: 1,023 times `a`, then `é` and more | `733ba33f4ae224b54a70400d65410c88` `01` `50` ‖ `61` × 1,023 ‖ `c300` `00` |
 | `_pk`, 1,025 zero bytes | `01c55b90509b8cb9bac53fbdddfc93d4e5` |
 | `_ver` 1, 2, 3, 4, value `{}` | `0000000000000001` `0000000000000002` `00000003` `0000000000000004` `44136fa355b3678a1146ad16f7e8649e` |
 | `_ver` of a cell that never expires, timestamp 1, value `{}` | `0000000000000001` `7fffffffffffffff` `00000000` `7fffffffffffffff` `44136fa355b3678a1146ad16f7e8649e` |

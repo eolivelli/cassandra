@@ -87,7 +87,7 @@ A collection is a JSON array, a map or a user-defined type is an object. An arra
 | Capability | DSE Search | JSON index | Status |
 | :--- | :--- | :--- | :--- |
 | A collection contains a value | `tags:red`, `tags CONTAINS 'red'` | `{"tags": "red"}` ([5.3](03-CQL.md)) | done |
-| A range on the elements of a collection | `nums:[1 TO 5]` | ranges look at the value of a path, not at the elements of an array ([5.3](03-CQL.md)). Needed: a range on any element, and on one same element | to be designed |
+| A range on the elements of a collection | `nums:[1 TO 5]` | `{"nums": {"$elemMatch": {"$gte": 1, "$lte": 5}}}`, on one same element; an `$and` of two `$elemMatch` for two elements. A range alone looks at the value of the path, not at elements ([5.8](03-CQL.md)) | designed, phase 2 |
 | Contains all of several values | `tags:red AND tags:blue` | `{"tags": {"$all": ["red", "blue"]}}` ([5.3](03-CQL.md)) | done |
 | Does not contain a value | `-tags:red` | `{"tags": {"$ne": "red"}}`, `$nin`; rows without `tags` match ([5.3](03-CQL.md)) | done |
 | A map entry | `dyna_city:Rome`, `m['m_a'] = 'x'` | `{"m.city": "Rome"}`; the key needs no prefix ([5.3](03-CQL.md)) | done |
@@ -96,11 +96,11 @@ A collection is a JSON array, a map or a user-defined type is an object. An arra
 | A map has a key | `dyna_city:*`, `m CONTAINS KEY 'm_a'` | `{"m.city": {"$exists": true}}` ([5.3](03-CQL.md)) | done |
 | A map has a value, under any key | only through a copy field from `dyna_*`; `CONTAINS` is refused on a map | `{"m": {"$hasValue": v}}`, one level deep: from the index on a path declared in `value_paths`, as the copy field is declared; on any other path the matcher reads the rows that have the map ([5.1](03-CQL.md), [5.3](03-CQL.md)) | designed, phase 1 |
 | A field of a user-defined type or tuple, nested ones included | `{!tuple}user.name.first:Ann` | `{"user.name.first": "Ann"}`; a position of an array: `{"tup.0": 5}` ([5.3](03-CQL.md)) | done |
-| Several fields of the same element | `{!tuple v='addr.city:Rome AND addr.zip:1'}` | today only equality with the whole element. Needed: an element of an array of objects that matches several conditions at once | to be designed |
-| Fields of different elements | `+{!tuple v='addr.city:Rome'} +{!tuple v='addr.city:Paris'}` | needed: a condition on a member of any element, each one met by an element of its own | to be designed |
-| Negation on elements that are objects | `-{!tuple v='addr.city:Rome'}` | needed: "no element matches", and "one element does not match" | to be designed |
+| Several fields of the same element | `{!tuple v='addr.city:Rome AND addr.zip:1'}` | `{"addr": {"$elemMatch": {"city": "Rome", "zip": 1}}}`, on any array, nested ones included ([5.8](03-CQL.md)) | designed, phase 2 |
+| Fields of different elements | `+{!tuple v='addr.city:Rome'} +{!tuple v='addr.city:Paris'}` | an `$and` with one `$elemMatch` for each condition. `addr.city` alone looks inside no array ([5.8](03-CQL.md)) | designed, phase 2 |
+| Negation on elements that are objects | `-{!tuple v='addr.city:Rome'}` | no element matches: `$not` around the `$elemMatch`. One element does not match: `{"addr": {"$elemMatch": {"city": {"$exists": true, "$ne": "Rome"}}}}` ([5.8](03-CQL.md)) | designed, phase 2 |
 | A field of a nested object is missing | `-{!tuple}_parent_:false AND user.name.first:[* TO *]` | `{"user.name.first": {"$exists": false}}` ([5.3](03-CQL.md)) | done |
-| A field is missing in the elements of a collection | the same, on a collection | needed: with the conditions on an element above | to be designed |
+| A field is missing in the elements of a collection | the same, on a collection | in every element: `{"$not": {"addr": {"$elemMatch": {"zip": {"$exists": true}}}}}`, which also matches rows without the array, without elements or with a value that is no array; in one of them: `{"addr": {"$elemMatch": {"zip": {"$exists": false}}}}` ([5.8](03-CQL.md)) | designed, phase 2 |
 | Equality with a whole user-defined type | `addr = {city: 'Rome', zip: 1}` | `{"addr": {"city": "Rome", "zip": 1}}`: every member, in the order of the document ([5.3](03-CQL.md)) | done |
 
 ## Text
@@ -347,7 +347,7 @@ from another choice, and "to be decided" where the design does not settle it.
 | Types | a value that is not a number is an error on a number; on a boolean, all but `1`, `t` and `T` first is false | types do not mix: another type is no error and no match ([5.3](03-CQL.md)) | a difference on purpose |
 | Order of uuids | the text; a `timeuuid` by its date, to the millisecond | the text, for both ([4.3](02-DOCUMENT-MODEL.md)) | to be decided for time-based uuids |
 | Half-open ranges on text | `c:[a TO *] AND c:[* TO b}` returns nothing or ignores the upper bound; a single range is exact | each bound is a condition, and all must hold ([5.2](03-CQL.md)) | a difference on purpose |
-| Ranges on a collection | true if one element is in the range; two ranges may be met by two elements | elements are not looked at ([5.3](03-CQL.md)) | to be decided: one element or several |
+| Ranges on a collection | true if one element is in the range; two ranges may be met by two elements | elements are looked at inside `$elemMatch` only, where all the conditions are on one element ([5.8](03-CQL.md)). **A range written as in DSE Search, `{"nums": {"$gte": 1}}`, gives an empty answer on an array, without an error**: write `{"nums": {"$elemMatch": {"$gte": 1}}}` | a difference on purpose |
 | Fuzzy | the 50 nearest terms only, so rows can be missing; the distance is 2 by default | every term within the distance; `"auto"` by the length of the value ([5.7](03-CQL.md)) | a difference on purpose |
 | Words of a text | an OR by default | `$match` asks for every word ([5.5](03-CQL.md)) | a difference on purpose; a minimum number of words is to be designed |
 | A query without a word | a clause made only of stop words disappears | it matches nothing, and its negation every row ([5.5](03-CQL.md)) | a difference on purpose |
