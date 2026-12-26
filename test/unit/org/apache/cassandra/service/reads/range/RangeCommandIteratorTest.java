@@ -76,7 +76,7 @@ public class RangeCommandIteratorTest
             vnodeCount++;
         }
 
-        ReplicaPlanMerger merge = new ReplicaPlanMerger(ranges.iterator(), keyspace, ConsistencyLevel.ONE);
+        ReplicaPlanMerger merge = new ReplicaPlanMerger(ranges.iterator(), null, keyspace, ConsistencyLevel.ONE);
         ReplicaPlan.ForRangeRead mergedRange = Iterators.getOnlyElement(merge);
         // all ranges are merged as test has only one node.
         assertEquals(vnodeCount, mergedRange.vnodeCount());
@@ -174,7 +174,7 @@ public class RangeCommandIteratorTest
     {
         CloseableIterator<ReplicaPlan.ForRangeRead> replicaPlans = new ReplicaPlanIterator(keyRange, null, keyspace, ConsistencyLevel.ONE);
         if (withRangeMerger)
-            replicaPlans = new ReplicaPlanMerger(replicaPlans, keyspace, ConsistencyLevel.ONE);
+            replicaPlans = new ReplicaPlanMerger(replicaPlans, null, keyspace, ConsistencyLevel.ONE);
 
         return  replicaPlans;
     }

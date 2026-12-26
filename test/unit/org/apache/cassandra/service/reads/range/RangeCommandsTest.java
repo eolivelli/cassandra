@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.service.reads.range;
 
+import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 
@@ -48,14 +49,19 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexReadRequest;
 import org.apache.cassandra.index.IndexReadResult;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.StubIndex;
 import org.apache.cassandra.index.StubIndexGroup;
+import org.apache.cassandra.locator.IEndpointSnitch;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.SimpleSnitch;
 import org.apache.cassandra.net.ParamType;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.transport.Dispatcher;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.MAX_CONCURRENT_RANGE_REQUESTS;
 import static org.apache.cassandra.db.ConsistencyLevel.ONE;
+import static org.apache.cassandra.db.ConsistencyLevel.QUORUM;
 import static org.apache.cassandra.service.QueryInfoTracker.*;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -171,6 +177,53 @@ public class RangeCommandsTest extends CQLTester
             assertEquals(MAX_CONCURRENCY_FACTOR, partitions.maxConcurrencyFactor());
             assertEquals(1, partitions.concurrencyFactor());
             assertTrue(roundsGroup(cfs).calls.to("runsInOneRound").isEmpty());
+        }
+    }
+
+    /**
+     * A plan is asked for the replicas of each range. Adjacent ranges read by the same replicas in another order are
+     * merged, but not for a plan with stop positions.
+     */
+    @Test
+    public void rangesOfOtherReplicaOrderAreNotMergedWithStopPositions() throws UnknownHostException
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.2");
+        IEndpointSnitch snitch = DatabaseDescriptor.getEndpointSnitch();
+        // keeps the replicas in the order of the ring
+        DatabaseDescriptor.setEndpointSnitch(new SimpleSnitch());
+        try
+        {
+            String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = "
+                                             + "{'class': 'SimpleStrategy', 'replication_factor': 2}");
+            String table = createTable(keyspace, "CREATE TABLE %s (k int PRIMARY KEY, v int)");
+            String index = createIndex(keyspace, String.format("CREATE CUSTOM INDEX ON %%s(v) USING '%s'",
+                                                               RoundsIndex.class.getName()));
+            // a replica whose index is not known to be built would be the last one of every range
+            IndexStatusManager.instance.peerIndexStatus.put(peer,
+                                                            Collections.singletonMap(keyspace + '.' + index,
+                                                                                     Index.Status.BUILD_SUCCEEDED));
+            new TokenUpdater().withTokens("127.0.0.1", 1, 2)
+                              .withTokens("127.0.0.2", 3, 4)
+                              .update();
+            ColumnFamilyStore cfs = Keyspace.open(keyspace).getColumnFamilyStore(table);
+            for (boolean stopPositions : new boolean[]{ false, true })
+            {
+                RoundsIndex.stopPositions = stopPositions;
+                roundsGroup(cfs).calls.clear();
+                Dispatcher.RequestTime time = Dispatcher.RequestTime.forImmediateExecution();
+                try (RangeCommandIterator partitions = RangeCommands.rangeCommandIterator(filterCommand(cfs), QUORUM,
+                                                                                          time, ReadTracker.NOOP))
+                {
+                    // up to 2, up to 4 and the end of the ring
+                    assertEquals(stopPositions ? 3 : 1, Iterators.size(partitions.replicaPlans));
+                    assertEquals(5, roundsGroup(cfs).calls.to("filterReplicas").size());
+                }
+            }
+        }
+        finally
+        {
+            IndexStatusManager.instance.peerIndexStatus.remove(peer);
+            DatabaseDescriptor.setEndpointSnitch(snitch);
         }
     }
 

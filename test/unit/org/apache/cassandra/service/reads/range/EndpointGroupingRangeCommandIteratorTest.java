@@ -158,6 +158,6 @@ public class EndpointGroupingRangeCommandIteratorTest extends CQLTester
     {
         AbstractBounds<PartitionPosition> keyRange = command.dataRange().keyRange();
         CloseableIterator<ReplicaPlan.ForRangeRead> replicaPlans = new ReplicaPlanIterator(keyRange, null, keyspace, ConsistencyLevel.ONE);
-        return new ReplicaPlanMerger(replicaPlans, keyspace, ConsistencyLevel.ONE);
+        return new ReplicaPlanMerger(replicaPlans, null, keyspace, ConsistencyLevel.ONE);
     }
 }

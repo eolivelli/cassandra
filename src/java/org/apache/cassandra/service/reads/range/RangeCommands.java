@@ -121,7 +121,8 @@ public class RangeCommands
             Tracing.trace("Submitting range requests on {} ranges with a concurrency of {}", replicaPlans.size(), concurrencyFactor);
         }
 
-        ReplicaPlanMerger mergedReplicaPlans = new ReplicaPlanMerger(replicaPlans, keyspace, consistencyLevel);
+        ReplicaPlanMerger mergedReplicaPlans = new ReplicaPlanMerger(replicaPlans, queryPlan, keyspace,
+                                                                     consistencyLevel);
 
         return RangeCommandIterator.create(mergedReplicaPlans,
                                            command,

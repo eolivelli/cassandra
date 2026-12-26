@@ -393,7 +393,7 @@ public class ReplicaPlanMergerTest
                                   AbstractBounds<PartitionPosition>... expected)
     {
         try (ReplicaPlanIterator originals = new ReplicaPlanIterator(queryRange, null, keyspace, ANY); // ANY avoids endpoint erros
-             ReplicaPlanMerger merger = new ReplicaPlanMerger(originals, keyspace, consistencyLevel))
+             ReplicaPlanMerger merger = new ReplicaPlanMerger(originals, null, keyspace, consistencyLevel))
         {
             // collect the merged ranges
             List<AbstractBounds<PartitionPosition>> mergedRanges = new ArrayList<>(expected.length);

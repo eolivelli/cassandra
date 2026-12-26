@@ -2017,14 +2017,21 @@ public interface Index
         }
 
         /**
-         * Removes the replicas that must not be asked for a range. Called when a range read is planned, after the
-         * replicas were filtered by the status of the indexes.
+         * Removes the replicas that must not be asked for a range, and moves those to ask last to the end. Called when
+         * a range read is planned, after the replicas were filtered by the status of the indexes and by the snitch:
+         * the read can use every replica received. When too few are kept for the consistency level, the read fails as
+         * unavailable. Adjacent ranges can be merged afterwards: without {@linkplain #usesStopPositions() stop
+         * positions} the merged range keeps the order of the first one, so the order returned for the others is lost;
+         * a removed replica is never asked.
+         * <p>
+         * Called on the request thread, once per vnode range of the read, so it must be cheap and must not block.
          *
          * @param keyspace the keyspace of the read
          * @param consistencyLevel the consistency level of the read
          * @param range the range to read
-         * @param endpoints the candidates for the range
-         * @return the candidates to keep, in the same order
+         * @param endpoints the candidates for the range, the preferred ones first; empty if no replica is available
+         * @return the candidates to keep, the preferred ones first, never null; a replica that is not in
+         * {@code endpoints} makes the read fail
          */
         default EndpointsForRange filterReplicas(Keyspace keyspace,
                                                  ConsistencyLevel consistencyLevel,

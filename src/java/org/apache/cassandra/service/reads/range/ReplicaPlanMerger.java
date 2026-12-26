@@ -20,23 +20,32 @@ package org.apache.cassandra.service.reads.range;
 
 import java.util.Iterator;
 
+import javax.annotation.Nullable;
+
 import com.google.common.collect.Iterators;
 import com.google.common.collect.PeekingIterator;
 
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.locator.ReplicaPlan;
 import org.apache.cassandra.locator.ReplicaPlans;
 import org.apache.cassandra.utils.AbstractIterator;
 
 class ReplicaPlanMerger extends AbstractIterator<ReplicaPlan.ForRangeRead>
 {
+    @Nullable
+    private final Index.QueryPlan indexQueryPlan;
     private final Keyspace keyspace;
     private final ConsistencyLevel consistency;
     private final PeekingIterator<ReplicaPlan.ForRangeRead> ranges;
 
-    ReplicaPlanMerger(Iterator<ReplicaPlan.ForRangeRead> iterator, Keyspace keyspace, ConsistencyLevel consistency)
+    ReplicaPlanMerger(Iterator<ReplicaPlan.ForRangeRead> iterator,
+                      @Nullable Index.QueryPlan indexQueryPlan,
+                      Keyspace keyspace,
+                      ConsistencyLevel consistency)
     {
+        this.indexQueryPlan = indexQueryPlan;
         this.keyspace = keyspace;
         this.consistency = consistency;
         this.ranges = Iterators.peekingIterator(iterator);
@@ -64,7 +73,8 @@ class ReplicaPlanMerger extends AbstractIterator<ReplicaPlan.ForRangeRead>
                 break;
 
             ReplicaPlan.ForRangeRead next = ranges.peek();
-            ReplicaPlan.ForRangeRead merged = ReplicaPlans.maybeMerge(keyspace, consistency, current, next);
+            ReplicaPlan.ForRangeRead merged = ReplicaPlans.maybeMerge(keyspace, indexQueryPlan, consistency,
+                                                                      current, next);
             if (merged == null)
                 break;
 

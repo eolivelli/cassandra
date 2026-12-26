@@ -204,6 +204,12 @@ public interface ReplicaPlan<E extends Endpoints<E>, P extends ReplicaPlan<E, P>
             return new ForRangeRead(keyspace, replicationStrategy, consistencyLevel, range, readCandidates(), newContact, vnodeCount, readQuorum);
         }
 
+        ForRangeRead withRange(AbstractBounds<PartitionPosition> newRange, int newVnodeCount)
+        {
+            return new ForRangeRead(keyspace, replicationStrategy, consistencyLevel, newRange,
+                                    readCandidates(), contacts(), newVnodeCount, readQuorum);
+        }
+
         @Override
         public String toString()
         {

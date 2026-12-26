@@ -759,11 +759,66 @@ public class ReplicaPlans
         IEndpointSnitch endpointSnitch = DatabaseDescriptor.getEndpointSnitch();
         EndpointsForRange candidates = candidatesForRead(keyspace, indexQueryPlan, consistencyLevel, ReplicaLayout.forRangeReadLiveSorted(replicationStrategy, range).natural())
                                        .filter(endpointSnitch.filterByAffinityForReads(keyspace.getName()));
-        EndpointsForRange contacts = contactForRead(replicationStrategy, consistencyLevel, false, candidates)
+        EndpointsForRange kept = indexQueryPlan == null
+                                 ? candidates
+                                 : filterByIndex(keyspace, indexQueryPlan, consistencyLevel, range, candidates);
+        EndpointsForRange contacts = contactForRead(replicationStrategy, consistencyLevel, false, kept)
                                      .filter(endpointSnitch.filterByAffinityForReads(keyspace.getName()));
 
-        assureSufficientLiveReplicasForRead(replicationStrategy, consistencyLevel, contacts);
-        return new ReplicaPlan.ForRangeRead(keyspace, replicationStrategy, consistencyLevel, range, candidates, contacts, vnodeCount);
+        try
+        {
+            assureSufficientLiveReplicasForRead(replicationStrategy, consistencyLevel, contacts);
+        }
+        catch (UnavailableException e)
+        {
+            // names the index only if the read would have been served without it
+            EndpointsForRange unfiltered = contactForRead(replicationStrategy, consistencyLevel, false, candidates);
+            if (kept.size() == candidates.size()
+                || !isSufficientLiveReplicasForRead(replicationStrategy, consistencyLevel, unfiltered))
+                throw e;
+            throw new UnavailableException(String.format("%s: index %s excluded the replicas %s",
+                                                         e.getMessage(), indexNames(indexQueryPlan),
+                                                         candidates.without(kept.endpoints()).endpoints()),
+                                           e.consistency, e.required, e.alive);
+        }
+        return new ReplicaPlan.ForRangeRead(keyspace, replicationStrategy, consistencyLevel, range, kept,
+                                            contacts, vnodeCount);
+    }
+
+    /**
+     * Lets the index remove and reorder the candidates of a range.
+     *
+     * @throws IllegalStateException if the index adds a replica or returns null
+     */
+    private static EndpointsForRange filterByIndex(Keyspace keyspace,
+                                                   Index.QueryPlan indexQueryPlan,
+                                                   ConsistencyLevel consistencyLevel,
+                                                   AbstractBounds<PartitionPosition> range,
+                                                   EndpointsForRange candidates)
+    {
+        EndpointsForRange kept = indexQueryPlan.filterReplicas(keyspace, consistencyLevel, range, candidates);
+        if (kept == candidates)
+            return candidates;
+
+        if (kept == null)
+            throw new IllegalStateException(String.format("Index %s returned null for the candidates: %s",
+                                                          indexNames(indexQueryPlan), candidates));
+
+        for (Replica replica : kept)
+        {
+            if (!candidates.contains(replica))
+                throw new IllegalStateException(String.format("Index %s returned %s, which is not a candidate: %s",
+                                                              indexNames(indexQueryPlan), replica, candidates));
+        }
+        return kept;
+    }
+
+    private static String indexNames(Index.QueryPlan indexQueryPlan)
+    {
+        List<String> names = new ArrayList<>();
+        for (Index index : indexQueryPlan.getIndexes())
+            names.add(index.getIndexMetadata().name);
+        return String.join(", ", names);
     }
 
     /**
@@ -787,12 +842,26 @@ public class ReplicaPlans
     }
 
     /**
-     * Take two range read plans for adjacent ranges, and check if it is OK (and worthwhile) to combine them into a single plan
+     * Take two range read plans for adjacent ranges, and check if it is OK (and worthwhile) to combine them into a
+     * single plan. The plans of a read that {@linkplain Index.QueryPlan#usesStopPositions() uses stop positions} are
+     * combined only if they read the same replicas, in the same order, with the same quorum.
+     *
+     * @param indexQueryPlan the index query plan of the read, null if it uses no index
      */
-    public static ReplicaPlan.ForRangeRead maybeMerge(Keyspace keyspace, ConsistencyLevel consistencyLevel, ReplicaPlan.ForRangeRead left, ReplicaPlan.ForRangeRead right)
+    public static ReplicaPlan.ForRangeRead maybeMerge(Keyspace keyspace,
+                                                      @Nullable Index.QueryPlan indexQueryPlan,
+                                                      ConsistencyLevel consistencyLevel,
+                                                      ReplicaPlan.ForRangeRead left,
+                                                      ReplicaPlan.ForRangeRead right)
     {
         // TODO: should we be asserting that the ranges are adjacent?
         AbstractBounds<PartitionPosition> newRange = left.range().withNewRight(right.range().right);
+
+        if (indexQueryPlan != null && indexQueryPlan.usesStopPositions())
+            return readSameReplicas(left, right)
+                   ? left.withRange(newRange, left.vnodeCount() + right.vnodeCount())
+                   : null;
+
         EndpointsForRange mergedCandidates = left.readCandidates().keep(right.readCandidates().endpoints());
         AbstractReplicationStrategy replicationStrategy = keyspace.getReplicationStrategy();
 
@@ -811,15 +880,25 @@ public class ReplicaPlans
     }
 
     /**
-     * Same as {@link #maybeMerge(Keyspace, ConsistencyLevel, ReplicaPlan.ForRangeRead, ReplicaPlan.ForRangeRead)}, for
-     * a read with an index query plan. The plan is ignored for now.
+     * Whether two plans have the same candidates in the same order, the same contacts and the same read quorum.
+     * Contacts can differ for equal candidates when the snitch changes between the two plans. The comparison of full
+     * and transient replicas is a safeguard: indexes are refused with transient replication.
      */
-    public static ReplicaPlan.ForRangeRead maybeMerge(Keyspace keyspace,
-                                                      @Nullable Index.QueryPlan indexQueryPlan,
-                                                      ConsistencyLevel consistencyLevel,
-                                                      ReplicaPlan.ForRangeRead left,
-                                                      ReplicaPlan.ForRangeRead right)
+    private static boolean readSameReplicas(ReplicaPlan.ForRangeRead left, ReplicaPlan.ForRangeRead right)
     {
-        return maybeMerge(keyspace, consistencyLevel, left, right);
+        EndpointsForRange leftCandidates = left.readCandidates();
+        EndpointsForRange rightCandidates = right.readCandidates();
+        if (left.readQuorum() != right.readQuorum() || leftCandidates.size() != rightCandidates.size())
+            return false;
+
+        for (int i = 0; i < leftCandidates.size(); i++)
+        {
+            Replica leftReplica = leftCandidates.get(i);
+            Replica rightReplica = rightCandidates.get(i);
+            if (!leftReplica.endpoint().equals(rightReplica.endpoint())
+                || leftReplica.isFull() != rightReplica.isFull())
+                return false;
+        }
+        return left.contacts().endpoints().equals(right.contacts().endpoints());
     }
 }
