@@ -530,19 +530,30 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
      */
     public void rebuildIndexesBlocking(Set<String> indexNames)
     {
+        // an index that manages its own build status builds itself
+        List<Future<?>> rebuilds = new ArrayList<>();
         // Get the set of indexes that require blocking build
-        Set<Index> toRebuild = indexes.values()
-                                      .stream()
-                                      .filter(index -> indexNames.contains(index.getIndexMetadata().name))
-                                      .filter(Index::shouldBuildBlocking)
-                                      .collect(Collectors.toSet());
-
-        if (toRebuild.isEmpty())
+        Set<Index> toRebuild = new HashSet<>();
+        for (Index index : indexes.values())
         {
-            logger.info("No defined indexes with the supplied names: {}", Joiner.on(',').join(indexNames));
-            return;
+            if (!indexNames.contains(index.getIndexMetadata().name))
+                continue;
+            if (index.managesOwnBuildStatus())
+                rebuilds.add(index.rebuild());
+            else if (index.shouldBuildBlocking())
+                toRebuild.add(index);
         }
 
+        if (toRebuild.isEmpty() && rebuilds.isEmpty())
+            logger.info("No defined indexes with the supplied names: {}", Joiner.on(',').join(indexNames));
+
+        if (!toRebuild.isEmpty())
+            rebuildSSTablesBlocking(toRebuild);
+        FBUtilities.waitOnFutures(rebuilds);
+    }
+
+    private void rebuildSSTablesBlocking(Set<Index> toRebuild)
+    {
         // Optimistically mark the indexes as writable, so we don't miss incoming writes
         boolean needsFlush = false;
         for (Index index : toRebuild)

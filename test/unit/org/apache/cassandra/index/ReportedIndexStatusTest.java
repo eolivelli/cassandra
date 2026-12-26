@@ -23,15 +23,18 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.After;
 import org.junit.Test;
 
 import org.apache.cassandra.Util;
+import org.apache.cassandra.concurrent.ExecutorFactory;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.SystemKeyspace;
@@ -49,7 +52,11 @@ import org.apache.cassandra.notifications.SSTableAddedNotification;
 import org.apache.cassandra.notifications.SSTableListChangedNotification;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.concurrent.AsyncPromise;
+import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 import org.assertj.core.api.Assertions;
+import org.awaitility.Awaitility;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -470,6 +477,34 @@ public class ReportedIndexStatusTest extends CQLTester
         }
     }
 
+    /**
+     * The request to rebuild it is handed to the index, and waits for its rebuild.
+     */
+    @Test
+    public void rebuildRequestIsHandedToTheIndex() throws Throwable
+    {
+        ReportingIndex index = createReportingIndex();
+        String other = createIndex("CREATE INDEX ON %s(w)");
+        String name = index.getIndexMetadata().name;
+        execute("INSERT INTO %s (k, v, w) VALUES (1, 1, 1)");
+        flush();
+        manager().rebuildIndexesBlocking(Set.of(other));
+        assertEquals(0, index.rebuilds.get());
+
+        AsyncPromise<Void> rebuild = new AsyncPromise<>();
+        index.rebuild = rebuild;
+        Future<?> request = ExecutorFactory.Global.executorFactory().sequential("rebuild request")
+                                                  .submit(() -> manager().rebuildIndexesBlocking(Set.of(name, other)));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> index.rebuilds.get() == 1);
+        assertFalse(request.isDone());
+        rebuild.setSuccess(null);
+        request.get(1, TimeUnit.MINUTES);
+
+        index.rebuild = ImmediateFuture.failure(new IllegalStateException("cannot be rebuilt"));
+        Assertions.assertThatThrownBy(() -> manager().rebuildIndexesBlocking(Set.of(name)))
+                  .hasRootCauseMessage("cannot be rebuilt");
+    }
+
     private ReportingIndex createReportingIndex()
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int, w int)");
@@ -590,6 +625,9 @@ public class ReportedIndexStatusTest extends CQLTester
      */
     public static class ReportingIndex extends TestingIndex
     {
+        final AtomicInteger rebuilds = new AtomicInteger();
+        volatile Future<Void> rebuild = ImmediateFuture.success(null);
+
         public ReportingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
         {
             super(baseCfs, metadata);
@@ -599,6 +637,15 @@ public class ReportedIndexStatusTest extends CQLTester
         public boolean managesOwnBuildStatus()
         {
             return true;
+        }
+
+        @Override
+        public Future<?> rebuild()
+        {
+            rebuilds.incrementAndGet();
+            if (shouldFailBuild)
+                return ImmediateFuture.failure(new IllegalStateException("configured to fail"));
+            return rebuild;
         }
     }
 
