@@ -567,6 +567,27 @@ public class SortSearchTest extends CQLTester
         }
     }
 
+    @Test
+    public void workOfTheSearchIsCounted() throws Throwable
+    {
+        writeRows();
+        List<Integer> all = allRows(AGE.thenComparing(TOKEN));
+        for (int k : List.of(58, 111))
+            write(k, large(k));
+        refresh();
+        execute("DELETE FROM %s WHERE k = ?", all.get(0));
+        applyWrites();
+        long before = nanoTime();
+        SortAnswer.Counters counters = answer(request(BY_AGE, null, null, 1000, MIB)).counters;
+        long elapsed = nanoTime() - before;
+        assertThat(counters.segments).isGreaterThanOrEqualTo(index.lifecycle().shards().shards().size());
+        assertThat(counters.documentsVisited).isBetween((long) ROWS, 2L * ROWS);
+        assertThat(counters.rowsRead).isEqualTo(3);
+        assertThat(counters.searchedNanos).isPositive();
+        assertThat(counters.queuedNanos).isPositive();
+        assertThat(counters.queuedNanos + counters.searchedNanos).isLessThanOrEqualTo(elapsed);
+    }
+
     /** On every replica: the coordinator is told, and can accept to have some of them only. */
     @Test
     public void tooManyDocumentsThatTheIndexCannotSort() throws Throwable

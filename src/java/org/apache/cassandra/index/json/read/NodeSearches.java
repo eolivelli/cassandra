@@ -55,6 +55,7 @@ import org.apache.cassandra.utils.concurrent.Future;
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 import static org.apache.cassandra.concurrent.ScheduledExecutors.scheduledFastTasks;
 import static org.apache.cassandra.net.Verb.JSON_INDEX_SEARCH_REQ;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 
 /**
@@ -231,6 +232,7 @@ public final class NodeSearches implements SortCoordinator.Searches
         private volatile boolean isCancelled;
         /** Whether it has waited for as long as it may; it goes on if it has a thread. */
         private volatile boolean isOverdue;
+        private volatile long submittedNanos;
         /** Refuses it when it has waited too long. */
         @Nullable
         private volatile ScheduledFuture<?> timeout;
@@ -259,6 +261,7 @@ public final class NodeSearches implements SortCoordinator.Searches
 
         void start()
         {
+            submittedNanos = nanoTime();
             long wait = DatabaseDescriptor.getRawConfig().json_index.search_queue_timeout.toMilliseconds();
             timeout = scheduledFastTasks.schedule(this::refuse, wait, TimeUnit.MILLISECONDS);
             // it takes no slot until its cost is known
@@ -411,7 +414,7 @@ public final class NodeSearches implements SortCoordinator.Searches
             SortAnswer answer;
             try
             {
-                answer = search.answer();
+                answer = search.answer(submittedNanos);
             }
             catch (Throwable t)
             {

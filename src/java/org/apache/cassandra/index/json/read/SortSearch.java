@@ -24,6 +24,8 @@ import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
@@ -62,6 +64,8 @@ import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.Throwables;
+
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
  * The search of one {@link SortRequest} on this replica: a {@link #tasks task} for each shard, which can run at the
@@ -133,6 +137,14 @@ final class SortSearch implements AutoCloseable
     private long leftOut;
     private int rows;
     private long rowBytes;
+
+    // for the counters
+    private final LongAdder segments = new LongAdder();
+    private final LongAdder visited = new LongAdder();
+    /** Set by the last task: the rows read of those written since the last refresh. */
+    private int superseded;
+    /** When the first task started. */
+    private final AtomicLong startedNanos = new AtomicLong();
 
     /**
      * @param replicated the tokens that this node replicates: it searches no other, whose rows can be old
@@ -275,6 +287,7 @@ final class SortSearch implements AutoCloseable
     {
         if (stopped.getAsBoolean())
             return;
+        startedNanos.compareAndSet(0, nanoTime());
         try
         {
             searchShard(part);
@@ -308,8 +321,15 @@ final class SortSearch implements AutoCloseable
             // first: once the others are among the best entries the part cannot be left out
             if (!addUnsorted(reader, matches, part.tokens))
                 return;
-            registered.visited(reader.findBest(matches, sort.unsortedDocuments(), part.tokens, best, stopped));
+            segments.add(part.shard.engine().statistics().segments());
+            visited(reader.findBest(matches, sort.unsortedDocuments(), part.tokens, best, stopped));
         }
+    }
+
+    private void visited(long documents)
+    {
+        registered.visited(documents);
+        visited.add(documents);
     }
 
     /**
@@ -326,7 +346,6 @@ final class SortSearch implements AutoCloseable
         bestEntries = new ArrayList<>(found.size());
         bound = best.isExhausted() ? null : found.get(found.size() - 1);
         registered.phase(RunningQueries.Phase.READING);
-        int superseded = 0;
         for (int i = 0; i < found.size(); i++)
         {
             SortPosition position = found.get(i);
@@ -478,7 +497,7 @@ final class SortSearch implements AutoCloseable
         {
             while (cursor.next())
             {
-                registered.visited(1);
+                visited(1);
                 if (rows >= maxRows || rowBytes >= maxRowBytes)
                 {
                     unread++;
@@ -548,9 +567,10 @@ final class SortSearch implements AutoCloseable
     /**
      * To be called once the {@link #tasks} have ended.
      *
+     * @param submittedNanos when the search began to wait for a thread and a slot
      * @throws OperationStoppedException when the search was stopped because nobody waits for the answer
      */
-    SortAnswer answer()
+    SortAnswer answer(long submittedNanos)
     {
         if (registered.endedBecause() != null)
             throw ended();
@@ -565,7 +585,12 @@ final class SortSearch implements AutoCloseable
         Map<SortAnswer.Note, Long> notes = leftOut == 0
                                            ? Map.of()
                                            : Map.of(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, leftOut);
-        return new SortAnswer(entries, bound, excluded, incomplete, notes, SortAnswer.Counters.NONE);
+        // no task has started when no shard has the tokens
+        long started = startedNanos.get() == 0 ? nanoTime() : startedNanos.get();
+        SortAnswer.Counters counters = new SortAnswer.Counters(segments.intValue(), visited.sum(), rows + superseded,
+                                                               Math.max(0, started - submittedNanos),
+                                                               Math.max(0, nanoTime() - started));
+        return new SortAnswer(entries, bound, excluded, incomplete, notes, counters);
     }
 
     private void exclude(TokenIntervals tokens, Reason reason, Scope scope)
