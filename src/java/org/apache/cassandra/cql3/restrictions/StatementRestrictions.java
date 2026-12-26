@@ -854,6 +854,9 @@ public class StatementRestrictions
                 throw IndexRestrictions.indexNotFound(expression.targetIndex, table);
 
             Index index = indexRegistry.getIndex(table.indexes.get(expression.targetIndex.getName()).orElseThrow());
+            // the table is in the schema before the instances of its new indexes
+            if (index == null)
+                throw IndexRestrictions.indexNotFound(expression.targetIndex, table);
             if (!index.getIndexMetadata().isCustom())
                 throw IndexRestrictions.nonCustomIndexInExpression(expression.targetIndex);
 

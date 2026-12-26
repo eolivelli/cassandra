@@ -2647,8 +2647,11 @@ public class RowFilter
 
         public static CustomExpression build(TableMetadata metadata, IndexMetadata targetIndex, ByteBuffer value)
         {
+            Index index = Keyspace.openAndGetStore(metadata).indexManager.getIndex(targetIndex);
+            if (index == null)
+                throw new InvalidRequestException(String.format("The index %s was dropped", targetIndex.name));
             // delegate the expression creation to the target custom index
-            return Keyspace.openAndGetStore(metadata).indexManager.getIndex(targetIndex).customExpressionFor(metadata, value);
+            return index.customExpressionFor(metadata, value);
         }
 
         private static ColumnMetadata makeDefinition(TableMetadata table, String indexName)

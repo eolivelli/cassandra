@@ -79,9 +79,11 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.restrictions.IndexRestrictions;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.cql3.statements.ModificationStatement;
+import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.cql3.statements.schema.AlterSchemaStatement;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.CassandraWriteContext;
@@ -1040,6 +1042,29 @@ public class CustomIndexTest extends CQLTester
         cfs.indexManager.reload();
         assertNotNull(cfs.indexManager.getIndexByName(indexName));
         assertEquals(1, rowCount(Util.getAll(received)));
+    }
+
+    /**
+     * The table is in the schema before the instances of its new indexes.
+     */
+    @Test
+    public void testPrepareWithoutAnInstanceOfTheIndex()
+    {
+        createTable("CREATE TABLE %s (a int PRIMARY KEY, b int)");
+        String indexName = currentTable() + "_stub";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(b) USING '%s'", indexName, StubIndex.class.getName()));
+        String query = String.format("SELECT * FROM %s.%s WHERE expr(%s, 'x')", KEYSPACE, currentTable(), indexName);
+        ClientState state = ClientState.forInternalCalls();
+        SelectStatement prepared = (SelectStatement) QueryProcessor.parseStatement(query, state);
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        cfs.indexManager.removeIndex(indexName);
+
+        Assertions.assertThatThrownBy(() -> QueryProcessor.parseStatement(query, state))
+                  .isInstanceOf(InvalidRequestException.class)
+                  .hasMessage(String.format(IndexRestrictions.INDEX_NOT_FOUND, indexName, cfs.metadata()));
+        Assertions.assertThatThrownBy(() -> prepared.getQuery(QueryOptions.DEFAULT, FBUtilities.nowInSeconds()))
+                  .isInstanceOf(InvalidRequestException.class)
+                  .hasMessage(String.format("The index %s was dropped", indexName));
     }
 
     /**
