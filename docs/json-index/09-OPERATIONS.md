@@ -313,7 +313,7 @@ Every limit and budget is configurable, except the constants listed near the end
 | `verify_max_rows` | 1,000,000 | runtime | |
 | `degraded_index_reads` | false | override | |
 | `range_status_ttl` | 10 s | runtime | how long a coordinator remembers a range reported not indexed or incomplete ([section 10.6](06-READ-PATH.md)) |
-| `gossip_status_max_bytes` | 48 KiB | runtime | beyond, `CREATE INDEX` of a JSON index is refused ([section 10.6](06-READ-PATH.md)) |
+| `gossip_status_max_bytes` | 24 KiB | runtime | size of the gossiped index statuses, about 64 bytes per index of the schema; at most 32,767 bytes, the most a node can gossip. Beyond, `CREATE INDEX` of a JSON index is refused and that of another index gives a warning ([section 10.6](06-READ-PATH.md)) |
 
 **Node-wide: vector search** (budgets are allocated only when a vector index exists)
 
@@ -484,7 +484,8 @@ every metric of the phases delivered so far exists. The thresholds are the start
 | `QueriesFailed` | meter | table, reason | one per failure reason | any reason above 1% of `Queries` |
 | `DegradedReads` | meter | table | reads answered with fewer replicas ([section 10.5](06-READ-PATH.md)) | any, unless expected |
 | `StaleEntriesNotRepaired` | meter | table | stale entries that read repair does not correct (`read_repair = 'NONE'`) | none |
-| `StatusEntriesOmitted` | gauge | node | JSON indexes left out of the gossiped status for its size ([section 10.6](06-READ-PATH.md)) | over 0 |
+| `StatusEntriesOmitted` | gauge | node | JSON indexes left out of the gossiped status for its size ([section 10.6](06-READ-PATH.md)); does not cover a status that is not sent at all | over 0 |
+| `StatusNotSent` | gauge | node | 1 while the status is too long to be gossiped also without the JSON indexes that can be left out: the other nodes have older statuses, or none ([section 10.6](06-READ-PATH.md)) | over 0: drop unused indexes |
 | `IncompleteAnswers` | meter | table | answers that carried an "incomplete" warning | sustained outside a build |
 | `ReadsInReducedMode` | meter | table | searches and counts of a shard whose filter did not fit `filter_read_space` once the other segments were released, so that they closed and opened again its iterators at each use, also those that then stopped at their timeout ([section 10.3](06-READ-PATH.md)) | sustained: raise `filter_read_space`, or simplify the filter |
 | `PatternTermsRead` | meter | table | terms read for `$wildcard`, `$regexp` and `$fuzzy` ([sections 5.6, 5.7](03-CQL.md)), and what an `$elemMatch` counts in the same budget ([section 5.8](03-CQL.md)); the reads that failed for `max_pattern_terms` are in `QueriesFailed` | sustained above 10 million per second, about one read thread: create a wildcard index |
