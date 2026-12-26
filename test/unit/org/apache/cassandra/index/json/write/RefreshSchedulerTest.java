@@ -347,12 +347,12 @@ public class RefreshSchedulerTest
         maxInterval = TimeUnit.MINUTES.toNanos(10);
         minBytes = Long.MAX_VALUE;
         QueueFixture.Shard shard = fixture.shards.get(0);
-        assertThat(registered.awaitVisible(any -> true, NO_DEADLINE)).isNull();
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNull();
 
         change(shard);
-        assertThat(registered.awaitVisible(read -> read != shard.shard, NO_DEADLINE)).isNull();
+        assertThat(registered.awaitVisible(read -> read != shard.shard, nanoTime(), NO_DEADLINE)).isNull();
         assertThat(scheduler.waits()).isZero();
-        Future<?> applied = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> applied = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         assertThat(applied).isNotNull();
         assertThat(applied.isDone()).isFalse();
         assertThat(scheduler.waits()).isEqualTo(1);
@@ -363,12 +363,12 @@ public class RefreshSchedulerTest
         {
             assertThat(reader.lookup(key(written - 1))).isNotNull();
         }
-        assertThat(registered.awaitVisible(any -> true, NO_DEADLINE)).isNull();
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNull();
 
         int queuedKey = shard.key(written);
         written = queuedKey + 1;
         fixture.write(queuedKey, "{\"a\":1}");
-        Future<?> queued = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> queued = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         tick(2);
         assertThat(queued.isDone()).isFalse();
         applyQueued(shard.queue);
@@ -379,6 +379,21 @@ public class RefreshSchedulerTest
         assertThat(tick(4)).isZero();
     }
 
+    /** A read does not wait for what was queued after the time it gives. */
+    @Test
+    public void testReadWaitsForTheWritesBeforeATime() throws Exception
+    {
+        register();
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        long before = nanoTime();
+        fixture.write(shard.key(written), "{\"a\":1}");
+        assertThat(registered.awaitVisible(any -> true, before - 1, NO_DEADLINE)).isNull();
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNotNull();
+        applyQueued(shard.queue);
+        assertThat(tick(1)).isEqualTo(1);
+    }
+
     @Test
     public void testLimitsOfTheWaits() throws Exception
     {
@@ -386,9 +401,9 @@ public class RefreshSchedulerTest
         maxInterval = TimeUnit.MINUTES.toNanos(10);
         QueueFixture.Shard shard = fixture.shards.get(0);
         fixture.write(shard.key(written), "{\"a\":1}");
-        Future<?> first = registered.awaitVisible(any -> true, NO_DEADLINE);
-        Future<?> second = registered.awaitVisible(any -> true, NO_DEADLINE);
-        assertThatThrownBy(() -> registered.awaitVisible(any -> true, NO_DEADLINE))
+        Future<?> first = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
+        Future<?> second = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
+        assertThatThrownBy(() -> registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE))
         .isInstanceOf(IndexOverloadedException.class)
         .hasMessageContaining("refresh_wait_max_requests");
         assertThat(scheduler.waits()).isEqualTo(2);
@@ -401,7 +416,7 @@ public class RefreshSchedulerTest
             assertThat(wait.cause()).isInstanceOf(IndexOverloadedException.class)
                                     .hasMessageContaining("refresh_max_interval_ms");
         assertThat(scheduler.waits()).isZero();
-        assertThat(registered.awaitVisible(any -> true, NO_DEADLINE)).isNotNull();
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNotNull();
     }
 
     /** A dropped entry does not hold the watermark, so nothing tells whether a write is visible. */
@@ -412,11 +427,11 @@ public class RefreshSchedulerTest
         maxInterval = TimeUnit.MINUTES.toNanos(10);
         QueueFixture.Shard shard = fixture.shards.get(0);
         fixture.write(shard.key(written), "{\"a\":1}");
-        Future<?> failing = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> failing = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         shard.queue.fail(new IllegalStateException("broken"));
         tick(1);
         assertThat(failing.cause()).isInstanceOf(IndexExpressionUnavailableException.class);
-        assertThatThrownBy(() -> registered.awaitVisible(any -> true, NO_DEADLINE))
+        assertThatThrownBy(() -> registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE))
         .isInstanceOf(IndexExpressionUnavailableException.class);
         assertThat(scheduler.waits()).isZero();
     }
@@ -431,7 +446,7 @@ public class RefreshSchedulerTest
         assertThatThrownBy(() -> registered.awaitVisible(any -> {
             shard.queue.fail(new IllegalStateException("broken"));
             return true;
-        }, NO_DEADLINE)).isInstanceOf(IndexExpressionUnavailableException.class);
+        }, nanoTime(), NO_DEADLINE)).isInstanceOf(IndexExpressionUnavailableException.class);
     }
 
     @Test
@@ -445,7 +460,7 @@ public class RefreshSchedulerTest
         assertThatThrownBy(() -> registered.awaitVisible(any -> {
             shard.queue.gap(epoch);
             return true;
-        }, NO_DEADLINE)).isInstanceOf(IndexExpressionUnavailableException.class);
+        }, nanoTime(), NO_DEADLINE)).isInstanceOf(IndexExpressionUnavailableException.class);
         assertThat(shard.queue.missesWrites()).isTrue();
     }
 
@@ -460,11 +475,11 @@ public class RefreshSchedulerTest
         QueueFixture.Shard dropping = fixture.shards.get(1);
         change(visible);
         fixture.write(dropping.key(written), "{\"a\":1}");
-        Future<?> first = registered.awaitVisible(read -> read == visible.shard, NO_DEADLINE);
+        Future<?> first = registered.awaitVisible(read -> read == visible.shard, nanoTime(), NO_DEADLINE);
         first.addListener(() -> dropping.queue.fail(new IllegalStateException("broken")));
         List<Future<?>> others = new ArrayList<>();
         for (int i = 0; i < 50; i++)
-            others.add(registered.awaitVisible(read -> read == dropping.shard, NO_DEADLINE));
+            others.add(registered.awaitVisible(read -> read == dropping.shard, nanoTime(), NO_DEADLINE));
         tick(1);
         assertThat(first.isSuccess()).isTrue();
         tick(2);
@@ -481,7 +496,7 @@ public class RefreshSchedulerTest
         maxInterval = TimeUnit.MINUTES.toNanos(10);
         minBytes = Long.MAX_VALUE;
         changeAll();
-        Future<?> wait = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> wait = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         scheduler.tick(1);
         assertThat(pending).hasSize(2);
         pending.remove(0).run();
@@ -509,12 +524,12 @@ public class RefreshSchedulerTest
         maxInterval = TimeUnit.MINUTES.toNanos(10);
         waitDelay = TimeUnit.MILLISECONDS.toNanos(50);
         // nothing is pending: no wait
-        assertThat(registered.awaitVisible(any -> true, NO_DEADLINE)).isNull();
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNull();
         assertThat(wakes).isEmpty();
 
         changeAll();
-        Future<?> first = registered.awaitVisible(any -> true, NO_DEADLINE);
-        Future<?> second = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> first = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
+        Future<?> second = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         assertThat(delays).containsExactly(waitDelay);
         assertThat(first.isDone()).isFalse();
         now = waitDelay;
@@ -537,11 +552,11 @@ public class RefreshSchedulerTest
         maxInterval = TimeUnit.MINUTES.toNanos(10);
         waitDelay = TimeUnit.MILLISECONDS.toNanos(50);
         change(fixture.shards.get(0));
-        registered.awaitVisible(any -> true, NO_DEADLINE);
+        registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         assertThat(tick(1)).isEqualTo(1);
 
         change(fixture.shards.get(0));
-        Future<?> wait = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> wait = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         now = waitDelay;
         runWakes();
         assertThat(tick(now)).isZero();
@@ -562,7 +577,7 @@ public class RefreshSchedulerTest
         QueueFixture.Shard shard = fixture.shards.get(0);
         change(shard);
         fixture.write(shard.key(written), "{\"a\":1}");
-        Future<?> wait = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> wait = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         assertThat(delays).containsExactly(0L);
         runWakes();
         assertThat(refreshes).hasValue(0);
@@ -585,7 +600,7 @@ public class RefreshSchedulerTest
         shard.queue.measure();
         shard.queue.updateBacklog(-1);
         assertThat(shard.queue.isBacklogOverLimit()).isTrue();
-        Future<?> wait = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> wait = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         runWakes();
         runWakes();
         assertThat(refreshes).hasValue(0);
@@ -604,7 +619,7 @@ public class RefreshSchedulerTest
         QueueFixture.Shard late = fixture.shards.get(1);
         change(shard);
         fixture.write(late.key(written), "{\"a\":1}");
-        Future<?> wait = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> wait = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         tick(1);
         assertThat(shard.queue.pendingBytes()).isZero();
         change(shard);
@@ -623,7 +638,7 @@ public class RefreshSchedulerTest
         register();
         change(fixture.shards.get(0));
         beforeWait = () -> fixture.shards.get(0).queue.refresh();
-        assertThat(registered.awaitVisible(any -> true, NO_DEADLINE).isSuccess()).isTrue();
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE).isSuccess()).isTrue();
         assertThat(scheduler.waits()).isZero();
     }
 
@@ -633,7 +648,7 @@ public class RefreshSchedulerTest
         register();
         maxInterval = TimeUnit.MINUTES.toNanos(10);
         fixture.write(fixture.shards.get(0).key(written), "{\"a\":1}");
-        Future<?> wait = registered.awaitVisible(any -> true, nanoTime());
+        Future<?> wait = registered.awaitVisible(any -> true, nanoTime(), nanoTime());
         assertThat(wait.cause()).isInstanceOf(IndexOverloadedException.class).hasMessageContaining("deadline");
         assertThat(scheduler.waits()).isZero();
     }
@@ -644,7 +659,7 @@ public class RefreshSchedulerTest
         register();
         maxInterval = TimeUnit.MINUTES.toNanos(10);
         fixture.write(fixture.shards.get(0).key(written), "{\"a\":1}");
-        Future<?> wait = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> wait = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         table.truncate(table.truncating(), 1, TimeUnit.MINUTES, 1, 1);
         tick(1);
         assertThat(wait.isSuccess()).isTrue();
@@ -670,22 +685,22 @@ public class RefreshSchedulerTest
         register();
         maxInterval = TimeUnit.MINUTES.toNanos(10);
         change(fixture.shards.get(0));
-        Future<?> atShutdown = registered.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> atShutdown = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         stopping = true;
         tick(1);
         assertThat(atShutdown.cause()).isInstanceOf(IndexOverloadedException.class);
         change(fixture.shards.get(0));
-        assertThatThrownBy(() -> registered.awaitVisible(any -> true, NO_DEADLINE))
+        assertThatThrownBy(() -> registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE))
         .isInstanceOf(IndexOverloadedException.class);
 
         stopping = false;
         RefreshScheduler other = scheduler(pending::add);
         RefreshScheduler.Refreshes closing = other.register(table, () -> bufferShare, failed::add,
                                                             IndexExpressionUnavailableException::new);
-        Future<?> atClose = closing.awaitVisible(any -> true, NO_DEADLINE);
+        Future<?> atClose = closing.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         assertThat(closing.close(0, TimeUnit.MILLISECONDS)).isTrue();
         assertThat(atClose.cause()).isInstanceOf(IndexExpressionUnavailableException.class);
-        assertThatThrownBy(() -> closing.awaitVisible(any -> true, NO_DEADLINE))
+        assertThatThrownBy(() -> closing.awaitVisible(any -> true, nanoTime(), NO_DEADLINE))
         .isInstanceOf(IndexExpressionUnavailableException.class);
         assertThat(scheduler.waits() + other.waits()).isZero();
     }

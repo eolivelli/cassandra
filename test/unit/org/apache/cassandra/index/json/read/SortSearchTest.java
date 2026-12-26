@@ -284,6 +284,13 @@ public class SortSearchTest extends CQLTester
                                nowInSec, request.elapsedNanos);
     }
 
+    private static SortRequest with(SortRequest request, long elapsedNanos)
+    {
+        return new SortRequest(request.id, request.table, request.expression, request.tokens, request.pageStart,
+                               request.continueAfter, request.maxEntries, request.maxBytes, request.acceptIncomplete,
+                               request.nowInSec, elapsedNanos);
+    }
+
     private Outcome start(SortRequest request, long deadline)
     {
         Outcome outcome = new Outcome();
@@ -600,6 +607,9 @@ public class SortSearchTest extends CQLTester
         write(ROWS, document(ROWS));
         // one that does not wait does not see the row
         assertThat(keys(answer(request(BY_AGE, null, null, 1000, MIB)))).hasSize(ROWS).doesNotContain(ROWS);
+
+        // nor does one whose statement started before it was written
+        assertThat(keys(answer(with(waitingRequest(), TimeUnit.MINUTES.toNanos(5))))).hasSize(ROWS);
 
         Outcome waiting = start(waitingRequest());
         started.poll().run();

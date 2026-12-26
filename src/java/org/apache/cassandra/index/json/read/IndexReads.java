@@ -81,6 +81,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.Future;
 
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 
 /**
@@ -619,12 +620,14 @@ public final class IndexReads
             return null;
         ReadRanges ranges = ReadRanges.of(command);
         return openShards(command.metadata()).awaitVisible(shard -> ranges.intersect(shard.lastCommit().slice()),
+                                                           nanoTime(),
                                                            command.creationTimeNanos() + command.timeoutNanos());
     }
 
     /**
-     * As {@link #readiness}, for a sorted search. Only the first request to a replica waits: what it saw, the next ones
-     * see too.
+     * As {@link #readiness}, for a sorted search: it waits for the writes that reached the shards before the statement
+     * started, as far as this node can tell. Only the first request to a replica waits: what it saw, the next ones see
+     * too.
      *
      * @param table of this index
      * @param deadlineNanos of the request
@@ -640,6 +643,7 @@ public final class IndexReads
             return null;
         TokenIntervals tokens = request.tokens;
         return openShards(table).awaitVisible(shard -> ReadRanges.intersect(shard.lastCommit().slice(), tokens),
+                                              nanoTime() - request.elapsedNanos,
                                               deadlineNanos);
     }
 

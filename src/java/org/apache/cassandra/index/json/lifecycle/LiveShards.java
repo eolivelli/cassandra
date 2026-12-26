@@ -524,9 +524,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
 
     @Override
     @Nullable
-    public Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos)
+    public Future<?> awaitVisible(Predicate<IndexShard> read, long sinceNanos, long deadlineNanos)
     {
-        return refreshes.awaitVisible(read, deadlineNanos);
+        return refreshes.awaitVisible(read, sinceNanos, deadlineNanos);
     }
 
     /**

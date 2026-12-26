@@ -576,7 +576,8 @@ public final class RefreshScheduler
     private static final class VisibilityWait
     {
         final List<ShardQueue> shards;
-        /** In the time of the watermarks. */
+        final long startNanos = nanoTime();
+        /** What was queued before it is waited for. In the time of the watermarks. */
         final long sinceNanos;
         /** The deadline of the read. */
         final long deadlineNanos;
@@ -839,9 +840,10 @@ public final class RefreshScheduler
 
         /**
          * Lets a read wait, without a thread, until the readers of these shards show every entry queued to them before
-         * this call.
+         * a time.
          *
          * @param read tells the shards that the read uses
+         * @param sinceNanos that time, not after now, in the time of {@code Clock.Global.nanoTime()}
          * @param deadlineNanos of the read, in the time of {@code Clock.Global.nanoTime()}
          * @return {@code null} when they show it now. Otherwise a future that succeeds once they do, and fails with an
          * {@link IndexOverloadedException} after {@code refresh_max_interval_ms}, at the deadline or when the node
@@ -850,13 +852,12 @@ public final class RefreshScheduler
          * @throws RuntimeException the refusal of the table when it misses documents or has closed its shards
          */
         @Nullable
-        public Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos)
+        public Future<?> awaitVisible(Predicate<IndexShard> read, long sinceNanos, long deadlineNanos)
         {
-            long since = nanoTime();
             List<ShardQueue> behind = new ArrayList<>();
             for (ShardRefresh shard : shards)
             {
-                if (read.test(shard.queue.shard()) && !VisibilityWait.isVisible(shard.queue, since))
+                if (read.test(shard.queue.shard()) && !VisibilityWait.isVisible(shard.queue, sinceNanos))
                     behind.add(shard.queue);
             }
             RuntimeException refusal = refusal();
@@ -867,7 +868,7 @@ public final class RefreshScheduler
             if (settings.isStopping())
                 throw refusedAtShutdown();
 
-            VisibilityWait wait = new VisibilityWait(behind, since, deadlineNanos);
+            VisibilityWait wait = new VisibilityWait(behind, sinceNanos, deadlineNanos);
             int maxWaits = settings.maxWaits();
             if (waiting.incrementAndGet() > maxWaits)
             {
@@ -910,7 +911,7 @@ public final class RefreshScheduler
         }
 
         /**
-         * @return the shards that do not show yet what a read waits for, with the start of the longest of these waits
+         * @return the shards that do not show yet what a read waits for, with the earliest time that these waits are for
          */
         private Map<ShardQueue, Long> waitedFor()
         {
@@ -964,7 +965,7 @@ public final class RefreshScheduler
         {
             long now = nanoTime();
             long maxNanos = settings.maxIntervalNanos();
-            if (now - wait.sinceNanos >= maxNanos)
+            if (now - wait.startNanos >= maxNanos)
                 return notVisible("after " + TimeUnit.NANOSECONDS.toMillis(maxNanos) + " ms (refresh_max_interval_ms)");
             return now - wait.deadlineNanos >= 0 ? notVisible("at the deadline of the read") : null;
         }
@@ -1022,7 +1023,7 @@ public final class RefreshScheduler
         }
 
         /**
-         * @param waitedSince the start of the longest wait for the shard, null when no read waits for it
+         * @param waitedSince the earliest time that the waits for the shard are for, null when no read waits for it
          */
         private void collect(ShardRefresh shard, long now, long share, @Nullable Long waitedSince,
                              Map<Path, List<Work>> due)

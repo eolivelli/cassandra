@@ -51,12 +51,13 @@ public interface ReadShards
 
     /**
      * @param read tells the shards that a read uses
-     * @param deadlineNanos of the read, in the time of {@code Clock.Global.nanoTime()}: the future is done by then
+     * @param sinceNanos a time of {@code Clock.Global.nanoTime()}, not after now
+     * @param deadlineNanos of the read, in the same time: the future is done by then
      * @return {@code null} when a reader of these shards acquired from now on shows every write that reached them
-     * before the call; otherwise a future that succeeds once it does, or fails with the reason why the read is refused
+     * before {@code sinceNanos}; otherwise a future that succeeds once it does, or fails with the reason why the read is refused
      * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when the read
      * is refused at once
      */
     @Nullable
-    Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos);
+    Future<?> awaitVisible(Predicate<IndexShard> read, long sinceNanos, long deadlineNanos);
 }

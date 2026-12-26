@@ -270,7 +270,7 @@ public class IndexReadsTest extends CQLTester
             }
 
             @Override
-            public Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos)
+            public Future<?> awaitVisible(Predicate<IndexShard> read, long sinceNanos, long deadlineNanos)
             {
                 return null;
             }
@@ -801,7 +801,7 @@ public class IndexReadsTest extends CQLTester
             }
 
             @Override
-            public Future<?> awaitVisible(Predicate<IndexShard> read, long deadlineNanos)
+            public Future<?> awaitVisible(Predicate<IndexShard> read, long sinceNanos, long deadlineNanos)
             {
                 return null;
             }
