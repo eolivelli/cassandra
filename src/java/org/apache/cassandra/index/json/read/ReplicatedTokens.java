@@ -30,7 +30,7 @@ import org.apache.cassandra.utils.FBUtilities;
 /**
  * The tokens of a table that this node replicates now, as it knows the ring: a node that leaves has its own until it
  * has left, and one that joins has none before it has joined. They are computed again when the ring or the replication
- * of the keyspace has changed.
+ * of the keyspace has changed, by the first search that needs them; the other searches of the table wait for it.
  */
 final class ReplicatedTokens
 {

@@ -251,8 +251,9 @@ public final class NodeSearches implements SortCoordinator.Searches
         private volatile SearchExecutor.Request submitted;
         /** Whether the search waited for what the query wants to see. Used by the threads that prepare it, in turn. */
         private boolean isReady;
-        /** Whether it waits for a refresh, without a thread. Guarded by this. */
-        private boolean isParked;
+        /** The refresh that it waits for, without a thread; null when it does not. Guarded by this. */
+        @Nullable
+        private Future<?> parkedFor;
 
         Search(SortRequest request, long deadline, Reply reply)
         {
@@ -291,6 +292,15 @@ public final class NodeSearches implements SortCoordinator.Searches
                 withdraw(overdue());
         }
 
+        /**
+         * Adds a task to those of the search, for one of them. Locked, since that one can run before its request is
+         * known.
+         */
+        private synchronized void add(Runnable task)
+        {
+            executor.add(submitted, task);
+        }
+
         private void prepare()
         {
             try
@@ -316,7 +326,7 @@ public final class NodeSearches implements SortCoordinator.Searches
                 SortSearch prepared = index.sortSearch(table, request, space, executor.maxActivePerRequest(),
                                                        this::isStopped);
                 search = prepared;
-                List<Runnable> tasks = prepared.tasks();
+                List<Runnable> tasks = prepared.tasks(this::add);
                 if (tasks.isEmpty())
                 {
                     finish(null);
@@ -341,12 +351,12 @@ public final class NodeSearches implements SortCoordinator.Searches
         {
             synchronized (this)
             {
-                isParked = true;
+                parkedFor = visible;
                 isOverdue = false;
                 timeout.cancel(false);
             }
             visible.addListener(() -> {
-                if (!unpark())
+                if (unpark() == null)
                     return;
                 if (visible.isSuccess())
                     start();
@@ -359,19 +369,24 @@ public final class NodeSearches implements SortCoordinator.Searches
         }
 
         /**
-         * @return false when it is not parked, or not any more
+         * @return what it waited for, null when it is not parked, or not any more
          */
-        private synchronized boolean unpark()
+        @Nullable
+        private synchronized Future<?> unpark()
         {
-            boolean wasParked = isParked;
-            isParked = false;
-            return wasParked;
+            Future<?> visible = parkedFor;
+            parkedFor = null;
+            return visible;
         }
 
         private void endParked()
         {
-            if (unpark())
-                end(new OperationStoppedException());
+            Future<?> visible = unpark();
+            if (visible == null)
+                return;
+            // another read can wait in its place
+            visible.cancel(false);
+            end(new OperationStoppedException());
         }
 
         private RuntimeException overdue()
@@ -385,7 +400,7 @@ public final class NodeSearches implements SortCoordinator.Searches
             synchronized (this)
             {
                 // the timer and the refresh it waits for can come together
-                if (isParked)
+                if (parkedFor != null)
                     return;
                 isOverdue = true;
             }

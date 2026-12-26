@@ -407,6 +407,10 @@ public class RefreshSchedulerTest
         .isInstanceOf(IndexOverloadedException.class)
         .hasMessageContaining("refresh_wait_max_requests");
         assertThat(scheduler.waits()).isEqualTo(2);
+        // one that is cancelled leaves its place
+        assertThat(second.cancel(false)).isTrue();
+        assertThat(scheduler.waits()).isEqualTo(1);
+        second = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
         tick(1);
         assertThat(first.isDone()).isFalse();
 

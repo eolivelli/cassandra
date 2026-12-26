@@ -647,8 +647,11 @@ after reconciliation, so replica filtering protection is not involved.
     table unsortable. The replica decides for each shard, before it searches it: what is excluded is all that the
     request asks of the shard, and a continuation must not ask for it again. When incomplete ranges are accepted the
     rows within the limits are read, and a note counts the others;
-  - superseded entries. Beyond it the answer ends: the bound is the last position examined, which is always after
-    the start.
+  - superseded entries, also within `max_recheck_bytes`. Beyond it the answer ends: the bound is the last position
+    examined, which is always after the start.
+
+  The shards of a request share its budgets, in the order in which they are searched: when two have together more cut
+  documents than the limit, either can be the incomplete one, though a request for it alone would be answered in full.
 
 **Sort key.** Each sort path has one field, `o:<nonce>:<path>`, `o:p` for short, indexed as a keyword term **and** a
 sorted doc value: a type byte followed by an order-preserving encoding of the canonical value. The type bytes and test
@@ -779,7 +782,9 @@ the key that has this hash).
   page where the index puts it, unless its real position is on that page too. A later page returns it only when its
   position is after the cursor **and** the index of the replica searched has been refreshed before that page: until then
   the index still has the row before the cursor, and the traversal misses it. A row updated to a later position after it
-  was returned comes back again. Pinning the route narrows both; reported stale keys shorten them.
+  was returned comes back again. The requests to a replica for one page are not a snapshot either: a row that moves from
+  after the bound to before it between two of them, once a refresh has shown the change, is in neither answer.
+  Pinning the route narrows both; reported stale keys shorten them.
 - Rejected with `sort`: aggregates, `GROUP BY`, `DISTINCT`.
 
 **Routing: one copy of the data, on as few nodes as possible.** Each range must be searched once, and the

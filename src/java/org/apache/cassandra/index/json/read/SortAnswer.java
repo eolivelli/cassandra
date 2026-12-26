@@ -54,7 +54,10 @@ final class SortAnswer
     final List<Report> excluded;
     /** The tokens that were searched although incomplete, as the request accepts. */
     final List<Report> incomplete;
-    /** What the client is told, with a number of documents. */
+    /**
+     * What the client is told, with a number of documents, of this request: a continuation repeats it, so that of a
+     * search is the greatest one, not their sum.
+     */
     final Map<Note, Long> notes;
     final Counters counters;
 

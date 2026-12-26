@@ -478,6 +478,163 @@ public class SortSearchTest extends CQLTester
         return failsToSort && Int32Type.instance.compose(key) == 7;
     }
 
+    /** Pages of random sizes over rows deleted, moved and rewritten since the refresh, with several limits. */
+    @Test
+    public void answersOverRowsWrittenSinceTheRefresh() throws Throwable
+    {
+        Random random = new Random(42);
+        for (int round = 0; round < 40; round++)
+        {
+            writeRows();
+            List<Integer> order = allRows(AGE.thenComparing(TOKEN));
+            Map<Integer, String> now = new HashMap<>();
+            int changes = 1 + random.nextInt(60);
+            for (int i = 0; i < changes; i++)
+            {
+                int k = random.nextInt(ROWS);
+                switch (random.nextInt(5))
+                {
+                    case 0:
+                        execute("DELETE FROM %s WHERE k = ?", k);
+                        now.put(k, "gone");
+                        break;
+                    case 1:
+                        write(k, document(k));
+                        now.put(k, "same");
+                        break;
+                    case 2:
+                        write(k, large(k));
+                        now.put(k, "same");
+                        break;
+                    case 3:
+                        settings().skip_validation = true;
+                        execute("INSERT INTO %s (k, doc) VALUES (?, ?) USING TTL 100", k, document(k));
+                        settings().skip_validation = skipValidation;
+                        now.put(k, "gone");
+                        break;
+                    default:
+                        write(k, "{\"name\": \"zz\", \"age\": " + (random.nextInt(14) - 2) + '}');
+                        now.put(k, "gone");
+                }
+            }
+            applyWrites();
+            settings().max_recheck_rows = new int[]{ 0, 1, 3, 1000 }[random.nextInt(4)];
+            Set<Integer> seen = new HashSet<>();
+            List<Integer> expected = new ArrayList<>(order);
+            expected.removeIf(k -> "gone".equals(now.get(k)));
+            expected.removeIf(k -> k % 3 != 1);
+            SortPosition bound = null;
+            RowFilter.CustomExpression parsed = index.reads().customExpressionFor(currentTableMetadata(),
+                                                                                  ByteBufferUtil.bytes(BY_AGE));
+            QuerySort querySort = ((JsonExpression) parsed).sort();
+            SortOrder positions = new DocumentSort(index.lifecycle().shards().documentSettings(), querySort).order();
+            List<Integer> given = new ArrayList<>();
+            do
+            {
+                SortRequest r = request("{\"filter\": {\"name\": \"n1\"}, \"sort\": {\"age\": 1}}", null, bound,
+                                        1 + random.nextInt(30), MIB);
+                // past the TTL of the rows rewritten with one
+                SortAnswer answer = answer(with(r, r.table, r.tokens, r.nowInSec + 500));
+                assertThat(answer.excluded).isEmpty();
+                for (int k : keys(answer))
+                {
+                    assertThat(seen.add(k)).isTrue();
+                    given.add(k);
+                }
+                if (answer.bound != null && bound != null)
+                    assertThat(positions.compare(answer.bound, bound)).isPositive();
+                bound = answer.bound;
+            }
+            while (bound != null);
+            assertThat(given).as("round " + round).isEqualTo(expected);
+            settings().max_recheck_rows = maxRecheckRows;
+        }
+    }
+
+    /** Two requests are not a snapshot: a row that moves before the bound is found until a refresh shows it there. */
+    @Test
+    public void rowThatMovesBeforeTheBoundBetweenTwoRequests() throws Throwable
+    {
+        List<Integer> all = allRows(AGE.thenComparing(TOKEN));
+        int k = all.get(150);
+        writeRows();
+        SortAnswer first = answer(request(BY_AGE, null, null, 50, MIB));
+        assertThat(keys(first)).doesNotContain(k);
+        write(k, document(all.get(0)));
+        applyWrites();
+        SortRequest next = request(BY_AGE, null, first.bound, 1000, MIB);
+        assertThat(keys(answer(next))).contains(k);
+        refresh();
+        assertThat(keys(answer(next))).doesNotContain(k);
+    }
+
+    /** So that every answer goes on: at least one row is read, whatever its size. */
+    @Test
+    public void sizeOfTheRowsWrittenSinceTheRefreshIsLimited() throws Throwable
+    {
+        writeRows();
+        for (int k = 0; k < ROWS; k++)
+            write(k, document(k));
+        applyWrites();
+        settings().max_recheck_bytes = new DataStorageSpec.LongBytesBound(1);
+        SortAnswer one = answer(request(BY_AGE, null, null, 50, MIB));
+        assertThat(one.entries).hasSize(1);
+        assertThat(one.bound).isEqualTo(one.entries.get(0).position);
+        // the limit is reached with the tenth row
+        List<Integer> first = allRows(AGE.thenComparing(TOKEN)).subList(0, 10);
+        int bytes = 0;
+        for (int k : first)
+            bytes += document(k).length();
+        settings().max_recheck_bytes = new DataStorageSpec.LongBytesBound(bytes);
+        assertThat(keys(answer(request(BY_AGE, null, null, 50, MIB)))).isEqualTo(first);
+    }
+
+    private static final CountDownLatch NO_LATCH = new CountDownLatch(0);
+    private static volatile CountDownLatch bothSearch = NO_LATCH;
+
+    /** Called by a rule. */
+    public static void searchBegins() throws InterruptedException
+    {
+        CountDownLatch latch = bothSearch;
+        latch.countDown();
+        latch.await(10, TimeUnit.SECONDS);
+        if (latch.getCount() > 0)
+            throw new IllegalStateException("No other shard is searched at the same time");
+    }
+
+    /** Only the rows are read by one thread. */
+    @Test
+    @BMRule(name = "search of a shard",
+            targetClass = "org.apache.cassandra.index.json.engine.LuceneShardReader",
+            targetMethod = "findBest",
+            targetLocation = "AT ENTRY",
+            action = "org.apache.cassandra.index.json.read.SortSearchTest.searchBegins()")
+    public void shardsWithRowsToReadAreSearchedAtTheSameTime() throws Throwable
+    {
+        writeRows();
+        int shards = index.lifecycle().shards().shards().size();
+        for (int i = 0; i < shards; i++)
+        {
+            int k = rowsOf(shard(i), 1).get(0);
+            write(k, large(k));
+        }
+        refresh();
+        ExecutorService threads = Executors.newFixedThreadPool(16);
+        try
+        {
+            searches = new NodeSearches(new SearchExecutor(threads, 16, 8),
+                                        table -> table == getCurrentColumnFamilyStore() ? index.reads() : null,
+                                        SearchSpace.node(), approxTime::now);
+            bothSearch = new CountDownLatch(2);
+            assertThat(ask(request(BY_AGE, null, null, 1000, MIB)).entries).hasSize(ROWS);
+        }
+        finally
+        {
+            bothSearch = NO_LATCH;
+            threads.shutdown();
+        }
+    }
+
     /** It is left out, as one on which the filter fails, and does not fail every search that reads it. */
     @Test
     @BMRule(name = "sort key of a bad row",
@@ -686,6 +843,14 @@ public class SortSearchTest extends CQLTester
         runAll();
         assertThat(outcome.answer.entries).hasSize(10);
         assertThat(SearchSpace.node().reserved()).isZero();
+
+        // those of many entries share the space with the other requests of the node
+        Outcome deep = start(request(BY_AGE, null, null, 10_000, 64 * MIB));
+        started.poll().run();
+        started.poll().run();
+        assertThat(SearchSpace.node().reserved()).isEqualTo(SearchSpace.node().maxPerStatement());
+        runAll();
+        assertThat(deep.answer.entries).hasSize(ROWS);
 
         long all = settings().search_space.toBytes();
         SearchSpace.node().reserveAnyway(all);
@@ -981,8 +1146,10 @@ public class SortSearchTest extends CQLTester
         Outcome cancelled = start(request);
         runAll();
         assertThat(searches.size()).isEqualTo(1);
+        assertThat(RefreshScheduler.node().waits()).isEqualTo(1);
         searches.cancel(request.id);
         assertThat(searches.size()).isZero();
+        assertThat(RefreshScheduler.node().waits()).isZero();
         refresh();
         assertThat(started).isEmpty();
         assertThat(cancelled.calls).isZero();
@@ -1072,6 +1239,8 @@ public class SortSearchTest extends CQLTester
         Outcome outcome = start(request(BY_AGE, null, null, 10, MIB));
         started.poll().run();
         execute("DROP INDEX " + KEYSPACE + '.' + index.getIndexMetadata().name);
+        // another thread closes the shards
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
         runAll();
         assertThat(outcome.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
         assertThat(outcome.calls).isEqualTo(1);

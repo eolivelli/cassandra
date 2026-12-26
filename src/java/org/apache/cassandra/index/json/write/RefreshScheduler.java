@@ -885,6 +885,11 @@ public final class RefreshScheduler
                 }
                 waits.add(wait);
             }
+            wait.visible.addListener(() -> {
+                // cancelled: any other end has removed it
+                if (waits.remove(wait))
+                    waiting.decrementAndGet();
+            });
             scheduleWake(settings.waitDelayNanos());
             // a refresh that ended meanwhile did not find it
             endWaits(Collections.singleton(wait));

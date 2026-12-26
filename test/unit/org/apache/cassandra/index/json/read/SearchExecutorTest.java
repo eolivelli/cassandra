@@ -82,6 +82,26 @@ public class SearchExecutorTest
     }
 
     @Test
+    public void taskAddsAnotherOne()
+    {
+        SearchExecutor executor = executor(4, 1);
+        List<SearchExecutor.Request> request = new ArrayList<>();
+        Runnable adds = () -> {
+            executor.add(request.get(0), () -> log.add("added 1"));
+            executor.add(request.get(0), () -> log.add("added 2"));
+            log.add("added both");
+        };
+        request.add(executor.submit(SLOT, List.of(adds), failure -> log.add("ended " + failure)));
+        submit(executor, "b", SLOT, 1);
+        started.poll().run();
+        // the second one waits for a thread of the request, whose slot is not free
+        assertThat(log).containsExactly("added both");
+        assertThat(started).hasSize(2);
+        runAll();
+        assertThat(log).containsExactly("added both", "added 1", "added 2", "ended null", "b0", "b ended");
+    }
+
+    @Test
     public void requestAloneRunsEveryTaskOnOneThread()
     {
         SearchExecutor executor = executor(1, 1);

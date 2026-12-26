@@ -140,6 +140,25 @@ final class SearchExecutor
         return true;
     }
 
+    /**
+     * Adds a task to a request. To be called by one of its tasks, so that the request has not ended.
+     */
+    void add(Request request, Runnable task)
+    {
+        List<Request> refused;
+        synchronized (this)
+        {
+            // a task was refused: none runs after it
+            if (request.failure != null)
+                return;
+            if (request.tasks.isEmpty())
+                running.add(request);
+            request.tasks.add(task);
+            refused = startNext();
+        }
+        end(refused);
+    }
+
     private static void end(List<Request> refused)
     {
         for (Request request : refused)
