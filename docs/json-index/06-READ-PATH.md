@@ -855,18 +855,31 @@ The real state and its reason are in `system_views.json_index_status` ([section 
   indexes as `FULL_REBUILD_STARTED` (today that state has none, and peers keep the statuses of before the restart). They
   replace the old ones at every peer in the same step that marks the node restarted, so no peer uses an old status and
   none has to wait for a new one. The statuses are published once more after gossip has started, for a change made in
-  between. A node does this only when it has an index that manages its own build status.
+  between, and when gossip is started again by `nodetool enablegossip`. A node does this only when it has an index that
+  manages its own build status; the gossip of the others does not change. A value too long to be gossiped is not sent
+  at either moment, with a warning: the peers keep the status they have.
+- **SAI indexes of such a node.** The value has all the indexes of the node, so after a restart the peers see its SAI
+  indexes as building too, where they keep the status of before the restart today. An SAI index whose files are complete
+  is reported built when the node joins the ring, before it accepts clients, and often earlier, by its initialization
+  task, so that the first value already says built; one with files to build, when they are built. Until then reads go to
+  the other replicas. Today the peers keep "built" and send them to this replica, which refuses them; at RF 3 a range
+  read at `QUORUM` can then fail only after its whole timeout. When too few replicas are left (`ALL`, RF 1, RF 2 at
+  `QUORUM`) reads fail with `INDEX_BUILD_IN_PROGRESS`, as today, but at once. New failures: at these levels only, reads
+  also fail between the moment the index becomes queryable on the node and the moment the peers hear it, a few gossip
+  rounds, although the node could serve them.
 - The indexes become queryable when the shards are open and the placeholders are in place
   ([section 6.5](04-WRITE-PATH.md)): minutes, not a rebuild. By default a bootstrapping node joins when streaming
   ends, without waiting for the index ([section 9.2](05-BUILDS-LIFECYCLE.md)).
-- **Size of the gossiped value.** All the index statuses of a node share one gossip value, limited to 65,535 bytes
-  by its serialization; exceeding it breaks the node's gossip. Every node publishes every index of the schema, so
-  the size is computed **from the schema**, in the legacy status format (about twice the compact one, written
-  whenever the cluster's minimum version is unknown, which includes the minute after any restart) and with the
-  longest status name. Above `gossip_status_max_bytes` (default 48 KiB) creating a **JSON** index is refused;
-  creating any other index is not affected, and logs a warning when the cluster has a JSON index. If a value is
-  still too long at publish time, entries of JSON indexes with `BUILD_SUCCEEDED` are left out until it fits: peers
-  read them as `UNKNOWN`, which is queryable, while failed and building ones stay visible. An alert is raised.
+- **Size of the gossiped value.** All the index statuses of a node share one gossip value, limited to 32,767 bytes:
+  above it the size of a gossip message with the state of the node cannot be computed (`TypeSizes.sizeof(String)` has
+  an assertion, and nodes run with `-ea`), so the node cannot send its state, and neither can a peer relay it. Every
+  node publishes every index of the schema, so the size is computed **from the schema**, in the legacy status format
+  (about twice the compact one, written whenever the cluster's minimum version is unknown, which includes the minute
+  after any restart) and with the longest status name. Above `gossip_status_max_bytes` (default 48 KiB) creating a
+  **JSON** index is refused; creating any other index is not affected, and logs a warning when the cluster has a JSON
+  index. If a value is still too long at publish time, entries of JSON indexes with `BUILD_SUCCEEDED` are left out
+  until it fits: peers read them as `UNKNOWN`, which is queryable, while failed and building ones stay visible. An
+  alert is raised.
 - **A node receiving a datacenter rebuild** (`nodetool rebuild`) reports its JSON indexes as building until the
   operation ends when `rebuild_marks_index_building` is set, so `LOCAL_*` queries fail instead of returning partial
   results. By default it behaves as base reads do for the ranges not received yet: no traffic before the rebuild
