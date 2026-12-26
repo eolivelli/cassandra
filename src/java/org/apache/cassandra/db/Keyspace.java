@@ -183,7 +183,17 @@ public class Keyspace
 
     public static ColumnFamilyStore openAndGetStore(TableMetadata table)
     {
-        return open(table.keyspace).getColumnFamilyStore(table);
+        Keyspace keyspace;
+        try
+        {
+            keyspace = open(table.keyspace);
+        }
+        catch (UnknownKeyspaceException e)
+        {
+            // dropped with its tables
+            throw new TableNotFoundException(table.id);
+        }
+        return keyspace.getColumnFamilyStore(table);
     }
 
     public static ColumnFamilyStore openAndGetStoreIfExists(TableMetadata table)
@@ -237,8 +247,13 @@ public class Keyspace
     public ColumnFamilyStore getColumnFamilyStore(TableMetadata table)
     {
         return getColumnFamilyStore(table.id,
-                                    () -> String.format("Cannot find table %s.%s with id %s, it may have been dropped",
-                                                        getName(), table.name, table.id));
+                                    () -> notFoundMessage(table));
+    }
+
+    private static String notFoundMessage(TableMetadata table)
+    {
+        return String.format("Cannot find table %s.%s with id %s, it may have been dropped",
+                             table.keyspace, table.name, table.id);
     }
 
     public ColumnFamilyStore getColumnFamilyStore(TableId id)
@@ -253,13 +268,22 @@ public class Keyspace
         ColumnFamilyStore cfs = columnFamilyStores.get(id);
         if (cfs == null)
         {
-            // We log a more detailed message here rather than complicating the client facing exception message. Requests
-            // that run while the table is dropped are expected, and can be many.
-            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.SECONDS, "{}", errorMsg.get());
+            // We log a more detailed message here rather than complicating the client facing exception message
+            logNotFound(id, errorMsg);
             throw new TableNotFoundException(id);
         }
 
         return cfs;
+    }
+
+    /**
+     * Requests that run while their table is dropped are expected, and can be many: at most one line per second per
+     * table.
+     */
+    private static void logNotFound(TableId id, Supplier<String> message)
+    {
+        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, id.toString(), 1, TimeUnit.SECONDS, "{}",
+                         () -> new Object[]{ message.get() });
     }
 
     public ColumnFamilyStore getIfExists(TableId id)
@@ -698,7 +722,7 @@ public class Keyspace
                 ColumnFamilyStore cfs = columnFamilyStores.get(upd.metadata().id);
                 if (cfs == null)
                 {
-                    logger.error("Attempting to mutate non-existant table {} ({}.{})", upd.metadata().id, upd.metadata().keyspace, upd.metadata().name);
+                    logNotFound(upd.metadata().id, () -> notFoundMessage(upd.metadata()));
                     continue;
                 }
                 AtomicLong baseComplete = new AtomicLong(Long.MAX_VALUE);

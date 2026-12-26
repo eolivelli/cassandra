@@ -17,7 +17,11 @@
  */
 package org.apache.cassandra.exceptions;
 
-public class UnknownKeyspaceException extends RuntimeException implements InternalRequestExecutionException
+/**
+ * Thrown when a keyspace is not in the schema of this node, for example because it was dropped. The request that finds
+ * it on the coordinator is invalid, as if it came after the drop.
+ */
+public class UnknownKeyspaceException extends InvalidRequestException implements ExpectedReadFailure
 {
     public final String keyspaceName;
 
@@ -25,6 +29,12 @@ public class UnknownKeyspaceException extends RuntimeException implements Intern
     {
         super("Could not find a keyspace " + keyspaceName);
         this.keyspaceName = keyspaceName;
+    }
+
+    @Override
+    public String logKey()
+    {
+        return getMessage();
     }
 
     @Override

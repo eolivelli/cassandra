@@ -36,6 +36,7 @@ import org.apache.cassandra.db.partitions.FilteredPartition;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.RowIterator;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.TableNotFoundException;
@@ -238,6 +239,22 @@ public class DroppedTableTest extends CQLTester
             assertThat(request.proposals).as(variant.toString()).isEqualTo(2);
             assertThat(ColumnFamilyStore.metricsForIfPresent(table.id)).isNull();
         }
+    }
+
+    @Test
+    public void testDroppedKeyspace()
+    {
+        String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = " +
+                                         "{'class': 'SimpleStrategy', 'replication_factor': 1}");
+        String name = createTable(keyspace, "CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        TableMetadata table = Schema.instance.getTableMetadata(keyspace, name);
+        schemaChange("DROP KEYSPACE " + keyspace);
+
+        assertNotFound(() -> Keyspace.openAndGetStore(table), table);
+        assertNotFound(() -> IndexRegistry.obtain(table), table);
+        assertNotFound(() -> ColumnFamilyStore.metricsFor(table.id), table);
+        assertThat(ColumnFamilyStore.metricsForIfPresent(table.id)).isNull();
+        assertThatThrownBy(() -> Keyspace.open(keyspace)).isInstanceOf(InvalidRequestException.class);
     }
 
     /**

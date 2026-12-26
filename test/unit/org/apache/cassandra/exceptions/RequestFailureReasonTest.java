@@ -145,9 +145,22 @@ public class RequestFailureReasonTest
     @Test
     public void testUnmarkedReasonIsNotUsed()
     {
-        UnknownKeyspaceException failure = new UnknownKeyspaceException("ks");
-        assertEquals(RequestFailureReason.INCOMPATIBLE_SCHEMA, failure.getReason());
-        assertEquals(RequestFailureReason.UNKNOWN, RequestFailureReason.forException(failure));
+        class UnmarkedFailure extends RuntimeException implements InternalRequestExecutionException
+        {
+            @Override
+            public RequestFailureReason getReason()
+            {
+                return RequestFailureReason.INCOMPATIBLE_SCHEMA;
+            }
+        }
+        assertEquals(RequestFailureReason.UNKNOWN, RequestFailureReason.forException(new UnmarkedFailure()));
+    }
+
+    @Test
+    public void testDroppedKeyspace()
+    {
+        assertEquals(RequestFailureReason.INCOMPATIBLE_SCHEMA,
+                     RequestFailureReason.forException(new UnknownKeyspaceException("ks")));
     }
 
     @Test
