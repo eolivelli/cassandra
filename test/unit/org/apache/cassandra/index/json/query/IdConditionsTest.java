@@ -23,6 +23,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -66,12 +67,14 @@ import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.index.json.model.JsonValue.Kind;
 import org.apache.cassandra.index.json.model.PathTree;
+import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class IdConditionsTest
 {
+    private static final TupleType DATA_API_KEY = new TupleType(List.of(ByteType.instance, UTF8Type.instance));
     private static final int MAX_NUMBER_LENGTH = 100;
     private static final String ID = "5b6962dd-3f90-4c93-8f61-eabfa4a803e2";
     private static final String TIME_ID = "50554d6e-29bb-11e5-b345-feff819cdc9f";
@@ -546,6 +549,70 @@ public class IdConditionsTest
             assertNoBound(type, '"' + TIME_ID + '"', "Partition keys of type " + type.asCQL3Type() +
                                                      " have no order: only equality is accepted");
         }
+    }
+
+    /** The bounds and the order of the keys of the Data API; filters on them are in the tests of the index. */
+    @Test
+    public void testDataApiKeys() throws Exception
+    {
+        IdType ids = new IdType(DATA_API_KEY, MAX_NUMBER_LENGTH, IdFormat.DATA_API);
+        assertThat(ids.isOrdered()).isTrue();
+        assertThat(dataApi(1, "9").kind()).isEqualTo(Kind.STRING);
+        assertThat(dataApi(2, "9.0").number()).isEqualTo(9L);
+        assertThat(dataApi(3, "true").bool()).isTrue();
+        assertThat(dataApi(4, "ignored").kind()).isEqualTo(Kind.NULL);
+        assertThat(dataApi(5, "-7").millis()).isEqualTo(-7);
+
+        // a number that is not representable is a number, after the others
+        IdValue tooLarge = dataApi(2, "1E+400");
+        assertThat(tooLarge.kind()).isEqualTo(Kind.NUMBER);
+        assertThat(tooLarge.number()).isNull();
+
+        // the text of the BigDecimal of a number of 100 characters
+        String digits = Strings.repeat("9", 94);
+        for (String number : List.of(digits + "999E9", digits + "9E99", digits + "E-99"))
+        {
+            String text = new BigDecimal(number).toString();
+            assertThat(text.length()).isGreaterThan(100).isLessThanOrEqualTo(104);
+            assertThat(dataApi(2, text).number()).isEqualTo(new BigDecimal(number).doubleValue());
+        }
+        assertThat(dataApi(2, digits + "00000000000").number()).isNull();
+
+        // the order of the values of a document, with what is not an _id before all
+        List<IdValue> ordered = List.of(dataApi(9, "a"), dataApi(4, ""), dataApi(2, "-1E+3"), dataApi(2, "9"),
+                                        dataApi(2, "10"), tooLarge, dataApi(1, ""), dataApi(1, "10"), dataApi(1, "9"),
+                                        dataApi(3, "false"), dataApi(3, "true"), dataApi(5, "9"), dataApi(5, "10"));
+        for (int i = 1; i < ordered.size(); i++)
+            assertThat(Arrays.compareUnsigned(ordered.get(i - 1).sortKey(16), ordered.get(i).sortKey(16)))
+            .as("%d", i).isNegative();
+        for (IdValue none : List.of(dataApi(0, "a"), dataApi(6, "1"), dataApi(2, ""), dataApi(2, "0x1"),
+                                    dataApi(3, "TRUE"), dataApi(5, "1.0")))
+        {
+            assertThat(none.kind()).isNull();
+            assertThat(none.sortKey(16)).isEqualTo(ordered.get(0).sortKey(16));
+        }
+        ByteBuffer one = ByteType.instance.decompose((byte) 1);
+        ByteBuffer text = UTF8Type.instance.decompose("a");
+        // the type of the text accepts these bytes
+        for (int type : new int[]{ 0, 2, 3, 5, 6 })
+            assertThat(ids.value(TupleType.buildValue(ByteType.instance.decompose((byte) type),
+                                                      ByteBufferUtil.hexToBytes("c080"))).kind()).isNull();
+        for (ByteBuffer key : List.of(TupleType.buildValue(one), TupleType.buildValue(one, null),
+                                      TupleType.buildValue((ByteBuffer) null, text),
+                                      TupleType.buildValue(ByteBufferUtil.EMPTY_BYTE_BUFFER, text)))
+            assertThat(ids.value(key).kind()).isNull();
+
+        for (AbstractType<?> type : List.of(UTF8Type.instance, TUPLE, UDT,
+                                            new TupleType(List.of(ByteType.instance, AsciiType.instance))))
+            assertThatThrownBy(() -> new IdType(type, MAX_NUMBER_LENGTH, IdFormat.DATA_API))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static IdValue dataApi(int type, String text)
+    {
+        ByteBuffer key = TupleType.buildValue(ByteType.instance.decompose((byte) type),
+                                              UTF8Type.instance.decompose(text));
+        return new IdType(DATA_API_KEY, MAX_NUMBER_LENGTH, IdFormat.DATA_API).value(key);
     }
 
     @Test

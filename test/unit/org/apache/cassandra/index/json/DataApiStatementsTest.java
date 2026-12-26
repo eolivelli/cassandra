@@ -387,6 +387,33 @@ public class DataApiStatementsTest extends CQLTester
         assertThat(find("{'api_id': {'$gt': 5}}")).containsExactly("7");
     }
 
+    /** The {@code _id} of a collection, by value, with the option that says what the key holds. */
+    @Test
+    public void testRangesOnTheId() throws Throwable
+    {
+        createCollection(" WITH OPTIONS = {'id_format': 'data_api'}");
+        for (String text : new String[]{ "a", "b", "it's" })
+            insert(key(1, text), "{'v': 1}");
+        for (String number : new String[]{ "9", "10", "1E+1", "23" })
+            insert(key(2, number), "{'v': 2}");
+        insert(key(3, "true"), "{'v': 3}");
+        insert(key(4, "null"), "{'v': 4}");
+        insert(key(5, "1672531200000"), "{'v': 5}");
+        refresh();
+
+        assertThat(findRaw("{\"_id\": {\"$gt\": \"(2, '9')\"}}")).containsExactlyInAnyOrder("10", "1E+1", "23");
+        assertThat(findRaw("{\"_id\": {\"$gte\": \"(1, 'b')\"}}")).containsExactlyInAnyOrder("b", "it's");
+        assertThat(findRaw("{\"_id\": {\"$lt\": \"(2, '23')\", \"$gte\": \"(2, '10')\"}, \"v\": 2}"))
+        .containsExactlyInAnyOrder("10", "1E+1");
+        assertThat(findRaw("{\"_id\": {\"$lte\": \"(1, 'it''s')\"}}")).containsExactlyInAnyOrder("a", "b", "it's");
+        assertThat(findRaw("{\"_id\": {\"$gte\": \"(3, 'false')\"}}")).containsExactly("true");
+        assertThat(findRaw("{\"_id\": {\"$lte\": \"(5, '1672531200000')\"}}")).containsExactly("1672531200000");
+        assertThat(findRaw("{\"_id\": \"(2, '10')\"}")).containsExactly("10");
+        assertThat(findRaw("{\"_id\": {\"$ne\": \"(2, '10')\"}, \"v\": 2}")).containsExactlyInAnyOrder("9", "23");
+        assertRefusedFilter("{\"_id\": {\"$gt\": \"(4, 'null')\"}}",
+                            "null has no order: only equality is accepted, at path 'filter._id.$gt'");
+    }
+
     private List<String> findRaw(String filter)
     {
         return ids(net(FIND, "{\"filter\": " + filter + '}'));

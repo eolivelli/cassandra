@@ -30,6 +30,7 @@ import javax.annotation.Nullable;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.utils.Hex;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.JSON_INDEX_MAX_DEDICATED_PATHS;
@@ -49,6 +50,9 @@ public final class IndexOptions
 
     public static final String SORT_PATHS = "sort_paths";
     public static final String DEDICATED_PATHS = "dedicated_paths";
+    /** What the partition key holds: absent for a value of its type, else {@link #DATA_API_IDS}. */
+    public static final String ID_FORMAT = "id_format";
+    private static final String DATA_API_IDS = "data_api";
     public static final String MAX_PATHS = "max_paths";
     public static final String MAX_EXACT_BYTES = "max_exact_bytes";
     public static final String SORT_KEY_BYTES = "sort_key_bytes";
@@ -103,6 +107,7 @@ public final class IndexOptions
     private final PathList path;
     private final PathList sortPaths;
     private final PathList dedicatedPaths;
+    private final IdFormat idFormat;
     /** The numbers of {@link #DOCUMENT_NUMBERS}, all of them. */
     private final Map<String, Integer> numbers;
     @Nullable
@@ -117,6 +122,7 @@ public final class IndexOptions
                          @Nullable PathList path,
                          PathList sortPaths,
                          PathList dedicatedPaths,
+                         IdFormat idFormat,
                          Map<String, Integer> numbers,
                          @Nullable String indexAnalyzer,
                          @Nullable String queryAnalyzer,
@@ -127,6 +133,7 @@ public final class IndexOptions
         this.path = path;
         this.sortPaths = sortPaths;
         this.dedicatedPaths = dedicatedPaths;
+        this.idFormat = idFormat;
         this.numbers = numbers;
         this.indexAnalyzer = indexAnalyzer;
         this.queryAnalyzer = queryAnalyzer;
@@ -235,6 +242,7 @@ public final class IndexOptions
         return Objects.equals(path, other.path)
                && sortPaths.equals(other.sortPaths)
                && dedicatedPaths.equals(other.dedicatedPaths)
+               && idFormat == other.idFormat
                && numbers.equals(other.numbers)
                && Objects.equals(indexAnalyzer, other.indexAnalyzer)
                && Objects.equals(queryAnalyzer, other.queryAnalyzer)
@@ -251,7 +259,8 @@ public final class IndexOptions
             for (String name : options.keySet())
             {
                 if (!SCHEMA_OPTIONS.contains(name) && !name.equals(NONCE) && !DOCUMENT_NUMBERS.containsKey(name)
-                    && !name.equals(SORT_PATHS) && !name.equals(DEDICATED_PATHS) && !PATH_INDEX_OPTIONS.contains(name))
+                    && !name.equals(SORT_PATHS) && !name.equals(DEDICATED_PATHS) && !name.equals(ID_FORMAT)
+                    && !PATH_INDEX_OPTIONS.contains(name))
                     throw new InvalidRequestException("Unknown option of a JSON index: " + name);
             }
         }
@@ -307,8 +316,8 @@ public final class IndexOptions
                                                       DEDICATED_PATHS + ": a sort path is already dedicated");
             }
         }
-        return new IndexOptions(nonce, null, sortPaths, dedicatedPaths, Collections.unmodifiableMap(numbers),
-                                null, null, false, Collections.emptyMap());
+        return new IndexOptions(nonce, null, sortPaths, dedicatedPaths, idFormat(options.get(ID_FORMAT)),
+                                Collections.unmodifiableMap(numbers), null, null, false, Collections.emptyMap());
     }
 
     private static IndexOptions parsePathIndex(Map<String, String> options,
@@ -322,7 +331,7 @@ public final class IndexOptions
                 throw new InvalidRequestException("The option " + name + " is an option of the document index, " +
                                                   "not of a path index");
         }
-        for (String name : new String[]{ SORT_PATHS, DEDICATED_PATHS })
+        for (String name : new String[]{ SORT_PATHS, DEDICATED_PATHS, ID_FORMAT })
         {
             if (options.containsKey(name))
                 throw new InvalidRequestException("The option " + name + " is an option of the document index, " +
@@ -369,7 +378,7 @@ public final class IndexOptions
             throw new InvalidRequestException("The path $lexical is for a path index with an analyzer");
         if (path.normalized().contains("$vector") && vector.isEmpty())
             throw new InvalidRequestException("The path $vector is for a vector index");
-        return new IndexOptions(nonce, path, PathList.EMPTY, PathList.EMPTY, Collections.emptyMap(),
+        return new IndexOptions(nonce, path, PathList.EMPTY, PathList.EMPTY, IdFormat.CQL, Collections.emptyMap(),
                                 indexAnalyzer, queryAnalyzer, sortable, Collections.unmodifiableMap(vector));
     }
 
@@ -402,6 +411,14 @@ public final class IndexOptions
         if (!values.contains(value))
             throw new InvalidRequestException("The option " + name + " must be one of " + new TreeSet<>(values) +
                                               ", but is '" + value + '\'');
+    }
+
+    private static IdFormat idFormat(@Nullable String value)
+    {
+        if (value == null)
+            return IdFormat.CQL;
+        checkOneOf(ID_FORMAT, value, Set.of(DATA_API_IDS));
+        return IdFormat.DATA_API;
     }
 
     private static PathList pathList(Map<String, String> options, String name, int maxPathLength, int maxDepth)
@@ -493,6 +510,8 @@ public final class IndexOptions
                 options.put(SORT_PATHS, sortPaths.toOption());
             if (!dedicatedPaths.isEmpty())
                 options.put(DEDICATED_PATHS, dedicatedPaths.toOption());
+            if (idFormat == IdFormat.DATA_API)
+                options.put(ID_FORMAT, DATA_API_IDS);
             return options;
         }
         options.put(PATH, path.toOption());
@@ -533,6 +552,11 @@ public final class IndexOptions
     public PathList dedicatedPaths()
     {
         return dedicatedPaths;
+    }
+
+    public IdFormat idFormat()
+    {
+        return idFormat;
     }
 
     public boolean isSortable()

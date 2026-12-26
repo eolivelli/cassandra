@@ -360,7 +360,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                                                            .vectorPaths(view.vectorPaths())
                                                            .sortPaths(sortPaths);
         if (table.partitionKeyColumns().size() == 1)
-            builder.idType(table.partitionKeyColumns().get(0).type);
+            builder.idType(table.partitionKeyColumns().get(0).type).idFormat(options.idFormat());
         return builder.build();
     }
 

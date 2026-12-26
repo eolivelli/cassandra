@@ -71,6 +71,7 @@ import org.apache.cassandra.index.json.lifecycle.IndexLifecycle;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.StatementRules;
 import org.apache.cassandra.index.json.lifecycle.TableIndexes;
+import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.index.json.space.ParseSpace;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.io.compress.EncryptorTest;
@@ -392,6 +393,60 @@ public class JsonIndexTest extends CQLTester
         assertServing("i");
         assertThat(index("i").view().nonce()).matches("[0-9a-f]{32}").isNotEqualTo(nonce);
         assertThat(index("i").view().options().number("max_paths")).isEqualTo(100);
+    }
+
+    @Test
+    public void testIdFormat() throws Throwable
+    {
+        String options = " WITH OPTIONS = {'id_format': 'data_api'}";
+        for (String key : new String[]{ "k text PRIMARY KEY", "k frozen<tuple<tinyint, ascii>> PRIMARY KEY",
+                                        "k frozen<tuple<tinyint, text, text>> PRIMARY KEY",
+                                        "k frozen<tuple<tinyint, text>>, l int, PRIMARY KEY ((k, l))" })
+        {
+            createTable("CREATE TABLE %s (doc text, " + key + ')');
+            assertThatThrownBy(() -> execute(String.format(CREATE, "i") + options))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("The option id_format needs a partition key of one column, of type " +
+                                  "tuple<tinyint, text>");
+            assertThat(currentTableMetadata().indexes.size()).isZero();
+        }
+
+        createTable("CREATE TABLE %s (k frozen<tuple<tinyint, text>> PRIMARY KEY, doc text)");
+        createDocumentIndex("i", options);
+        assertServing("i");
+        String described = executeNet("DESCRIBE INDEX " + KEYSPACE + ".i").one().getString("create_statement");
+        assertThat(described).contains("'id_format': 'data_api'");
+        assertRefused(described.replace(" i ON ", " other ON "), "Index other is a duplicate of existing index i");
+        execute("DROP INDEX " + KEYSPACE + ".i");
+        createIndexAsync(described);
+        assertServing("i");
+        assertThat(index("i").view().options().idFormat()).isEqualTo(IdFormat.DATA_API);
+    }
+
+    /**
+     * The type of the text accepts bytes that are not well-formed UTF-8: a key that has them is not an {@code _id}.
+     */
+    @Test
+    public void testKeysThatAreNotAnId() throws Throwable
+    {
+        String insert = "INSERT INTO %%s (k, doc) VALUES ((%d, blob_as_text(%s)), '{\"a\": 1}')";
+        createTable("CREATE TABLE %s (k frozen<tuple<tinyint, text>> PRIMARY KEY, doc text)");
+        for (int type : new int[]{ 1, 2, 3, 5, 9 })
+            execute(String.format(insert, type, "0xc080"));
+        createDocumentIndex("i", " WITH OPTIONS = {'id_format': 'data_api'}");
+        awaitStatus("i", Index.Status.BUILD_SUCCEEDED);
+        for (int type : new int[]{ 1, 2, 3, 5, 9 })
+            execute(String.format(insert, type, "0xeda080"));
+        execute("INSERT INTO %s (k, doc) VALUES ((2, '7'), '{\"a\": 1}')");
+
+        String count = "SELECT count(*) FROM %s WHERE expr(i, ?)";
+        assertRowsNet(executeNet(count, "{\"filter\": {\"a\": 1}, \"refresh\": \"wait_for\"}"),
+                      row(11L));
+        assertRowsNet(executeNet(count, "{\"filter\": {\"_id\": {\"$ne\": \"(2, '7')\"}}}"), row(10L));
+        // the matcher alone decides on the range
+        assertRowsNet(executeNet(count, "{\"filter\": {\"$or\": [{\"_id\": {\"$gt\": \"(2, '1')\"}}, {\"b\": 1}]}}"),
+                      row(1L));
+        assertThat(index("i").status().failure()).isNull();
     }
 
     @Test

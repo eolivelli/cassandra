@@ -233,7 +233,8 @@ public final class IndexReads
     private static QuerySort querySort(QueryExpression expression, TableMetadata table, IndexView view)
     throws InvalidExpressionException
     {
-        return QuerySort.of(expression, table, view.sortPaths(), view.options().number(IndexOptions.SORT_KEY_BYTES));
+        return QuerySort.of(expression, table, view.sortPaths(), view.options().number(IndexOptions.SORT_KEY_BYTES),
+                            view.options().idFormat());
     }
 
     /**
@@ -265,7 +266,8 @@ public final class IndexReads
     {
         if (table.partitionKeyColumns().size() != 1)
             return null;
-        return new IdType(table.partitionKeyColumns().get(0).type, view.limits().maxNumberLength);
+        return new IdType(table.partitionKeyColumns().get(0).type, view.limits().maxNumberLength,
+                          view.options().idFormat());
     }
 
     /**

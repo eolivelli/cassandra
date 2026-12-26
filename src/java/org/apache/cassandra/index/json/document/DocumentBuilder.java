@@ -223,8 +223,17 @@ public final class DocumentBuilder
         if (id == null)
             return;
 
+        if (id.kind() != null)
+            addIdValue(id, values);
+        addBytes(Fields.ID_SORT_KEY, id.sortKey(settings.sortKeyBytes), values);
+    }
+
+    private void addIdValue(IdValue id, List<FieldValue> values)
+    {
         switch (id.kind())
         {
+            case NULL:
+                break;
             case STRING:
                 addBytes(Fields.ID_STRING, Encodings.stringTerm(id.utf8(), settings.maxExactBytes), values);
                 break;
@@ -242,7 +251,6 @@ public final class DocumentBuilder
             default:
                 throw new IllegalArgumentException("No field for a partition key of the kind " + id.kind());
         }
-        addBytes(Fields.ID_SORT_KEY, id.sortKey(settings.sortKeyBytes), values);
     }
 
     private static void addNumber(FieldDescription numbers,

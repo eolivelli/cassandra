@@ -171,7 +171,7 @@ public class JsonIndex implements Index
         try
         {
             TableRules.checkMetadata(table, options.get(IndexTarget.TARGET_OPTION_NAME));
-            IndexOptions.validate(options);
+            TableRules.checkIdFormat(table, IndexOptions.validate(options));
         }
         catch (InvalidRequestException e)
         {

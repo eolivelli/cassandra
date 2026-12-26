@@ -16,12 +16,14 @@
 
 package org.apache.cassandra.index.json;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 
 import com.google.common.collect.Sets;
 import org.awaitility.Awaitility;
@@ -47,8 +49,10 @@ import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -780,6 +784,220 @@ public class DataApiFilterConformanceTest extends CQLTester
         assertThat(numbers("{'_id': {'$ne': 3}}")).containsExactly(1, 2, 4, 5);
         assertThat(numbers("{'_id': {'$nin': [1, 2, 3]}}")).containsExactly(4, 5);
         assertThatThrownBy(() -> numbers("{'_id': '3'}")).isInstanceOf(InvalidRequestException.class);
+    }
+
+    /**
+     * The keys of a collection of the Data API, with every operator, against what the Data API answers: ranges and
+     * {@code $ne} on the value of the {@code _id}, {@code $eq} and {@code $in} on its key.
+     */
+    @Test
+    public void testDataApiIds() throws Throwable
+    {
+        List<DataApiId> ids = new ArrayList<>();
+        for (String text : new String[]{ "9", "10", "Doc", "doc", "it's", LONG + 'a', LONG + 'b', "\uff5e",
+                                         "\ud83d\ude00", UUID, OBJECT_ID, "true" })
+            ids.add(new DataApiId(1, text));
+        for (String number : new String[]{ "9", "10", "10.0", "1E+1", "-5", "0.5", "9007199254740992",
+                                           "9007199254740993", "9223372036854775807", "1.5E+300", "0.3" })
+            ids.add(new DataApiId(2, number));
+        ids.add(new DataApiId(3, "false"));
+        ids.add(new DataApiId(3, "true"));
+        ids.add(new DataApiId(4, "null"));
+        for (String millis : new String[]{ "-1", "0", "9", "10", "1672531200000" })
+            ids.add(new DataApiId(5, millis));
+        int operands = ids.size();
+        // the Data API writes none of these: no range has them
+        ids.add(new DataApiId(2, "abc"));
+        ids.add(new DataApiId(2, "1e400"));
+        ids.add(new DataApiId(3, "yes"));
+        ids.add(new DataApiId(5, "1.5"));
+        ids.add(new DataApiId(9, "9"));
+        ids.add(new DataApiId(2, null));
+        ids.add(new DataApiId(1, ""));
+        ids.add(new DataApiId(4, ""));
+        // bytes that are not well-formed UTF-8, which the type of the text accepts
+        for (int type : new int[]{ 1, 2, 3, 4, 5, 9 })
+            ids.add(new DataApiId(type, "0xc080"));
+        ids.add(new DataApiId(5, "0xeda080"));
+
+        for (String options : new String[]{ "", ", 'max_paths': '0'" })
+        {
+            createTableAndIndex("frozen<tuple<tinyint, text>>",
+                                " WITH OPTIONS = {'id_format': 'data_api'" + options + '}');
+            for (int i = 0; i < ids.size(); i++)
+                execute("INSERT INTO %s (k, doc) VALUES (" + ids.get(i).cql() + ", ?)",
+                        "{\"i\":" + i + ",\"even\":" + (i % 2 == 0) + '}');
+            refresh();
+            for (int i = 0; i < operands; i++)
+                checkOperand(ids, ids.get(i));
+
+            DataApiId nine = new DataApiId(2, "9.00");
+            DataApiId doc = new DataApiId(1, "doc");
+            // a range is flipped into a range, which has the keys of the same type only
+            assertIds(ids, id -> id.compare(nine) <= 0, "{'$not': {'_id': {'$gt': " + nine.literal() + "}}}");
+            assertIds(ids, id -> id.compare(nine) > 0 && id.compare(new DataApiId(2, "1e15")) < 0,
+                      "{'_id': {'$gt': " + nine.literal() + ", '$lt': '(2, ~1e15~)'}}");
+            assertIds(ids, id -> id.compare(nine) >= 0 && ids.indexOf(id) % 2 == 0,
+                      "{'_id': {'$gte': " + nine.literal() + "}, 'even': true}");
+            assertIds(ids, id -> id.compare(nine) < 0 || id.compare(doc) >= 0 || ids.indexOf(id) == 0,
+                      "{'$or': [{'_id': {'$lt': " + nine.literal() + "}}, {'_id': {'$gte': " + doc.literal() +
+                      "}}, {'i': 0}]}");
+            assertIds(ids, id -> id.compare(nine) != 0 && id.compare(doc) != 0,
+                      "{'_id': {'$nin': [" + nine.literal() + ", " + doc.literal() + "]}}");
+            assertIds(ids, id -> id.equals(doc) || id.equals(new DataApiId(2, "10")),
+                      "{'_id': {'$in': [" + doc.literal() + ", '(2, ~10~)', '(2, ~10.00~)']}}");
+            assertIds(ids, id -> true, "{'_id': {'$exists': true}}");
+            // both bounds, of two types
+            assertIds(ids, id -> false, "{'_id': {'$gt': " + nine.literal() + ", '$lt': " + doc.literal() + "}}");
+
+            // on a read by key only the row decides
+            assertIds(ids, id -> id.equals(new DataApiId(2, "9")),
+                      "{'_id': {'$in': ['(2, ~10~)', '(2, ~9~)'], '$ne': '(2, ~10.0~)'}}");
+            assertIds(ids, id -> id.equals(new DataApiId(2, "9")),
+                      "{'_id': {'$in': ['(2, ~10~)', '(2, ~9~)'], '$nin': ['(2, ~10.0~)', '(1, ~9~)']}}");
+
+            // the nearest double is that of 0.3: one value, and two keys
+            DataApiId near = new DataApiId(2, "0.30000000000000000001");
+            DataApiId near3 = new DataApiId(2, "0.3");
+            assertIds(ids, id -> false, "{'_id': " + near.literal() + '}');
+            assertIds(ids, near3::equals, "{'_id': " + near3.literal() + '}');
+            assertIds(ids, id -> !id.equals(near3), "{'_id': {'$ne': " + near.literal() + "}}");
+            assertIds(ids, near3::equals, "{'_id': {'$gte': " + near.literal() + ", '$lt': '(2, ~0.4~)'}}");
+            assertIds(ids, id -> false, "{'_id': {'$gt': '(2, ~0.29999999999999999999~)', '$lt': '(2, ~0.4~)'}}");
+
+            assertRefusedBound("(4, ~null~)", "null has no order: only equality is accepted, at path 'filter._id.$gt'");
+            for (String notAnId : new String[]{ "(2, ~abc~)", "(3, ~yes~)", "(5, ~1.5~)", "(9, ~a~)" })
+                assertRefusedBound(notAnId, "Not the partition key of a Data API document");
+            assertRefusedBound("(2, ~1e400~)", "Number out of range");
+            assertRefusedBound("9", "Not a value of the partition key, of type tuple<tinyint, text>");
+        }
+    }
+
+    private void checkOperand(List<DataApiId> ids, DataApiId operand) throws Throwable
+    {
+        String literal = operand.literal();
+        assertIds(ids, operand::equals, "{'_id': " + literal + '}');
+        assertIds(ids, operand::equals, "{'$not': {'_id': {'$ne': " + literal + "}}}");
+        assertIds(ids, id -> id.compare(operand) != 0, "{'_id': {'$ne': " + literal + "}}");
+        assertIds(ids, id -> id.compare(operand) != 0, "{'$not': {'_id': " + literal + "}}");
+        if (operand.type == 4)
+            return;
+        assertIds(ids, id -> id.compare(operand) > 0, "{'_id': {'$gt': " + literal + "}}");
+        assertIds(ids, id -> id.compare(operand) >= 0, "{'_id': {'$gte': " + literal + "}}");
+        assertIds(ids, id -> id.compare(operand) < 0, "{'_id': {'$lt': " + literal + "}}");
+        assertIds(ids, id -> id.compare(operand) <= 0, "{'_id': {'$lte': " + literal + "}}");
+    }
+
+    private void assertIds(List<DataApiId> ids, Predicate<DataApiId> expected, String filter) throws Throwable
+    {
+        List<DataApiId> found = new ArrayList<>();
+        for (UntypedResultSet.Row row : execute(select("doc"), dataApiFilter(filter)))
+        {
+            String doc = row.getString("doc");
+            found.add(ids.get(Integer.parseInt(doc.substring(5, doc.indexOf(',')))));
+        }
+        List<DataApiId> matching = new ArrayList<>(ids);
+        matching.removeIf(expected.negate());
+        assertThat(found).as(filter).containsExactlyInAnyOrderElementsOf(matching);
+    }
+
+    private void assertRefusedBound(String key, String message)
+    {
+        String bound = key.startsWith("(") ? '\'' + key + '\'' : key;
+        assertThatThrownBy(() -> execute(select("doc"), dataApiFilter("{'_id': {'$gt': " + bound + "}}")))
+        .isInstanceOf(InvalidRequestException.class).hasMessageContaining(message);
+    }
+
+    /** The quotes of CQL are written as {@code ~}. */
+    private static String dataApiFilter(String filter)
+    {
+        return filter(filter).replace('~', '\'');
+    }
+
+    /** The key of a document: the code of the type of the {@code _id}, and its text, or its bytes after {@code 0x}. */
+    private static class DataApiId
+    {
+        final int type;
+        final String text;
+
+        DataApiId(int type, String text)
+        {
+            this.type = type;
+            this.text = text;
+        }
+
+        String cql()
+        {
+            String value = text == null ? "null"
+                                        : isBytes() ? "blob_as_text(" + text + ')'
+                                                    : '\'' + text.replace("'", "''") + '\'';
+            return "(" + type + ", " + value + ')';
+        }
+
+        String literal()
+        {
+            return '\'' + cql().replace('\'', '~') + '\'';
+        }
+
+        private boolean isBytes()
+        {
+            return text != null && text.startsWith("0x");
+        }
+
+        private byte[] utf8()
+        {
+            return isBytes() ? Hex.hexToBytes(text.substring(2)) : text.getBytes(UTF_8);
+        }
+
+        /** {@code NaN}, which no comparison accepts but {@code !=}, for another type or a text that has no value. */
+        double compare(DataApiId other)
+        {
+            if (type != other.type || text == null)
+                return Double.NaN;
+            try
+            {
+                switch (type)
+                {
+                    case 1:
+                        return Arrays.compareUnsigned(utf8(), other.utf8());
+                    case 2:
+                        // a number that the index does not represent
+                        return text.equals("1e400") ? Double.NaN
+                                                    : new BigDecimal(text).compareTo(new BigDecimal(other.text));
+                    case 3:
+                        return text.equals("true") || text.equals("false") ? text.compareTo(other.text) : Double.NaN;
+                    case 4:
+                        // equal as keys only
+                        return text.equals(other.text) ? 0 : Double.NaN;
+                    case 5:
+                        return Long.compare(Long.parseLong(text), Long.parseLong(other.text));
+                    default:
+                        return Double.NaN;
+                }
+            }
+            catch (NumberFormatException e)
+            {
+                return Double.NaN;
+            }
+        }
+
+        @Override
+        public boolean equals(Object other)
+        {
+            return other instanceof DataApiId && cql().equals(((DataApiId) other).cql());
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return cql().hashCode();
+        }
+
+        @Override
+        public String toString()
+        {
+            return cql();
+        }
     }
 
     private Set<Integer> numbers(String filter) throws Throwable

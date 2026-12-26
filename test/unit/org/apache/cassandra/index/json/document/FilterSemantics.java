@@ -92,10 +92,18 @@ final class FilterSemantics
                 return ids.keys(condition).contains(key);
             case NE:
             case NOT_IN:
+                IdValue id = ids.type().value(key);
+                for (Number excluded : ids.excludedNumbers(condition))
+                {
+                    if (id.kind() == Kind.NUMBER && id.number() != null && Numbers.compare(id.number(), excluded) == 0)
+                        return false;
+                }
                 return !ids.keys(condition).contains(key);
             default:
                 IdValue value = ids.type().value(key);
                 IdValue bound = ids.bound(condition);
+                if (value.kind() != bound.kind())
+                    return false;
                 switch (bound.kind())
                 {
                     case STRING:

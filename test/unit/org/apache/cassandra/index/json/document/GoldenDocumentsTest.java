@@ -40,12 +40,14 @@ import org.junit.rules.TemporaryFolder;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.AsciiType;
 import org.apache.cassandra.db.marshal.BooleanType;
+import org.apache.cassandra.db.marshal.ByteType;
 import org.apache.cassandra.db.marshal.DecimalType;
 import org.apache.cassandra.db.marshal.DoubleType;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.IntegerType;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.TimestampType;
+import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.index.json.engine.AppliedBatch;
@@ -67,6 +69,7 @@ import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.PathTree;
+import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -310,6 +313,15 @@ public class GoldenDocumentsTest
         id("text key of 64 bytes", UTF8Type.instance, Strings.repeat("k", 64), "{}");
         id("text key with a control character and a surrogate pair", UTF8Type.instance, "\u0000\ud83d\ude00", "{}");
 
+        dataApiId("string", 1, "0123456789abcdefg");
+        dataApiId("whole number", 2, "9.0");
+        dataApiId("fraction", 2, "0.1");
+        dataApiId("number beyond a long", 2, "1E+19");
+        dataApiId("number that is not representable", 2, "1E+400");
+        dataApiId("boolean", 3, "true");
+        dataApiId("null", 4, "null");
+        dataApiId("date", 5, "-5");
+        dataApiId("unknown type", 6, "a");
         document("4 values, depth 3, 5 characters of path",
                  DocumentSettings.builder()
                                  .limits(DocumentLimits.builder().maxIndexedValues(4).maxDepth(3).maxPathLength(5)
@@ -477,14 +489,27 @@ public class GoldenDocumentsTest
 
     private void id(String title, AbstractType<?> type, ByteBuffer key, String json)
     {
+        id(title, type, IdFormat.CQL, key, json);
+    }
+
+    private void dataApiId(String title, int type, String text)
+    {
+        id("Data API key: " + title, new TupleType(List.of(ByteType.instance, UTF8Type.instance)), IdFormat.DATA_API,
+           TupleType.buildValue(ByteType.instance.decompose((byte) type), UTF8Type.instance.decompose(text)), "{}");
+    }
+
+    private void id(String title, AbstractType<?> type, IdFormat format, ByteBuffer key, String json)
+    {
         DocumentSettings settings = DocumentSettings.builder()
                                                     .idType(type)
+                                                    .idFormat(format)
                                                     .limits(DocumentLimits.builder().maxDocumentBytes(10).build())
                                                     .maxExactBytes(64)
                                                     .sortKeyBytes(16)
                                                     .build();
         ByteBuffer bytes = ByteBufferUtil.bytes(json);
-        add(title, settingsLine(settings, "id=" + type.asCQL3Type()), json,
+        add(title, settingsLine(settings, "id=" + type.asCQL3Type() +
+                                          (format == IdFormat.CQL ? "" : " id_format=data_api")), json,
             new DocumentBuilder(settings, DedicatedPaths.create(200, List.of()))
             .document(DocumentBuilder.key(key, -2), stamp(bytes, false), bytes, false, PathIndexer.NONE));
     }

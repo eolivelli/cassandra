@@ -40,6 +40,7 @@ public final class IdConditions
     // by identity: conditions are not compared, and must be the instances of this expression
     private final Map<Filter.Condition, Set<ByteBuffer>> keys = new IdentityHashMap<>();
     private final Map<Filter.Condition, IdValue> bounds = new IdentityHashMap<>();
+    private final Map<Filter.Condition, List<Number>> excludedNumbers = new IdentityHashMap<>();
     private final QueryExpression expression;
     @Nullable
     private final IdType type;
@@ -69,6 +70,8 @@ public final class IdConditions
                 bounds.put(condition, type.bound(condition.literals().get(0), path));
             else
                 keys.put(condition, convert(condition, type, path));
+            if (condition.operator() == Operator.NE || condition.operator() == Operator.NOT_IN)
+                excludedNumbers.put(condition, List.copyOf(type.numbers(keys.get(condition))));
         }
         restriction = restriction(expression.filter());
     }
@@ -116,6 +119,15 @@ public final class IdConditions
     public Set<ByteBuffer> keys(Filter.Condition condition)
     {
         return known(keys.get(condition));
+    }
+
+    /**
+     * @param condition one of {@link QueryExpression#idConditions}, with a negated equality or list
+     * @return canonical numbers: the condition refuses every key that is equal to one, beside those of {@link #keys}
+     */
+    public List<Number> excludedNumbers(Filter.Condition condition)
+    {
+        return known(excludedNumbers.get(condition));
     }
 
     /**

@@ -28,11 +28,15 @@ import org.apache.cassandra.index.json.model.Numbers;
  */
 public final class IdValue
 {
+    /** Of a key without the format declared for the keys: outside every range, and the first in the order. */
+    static final IdValue NONE = new IdValue(null, null);
+
+    @Nullable
     private final JsonValue.Kind kind;
     @Nullable
     private final Object value;
 
-    IdValue(JsonValue.Kind kind, @Nullable Object value)
+    IdValue(@Nullable JsonValue.Kind kind, @Nullable Object value)
     {
         this.kind = kind;
         this.value = value;
@@ -40,8 +44,10 @@ public final class IdValue
 
     /**
      * @return {@link JsonValue.Kind#STRING}, {@link JsonValue.Kind#NUMBER}, {@link JsonValue.Kind#BOOLEAN} or
-     * {@link JsonValue.Kind#DATE}: always the same for one type of key
+     * {@link JsonValue.Kind#DATE}. With {@link IdFormat#DATA_API} it changes from key to key, and can also be
+     * {@link JsonValue.Kind#NULL}, or {@code null} for a key that does not have the format
      */
+    @Nullable
     public JsonValue.Kind kind()
     {
         return kind;
@@ -85,8 +91,12 @@ public final class IdValue
      */
     public byte[] sortKey(int maxStringBytes)
     {
+        if (kind == null)
+            return Encodings.sortKey(null, maxStringBytes);
         switch (kind)
         {
+            case NULL:
+                return Encodings.nullSortKey();
             case STRING:
                 return Encodings.stringSortKey(utf8(), maxStringBytes);
             case NUMBER:

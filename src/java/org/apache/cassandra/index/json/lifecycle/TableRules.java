@@ -24,6 +24,7 @@ import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.TargetParser;
+import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.io.compress.ICompressor;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -73,6 +74,18 @@ public final class TableRules
             throw new InvalidRequestException(encrypted(compressor) + ": change the compression of the table first " +
                                               "(ALTER TABLE ... WITH compression), or drop the index");
         return column;
+    }
+
+    /**
+     * @throws InvalidRequestException if the partition key cannot have the format that the options declare
+     */
+    public static void checkIdFormat(TableMetadata table, IndexOptions options)
+    {
+        IdFormat format = options.idFormat();
+        if (format != IdFormat.CQL
+            && (table.partitionKeyColumns().size() != 1 || !format.accepts(table.partitionKeyColumns().get(0).type)))
+            throw new InvalidRequestException("The option " + IndexOptions.ID_FORMAT + " needs a partition key of " +
+                                              "one column, of type tuple<tinyint, text>");
     }
 
     private static ColumnMetadata column(TableMetadata table, @Nullable String target)

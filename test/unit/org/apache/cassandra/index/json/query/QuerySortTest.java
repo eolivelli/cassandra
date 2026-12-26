@@ -286,6 +286,20 @@ public class QuerySortTest
         return order("{\"sort\": {\"a.b\": 1}, \"after\": [null, " + key + "]}", types).after();
     }
 
+    /** The key of a cursor can be any that a table has, also one that no range accepts. */
+    @Test
+    public void testCursorOfDataApiKeys() throws Exception
+    {
+        for (String id : new String[]{ "(1, 'a')", "(2, '9.0')", "(3, 'true')", "(4, '')", "(5, '9')", "(2, 'abc')" })
+        {
+            SortCursor after = order(IdFormat.DATA_API,
+                                     "{\"sort\": {\"_id\": -1}, \"after\": [\"" + id + "\", \"" + id + "\"]}",
+                                     TUPLE).after();
+            assertPosition(after, TUPLE.fromString(id.substring(1, id.length() - 1).replace(", ", ":")
+                                                            .replace("'", "")));
+        }
+    }
+
     private static void assertPosition(SortCursor after, ByteBuffer key)
     {
         assertThat(after.key()).isEqualTo(key);
@@ -302,13 +316,19 @@ public class QuerySortTest
 
     private static QuerySort order(String expression, AbstractType<?>... types) throws InvalidExpressionException
     {
+        return order(IdFormat.CQL, expression, types);
+    }
+
+    private static QuerySort order(IdFormat format, String expression, AbstractType<?>... types)
+    throws InvalidExpressionException
+    {
         TableMetadata.Builder table = TableMetadata.builder("ks", "docs").partitioner(Murmur3Partitioner.instance)
                                                    .addRegularColumn("doc", UTF8Type.instance);
         for (int i = 0; i < types.length; i++)
             table.addPartitionKeyColumn("k" + i, types[i]);
         QueryExpression parsed = QueryExpressionParser.parseStatement(utf8(expression), MAX_NUMBER_LENGTH,
                                                                       PathTree.EMPTY, FilterLimits.builder().build());
-        return QuerySort.of(parsed, table.build(), SORT_PATHS, SORT_KEY_BYTES);
+        return QuerySort.of(parsed, table.build(), SORT_PATHS, SORT_KEY_BYTES, format);
     }
 
     private static ByteBuffer utf8(String text)

@@ -37,7 +37,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.ByteType;
 import org.apache.cassandra.db.marshal.LongType;
+import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.CommitData;
@@ -64,6 +66,7 @@ import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.query.Filter;
 import org.apache.cassandra.index.json.query.IdConditions;
+import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.index.json.query.IdType;
 import org.apache.cassandra.index.json.query.InvalidExpressionException;
 import org.apache.cassandra.index.json.query.QueryExpression;
@@ -118,6 +121,9 @@ public class RandomQueriesTest
     /** The keys of a text type, with some of 1,024 bytes or more, whose term is a hash. */
     private static final String[] TEXT_KEYS = { "k0", "k1", "k2", "k3", "kk", "\u20ac", Strings.repeat("k", 1_024),
                                                 Strings.repeat("k", 1_025), Strings.repeat("k", 1_100) };
+    private static final TupleType DATA_API_KEY = new TupleType(List.of(ByteType.instance, UTF8Type.instance));
+    private static final String[] DATA_API_DATES = { "0", "5", "-5", "9223372036854775807", "not a date" };
+    private static final AbstractType<?>[] KEY_TYPES = { LongType.instance, UTF8Type.instance, DATA_API_KEY };
     private static final long[] NUMBER_KEYS = { 0, 1, -1, 5, 9007199254740993L, -9007199254740993L, Long.MAX_VALUE,
                                                 Long.MAX_VALUE - 1, Long.MIN_VALUE };
     /** The literals of the numeric keys: some are not keys, and the last ones are rounded. */
@@ -352,6 +358,11 @@ public class RandomQueriesTest
         }
     }
 
+    private static IdFormat format(AbstractType<?> keyType)
+    {
+        return keyType == DATA_API_KEY ? IdFormat.DATA_API : IdFormat.CQL;
+    }
+
     /**
      * Shards of one index, which have the same settings and declared paths but not the same dedicated paths, and the
      * values their documents and filters are made of.
@@ -392,11 +403,12 @@ public class RandomQueriesTest
                                                             .build()
                                             : DocumentLimits.builder().build();
             int maxExactBytes = MAX_EXACT_BYTES[random.nextInt(MAX_EXACT_BYTES.length)];
-            AbstractType<?> keyType = random.nextInt(3) == 0 ? LongType.instance : UTF8Type.instance;
+            AbstractType<?> keyType = KEY_TYPES[random.nextInt(KEY_TYPES.length)];
             DocumentSettings.Builder settings = DocumentSettings.builder()
                                                                 .limits(limits)
                                                                 .maxExactBytes(maxExactBytes)
-                                                                .idType(keyType);
+                                                                .idType(keyType)
+                                                                .idFormat(format(keyType));
             if (random.nextInt(4) == 0)
                 settings.vectorPaths(PathTree.of(List.of(VECTOR_PATH)));
             List<String> declared = random.nextInt(3) == 0 ? someOf(random, DEDICATED) : List.of();
@@ -492,6 +504,16 @@ public class RandomQueriesTest
                     key = LongType.instance.decompose(value);
                     literal = Long.toString(value);
                 }
+                else if (keyType == DATA_API_KEY)
+                {
+                    int type = 1 + random.nextInt(6);
+                    String text = dataApiText(random, type) + (type != 1 || random.nextBoolean() ? "" : i);
+                    // enough keys for the numbers of the rows
+                    if (keys.size() > 20)
+                        text += type == 2 ? "e" + i : i;
+                    key = TupleType.buildValue(ByteType.instance.decompose((byte) type), utf8(text));
+                    literal = dataApiLiteral(type, text);
+                }
                 else
                 {
                     String text = TEXT_KEYS[random.nextInt(TEXT_KEYS.length)] + (random.nextBoolean() ? "" : i);
@@ -506,12 +528,32 @@ public class RandomQueriesTest
             }
         }
 
+        /** Of a type of the Data API, or of the code 6 that it does not have. */
+        private static String dataApiText(Random random, int type)
+        {
+            String[] texts = type == 1 ? TEXT_KEYS
+                                       : type == 2 ? NUMBERS
+                                                   : type == 3 ? new String[]{ "true", "false", "maybe" }
+                                                               : DATA_API_DATES;
+            return texts[random.nextInt(texts.length)];
+        }
+
+        private static String dataApiLiteral(int type, String text)
+        {
+            return "\"(" + type + ", '" + text + "')\"";
+        }
+
         private String keyLiteral(Random random)
         {
             if (random.nextInt(4) == 0)
             {
                 if (keyType == LongType.instance)
                     return NUMBER_KEY_LITERALS[random.nextInt(NUMBER_KEY_LITERALS.length)];
+                if (keyType == DATA_API_KEY)
+                {
+                    int type = 1 + random.nextInt(5);
+                    return dataApiLiteral(type, dataApiText(random, type));
+                }
                 return random.nextBoolean() ? "\"\""
                                             : quote(TEXT_KEYS[random.nextInt(TEXT_KEYS.length)] + random.nextInt(30));
             }
@@ -715,7 +757,8 @@ public class RandomQueriesTest
                 ByteBuffer encoded = ReplicaExpression.encode(NONCE, List.of(), utf8("{\"filter\":" + text + '}'));
                 QueryExpression expression = QueryExpressionParser.parseReplica(ReplicaExpression.decode(encoded),
                                                                                 MAX_NUMBER_LENGTH);
-                IdConditions ids = new IdConditions(expression, new IdType(keyType, MAX_NUMBER_LENGTH));
+                IdType idType = new IdType(keyType, MAX_NUMBER_LENGTH, format(keyType));
+                IdConditions ids = new IdConditions(expression, idType);
                 return new Parsed(expression.filter(), ids);
             }
             catch (InvalidExpressionException e)

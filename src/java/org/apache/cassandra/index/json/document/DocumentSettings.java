@@ -25,6 +25,7 @@ import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.EscapedPaths;
 import org.apache.cassandra.index.json.model.PathTree;
+import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.index.json.query.IdType;
 
 /**
@@ -51,7 +52,8 @@ public final class DocumentSettings
         maxExactBytes = builder.maxExactBytes;
         sortKeyBytes = builder.sortKeyBytes;
         // the same limit as for the numbers of the text, so that a key and a literal are read alike
-        idType = builder.idType == null ? null : new IdType(builder.idType, limits.maxNumberLength);
+        idType = builder.idType == null ? null : new IdType(builder.idType, limits.maxNumberLength,
+                                                                builder.idFormat);
         vectorPaths = builder.vectorPaths;
         sortPaths = List.copyOf(builder.sortPaths);
         vectorIndexes = List.copyOf(builder.vectorIndexes);
@@ -76,6 +78,7 @@ public final class DocumentSettings
         private int sortKeyBytes = 256;
         @Nullable
         private AbstractType<?> idType;
+        private IdFormat idFormat = IdFormat.CQL;
         private PathTree vectorPaths = PathTree.EMPTY;
         private List<SortPath> sortPaths = List.of();
         private List<String> vectorIndexes = List.of();
@@ -108,6 +111,13 @@ public final class DocumentSettings
         public Builder idType(AbstractType<?> type)
         {
             idType = type;
+            return this;
+        }
+
+        /** What the partition key holds, when it has one column. */
+        public Builder idFormat(IdFormat format)
+        {
+            idFormat = format;
             return this;
         }
 

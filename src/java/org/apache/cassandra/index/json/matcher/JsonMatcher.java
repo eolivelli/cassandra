@@ -27,6 +27,7 @@ import javax.annotation.Nullable;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.model.DocumentParser;
 import org.apache.cassandra.index.json.model.InvalidJsonException;
+import org.apache.cassandra.index.json.model.JsonValue.Kind;
 import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
 import org.apache.cassandra.index.json.model.Numbers;
 import org.apache.cassandra.index.json.query.Filter;
@@ -116,7 +117,9 @@ public final class JsonMatcher
                     return new PathTest(condition);
                 if (condition.operator().isRange())
                     return new KeyRangeTest(condition.operator(), idConditions.bound(condition), idType);
-                return new KeyTest(condition.operator(), idConditions.keys(condition));
+                if (condition.operator() == Operator.EQ || condition.operator() == Operator.IN)
+                    return new KeyTest(idConditions.keys(condition));
+                return new OtherKeyTest(idConditions.keys(condition), idConditions.excludedNumbers(condition), idType);
             }
             default:
                 throw new IllegalArgumentException("Unknown kind " + filter.kind());
@@ -279,24 +282,58 @@ public final class JsonMatcher
     }
 
     /**
-     * Equality of the serialized keys, with one or a list, or its negation.
+     * Equality of the serialized keys, with one or a list.
      */
     private static final class KeyTest extends Test
     {
-        private final boolean isNegation;
         private final Set<ByteBuffer> keys;
 
-        private KeyTest(Operator operator, Set<ByteBuffer> keys)
+        private KeyTest(Set<ByteBuffer> keys)
         {
             super(false);
-            this.isNegation = operator == Operator.NE || operator == Operator.NOT_IN;
             this.keys = keys;
         }
 
         @Override
         boolean matches(Row row)
         {
-            return keys.contains(row.key) != isNegation;
+            return keys.contains(row.key);
+        }
+    }
+
+    /**
+     * The negation of an equality, with one key or a list, and of numbers that keys can hold in several forms.
+     */
+    private static final class OtherKeyTest extends Test
+    {
+        private final Set<ByteBuffer> keys;
+        private final List<Number> numbers;
+        private final IdType type;
+
+        private OtherKeyTest(Set<ByteBuffer> keys, List<Number> numbers, IdType type)
+        {
+            super(false);
+            this.keys = keys;
+            this.numbers = numbers;
+            this.type = type;
+        }
+
+        @Override
+        boolean matches(Row row)
+        {
+            if (keys.contains(row.key))
+                return false;
+            if (numbers.isEmpty())
+                return true;
+            IdValue id = row.id(type);
+            if (id.kind() != Kind.NUMBER || id.number() == null)
+                return true;
+            for (Number number : numbers)
+            {
+                if (Numbers.compare(id.number(), number) == 0)
+                    return false;
+            }
+            return true;
         }
     }
 
@@ -321,6 +358,8 @@ public final class JsonMatcher
         boolean matches(Row row)
         {
             IdValue id = row.id(type);
+            if (id.kind() != bound.kind())
+                return false;
             switch (bound.kind())
             {
                 case STRING:

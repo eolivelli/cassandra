@@ -262,7 +262,7 @@ public final class Encodings
         switch (value.kind())
         {
             case NULL:
-                return new byte[]{ SORT_NULL };
+                return nullSortKey();
             case NUMBER:
                 return numberSortKey(((NumberValue) value).canonical());
             case STRING:
@@ -282,6 +282,14 @@ public final class Encodings
             default:
                 throw new IllegalArgumentException("Unknown kind of value: " + value.kind());
         }
+    }
+
+    /**
+     * The {@link #sortKey} of {@code null}.
+     */
+    public static byte[] nullSortKey()
+    {
+        return new byte[]{ SORT_NULL };
     }
 
     /**

@@ -17,8 +17,10 @@
 package org.apache.cassandra.index.json.query;
 
 /**
- * The operators of a {@link Filter.Condition}. A negation accepts every valid document that the operator does not, but
- * the opposite of a range is another range, which does not accept a missing path either.
+ * The operators of a {@link Filter.Condition}. A negation accepts every valid document that the operator does not, with
+ * two exceptions. The opposite of a range is another range, which does not accept a missing path either. {@link #NE}
+ * and {@link #NOT_IN} compare a number that is the {@code _id} of a Data API document by its value, {@link #EQ} and
+ * {@link #IN} by its key.
  */
 public enum Operator
 {

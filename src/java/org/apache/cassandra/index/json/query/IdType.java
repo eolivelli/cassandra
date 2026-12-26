@@ -19,12 +19,16 @@ package org.apache.cassandra.index.json.query;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
+import java.util.List;
 import javax.annotation.Nullable;
 
 import com.google.common.base.CharMatcher;
 
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.JsonValue.BooleanValue;
 import org.apache.cassandra.index.json.model.JsonValue.DateValue;
@@ -50,16 +54,30 @@ public final class IdType
     private final AbstractType<?> type;
     private final String name;
     private final int maxNumberLength;
-    /** The kind of the values of an ordered type, else {@code null}. */
+    private final IdFormat format;
+    /** The kind of the values of an ordered type, else {@code null}. {@link IdFormat#DATA_API} has several. */
     @Nullable
     private final Kind orderedKind;
 
     /**
-     * @param type of the only column of the partition key
-     * @param maxNumberLength the characters above which a number is unrepresentable
+     * Of keys that hold a value of their CQL type.
      */
     public IdType(AbstractType<?> type, int maxNumberLength)
     {
+        this(type, maxNumberLength, IdFormat.CQL);
+    }
+
+    /**
+     * @param type of the only column of the partition key
+     * @param maxNumberLength the characters above which a number is unrepresentable
+     * @param format one that accepts the type
+     */
+    public IdType(AbstractType<?> type, int maxNumberLength, IdFormat format)
+    {
+        if (!format.accepts(type))
+            throw new IllegalArgumentException("No keys of the format " + format + " in the type " +
+                                               type.asCQL3Type());
+        this.format = format;
         this.type = type;
         this.name = type.asCQL3Type().toString();
         this.maxNumberLength = maxNumberLength;
@@ -102,7 +120,7 @@ public final class IdType
      */
     public boolean isOrdered()
     {
-        return orderedKind != null;
+        return orderedKind != null || format == IdFormat.DATA_API;
     }
 
     /**
@@ -112,6 +130,8 @@ public final class IdType
     @Nullable
     public IdValue value(ByteBuffer key)
     {
+        if (format == IdFormat.DATA_API)
+            return IdFormat.dataApiValue((TupleType) type, key, maxNumberLength);
         return orderedKind == null ? null : new IdValue(orderedKind, orderedValue(key.duplicate()));
     }
 
@@ -202,6 +222,27 @@ public final class IdType
     }
 
     /**
+     * The numbers that {@code $ne} and {@code $nin} leave out by their value: {@code 1} and {@code 1.0} are different
+     * keys and one number.
+     *
+     * @param keys serialized keys that literals give
+     * @return the canonical values of the numbers among them; empty unless the format is {@link IdFormat#DATA_API}
+     */
+    List<Number> numbers(Collection<ByteBuffer> keys)
+    {
+        List<Number> numbers = new ArrayList<>();
+        if (format != IdFormat.DATA_API)
+            return numbers;
+        for (ByteBuffer key : keys)
+        {
+            IdValue value = value(key);
+            if (value.kind() == Kind.NUMBER && value.number() != null)
+                numbers.add(value.number());
+        }
+        return numbers;
+    }
+
+    /**
      * @return the bound of a range, as the value of the key that the literal gives
      */
     IdValue bound(JsonValue literal, ValuePath path) throws InvalidExpressionException
@@ -211,7 +252,22 @@ public final class IdType
         // the text of such a key can be longer than that of the literal, and too long
         if (name.equals("varint") || name.equals("decimal"))
             return new IdValue(Kind.NUMBER, ((NumberValue) literal).canonical());
-        return value(key);
+        return format == IdFormat.DATA_API ? dataApiBound(key, path) : value(key);
+    }
+
+    private IdValue dataApiBound(ByteBuffer key, ValuePath path) throws InvalidExpressionException
+    {
+        IdValue bound = value(key);
+        if (bound.kind() == null)
+            throw InvalidExpressionException.at(path, "Not the partition key of a Data API document: " +
+                                                      "(1, '<string>'), (2, '<number>'), (3, '<true or false>') " +
+                                                      "or (5, '<milliseconds>')");
+        if (bound.kind() == Kind.NULL)
+            throw InvalidExpressionException.at(path, "null has no order: only equality is accepted");
+        if (bound.kind() == Kind.NUMBER && bound.number() == null)
+            throw InvalidExpressionException.at(path, "Number out of range, or with more than " +
+                                                      IdFormat.dataApiNumberLength(maxNumberLength) + " characters");
+        return bound;
     }
 
     /**

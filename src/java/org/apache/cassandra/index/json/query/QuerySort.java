@@ -50,6 +50,7 @@ public final class QuerySort
      * @param sortPaths the sort paths of the table, in the form of {@link EscapedPaths}, each with the nonce of the
      * index that declares it
      * @param sortKeyBytes the bytes of a string that are compared
+     * @param idFormat of the partition key
      * @return {@code null} when the expression has no sort
      * @throws InvalidExpressionException if a path is not a sort path, the keys of the table have no order, or the
      * cursor is not one of this sort
@@ -58,13 +59,14 @@ public final class QuerySort
     public static QuerySort of(QueryExpression expression,
                                TableMetadata table,
                                Map<String, String> sortPaths,
-                               int sortKeyBytes) throws InvalidExpressionException
+                               int sortKeyBytes,
+                               IdFormat idFormat) throws InvalidExpressionException
     {
         Sort sort = expression.sort();
         if (sort == null)
             return null;
 
-        KeyLiterals literals = new KeyLiterals(table, expression.maxNumberLength());
+        KeyLiterals literals = new KeyLiterals(table, expression.maxNumberLength(), idFormat);
         List<Key> keys = new ArrayList<>(sort.keys.size());
         for (Sort.Key key : sort.keys)
         {

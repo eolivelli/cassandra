@@ -53,6 +53,11 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   `maximum_node_connections`, `construction_beam_width`; `pq_code_bytes`; `traversal_codes`, `memory` or `disk`.
   [Section 14.2](07-SEARCH.md) defines them, and the client warnings of its `CREATE INDEX`: racks different from the
   replication factor, `dot_product` for vectors that are not unit length.
+- **`id_format`** says what the partition key holds, for the order of `_id`. Absent, a value of the CQL type of the
+  key, whatever the type is. `data_api`, its only value: the key is the `_id` of a document of the Data API, a type and
+  a text in a `tuple<tinyint, text>`, and has the order of section 5.4. `CREATE INDEX` refuses it unless this is the
+  type of the only partition key column. It is part of the definition, like a path list: an index with it is not equal
+  to one without it. The name can change until the format is frozen.
 - **Which release accepts what.** The first release accepts the document index, with its `sort_paths`. A `path`
   (analyzer, `sortable`, `wildcard`, `values`, vector options) is rejected with an `InvalidRequestException` that names
   the feature. Each feature is enabled when the minimum version of the cluster is a release that ships it; an
@@ -615,7 +620,8 @@ generation is written, every operand type and every negation.
 - Other uses of `_id` (ranges, `$ne`, `$nin`, `_id` under `$or`) are index queries.
 - Composite key: `_id` is not accepted in the expression; the key columns are restricted in CQL.
 - **A tuple is one key column**: with `frozen<tuple<tinyint, text>>`, the key of the Data API, `$eq`, `$in`, `$ne` and
-  `$nin` work, with the CQL literal in a string, `"(1, 'abc')"`; ranges and a sort are errors.
+  `$nin` work, with the CQL literal in a string, `"(1, 'abc')"`; ranges and a sort are errors, unless the index has
+  `id_format: 'data_api'` (below).
 - **A member `_id` of the document is neither indexed nor compared with the key**: `_id` in an expression is always the
   key. The document may have one with any value that JSON and the limits accept, or none.
 
@@ -645,7 +651,7 @@ request, as a range bound too. A range on a type marked "equality only" is an er
 | `timestamp` | `{"$date": n}` | by time |
 | `uuid`, `timeuuid` | `{"$uuid": ".."}` or a string | equality only |
 | `date`, `time`, `inet` | string with what CQL has between the quotes: `"2026-12-22"`, `"127.0.0.1"` | equality only |
-| `blob`, tuples, frozen collections and user-defined types | string with the CQL literal: `"0xcafe"`, `"(1, 'a')"`, `"[1, 2]"` | equality only |
+| `blob`, tuples, frozen collections and user-defined types | string with the CQL literal: `"0xcafe"`, `"(1, 'a')"`, `"[1, 2]"` | equality only; with `id_format`, a `tuple<tinyint, text>` has the order below |
 | geometric and date range types | string with the CQL literal, its quotes included, or its bytes: `"'POINT(1 1)'"`, `"'[2026 TO 2027]'"`, `"0x01.."` | equality only |
 | any other custom type | string with its bytes: `"0xcafe"` | equality only |
 
@@ -679,6 +685,35 @@ request, as a range bound too. A range on a type marked "equality only" is an er
   number. A `text` key can have bytes that are not well-formed UTF-8 (`61c080`), which no literal gives. The typed field
   and the order of a `text` or `ascii` key use its bytes as they are, so it is in ranges and sorts like any other.
 - Equality on a text key is exact at any length; ranges and sort use its prefix, as for any string.
+
+**The keys of the Data API**, with `id_format: 'data_api'`. The literal is the same, the key in a string:
+
+| Key | `_id` | Typed field |
+| :--- | :--- | :--- |
+| `(1, '<text>')` | a string; a `$uuid` or an `$objectId` is the string of its text, in lower case | `s:_id` |
+| `(2, '<number>')` | the number that the text is in JSON, by [section 4.4](02-DOCUMENT-MODEL.md) | `d:_id`, with `l:_id` |
+| `(3, 'true')`, `(3, 'false')` | a boolean | `b:_id` |
+| `(4, 'null')` | null; the order ignores the text, equality does not | none |
+| `(5, '<milliseconds>')` | a date | `t:_id` |
+
+- **A range has the keys of the type of its bound only**, so two bounds of two types match nothing.
+- **The text of a number** is that of the `BigDecimal` that the Data API reads, without zeros at the end of a fraction:
+  `10` gives `(2, '10')`, `10.0` and `1e1` give `(2, '1E+1')`, `0.10` gives `(2, '0.1')`. It can be 4 characters longer
+  than the JSON number, so the limit for a key is `max_number_length` + 4.
+- **`$eq` and `$in` compare the key**: `(2, '10')` and `(2, '1E+1')` are two documents, and each literal finds its own.
+  `$ne` and `$nin` compare a **number by its value**: `{"_id": {"$ne": "(2, '10')"}}` leaves out both. The other types
+  have one text for a value. So `$ne` is not the complement of `$eq` for a number; under a `$not`, `$ne` is the `$eq`
+  on the key, and `$eq` the `$ne` on the value. The Data API does the same with super shredding.
+- **The value of a number is a `long` or a `double`** ([section 4.4](02-DOCUMENT-MODEL.md)), where the Data API compares
+  decimals. Two ids nearer than a `double` can tell are one value for `$ne`, `$nin` and ranges: `$ne` on
+  `123456789012345678901` leaves out the document `123456789012345678902` too, and `$gt` misses it. `$eq` and `$in` tell
+  them apart.
+- **Errors**, as a bound: a null, "null has no order: only equality is accepted"; a tuple that is none of the table; an
+  unrepresentable number. They remain keys for `$eq`, `$ne`, `$in` and `$nin`, where an unrepresentable number is
+  compared as a key only.
+- **Sort**: null, numbers, strings, booleans, dates, the order of the values of a document
+  ([section 10.4](06-READ-PATH.md)). A key that is none of the table is before them, as a missing value is, and outside
+  every range.
 
 ### 5.5 Analyzers on paths
 
@@ -1654,7 +1689,8 @@ Lucene 9.8, one shared machine):
 | equality on arrays and sub-documents | `h:p`: the whole value at the exact path |
 | positional paths (`a.0.b`) | catch-all fields: filters only |
 | `$date`; `$uuid`, `$objectId` | `t:p`; strings, equal to the plain string |
-| `_id` | partition key; equality is a point read (section 5.4) |
+| `_id`: `$eq`, `$in` | partition key; a point read (section 5.4) |
+| `_id`: `$ne`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, sort | the key too, by the value it holds, with the option `id_format` (section 5.4) |
 | sort on several paths, `skip`, limit, `findOne` with sort | [section 10.4](06-READ-PATH.md), on declared sort paths |
 | `countDocuments` with `upperBound` | `SELECT count(*)`, bounded by `count_max_rows`: it fails past the bound. The answer of the Data API, 1,000 with `moreData`, is obtained with a `SELECT` of the key and `LIMIT 1001`: with 1,001 rows the count is 1,000 and there is more |
 | `estimatedDocumentCount` | `json_index_count` without a filter, read from per-segment statistics ([section 11](06-READ-PATH.md)) |
@@ -1681,6 +1717,8 @@ Differences from the Data API:
   - `$elemMatch` (section 5.8), with MongoDB's name, is an addition: the Data API has no condition on one element of an
     array. Ranges look at the value alone, as in the Data API; those of MongoDB look at the elements too;
   - `_id` is accepted under `$or` and several times;
+  - `$ne` and `$nin` on `_id` accept every type; the Data API accepts them for strings and numbers;
+  - ranges on an `_id` that is a `$uuid` or an `$objectId` are those of its string; the Data API has none that work;
   - an empty `$in` under `$or` matches nothing; the Data API drops the clause;
   - `{"$or": []}` and `{"$not": {}}` match nothing; the Data API drops them, so alone they match every document;
   - an empty `$in` beside an `$in` with values, in one conjunction, matches nothing; the Data API drops the empty one.
@@ -1700,8 +1738,7 @@ Differences from the Data API:
     `search_max_limit` rows. A sorted query of the Data API fails when 10,000 documents or more match, and returns at
     most 50 documents, after `skip`, without a page state to read on from;
   - `sort` can also be an array of single-member objects;
-  - a sort by `_id` needs a key with an order (section 5.4): it is refused on the collections of the Data API, whose
-    key is a `tuple<tinyint, text>`;
+  - a sort by `_id` needs a key with an order (section 5.4): the collections of the Data API have it with `id_format`;
   - objects and arrays are groups of their own, unordered inside; the Data API orders them by their content. Strings
     sort by UTF-8 bytes of their first 256 bytes; those of the Data API by all their UTF-16 units, which puts the
     characters above U+FFFF before those from U+E000 on. Ties are broken by token and key; those of the Data API by
@@ -1740,8 +1777,11 @@ Differences from the Data API:
 ### 15.1 How the Data API uses the index
 
 A collection is a table with the key `frozen<tuple<tinyint, text>>`, a `timeuuid` for the conditional writes and the
-document as one JSON column, with one document index.
+document as one JSON column, with one document index, created with the option `'id_format': 'data_api'`.
 
+- **`_id`.** Every operator takes the key as the CQL literal in a string, with the quotes of the text doubled:
+  `{"_id": {"$gt": "(2, '9')"}}`, `{"_id": "(1, 'it''s')"}`. The types are those of the key: 1 string, `$uuid` and
+  `$objectId`, 2 number, 3 boolean, 4 null, 5 date in milliseconds. A range on null is refused by the Data API itself.
 - **Sort paths.** `createCollection` takes an optional list `options.sort.paths`, which becomes the option `sort_paths`.
   A sort whose every path is in the list goes to the index, once it executes sorted queries (phase 4): until then
   `CREATE INDEX` accepts the paths and the documents have their fields, but a query with a sort is refused, on a declared
@@ -1765,7 +1805,7 @@ The state on 26 December 2026, from 43 suites of integration tests of the Data A
 
 | Cause of the failures | Number |
 | :--- | :--- |
-| a feature that the index does not have: vector, `$vectorize`, reranking, `$lexical`, ranges on `_id` | 146 |
+| a feature that the index does not have: vector, `$vectorize`, reranking, `$lexical`, ranges on `_id` (added since) | 146 |
 | the environment of the run | 18 |
 | a difference by design: the two of `indexing` above | 3 |
 

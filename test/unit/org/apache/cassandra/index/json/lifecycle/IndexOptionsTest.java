@@ -24,6 +24,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.query.IdFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -309,6 +310,24 @@ public class IndexOptionsTest
     }
 
     @Test
+    public void testIdFormat()
+    {
+        Map<String, String> completed = complete(options(), DEFAULTS);
+        assertThat(completed).doesNotContainKey("id_format");
+        assertThat(IndexOptions.validate(completed).idFormat()).isEqualTo(IdFormat.CQL);
+
+        completed = complete(options("id_format", "data_api"), DEFAULTS);
+        assertThat(completed).containsEntry("id_format", "data_api");
+        assertThat(IndexOptions.validate(completed).idFormat()).isEqualTo(IdFormat.DATA_API);
+
+        for (String value : new String[]{ "", "cql", "DATA_API" })
+            assertThatThrownBy(() -> complete(options("id_format", value), DEFAULTS))
+            .isInstanceOf(InvalidRequestException.class).hasMessageContaining("id_format");
+        assertThatThrownBy(() -> complete(options("path", "a", "id_format", "data_api"), DEFAULTS))
+        .isInstanceOf(InvalidRequestException.class).hasMessageContaining("id_format");
+    }
+
+    @Test
     public void testSameDefinition()
     {
         Map<String, String> first = complete(options("dedicated_paths", "a, b"), DEFAULTS);
@@ -327,6 +346,12 @@ public class IndexOptionsTest
                                                                DEFAULTS);
         otherLimit.put("target", "doc");
         assertThat(IndexOptions.sameDefinition(first, otherLimit)).isFalse();
+
+        Map<String, String> otherFormat = complete(options("dedicated_paths", "a, b", "id_format", "data_api"),
+                                                   DEFAULTS);
+        otherFormat.put("target", "doc");
+        assertThat(IndexOptions.sameDefinition(first, otherFormat)).isFalse();
+        assertThat(IndexOptions.sameDefinition(otherFormat, new HashMap<>(otherFormat))).isTrue();
 
         Map<String, String> path = complete(options("path", "a", "sortable", "true"), DEFAULTS);
         path.put("target", "doc");

@@ -634,7 +634,8 @@ public final class QueryBuilder
             case NOT_IN:
             {
                 Set<ByteBuffer> keys = ids.keys(condition);
-                return keys.isEmpty() ? VALID_DOCUMENTS : validExcept(keyTerms(keys));
+                return keys.isEmpty() ? VALID_DOCUMENTS
+                                      : validExcept(excludedKeys(keys, ids.excludedNumbers(condition)));
             }
             case GT:
             case GTE:
@@ -677,6 +678,17 @@ public final class QueryBuilder
             default:
                 throw new IllegalArgumentException("No range on a key of the kind " + bound.kind());
         }
+    }
+
+    private static QueryDescription excludedKeys(Set<ByteBuffer> keys, List<Number> numbers)
+    {
+        if (numbers.isEmpty())
+            return keyTerms(keys);
+        Union union = new Union();
+        union.add(keyTerms(keys));
+        for (Number number : numbers)
+            addNumber(union, Fields.ID_NUMBER, Fields.ID_LARGE_LONG, number);
+        return union.build();
     }
 
     private static QueryDescription keyTerms(Set<ByteBuffer> keys)

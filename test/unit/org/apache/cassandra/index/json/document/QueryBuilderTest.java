@@ -25,6 +25,8 @@ import java.util.List;
 import com.google.common.base.Strings;
 import org.junit.Test;
 
+import org.apache.cassandra.db.marshal.ByteType;
+import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.DocumentDescription;
@@ -39,6 +41,7 @@ import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
 import org.apache.cassandra.index.json.model.TypedValueEncoder;
 import org.apache.cassandra.index.json.query.IdConditions;
+import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.index.json.query.IdType;
 import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
@@ -655,6 +658,49 @@ public class QueryBuilderTest
         String longKey = Strings.repeat("k", 2_000);
         assertQuery("{\"_id\":\"" + longKey + "\"}", Kind.DEDICATED,
                     and(List.of(VALID, QueryDescription.terms(FieldDescription.KEY, List.of(keyTerm(longKey))))));
+    }
+
+    /**
+     * The matcher would refuse the documents that the query selects in excess, so only this shows them.
+     */
+    @Test
+    public void testDataApiId() throws Exception
+    {
+        TupleType type = new TupleType(List.of(ByteType.instance, UTF8Type.instance));
+        IdType ids = new IdType(type, MAX_NUMBER_LENGTH, IdFormat.DATA_API);
+        QueryDescription one = dataApiKeys(type, "2:1");
+        assertThat(idQuery(ids, "{\"_id\":\"(2, '1')\"}")).isEqualTo(and(List.of(VALID, one)));
+        // the number in any form
+        QueryDescription anyOne = QueryDescription.doubles(Fields.ID_NUMBER, List.of(1.0));
+        assertThat(idQuery(ids, "{\"_id\":{\"$ne\":\"(2, '1')\"}}")).isEqualTo(andNot(VALID, or(List.of(anyOne, one))));
+        long large = 9007199254740993L;
+        assertThat(idQuery(ids, "{\"_id\":{\"$nin\":[\"(2, '1')\",\"(2, '" + large + "')\",\"(3, 'true')\"]}}"))
+        .isEqualTo(andNot(VALID, or(List.of(QueryDescription.longs(Fields.ID_LARGE_LONG, List.of(large)), anyOne,
+                                            dataApiKeys(type, "2:1", "2:" + large, "3:true")))));
+        // the other types have no other form, nor has a number that is not representable
+        assertThat(idQuery(ids, "{\"_id\":{\"$ne\":\"(1, '1')\"}}")).isEqualTo(andNot(VALID, dataApiKeys(type, "1:1")));
+        assertThat(idQuery(ids, "{\"_id\":{\"$ne\":\"(2, '1e400')\"}}"))
+        .isEqualTo(andNot(VALID, dataApiKeys(type, "2:1e400")));
+        // a range reads the field of the type of its bound
+        assertThat(idQuery(ids, "{\"_id\":{\"$gt\":\"(1, 'a')\"}}"))
+        .isEqualTo(termRange(Fields.ID_STRING, utf8("a"), false, null, false));
+    }
+
+    private static QueryDescription idQuery(IdType ids, String filter) throws Exception
+    {
+        QueryExpression expression = parse(filter);
+        QueryDescription query = new QueryBuilder(settings()).prepare(expression.filter(),
+                                                                      new IdConditions(expression, ids))
+                                                             .bind(paths(Kind.DEDICATED));
+        return ((QueryDescription.Or) query).members().get(0);
+    }
+
+    private static QueryDescription dataApiKeys(TupleType type, String... keys)
+    {
+        List<Bytes> terms = new ArrayList<>();
+        for (String key : keys)
+            terms.add(Bytes.wrap(Encodings.keyTerm(type.fromString(key))));
+        return QueryDescription.terms(FieldDescription.KEY, terms);
     }
 
     /**

@@ -51,12 +51,15 @@ final class KeyLiterals
     /** One for each column of the partition key. */
     private final List<IdType> types = new ArrayList<>();
 
-    KeyLiterals(TableMetadata table, int maxNumberLength)
+    /**
+     * @param idFormat {@link IdFormat#CQL} for a key of several columns
+     */
+    KeyLiterals(TableMetadata table, int maxNumberLength, IdFormat idFormat)
     {
         this.table = table;
         this.maxNumberLength = maxNumberLength;
         for (ColumnMetadata column : table.partitionKeyColumns())
-            types.add(new IdType(column.type, maxNumberLength));
+            types.add(new IdType(column.type, maxNumberLength, idFormat));
     }
 
     /**

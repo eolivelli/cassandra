@@ -826,6 +826,129 @@ _doc MARK 01
 s:_id KEYWORD 00f09f9880
 o:_id SORT_KEY 2800f09f9880
 
+== Data API key: string
+settings max_exact_bytes=64 sort_key_bytes=16 max_document_bytes=10 id=tuple<tinyint, text> id_format=data_api
+json {}
+term 000000000101000000113031323334353637383961626364656667
+key 0000000101000000113031323334353637383961626364656667
+token fffffffffffffffe
+_ver VERSION 00060a24181e4000000000006553f16400000064000000006553f10044136fa355b3678a1146ad16f7e8649e
+_ldt INDEXED_LONG_VALUE 000000006553f164
+_pb INDEXED_LONG_VALUE 000000006553f100
+_epoch INDEXED_LONG_VALUE 0000050000000001
+_doc MARK 01
+s:_id KEYWORD 3031323334353637383961626364656667
+o:_id SORT_KEY 2830313233343536373839616263646566
+
+== Data API key: whole number
+settings max_exact_bytes=64 sort_key_bytes=16 max_document_bytes=10 id=tuple<tinyint, text> id_format=data_api
+json {}
+term 00000000010200000003392e30
+key 000000010200000003392e30
+token fffffffffffffffe
+_ver VERSION 00060a24181e4000000000006553f16400000064000000006553f10044136fa355b3678a1146ad16f7e8649e
+_ldt INDEXED_LONG_VALUE 000000006553f164
+_pb INDEXED_LONG_VALUE 000000006553f100
+_epoch INDEXED_LONG_VALUE 0000050000000001
+_doc MARK 01
+d:_id DOUBLE 4022000000000000
+o:_id SORT_KEY 20c022000000000000
+
+== Data API key: fraction
+settings max_exact_bytes=64 sort_key_bytes=16 max_document_bytes=10 id=tuple<tinyint, text> id_format=data_api
+json {}
+term 00000000010200000003302e31
+key 000000010200000003302e31
+token fffffffffffffffe
+_ver VERSION 00060a24181e4000000000006553f16400000064000000006553f10044136fa355b3678a1146ad16f7e8649e
+_ldt INDEXED_LONG_VALUE 000000006553f164
+_pb INDEXED_LONG_VALUE 000000006553f100
+_epoch INDEXED_LONG_VALUE 0000050000000001
+_doc MARK 01
+d:_id DOUBLE 3fb999999999999a
+o:_id SORT_KEY 20bfb999999999999a
+
+== Data API key: number beyond a long
+settings max_exact_bytes=64 sort_key_bytes=16 max_document_bytes=10 id=tuple<tinyint, text> id_format=data_api
+json {}
+term 0000000001020000000531452b3139
+key 00000001020000000531452b3139
+token fffffffffffffffe
+_ver VERSION 00060a24181e4000000000006553f16400000064000000006553f10044136fa355b3678a1146ad16f7e8649e
+_ldt INDEXED_LONG_VALUE 000000006553f164
+_pb INDEXED_LONG_VALUE 000000006553f100
+_epoch INDEXED_LONG_VALUE 0000050000000001
+_doc MARK 01
+d:_id DOUBLE 43e158e460913d00
+o:_id SORT_KEY 20c3e158e460913d00
+
+== Data API key: number that is not representable
+settings max_exact_bytes=64 sort_key_bytes=16 max_document_bytes=10 id=tuple<tinyint, text> id_format=data_api
+json {}
+term 0000000001020000000631452b343030
+key 00000001020000000631452b343030
+token fffffffffffffffe
+_ver VERSION 00060a24181e4000000000006553f16400000064000000006553f10044136fa355b3678a1146ad16f7e8649e
+_ldt INDEXED_LONG_VALUE 000000006553f164
+_pb INDEXED_LONG_VALUE 000000006553f100
+_epoch INDEXED_LONG_VALUE 0000050000000001
+_doc MARK 01
+o:_id SORT_KEY 20ffffffffffffffff
+
+== Data API key: boolean
+settings max_exact_bytes=64 sort_key_bytes=16 max_document_bytes=10 id=tuple<tinyint, text> id_format=data_api
+json {}
+term 0000000001030000000474727565
+key 00000001030000000474727565
+token fffffffffffffffe
+_ver VERSION 00060a24181e4000000000006553f16400000064000000006553f10044136fa355b3678a1146ad16f7e8649e
+_ldt INDEXED_LONG_VALUE 000000006553f164
+_pb INDEXED_LONG_VALUE 000000006553f100
+_epoch INDEXED_LONG_VALUE 0000050000000001
+_doc MARK 01
+b:_id BOOLEAN 01
+o:_id SORT_KEY 4001
+
+== Data API key: null
+settings max_exact_bytes=64 sort_key_bytes=16 max_document_bytes=10 id=tuple<tinyint, text> id_format=data_api
+json {}
+term 000000000104000000046e756c6c
+key 0000000104000000046e756c6c
+token fffffffffffffffe
+_ver VERSION 00060a24181e4000000000006553f16400000064000000006553f10044136fa355b3678a1146ad16f7e8649e
+_ldt INDEXED_LONG_VALUE 000000006553f164
+_pb INDEXED_LONG_VALUE 000000006553f100
+_epoch INDEXED_LONG_VALUE 0000050000000001
+_doc MARK 01
+o:_id SORT_KEY 18
+
+== Data API key: date
+settings max_exact_bytes=64 sort_key_bytes=16 max_document_bytes=10 id=tuple<tinyint, text> id_format=data_api
+json {}
+term 000000000105000000022d35
+key 0000000105000000022d35
+token fffffffffffffffe
+_ver VERSION 00060a24181e4000000000006553f16400000064000000006553f10044136fa355b3678a1146ad16f7e8649e
+_ldt INDEXED_LONG_VALUE 000000006553f164
+_pb INDEXED_LONG_VALUE 000000006553f100
+_epoch INDEXED_LONG_VALUE 0000050000000001
+_doc MARK 01
+t:_id LONG fffffffffffffffb
+o:_id SORT_KEY 487ffffffffffffffb
+
+== Data API key: unknown type
+settings max_exact_bytes=64 sort_key_bytes=16 max_document_bytes=10 id=tuple<tinyint, text> id_format=data_api
+json {}
+term 0000000001060000000161
+key 00000001060000000161
+token fffffffffffffffe
+_ver VERSION 00060a24181e4000000000006553f16400000064000000006553f10044136fa355b3678a1146ad16f7e8649e
+_ldt INDEXED_LONG_VALUE 000000006553f164
+_pb INDEXED_LONG_VALUE 000000006553f100
+_epoch INDEXED_LONG_VALUE 0000050000000001
+_doc MARK 01
+o:_id SORT_KEY 10
+
 == 4 values, depth 3, 5 characters of path
 settings max_indexed_values=4 max_depth=3 max_path_length=5
 json {"a":{"b":{"c":1}},"long66":1,"r":[1,2,3],"x":1}
