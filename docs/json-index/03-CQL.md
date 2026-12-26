@@ -53,13 +53,15 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   `maximum_node_connections`, `construction_beam_width`; `pq_code_bytes`; `traversal_codes`, `memory` or `disk`.
   [Section 14.2](07-SEARCH.md) defines them, and the client warnings of its `CREATE INDEX`: racks different from the
   replication factor, `dot_product` for vectors that are not unit length.
-- **Which release accepts what.** The first release accepts the document index without `sort_paths`. A `path` (analyzer,
-  `sortable`, `wildcard`, `values`, vector options) and `sort_paths` are rejected with an `InvalidRequestException` that
-  names the feature. Each feature is enabled when the minimum version of the cluster is a release that ships it; an
+- **Which release accepts what.** The first release accepts the document index, with its `sort_paths`. A `path`
+  (analyzer, `sortable`, `wildcard`, `values`, vector options) is rejected with an `InvalidRequestException` that names
+  the feature. Each feature is enabled when the minimum version of the cluster is a release that ships it; an
   unknown minimum is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but
   cannot tell an HCD 2 build without the index from one with it: `json_index.allow_create` stays false until every node
   runs a release with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A
-  table indexed with the first release gets sort paths later through path indexes with `sortable`. A path index already
+  table gets further sort paths later through path indexes with `sortable`. The documents have the fields of the sort
+  paths from the creation of the index, whether or not the release executes sorted queries: one that does not refuses
+  the query, not the option. A path index already
   in the schema whose feature the release does not have (a node rolled back from a later release) is registered as not
   queryable, with a log line; it never fails the table. When it has `dimension`, its path stays a vector path for
   validation and for the walk ([section 14.2](07-SEARCH.md)).
@@ -122,6 +124,14 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - `sort_paths`, `dedicated_paths` and `value_paths` accept no all-digit segment, no `_id`, and no segment starting with
   `$`; `path` accepts `$lexical` (analyzer) and `$vector` (vector index) besides. The `path` of a wildcard index, or of
   an index with `values`, follows the rule of `dedicated_paths`. A path of `value_paths` may be in any other list too;
+- the schema keeps each list in its **normalized form**: the entries in the order of the statement, separated by a comma
+  and a space, escaped where the rules above need it and nowhere else. A list that was not given is absent. This is what
+  a client reads, in the map `options` of `system_schema.indexes`, in the metadata of the drivers and in `DESCRIBE`:
+  `'price,address.city ,a&.b, c&,d'` reads back as `price, address.city, a&.b, c&,d`, four paths. To read a list, split
+  it at the commas that no `&` escapes (`&&` is an escaped `&`), drop the space after each comma, and replace `&,` and
+  `&*` by the character alone, and `& ` by a space: the result is the path as the `sort` and the filters of section 5.2
+  write it, with `&.` and `&&` kept. The sort paths of a table are those of the document index and the `path` of each
+  index with `sortable`;
 - lists are compared as **sets** of normalized entries: order and spaces do not matter. A duplicate is an error, and
   so is a path that is both in `sort_paths` and in `dedicated_paths`: a sort path is already dedicated. A path of
   `dedicated_paths` can become a sort path later, through a path index with `sortable`;

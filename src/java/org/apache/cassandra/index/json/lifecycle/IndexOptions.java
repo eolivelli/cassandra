@@ -587,8 +587,6 @@ public final class IndexOptions
     @Nullable
     public String laterFeature()
     {
-        if (!sortPaths.isEmpty())
-            return "sort paths (the option " + SORT_PATHS + ')';
         if (isVectorIndex())
             return "vector indexes";
         if (hasAnalyzer())

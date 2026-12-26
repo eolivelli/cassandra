@@ -35,7 +35,7 @@ document. This document holds sections 2, 3; section numbers are shared by all t
 | every node of the cluster runs a release that has the index, and `storage_compatibility_mode` of the coordinator is not before 5. An unknown minimum version is a rejection | statement |
 | the operator has set `json_index.allow_create` on the coordinator of the statement | statement |
 | an index without `path`: the table has no document index yet. A path index: the table has a document index, on the same column | statement |
-| every feature the options use is in the releases of all the nodes ([section 5.1](03-CQL.md)). The first release accepts the document index only, without `sort_paths` | statement |
+| every feature the options use is in the releases of all the nodes ([section 5.1](03-CQL.md)). The first release accepts the document index only | statement |
 
 **Where the rules are checked.**
 

@@ -854,6 +854,33 @@ public class JsonQueryTest extends CQLTester
             assertThat(EngineProbe.openViews(engine)).isZero();
     }
 
+    /** A sort by a declared path is read and refused, a path that is not declared is an error of the expression. */
+    @Test
+    public void testSortIsNotExecuted() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text, other int)");
+        indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex' " +
+                                     "WITH OPTIONS = {'sort_paths': 'age, address.zip'}");
+        index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        awaitStatus(Index.Status.BUILD_SUCCEEDED);
+        writeRows();
+        refresh();
+
+        for (String filter : new String[]{ "{}", "{\"age\": {\"$gt\": 5}}", "{\"_id\": {\"$in\": [3, 8]}}" })
+        {
+            assertThatThrownBy(() -> query("{\"filter\": " + filter + ", \"sort\": {\"age\": 1, \"address.zip\": -1}}"))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("this release does not execute sorted queries yet");
+        }
+        assertThatThrownBy(() -> query("{\"sort\": {\"name\": 1}}"))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessageContaining("Not a sort path of the table, at path 'sort.name'");
+        // the filters on the sort paths have their answers
+        String filter = "{\"filter\": {\"age\": {\"$gt\": 5}, \"address.zip\": {\"$lt\": 1020}}}";
+        assertThat(query(filter)).isNotEmpty().isEqualTo(expected(filter));
+    }
+
     private void injectPathIndex(String name, String path)
     {
         Map<String, String> options = new HashMap<>();

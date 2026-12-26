@@ -525,7 +525,7 @@ names. Rows H are owner decisions; rows K record the choices that complete them.
 | N79 | The alert thresholds are starting points. Section [21.1](09-OPERATIONS.md). |
 | N80 | The checked range build is in phase 1, since a pending sstable that was compacted away needs it; phase 2 has the builds of streams, repair and import, with resume, share and reports by source. Refines E29. Section 16. |
 | N81 | In phase 1 a corrupt shard, a lost journal and an `enable` that needs a rebuild leave ranges "not indexed" until a range build ends: plain for a shard replaced by an empty one, checked otherwise. The shard rebuild beside the serving one is phase 2. Confirmed by H6. Section 16. |
-| N82 | The first release rejects `path` and `sort_paths` at `CREATE INDEX`, naming the feature; each feature is enabled by the cluster's minimum version. Section [5.1](03-CQL.md). |
+| N82 | The first release rejects `path` at `CREATE INDEX`, naming the feature, and accepts `sort_paths`; each feature is enabled by the cluster's minimum version. Section [5.1](03-CQL.md). |
 | N83 | Vector stores have their own format version, frozen at the release that ships vector search; format 1.0 only reserves the document fields for vectors. Sections [14.2](07-SEARCH.md), [19.2](09-OPERATIONS.md). |
 | N84 | A `"refresh": "wait_for"` read over its limits fails with `INDEX_OVERLOADED`, which is retriable on another replica. Section [6.4](04-WRITE-PATH.md). |
 | N85 | Replicas report queue pressure in the custom parameters of the write response, not in gossip; the coordinator keeps the last value for a short time. Section [6.3](04-WRITE-PATH.md), row C9. Only the replicas of the coordinator's datacenter count (H1). Refined by K86. |

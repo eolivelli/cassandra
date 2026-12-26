@@ -42,6 +42,19 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
+import org.apache.lucene.index.BinaryDocValues;
+import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.FieldInfo;
+import org.apache.lucene.index.LeafReader;
+import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.index.SortedDocValues;
+import org.apache.lucene.index.SortedNumericDocValues;
+import org.apache.lucene.index.SortedSetDocValues;
+import org.apache.lucene.search.DocIdSetIterator;
+import org.apache.lucene.store.Directory;
+import org.apache.lucene.store.FSDirectory;
+import org.apache.lucene.util.BytesRef;
+import org.apache.lucene.util.NumericUtils;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -68,6 +81,7 @@ import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.DocumentKey;
+import org.apache.cassandra.index.json.engine.FieldDescription;
 import org.apache.cassandra.index.json.engine.PinnedCommit;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.SearchCursor;
@@ -75,7 +89,11 @@ import org.apache.cassandra.index.json.engine.SearchRequest;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.StoredDocument;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.model.Encodings;
+import org.apache.cassandra.index.json.model.JsonValue;
+import org.apache.cassandra.index.json.model.JsonValue.NumberValue;
 import org.apache.cassandra.index.json.model.PathTree;
+import org.apache.cassandra.index.json.model.TypedValueEncoder;
 import org.apache.cassandra.index.json.query.FilterLimits;
 import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.IdType;
@@ -101,6 +119,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -606,6 +625,147 @@ public class LiveShardsTest extends CQLTester
 
         // building, never queryable: the row written before the index is missing
         assertNotQueryable(index, null);
+    }
+
+    /**
+     * The sort paths of a statement are declared paths of every shard, and each document has their sort keys, that of a
+     * missing value included, and the values of the aggregations.
+     */
+    @Test
+    public void testFieldsOfTheSortPaths() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndexAsync(String.format(CREATE, "docs") + " WITH OPTIONS = {'sort_paths': 'n, a&.b.c, s&,t', " +
+                         "'sort_key_bytes': '16', 'max_paths': '0'}");
+        JsonIndex index = awaitInitialized("docs");
+        assertThat(live(index).shards()).allSatisfy(shard -> {
+            for (String path : List.of("n", "a&.b.c", "s,t"))
+                assertThat(shard.dedicatedPaths().find(path).isDeclared()).as(path).isTrue();
+        });
+
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"n\":5,\"a.b\":{\"c\":\"0123456789abcdefg\"}," +
+                "\"s,t\":[1,\"x\",{\"$date\":7}],\"other\":1}')");
+        execute("INSERT INTO %s (k, doc) VALUES (2, '{\"n\":null,\"other\":1}')");
+        execute("INSERT INTO %s (k, doc) VALUES (3, '{}')");
+        awaitApplied(index);
+        flush();
+
+        String nonce = index.lifecycle().view().nonce();
+        String missing = "10";
+        String isNull = "18";
+        NumberValue five = NumberValue.parse("5", 100);
+        String typedFive = hex(new TypedValueEncoder(1024).typedValue(five));
+
+        Map<String, List<String>> all = new TreeMap<>();
+        // the undeclared path has no field of its own: max_paths leaves it no room
+        all.put("d:n", List.of("5.0"));
+        all.put("o:" + nonce + ":n", List.of(hex(Encodings.sortKey(five, 16))));
+        all.put("an:" + nonce + ":n", List.of("5.0"));
+        all.put("as:" + nonce + ":n", List.of(typedFive));
+        all.put("o:" + nonce + ":a&.b.c", List.of(hex(Encodings.stringSortKey("0123456789abcdefg", 16))));
+        all.put("o:" + nonce + ":s,t", List.of(hex(Encodings.containerSortKey(JsonValue.Kind.ARRAY))));
+        all.put("an:" + nonce + ":s,t", List.of("1.0"));
+        all.put("at:" + nonce + ":s,t", List.of("7"));
+        Map<String, List<String>> values = committedValues(index, 1);
+        // the typed values of the strings and of the array: their encoding has tests of its own
+        assertThat(values.remove("as:" + nonce + ":a&.b.c")).hasSize(1);
+        assertThat(values.remove("as:" + nonce + ":s,t")).hasSize(3);
+        assertThat(values).isEqualTo(all);
+
+        assertThat(committedValues(index, 2)).isEqualTo(sortKeys(nonce, isNull, missing, missing));
+        assertThat(committedValues(index, 3)).isEqualTo(sortKeys(nonce, missing, missing, missing));
+    }
+
+    private static Map<String, List<String>> sortKeys(String nonce, String n, String abc, String st)
+    {
+        return Map.of("o:" + nonce + ":n", List.of(n),
+                      "o:" + nonce + ":a&.b.c", List.of(abc),
+                      "o:" + nonce + ":s,t", List.of(st));
+    }
+
+    /**
+     * @return the values per document of the fields of the sort paths and of the numbers of the dedicated paths, by
+     * field, that the last commit has for the key
+     */
+    private static Map<String, List<String>> committedValues(JsonIndex index, int key) throws IOException
+    {
+        Map<String, List<String>> values = new TreeMap<>();
+        for (IndexShard shard : live(index).shards())
+        {
+            try (PinnedCommit commit = shard.engine().pinLastCommit();
+                 Directory directory = FSDirectory.open(commit.files().iterator().next().getParent());
+                 DirectoryReader reader = DirectoryReader.open(directory))
+            {
+                for (LeafReaderContext segment : reader.leaves())
+                {
+                    int document = document(segment.reader(), documentKey(key));
+                    if (document != DocIdSetIterator.NO_MORE_DOCS)
+                        addValues(segment.reader(), document, values);
+                }
+            }
+        }
+        return values;
+    }
+
+    private static int document(LeafReader reader, DocumentKey key) throws IOException
+    {
+        BinaryDocValues keys = reader.getBinaryDocValues(FieldDescription.KEY.name());
+        int document = keys.nextDoc();
+        while (document != DocIdSetIterator.NO_MORE_DOCS && !hex(keys.binaryValue()).equals(hex(key.key().array())))
+            document = keys.nextDoc();
+        return document;
+    }
+
+    private static void addValues(LeafReader reader, int document, Map<String, List<String>> values) throws IOException
+    {
+        for (FieldInfo field : reader.getFieldInfos())
+        {
+            String tag = field.name.substring(0, field.name.indexOf(':') + 1);
+            // _id has fields of its own, whatever the options
+            if (!Set.of("o:", "an:", "at:", "as:", "d:").contains(tag) || field.name.endsWith(":_id"))
+                continue;
+            List<String> found = new ArrayList<>();
+            if (tag.equals("o:"))
+            {
+                SortedDocValues keys = reader.getSortedDocValues(field.name);
+                if (keys.advanceExact(document))
+                    found.add(hex(keys.lookupOrd(keys.ordValue())));
+            }
+            else if (tag.equals("as:"))
+            {
+                SortedSetDocValues scalars = reader.getSortedSetDocValues(field.name);
+                if (scalars.advanceExact(document))
+                {
+                    for (int i = 0; i < scalars.docValueCount(); i++)
+                        found.add(hex(scalars.lookupOrd(scalars.nextOrd())));
+                }
+            }
+            else
+            {
+                SortedNumericDocValues numbers = reader.getSortedNumericDocValues(field.name);
+                if (numbers.advanceExact(document))
+                {
+                    for (int i = 0; i < numbers.docValueCount(); i++)
+                    {
+                        long value = numbers.nextValue();
+                        found.add(tag.equals("at:") ? String.valueOf(value)
+                                                    : String.valueOf(NumericUtils.sortableLongToDouble(value)));
+                    }
+                }
+            }
+            if (!found.isEmpty())
+                values.put(field.name, found);
+        }
+    }
+
+    private static String hex(byte[] bytes)
+    {
+        return Hex.bytesToHex(bytes);
+    }
+
+    private static String hex(BytesRef bytes)
+    {
+        return Hex.bytesToHex(bytes.bytes, bytes.offset, bytes.length);
     }
 
     /**

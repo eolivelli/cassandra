@@ -191,7 +191,7 @@ public class IndexOptionsTest
 
         IndexOptions sorted = IndexOptions.validate(complete(options("sort_paths", "b, a"), DEFAULTS));
         assertThat(sorted.sortPaths().normalized()).containsExactly("b", "a");
-        assertThat(sorted.laterFeature()).isEqualTo("sort paths (the option sort_paths)");
+        assertThat(sorted.laterFeature()).isNull();
     }
 
     private static String paths(int count)

@@ -865,12 +865,51 @@ public class JsonIndexTest extends CQLTester
         .hasMessage(message);
     }
 
+    /** The rules of the sort paths of a statement, and what a client reads of them in the schema. */
     @Test
-    public void testDocumentIndexOfLaterRelease()
+    public void testSortPaths() throws Throwable
     {
-        createDocumentTable();
-        assertRefused(String.format(CREATE, "i") + " WITH OPTIONS = {'sort_paths': 'a'}",
-                      "This release of the JSON index does not support sort paths (the option sort_paths)");
+        String table = createDocumentTable();
+        String create = "CREATE CUSTOM INDEX i ON %%s (doc) USING 'JsonIndex' WITH OPTIONS = {'sort_paths': '%s'}";
+        assertRefused(String.format(create, "_id"), "The option sort_paths accepts no path of _id, but has '_id'");
+        assertRefused(String.format(create, "a, b, a "), "The option sort_paths has the path 'a' twice");
+        assertRefused(String.format(create, "a.*"), "The option sort_paths accepts no wildcard, but has 'a.*'");
+        assertRefused(String.format(create, "a.0"),
+                      "The option sort_paths accepts no all-digit segment, but has 'a.0'");
+        assertRefused(String.format(create, "$vector"),
+                      "The option sort_paths accepts no segment that starts with $, but has '$vector'");
+        assertRefused(String.format(create, ""), "The option sort_paths has an empty entry");
+        assertRefused(String.format(create, paths(65)), "The option sort_paths has 65 paths, more than 64");
+        assertRefused(String.format(create, "a', 'dedicated_paths': 'b, a"),
+                      "The path 'a' is in both sort_paths and dedicated_paths: a sort path is already dedicated");
+        assertThat(currentTableMetadata().indexes.size()).isZero();
+
+        String normalized = "price, address.city, a&.b, c&,d, e&*";
+        executeNet(String.format(create, " price,address.city ,  a&.b, c&,d,e&*"));
+        assertServing("i");
+        assertThat(executeNet("SELECT options FROM system_schema.indexes WHERE keyspace_name = ? AND table_name = ? " +
+                              "AND index_name = 'i'", KEYSPACE, table).one()
+                                                                      .getMap("options", String.class, String.class))
+        .containsEntry("sort_paths", normalized)
+        .containsEntry("sort_key_bytes", "256");
+        assertThat(sessionNet().getCluster().getMetadata().getKeyspace(KEYSPACE).getTable(table).getIndex("i")
+                               .getOption("sort_paths")).isEqualTo(normalized);
+        assertThat(executeNet("DESCRIBE INDEX " + KEYSPACE + ".i").one().getString("create_statement"))
+        .contains("'sort_paths': '" + normalized + '\'');
+
+        // the same paths in another order are the same definition, and the first order stays
+        execute("CREATE CUSTOM INDEX IF NOT EXISTS other_name ON %s (doc) USING 'JsonIndex' " +
+                "WITH OPTIONS = {'sort_paths': 'e&*, a&.b, c&,d, address.city, price'}");
+        assertThat(currentTableMetadata().indexes.size()).isEqualTo(1);
+        assertThat(currentTableMetadata().indexes.get("i").get().options).containsEntry("sort_paths", normalized);
+
+        // the most paths that a table can have, and an index without any
+        execute("DROP INDEX " + KEYSPACE + ".i");
+        execute(String.format(create, paths(64)));
+        assertServing("i");
+        execute("DROP INDEX " + KEYSPACE + ".i");
+        createDocumentIndex("i", "");
+        assertThat(currentTableMetadata().indexes.get("i").get().options).doesNotContainKey("sort_paths");
     }
 
     @Test

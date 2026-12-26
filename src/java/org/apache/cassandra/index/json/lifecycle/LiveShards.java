@@ -207,6 +207,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         List<DedicatedPath> declared = new ArrayList<>();
         for (String path : options.dedicatedPaths().escaped())
             declared.add(new DedicatedPath(path, true, false));
+        for (SortPath path : sortPaths)
+            declared.add(new DedicatedPath(path.path(), true, false));
         int maxPaths = options.number(IndexOptions.MAX_PATHS);
 
         List<IndexShard> shards = new ArrayList<>(planned.size());
