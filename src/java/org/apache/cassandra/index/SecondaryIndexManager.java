@@ -300,16 +300,23 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
     }
 
     /**
-     * Drops and adds new indexes associated with the underlying CF
+     * Drops and adds new indexes associated with the underlying CF.
+     * <p>
+     * An index whose class changed under the same name, as when a drop and a creation reach this node as one schema
+     * change, is dropped and created too. Until the new one is registered the name has no instance, as between a drop
+     * and a creation; if the new one cannot be instantiated, none is left.
      */
     public void reload()
     {
         // figure out what needs to be added and dropped.
         Indexes tableIndexes = baseCfs.metadata().indexes;
-        indexes.keySet()
-               .stream()
-               .filter(indexName -> !tableIndexes.has(indexName))
-               .forEach(this::removeIndex);
+        for (Index index : indexes.values())
+        {
+            IndexMetadata registered = index.getIndexMetadata();
+            Optional<IndexMetadata> updated = tableIndexes.get(registered.name);
+            if (!updated.isPresent() || !updated.get().getIndexClassName().equals(registered.getIndexClassName()))
+                removeIndex(registered.name);
+        }
 
         // we call add for every index definition in the collection as
         // some may not have been created here yet, only added to schema

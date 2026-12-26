@@ -27,11 +27,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
@@ -72,6 +74,7 @@ import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.notifications.SSTableAddedNotification;
 import org.apache.cassandra.notifications.SSTableListChangedNotification;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
@@ -89,6 +92,7 @@ import org.mockito.Mockito;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -820,6 +824,166 @@ public class SecondaryIndexManagerTest extends CQLTester
             JVMStabilityInspector.replaceKiller(originalKiller);
             TestingIndex.shouldFailBuild = false;
             TestingIndex.failedBuildTrowable = null;
+        }
+    }
+
+    /**
+     * A drop and a creation under one name that arrive as one schema change replace the instance when the class
+     * differs.
+     */
+    @Test
+    public void indexIsReplacedWhenItsClassChangesUnderTheSameName() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        execute("INSERT INTO %s (a, b, c) VALUES (1, 2, 3)");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+        IndexMetadata legacy = IndexMetadata.fromSchemaMetadata("replaced",
+                                                                IndexMetadata.Kind.COMPOSITES,
+                                                                Map.of(IndexTarget.TARGET_OPTION_NAME, "c"));
+        IndexMetadata sai = customIndex("replaced", "StorageAttachedIndex");
+        IndexMetadata custom = customIndex("replaced", InvalidatedIndex.class.getName());
+
+        for (IndexMetadata definition : List.of(custom, sai, custom, legacy, custom, legacy, sai, legacy))
+        {
+            Index previous = manager.getIndexByName("replaced");
+            pullIndex(definition);
+
+            Index current = manager.getIndexByName("replaced");
+            assertNotSame(previous, current);
+            assertEquals(definition, current.getIndexMetadata());
+            if (previous instanceof InvalidatedIndex)
+                assertEquals(1, ((InvalidatedIndex) previous).invalidations);
+            if (previous != null)
+                assertFalse(manager.listIndexes().contains(previous));
+            assertEquals(1, manager.listIndexes().size());
+            assertEquals(1, manager.listIndexGroups().size());
+            waitForIndexQueryable("replaced");
+            waitForIndexBuilds("replaced");
+            assertMarkedAsBuilt("replaced");
+            if (definition != custom)
+                assertRows(execute("SELECT a, b, c FROM %s WHERE c = 3"), row(1, 2, 3));
+        }
+    }
+
+    /**
+     * A new definition of the same class, also written with an alias, is handed to the instance, which stays.
+     */
+    @Test
+    public void indexIsReloadedWhenItsDefinitionChangesWithinItsClass() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+
+        pullIndex(customIndex("kept", InvalidatedIndex.class.getName()));
+        waitForIndexQueryable("kept");
+        InvalidatedIndex index = (InvalidatedIndex) manager.getIndexByName("kept");
+        index.reloadedWith.clear();
+        IndexMetadata updated = customIndex("kept", InvalidatedIndex.class.getName(), "option", "value");
+        pullIndex(updated);
+        assertSame(index, manager.getIndexByName("kept"));
+        assertEquals(List.of(updated), index.reloadedWith);
+        assertEquals(0, index.invalidations);
+        assertTrue(isQueryable("kept"));
+
+        pullIndex(customIndex("alias", "StorageAttachedIndex"));
+        Index sai = manager.getIndexByName("alias");
+        pullIndex(customIndex("alias", StorageAttachedIndex.class.getName()));
+        assertSame(sai, manager.getIndexByName("alias"));
+    }
+
+    /**
+     * As after a failed creation: no instance when the new index cannot be instantiated, an instance that is not
+     * queryable when its initialization fails.
+     */
+    @Test
+    public void replacedIndexIsGoneWhenTheNewOneFails() throws Throwable
+    {
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        SecondaryIndexManager manager = getCurrentColumnFamilyStore().indexManager;
+        pullIndex(customIndex("failed", InvalidatedIndex.class.getName()));
+        waitForIndexQueryable("failed");
+        InvalidatedIndex first = (InvalidatedIndex) manager.getIndexByName("failed");
+
+        Assertions.assertThatThrownBy(() -> pullIndex(customIndex("failed", UninstantiableIndex.class.getName())))
+                  .hasStackTraceContaining("no instance of this class");
+        assertNull(manager.getIndexByName("failed"));
+        assertEquals(1, first.invalidations);
+        assertFalse(manager.isIndexQueryable("failed"));
+        assertNotMarkedAsBuilt("failed");
+
+        pullIndex(customIndex("failed", InvalidatedIndex.class.getName()));
+        waitForIndexQueryable("failed");
+        InvalidatedIndex second = (InvalidatedIndex) manager.getIndexByName("failed");
+
+        TestingIndex.shouldFailCreate = true;
+        pullIndex(customIndex("failed", TestingIndex.class.getName()));
+        assertEquals(1, second.invalidations);
+        assertTrue(manager.getIndexByName("failed") instanceof TestingIndex);
+        Util.spinAssertEquals(Index.Status.BUILD_FAILED,
+                              () -> IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(),
+                                                                               KEYSPACE, "failed"),
+                              60);
+        assertFalse(isQueryable("failed"));
+        assertNotMarkedAsBuilt("failed");
+    }
+
+    private static IndexMetadata customIndex(String name, String className, String... namesAndValues)
+    {
+        Map<String, String> options = new HashMap<>();
+        options.put(IndexTarget.CUSTOM_INDEX_OPTION_NAME, className);
+        options.put(IndexTarget.TARGET_OPTION_NAME, "c");
+        for (int i = 0; i < namesAndValues.length; i += 2)
+            options.put(namesAndValues[i], namesAndValues[i + 1]);
+        return IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM, options);
+    }
+
+    /**
+     * Adds an index to the current table, in place of the one with its name if any, as a pull of the schema does.
+     */
+    private void pullIndex(IndexMetadata index)
+    {
+        TableMetadata table = currentTableMetadata();
+        Indexes indexes = table.indexes.has(index.name) ? table.indexes.replace(index) : table.indexes.with(index);
+        TableMetadata updated = table.unbuild().indexes(indexes).build();
+        Schema.instance.transform(schema -> {
+            KeyspaceMetadata keyspace = schema.getNullable(KEYSPACE);
+            return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(updated)));
+        });
+    }
+
+    public static class InvalidatedIndex extends StubIndex
+    {
+        private final List<IndexMetadata> reloadedWith = new CopyOnWriteArrayList<>();
+        private volatile int invalidations;
+
+        public InvalidatedIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public Callable<?> getMetadataReloadTask(IndexMetadata indexMetadata)
+        {
+            reloadedWith.add(indexMetadata);
+            return null;
+        }
+
+        @Override
+        public Callable<?> getInvalidateTask()
+        {
+            return () -> {
+                invalidations++;
+                return null;
+            };
+        }
+    }
+
+    public static class UninstantiableIndex extends StubIndex
+    {
+        public UninstantiableIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+            throw new IllegalStateException("no instance of this class");
         }
     }
 
