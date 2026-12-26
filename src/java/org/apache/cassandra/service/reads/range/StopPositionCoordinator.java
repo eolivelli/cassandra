@@ -25,9 +25,11 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.NoSuchElementException;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.TreeMap;
@@ -38,6 +40,7 @@ import java.util.function.LongSupplier;
 
 import javax.annotation.Nullable;
 
+import com.codahale.metrics.Meter;
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,6 +75,7 @@ import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexReadRequest;
 import org.apache.cassandra.index.IndexReadResult;
@@ -93,6 +97,7 @@ import org.apache.cassandra.sensors.RequestTracker;
 import org.apache.cassandra.sensors.Type;
 import org.apache.cassandra.service.QueryInfoTracker;
 import org.apache.cassandra.service.reads.DataResolver;
+import org.apache.cassandra.service.reads.range.BatchedReplicaFilteringProtection.CompletionRead;
 import org.apache.cassandra.service.reads.repair.NoopReadRepair;
 import org.apache.cassandra.service.reads.thresholds.CoordinatorWarnings;
 import org.apache.cassandra.service.reads.thresholds.WarningContext;
@@ -144,6 +149,12 @@ import static java.util.concurrent.TimeUnit.NANOSECONDS;
  * not answer in three times the time its part of the ring is expected to take gets substitutes too, once per range,
  * and stays open: the first answer for a place wins it. When a range has no replica left the read fails. Otherwise a
  * failed attempt fails the read.
+ * <p>
+ * When the plan {@linkplain Index.QueryPlan#batchesCompletionReads() batches the completion reads}, the rows taken up
+ * to the frontier go through a {@link BatchedReplicaFilteringProtection}, whose reads the coordinator sends. Their
+ * bytes are taken from the reservation, with the priority of a request at the frontier. Each is sent to the replica of
+ * the attempt that holds the place; one that fails, or whose replica is down, is a failure of that attempt, also when
+ * it had completed its ranges, and the read is sent to its substitute.
  */
 public class StopPositionCoordinator extends AbstractIterator<RowIterator> implements PartitionIterator
 {
@@ -157,6 +168,21 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
          * {@link StopPositionCoordinator#onFailure}, on any thread.
          */
         void send(StopPositionCoordinator coordinator, Request request);
+
+        /**
+         * Sends a completion read to the replica of an attempt. Its answer goes to
+         * {@link StopPositionCoordinator#onCompletion}, a failure to
+         * {@link StopPositionCoordinator#onCompletionFailure}, on any thread.
+         */
+        void sendCompletion(StopPositionCoordinator coordinator, CompletionRead read, Attempt attempt);
+
+        /**
+         * @return whether the node sees the replica up
+         */
+        default boolean isAlive(InetAddressAndPort endpoint)
+        {
+            return FailureDetector.instance.isAlive(endpoint);
+        }
 
         /**
          * Runs the check of slow attempts every {@code periodNanos} after {@code delayNanos}, until the returned future
@@ -179,6 +205,9 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
      */
     @VisibleForTesting
     static final long MIN_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+    /** The most partitions that the first window of completion reads completes: the size of the answers is unknown. */
+    @VisibleForTesting
+    static final int FIRST_COMPLETION_WINDOW = 4;
     private static final long SLOW_CHECK_PERIOD_NANOS = MIN_SLOW_NANOS / 4;
     // the answers whose times give the expected time of an attempt, the most recent ones
     private static final int MAX_TIMED_ANSWERS = 1024;
@@ -189,6 +218,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     private final List<Attempt> attempts;
     private final int endpoints;
     private final boolean retries;
+    private final boolean batchesCompletionReads;
     private final int maxMovedAttempts;
     private final long maxReadinessWaitNanos;
     private final Transport transport;
@@ -235,7 +265,12 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     // the rows taken to be emitted and not consumed yet: for each range, those of the place that holds the most
     private volatile long rowsPending;
 
+    // only used by the thread that consumes the rows
     private PartitionIterator piece;
+    // the most partitions to complete in the next window of completion reads
+    private int completionWindow = FIRST_COMPLETION_WINDOW;
+    // the bytes that a completion read of the next window is expected to give at least
+    private long expectedCompletion;
 
     /**
      * @param command the range read
@@ -286,6 +321,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         vnodeRanges = vnodes;
         Index.QueryPlan plan = command.indexQueryPlan();
         retries = plan != null && plan.retriesPerRange();
+        batchesCompletionReads = plan != null && plan.batchesCompletionReads() && plan.rowSpace() != null;
         maxMovedAttempts = retries ? plan.maxMovedAttempts() : 0;
         maxReadinessWaitNanos = retries ? Math.max(0, plan.maxReadinessWaitNanos()) : 0;
     }
@@ -467,18 +503,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
                         toSend = schedule();
                         if (!toSend.isEmpty())
                             break;
-                        long left = deadlineNanos() - clock.getAsLong();
-                        if (left <= 0)
-                            throw failure(true);
-                        try
-                        {
-                            awaitEvent(left);
-                        }
-                        catch (InterruptedException e)
-                        {
-                            Thread.currentThread().interrupt();
-                            throw failure(true);
-                        }
+                        awaitEventOrFail();
                     }
                 }
             }
@@ -492,6 +517,25 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
                 updateCoordinatorWarnings();
                 return endOfData();
             }
+        }
+    }
+
+    /**
+     * Waits for an event until the deadline, under the lock; the read fails when it has passed.
+     */
+    private void awaitEventOrFail()
+    {
+        long left = deadlineNanos() - clock.getAsLong();
+        if (left <= 0)
+            throw failure(true);
+        try
+        {
+            awaitEvent(left);
+        }
+        catch (InterruptedException e)
+        {
+            Thread.currentThread().interrupt();
+            throw failure(true);
         }
     }
 
@@ -538,12 +582,17 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
                         : new ReadFailureException(consistencyLevel(), received, blockFor(), dataPresent, reasons);
     }
 
-    private synchronized int placesAnswered()
+    /**
+     * @return the replicas that answered, without those that failed later, as at a completion read
+     */
+    @VisibleForTesting
+    synchronized int placesAnswered()
     {
         int places = 0;
         for (Attempt attempt : attempts)
         {
-            if (attempt.answers > 0)
+            InetAddressAndPort endpoint = attempt.endpoint;
+            if (attempt.answers > 0 && !failures.containsKey(endpoint) && !replaced.containsKey(endpoint))
                 places++;
         }
         return places;
@@ -649,20 +698,328 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
      */
     private PartitionIterator resolve(List<Piece> pieces)
     {
-        List<PartitionIterator> merged = new ArrayList<>(pieces.size());
         ConsumedRows consumed = new ConsumedRows();
         for (Piece piece : pieces)
-        {
-            PieceResolver resolver = new PieceResolver(piece.range.command, piece.range.plan, requestTime, readTracker);
-            for (Place place : piece.range.places)
-            {
-                ReadResponse response = new HeldResponse(piece.rows(place));
-                resolver.preprocess(Message.remoteResponse(place.label, Verb.RANGE_RSP, Message.NO_PARAMS, response));
-            }
             consumed.add(piece);
-            merged.add(resolver.resolve());
+        if (batchesCompletionReads && !pieces.isEmpty()
+            && resolver(pieces.get(0).range).needsReplicaFilteringProtection())
+        {
+            return Transformation.apply(new BatchedReplicaFilteringProtection(this, command, pieces, consumed),
+                                        consumed);
+        }
+        List<PartitionIterator> merged = new ArrayList<>(pieces.size());
+        for (Piece piece : pieces)
+        {
+            List<List<ImmutableBTreePartition>> rows = new ArrayList<>(piece.range.places.length);
+            for (Place place : piece.range.places)
+                rows.add(piece.rows(place));
+            merged.add(resolver(piece.range, rows, false).resolve());
         }
         return Transformation.apply(PartitionIterators.concat(merged), consumed);
+    }
+
+    private PieceResolver resolver(RangeState range)
+    {
+        return new PieceResolver(range.command, range.plan, requestTime, readTracker);
+    }
+
+    /**
+     * @param rows the rows of each place of the range, in key order
+     * @param completed whether the rows are completed: they are then read once, and removed from their list as they are
+     */
+    private PieceResolver resolver(RangeState range, List<List<ImmutableBTreePartition>> rows, boolean completed)
+    {
+        PieceResolver resolver = resolver(range);
+        for (int i = 0; i < range.places.length; i++)
+        {
+            ReadResponse response = new HeldResponse(rows.get(i), completed);
+            resolver.preprocess(Message.remoteResponse(range.places[i].label, Verb.RANGE_RSP, Message.NO_PARAMS,
+                                                       response));
+        }
+        return resolver;
+    }
+
+    /**
+     * Merges rows that were completed: they go through the row filter, and no replica is asked about them.
+     *
+     * @param rows the rows of each place of the range, in key order; a partition is removed once it is merged, since
+     * its bytes are given back before those that follow it are consumed
+     */
+    PartitionIterator resolveCompleted(RangeState range, List<List<ImmutableBTreePartition>> rows)
+    {
+        return resolver(range, rows, true).resolveCompleted();
+    }
+
+    /**
+     * @return the rows that the round still has to return, at least 1
+     */
+    int rowsMissing()
+    {
+        return Math.max(1, rowsWanted - rowsEmitted);
+    }
+
+    /**
+     * Takes the bytes that the completion reads of a partition are expected to need, which stay in use until its rows
+     * are consumed: the rows held after the frontier are discarded for them, as for a request at the frontier.
+     *
+     * @param first whether the partition is the first one of its window, which gets its bytes whatever is free
+     * @return false if the bytes are not free
+     */
+    synchronized boolean takeForCompletion(long bytes, boolean first)
+    {
+        boolean taken = reservation.tryTake(bytes);
+        PartitionPosition frontier = taken ? null : frontier();
+        if (frontier != null)
+        {
+            // rows are not discarded, to be read again, when that cannot be enough
+            if (!first && !reservation.canHold(bytes, bytesHeldAfter(frontier)))
+                return false;
+            Discards discards = new Discards(frontier);
+            while (!taken && discards.discardOne())
+                taken = reservation.tryTake(bytes);
+        }
+        if (!taken)
+        {
+            if (!first)
+                return false;
+            reservation.take(bytes);
+        }
+        unconsumedBytes += bytes;
+        return true;
+    }
+
+    private long bytesHeldAfter(PartitionPosition position)
+    {
+        long bytes = 0;
+        for (Attempt attempt : attempts)
+        {
+            for (Held held : attempt.held.tailMap(position, false).values())
+                bytes += held.bytes;
+        }
+        return bytes;
+    }
+
+    /**
+     * @return the bytes that a completion read is expected to give at least, 0 before the first window
+     */
+    long expectedCompletion()
+    {
+        return expectedCompletion;
+    }
+
+    /**
+     * @return the most partitions to complete in a window, when the space and the page allow them
+     */
+    int completionWindow()
+    {
+        return completionWindow;
+    }
+
+    /**
+     * Sizes the next window of completion reads after one that is answered.
+     *
+     * @param largest the most bytes that one of its reads gave; one large partition is forgotten by halves
+     * @param grow whether to double the partitions to complete in a window, up to {@code most}
+     */
+    void completedWindow(long largest, boolean grow, int most)
+    {
+        expectedCompletion = Math.max(largest, expectedCompletion / 2);
+        if (grow)
+            completionWindow = (int) Math.min(most, 2L * completionWindow);
+    }
+
+    /**
+     * Sends completion reads and waits until all of them are answered, by the replicas they are sent to or by their
+     * substitutes, or the read fails.
+     *
+     * @param sent marked with every read sent, those sent again to a substitute included
+     */
+    void complete(List<CompletionRead> reads, Meter sent)
+    {
+        while (true)
+        {
+            List<CompletionRead> completions;
+            List<Request> toSend;
+            synchronized (this)
+            {
+                while (true)
+                {
+                    throwIfFailed();
+                    completions = assign(reads);
+                    throwIfFailed();
+                    // the substitutes that it made may have ranges to read
+                    toSend = schedule();
+                    if (!completions.isEmpty() || !toSend.isEmpty())
+                        break;
+                    if (areAnswered(reads))
+                        return;
+                    awaitEventOrFail();
+                }
+            }
+            send(toSend);
+            sent.mark(completions.size());
+            for (CompletionRead read : completions)
+            {
+                Tracing.trace("Requesting {} rows in partition {} from {} for replica filtering protection",
+                              read.rows, read.command.partitionKey(), read.asked.endpoint);
+                transport.sendCompletion(this, read, read.asked);
+            }
+        }
+    }
+
+    private static boolean areAnswered(List<CompletionRead> reads)
+    {
+        for (CompletionRead read : reads)
+        {
+            if (!read.answered)
+                return false;
+        }
+        return true;
+    }
+
+    /**
+     * Gives the completion reads that are not sent, or that failed, the attempt that holds their place. An attempt
+     * whose replica is down fails first, so that its substitutes are asked.
+     *
+     * @return the reads to send, out of the lock; none if the read failed
+     */
+    private List<CompletionRead> assign(List<CompletionRead> reads)
+    {
+        List<CompletionRead> unsent = new ArrayList<>();
+        for (CompletionRead read : reads)
+        {
+            if (!read.answered && read.asked == null)
+                unsent.add(read);
+        }
+        Set<Attempt> alive = new HashSet<>();
+        for (int i = 0; i < unsent.size(); )
+        {
+            Attempt holder = holder(unsent.get(i).place, unsent);
+            if (holder == null)
+                return Collections.emptyList();
+            if (!alive.contains(holder))
+            {
+                if (!transport.isAlive(holder.endpoint))
+                {
+                    onCompletionFailed(holder, holder.endpoint, RequestFailureReason.NODE_DOWN);
+                    if (!failures.isEmpty())
+                        return Collections.emptyList();
+                    // the reads before were given other attempts, which are up
+                    continue;
+                }
+                alive.add(holder);
+            }
+            unsent.get(i).asked = holder;
+            i++;
+        }
+        return unsent;
+    }
+
+    /**
+     * @param unsent the reads not sent: their places without an open attempt get substitutes together, so that a
+     * replica stands for more of them
+     * @return the attempt that holds the place, or {@code null} if its last one failed and no replica is left
+     */
+    @Nullable
+    private Attempt holder(Place place, List<CompletionRead> unsent)
+    {
+        if (place.open.isEmpty())
+        {
+            // the attempt failed after the range was emitted, when no substitute was needed
+            Set<Place> alone = new LinkedHashSet<>();
+            for (CompletionRead read : unsent)
+            {
+                if (read.place.open.isEmpty())
+                    alone.add(read.place);
+            }
+            InetAddressAndPort failed = place.label;
+            if (!retryTimeLeft() || !substitute(new ArrayList<>(alone), place.range.bounds.right, true, false, false))
+            {
+                fail(failed, replaced.get(failed));
+                return null;
+            }
+        }
+        for (Attempt attempt : place.open)
+        {
+            if (attempt.endpoint.equals(place.label))
+                return attempt;
+        }
+        // the attempt that answered failed, and the one opened when it was slow has not answered yet
+        return place.last();
+    }
+
+    /**
+     * @return whether the read waits for the answer of the attempt
+     */
+    synchronized boolean isAsked(CompletionRead read, Attempt attempt)
+    {
+        return !closed && !read.answered && read.asked == attempt;
+    }
+
+    /**
+     * Takes the answer of a completion read. That of a replica that is no longer asked for it is dropped.
+     *
+     * @param partition the rows of the replica, or {@code null} if it has none
+     * @param bytes the size of the rows
+     */
+    void onCompletion(CompletionRead read, Attempt attempt, InetAddressAndPort from, Map<ParamType, Object> params,
+                      @Nullable ImmutableBTreePartition partition, long bytes)
+    {
+        List<Request> toSend;
+        synchronized (this)
+        {
+            if (!isAsked(read, attempt))
+                return;
+            RequestFailureReason reason = WarningContext.isSupported(params.keySet()) ? updateWarnings(params, from)
+                                                                                      : null;
+            if (reason != null)
+            {
+                fail(from, reason);
+            }
+            else
+            {
+                reservation.give(read.expectedBytes);
+                reservation.take(bytes);
+                unconsumedBytes += bytes - read.expectedBytes;
+                read.partition = partition;
+                read.bytes = bytes;
+                // last: when the space throws, the read is failed as not answered
+                read.answered = true;
+            }
+            toSend = schedule();
+            notifyAll();
+        }
+        sendOrFail(toSend);
+    }
+
+    /**
+     * Takes the failure of a completion read: one that is retried is sent again by {@link #complete}, to a substitute.
+     */
+    void onCompletionFailure(CompletionRead read, Attempt attempt, InetAddressAndPort from,
+                             RequestFailureReason reason)
+    {
+        List<Request> toSend;
+        synchronized (this)
+        {
+            if (!isAsked(read, attempt))
+                return;
+            read.asked = null;
+            onCompletionFailed(attempt, from, reason);
+            toSend = schedule();
+            notifyAll();
+        }
+        sendOrFail(toSend);
+    }
+
+    /**
+     * Replaces the attempt of a completion read that failed, if it was not replaced already, or fails the read.
+     */
+    private void onCompletionFailed(Attempt attempt, InetAddressAndPort from, RequestFailureReason reason)
+    {
+        if (!isRetriable(reason))
+            fail(from, reason);
+        else if (attempt.isOpen())
+            onAttemptFailed(attempt, from, reason);
     }
 
     /**
@@ -670,7 +1027,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
      * once the consumer has closed it, with those of the partitions before it that the merge dropped; the rest when
      * the piece is closed.
      */
-    private final class ConsumedRows extends Transformation<RowIterator>
+    final class ConsumedRows extends Transformation<RowIterator>
     {
         private final NavigableMap<PartitionPosition, Long> bytesByKey = new TreeMap<>();
         @Nullable
@@ -680,6 +1037,22 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         {
             for (Map.Entry<PartitionPosition, Long> key : piece.bytesByKey.entrySet())
                 bytesByKey.merge(key.getKey(), key.getValue(), Long::sum);
+        }
+
+        /**
+         * Adds the bytes that a completion read gave for a partition.
+         */
+        void add(CompletionRead read)
+        {
+            bytesByKey.merge(read.command.partitionKey(), read.bytes, Long::sum);
+        }
+
+        /**
+         * Gives back the bytes of the partitions up to the key, consumed or dropped by the merge.
+         */
+        void consumedUpTo(PartitionPosition key)
+        {
+            consumed(bytesByKey.headMap(key, true));
         }
 
         @Override
@@ -702,7 +1075,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         protected void onPartitionClose()
         {
             if (current != null)
-                consumed(bytesByKey.headMap(current, true));
+                consumedUpTo(current);
         }
 
         @Override
@@ -1639,7 +2012,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     }
 
     /** A range of the round, with its places. */
-    private static final class RangeState
+    static final class RangeState
     {
         final int index;
         final ReplicaPlan.ForRangeRead plan;
@@ -1747,7 +2120,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
      * One of the replicas that a range is read from at the consistency level: the attempts open for it, one or two
      * while a slow attempt and its substitute compete, every attempt that was open for it, and the rows held for it.
      */
-    private static final class Place
+    static final class Place
     {
         final RangeState range;
         final List<Attempt> open = new ArrayList<>(2);
@@ -2001,7 +2374,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     }
 
     /** The rows of one partition held for a place. */
-    private static final class Held
+    static final class Held
     {
         final Place place;
         final ImmutableBTreePartition partition;
@@ -2086,7 +2459,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     }
 
     /** The rows of the places of one range, up to the frontier, and their bytes by partition. */
-    private static final class Piece
+    static final class Piece
     {
         final RangeState range;
         final Map<Place, List<ImmutableBTreePartition>> rows = new HashMap<>();
@@ -2141,16 +2514,18 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     private static final class HeldResponse extends ReadResponse
     {
         private final List<ImmutableBTreePartition> partitions;
+        private final boolean readOnce;
 
-        HeldResponse(List<ImmutableBTreePartition> partitions)
+        HeldResponse(List<ImmutableBTreePartition> partitions, boolean readOnce)
         {
             this.partitions = partitions;
+            this.readOnce = readOnce;
         }
 
         @Override
         public UnfilteredPartitionIterator makeIterator(ReadCommand command)
         {
-            return new ListPartitions(command.metadata(), partitions);
+            return new ListPartitions(command.metadata(), partitions, readOnce);
         }
 
         @Override
@@ -2187,12 +2562,18 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
     private static final class ListPartitions extends AbstractUnfilteredPartitionIterator
     {
         private final TableMetadata metadata;
-        private final Iterator<ImmutableBTreePartition> partitions;
+        private final List<ImmutableBTreePartition> partitions;
+        private final boolean readOnce;
+        private int next;
 
-        ListPartitions(TableMetadata metadata, List<ImmutableBTreePartition> partitions)
+        /**
+         * @param readOnce whether the list stops referring to a partition once it is returned
+         */
+        ListPartitions(TableMetadata metadata, List<ImmutableBTreePartition> partitions, boolean readOnce)
         {
             this.metadata = metadata;
-            this.partitions = partitions.iterator();
+            this.partitions = partitions;
+            this.readOnce = readOnce;
         }
 
         @Override
@@ -2204,13 +2585,17 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         @Override
         public boolean hasNext()
         {
-            return partitions.hasNext();
+            return next < partitions.size();
         }
 
         @Override
         public UnfilteredRowIterator next()
         {
-            return partitions.next().unfilteredIterator();
+            if (!hasNext())
+                throw new NoSuchElementException();
+            ImmutableBTreePartition partition = readOnce ? partitions.set(next, null) : partitions.get(next);
+            next++;
+            return partition.unfilteredIterator();
         }
     }
 
@@ -2231,12 +2616,24 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         {
             return responses.get(i).payload.makeIterator(command);
         }
+
+        @Override
+        protected boolean needsReplicaFilteringProtection()
+        {
+            return super.needsReplicaFilteringProtection();
+        }
+
+        @Override
+        protected PartitionIterator resolveCompleted()
+        {
+            return super.resolveCompleted();
+        }
     }
 
     /**
      * Sends the requests as multi-range reads, each with its {@link IndexReadRequest}.
      */
-    static final class MessagingTransport implements Transport
+    static class MessagingTransport implements Transport
     {
         static final MessagingTransport instance = new MessagingTransport();
 
@@ -2249,22 +2646,33 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             MessagingService.instance().sendWithCallback(message, request.endpoint(),
                                                          new Callback(coordinator, request, multiRange));
         }
+
+        @Override
+        public void sendCompletion(StopPositionCoordinator coordinator, CompletionRead read, Attempt attempt)
+        {
+            // with the timeout of a single-partition read from now, not from the start of the statement, so that a
+            // replica that does not answer is replaced before the deadline
+            long expiresAt = coordinator.clock.getAsLong() + DatabaseDescriptor.getReadRpcTimeout(NANOSECONDS);
+            Message<ReadCommand> message = Message.builder(read.command.createMessage(false, coordinator.requestTime))
+                                                  .withExpiresAt(Math.min(coordinator.deadlineNanos(), expiresAt))
+                                                  .build();
+            MessagingService.instance().sendWithCallback(message, attempt.endpoint,
+                                                         new CompletionCallback(coordinator, read, attempt));
+        }
     }
 
     /**
-     * Splits the answer of a replica by range, checks its index read result and hands both to the coordinator.
+     * Records the execution times of the answers of an attempt.
      */
-    private static final class Callback implements ReadRequestCallback<ReadResponse>
+    private abstract static class AttemptCallback implements ReadRequestCallback<ReadResponse>
     {
-        private final StopPositionCoordinator coordinator;
-        private final Request request;
-        private final MultiRangeReadCommand multiRange;
+        final StopPositionCoordinator coordinator;
+        final Attempt attempt;
 
-        Callback(StopPositionCoordinator coordinator, Request request, MultiRangeReadCommand multiRange)
+        AttemptCallback(StopPositionCoordinator coordinator, Attempt attempt)
         {
             this.coordinator = coordinator;
-            this.request = request;
-            this.multiRange = multiRange;
+            this.attempt = attempt;
         }
 
         @Override
@@ -2282,7 +2690,94 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         @Override
         public void accumulateExecutionTimeSensor(Context context, Type type, double value)
         {
-            request.attempt.accumulateExecutionTime(context, type, value);
+            attempt.accumulateExecutionTime(context, type, value);
+        }
+
+        @Override
+        public boolean invokeOnFailure()
+        {
+            return true;
+        }
+
+        @Override
+        public boolean trackLatencyForSnitch(Verb responseVerb, boolean isTimeout)
+        {
+            return true;
+        }
+
+        /**
+         * Fails an answer that could not be taken, which would leave the read to time out otherwise.
+         */
+        void failAnswer(InetAddressAndPort from, Throwable t)
+        {
+            JVMStabilityInspector.inspectThrowable(t);
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.SECONDS,
+                             "Failing the answer of {}: it could not be taken", from, t);
+            onFailure(from, RequestFailureReason.UNKNOWN);
+        }
+    }
+
+    /**
+     * Hands the rows that a replica answers to a completion read to the coordinator.
+     */
+    private static final class CompletionCallback extends AttemptCallback
+    {
+        private final CompletionRead read;
+
+        CompletionCallback(StopPositionCoordinator coordinator, CompletionRead read, Attempt attempt)
+        {
+            super(coordinator, attempt);
+            this.read = read;
+        }
+
+        @Override
+        public void onResponse(Message<ReadResponse> response)
+        {
+            try
+            {
+                // the rows of an answer that is not used are not read
+                if (!coordinator.isAsked(read, attempt))
+                    return;
+                ImmutableBTreePartition partition = null;
+                try (UnfilteredPartitionIterator partitions = response.payload.makeIterator(read.command))
+                {
+                    if (partitions.hasNext())
+                    {
+                        try (UnfilteredRowIterator rows = partitions.next())
+                        {
+                            partition = ImmutableBTreePartition.create(rows);
+                        }
+                    }
+                }
+                long bytes = partition == null ? 0 : new Held(read.place, partition).bytes;
+                coordinator.onCompletion(read, attempt, response.from(), response.header.params(), partition, bytes);
+            }
+            catch (Throwable t)
+            {
+                failAnswer(response.from(), t);
+            }
+        }
+
+        @Override
+        public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
+        {
+            coordinator.onCompletionFailure(read, attempt, from, failureReason);
+        }
+    }
+
+    /**
+     * Splits the answer of a replica by range, checks its index read result and hands both to the coordinator.
+     */
+    private static final class Callback extends AttemptCallback
+    {
+        private final Request request;
+        private final MultiRangeReadCommand multiRange;
+
+        Callback(StopPositionCoordinator coordinator, Request request, MultiRangeReadCommand multiRange)
+        {
+            super(coordinator, request.attempt);
+            this.request = request;
+            this.multiRange = multiRange;
         }
 
         @Override
@@ -2297,10 +2792,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
             }
             catch (Throwable t)
             {
-                JVMStabilityInspector.inspectThrowable(t);
-                NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.SECONDS,
-                                 "Failing the answer of {}: it could not be taken", response.from(), t);
-                coordinator.onFailure(request, response.from(), RequestFailureReason.UNKNOWN);
+                failAnswer(response.from(), t);
             }
         }
 
@@ -2331,18 +2823,6 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
         {
             coordinator.onFailure(request, from, failureReason);
-        }
-
-        @Override
-        public boolean invokeOnFailure()
-        {
-            return true;
-        }
-
-        @Override
-        public boolean trackLatencyForSnitch(Verb responseVerb, boolean isTimeout)
-        {
-            return true;
         }
     }
 

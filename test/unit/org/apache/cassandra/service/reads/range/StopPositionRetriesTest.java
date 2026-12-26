@@ -78,6 +78,7 @@ import org.apache.cassandra.net.ParamType;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.service.QueryInfoTracker;
+import org.apache.cassandra.service.reads.range.BatchedReplicaFilteringProtection.CompletionRead;
 import org.apache.cassandra.service.reads.range.StopPositionCoordinator.Request;
 import org.apache.cassandra.service.reads.range.StopPositionRules.Rule;
 import org.apache.cassandra.transport.Dispatcher;
@@ -538,6 +539,39 @@ public class StopPositionRetriesTest extends CQLTester
             assertTrue(sim.coordinator.discardedTokens() > 0);
             assertFalse(sim.asked().contains(1));
         });
+    }
+
+    /**
+     * The completion reads of a partition take the place of the rows held after the frontier; when there are none left
+     * to discard, only the first partition of a window gets its bytes.
+     */
+    @Test
+    public void completionReadsDiscardTheRowsAfterTheFrontier()
+    {
+        Sim sim = new Sim(new Random(8), 2, new int[][]{ { 0 }, { 1 } }, 1);
+        sim.fill(100, key -> 4000, 1);
+        sim.start(new Space(4 * FLOOR), Integer.MAX_VALUE);
+        try
+        {
+            int held = sim.answer(1, 20);
+            assertTrue(held + " held", held > 1);
+            assertEquals(0, sim.coordinator.discardedTokens());
+            // nothing is discarded for bytes that the space cannot hold
+            assertFalse(sim.coordinator.takeForCompletion(sim.space.size + 1, false));
+            assertEquals(0, sim.coordinator.discardedTokens());
+            int taken = 0;
+            while (sim.coordinator.takeForCompletion(4000, false))
+                taken++;
+            // the first token held after the frontier is kept
+            assertEquals(held - 1, sim.coordinator.discardedTokens());
+            assertTrue(taken + " taken", taken >= held - 1);
+            assertTrue(sim.space.max <= sim.space.size);
+            assertTrue(sim.coordinator.takeForCompletion(4000, true));
+        }
+        finally
+        {
+            sim.close("completion reads");
+        }
     }
 
     /**
@@ -1081,6 +1115,13 @@ public class StopPositionRetriesTest extends CQLTester
                         unusable.get(range).add(node);
                 }
             }
+        }
+
+        @Override
+        public void sendCompletion(StopPositionCoordinator sender, CompletionRead read,
+                                   StopPositionCoordinator.Attempt attempt)
+        {
+            throw new AssertionError("a completion read");
         }
 
         @Override

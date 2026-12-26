@@ -116,6 +116,15 @@ final class RowReservation implements AutoCloseable
     }
 
     /**
+     * @param released the bytes in use that would be given back first
+     * @return whether the reservation could ever hold the bytes, if the space had enough free
+     */
+    boolean canHold(long bytes, long released)
+    {
+        return used - released + bytes <= Math.max(maxPerStatement, reserved);
+    }
+
+    /**
      * Takes bytes for use whatever is free: what the reservation cannot hold is reserved anyway.
      */
     void take(long bytes)

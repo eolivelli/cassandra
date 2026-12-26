@@ -87,6 +87,7 @@ import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.RequestTracker;
 import org.apache.cassandra.sensors.Type;
 import org.apache.cassandra.service.QueryInfoTracker;
+import org.apache.cassandra.service.reads.range.BatchedReplicaFilteringProtection.CompletionRead;
 import org.apache.cassandra.service.reads.thresholds.CoordinatorWarnings;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -1360,6 +1361,13 @@ public class StopPositionCoordinatorTest extends CQLTester
                 }
             }
             return documents;
+        }
+
+        @Override
+        public void sendCompletion(StopPositionCoordinator sender, CompletionRead read,
+                                   StopPositionCoordinator.Attempt attempt)
+        {
+            throw new AssertionError("a completion read");
         }
 
         @Override

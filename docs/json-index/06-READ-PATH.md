@@ -229,7 +229,8 @@ no result, and the coordinator does not hand the plan the result of an answer th
        its substitutes from being asked. It does wait for the request of a substitute. So a statement passes
        `search_merge_space` by at most one first byte limit for each request not waited for, besides the rows of the
        paragraph on memory. That is reserved in `search_space` whatever is free, and new statements are refused until
-       it is released.
+       it is released. The completion reads of one window can pass it too (below, replica filtering protection in
+       batches), and are reserved in the same way.
 - **Short-read protection is off** for plans with a stop position: the continuations replace it, and also cover rows the
   coordinator drops after the merge.
 - **Other columns.** Above one-replica levels `expr` cannot be combined with restrictions on other columns
@@ -237,13 +238,20 @@ no result, and the coordinator does not hand the plan the result of an answer th
   replica applies the whole filter, and only the rows that pass count toward its limits.
 - **Concurrency.** The existing code counts the returned rows twice when it recomputes the concurrency of the next
   round. It is corrected only for plans that ask for it; SAI and plain range reads keep today's round sizes.
-- **Replica filtering protection in batches.** The coordinator asks the silent replicas for the returned keys,
-  merges, and re-evaluates the filter with the matcher. Today it sends one blocking request per key. For plans that
-  opt in, a separate implementation reads the keys in windows of at most `fetch_window`, in parallel, and releases a
-  window before the next one. It counts what it caches in bytes, under `search_merge_space`, instead of the
+- **Replica filtering protection in batches.** The coordinator asks the silent replicas for the returned keys, merges,
+  and re-evaluates the filter with the matcher. Today it sends one blocking request per key. For plans that opt in, a
+  separate implementation reads the keys in windows of at most 32 keys and at most `fetch_window`, in parallel, and
+  releases a window before the next one. It counts what it caches in bytes, under `search_merge_space`, instead of the
   cached-rows thresholds, which count every row once per replica. These reads are made for the frontier and have
   priority: rows after it are discarded for them, by the discard rules, and a window is cut to the keys that fit, at
-  least one. In place of a replica that was replaced, its substitute for the range is asked; one that is down now is
+  least one, and to the rows that the page still needs, doubled at each window. The size of what a silent replica holds
+  is not known before it answers: a read is expected to give as much as a replica that returned the row, and at least as
+  the largest completion read of the last window, or half of what was expected before it. So the windows start at 4 keys
+  and double, but not after one that gave more than was expected. When the documents of a silent replica are much larger
+  than all those read before, one window passes the space, by at most the keys of the window × the replicas read × the
+  largest partition read: 4 keys when it is the first window, 32 at worst: 128 MB for documents of 4 MB with one replica
+  read per key. A read not answered in the timeout of a point read, counted from when it is sent, is a failure of the
+  attempt. In place of a replica that was replaced, its substitute for the range is asked; one that is down now is
   replaced by substitute rule 5.
 - **Substitute rules.** An attempt is replaced when it fails with a retriable reason (`INDEX_NOT_AVAILABLE`,
   `INDEX_BUILD_IN_PROGRESS`, `INDEX_OVERLOADED`, a lost connection, which reaches the coordinator as `TIMEOUT`,

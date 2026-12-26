@@ -756,6 +756,8 @@ public interface Index
      * does not fit in the page, which later windows read again. So that few such rows are read, the windows of a page
      * grow up to this number, from one partition on a table with clustering columns, and from as many as the page has
      * rows on a table without. Otherwise it reads one partition at a time.
+     * <p>
+     * It also bounds the batches of {@link QueryPlan#batchesCompletionReads()}.
      *
      * @return at least 1
      */
@@ -1996,7 +1998,11 @@ public interface Index
 
         /**
          * Whether replica filtering protection completes the rows of the replicas in batches, instead of one read per
-         * partition during the merge.
+         * partition during the merge. Called by the coordinator of a plan that {@linkplain #usesStopPositions() uses
+         * stop positions}, once per round; the other coordinators send one read per partition. The reads of up to
+         * {@link Index#partitionKeysReadWindow()} partitions, of the first index of the plan, run in parallel, a window
+         * after the other, and what they read is reserved in {@link #rowSpace()}. Without a row space they are not
+         * batched. The thresholds on the rows cached by replica filtering protection do not apply to the batches.
          *
          * @return true if the completion reads are sent in batches
          */

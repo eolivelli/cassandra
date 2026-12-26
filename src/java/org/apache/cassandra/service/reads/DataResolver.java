@@ -139,7 +139,7 @@ public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
         return resolveWithReplicaFilteringProtection(replicas, repairedDataTracker);
     }
 
-    private boolean needsReplicaFilteringProtection()
+    protected boolean needsReplicaFilteringProtection()
     {
         if (command.rowFilter().isEmpty())
             return false;
@@ -297,6 +297,19 @@ public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
 
         // Ensure that the RFP instance has a chance to record metrics when the iterator closes.
         return PartitionIterators.doOnClose(completedPartitions, firstPhasePartitions::close);
+    }
+
+    /**
+     * Merges responses whose rows replica filtering protection has already completed: they go through the row filter
+     * before they are counted, and no replica is asked about them.
+     */
+    protected PartitionIterator resolveCompleted()
+    {
+        E replicas = replicaPlan().readCandidates().select(transform(responses.snapshot(), Message::from), false);
+        return resolveWithReadRepair(new ResolveContext(replicas),
+                                     i -> responses.get(i).payload.makeIterator(command),
+                                     preCountFilterForReplicaFilteringProtection(),
+                                     null);
     }
 
     private  UnaryOperator<PartitionIterator> preCountFilterForReplicaFilteringProtection()

@@ -21,6 +21,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -31,9 +32,11 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
+import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -47,9 +50,12 @@ import java.util.function.BiPredicate;
 import javax.annotation.Nullable;
 
 import org.junit.AfterClass;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -70,15 +76,20 @@ import org.apache.cassandra.db.ReadResponse;
 import org.apache.cassandra.db.RepairedDataInfo;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
+import org.apache.cassandra.db.filter.ColumnFilter;
+import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.partitions.AbstractUnfilteredPartitionIterator;
 import org.apache.cassandra.db.partitions.ImmutableBTreePartition;
+import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.rows.UnfilteredRowIterators;
+import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
@@ -127,21 +138,34 @@ import static org.apache.cassandra.service.reads.range.RowReservation.FLOOR;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
  * The merge of a range read with stop positions through the messaging of the coordinator: simulated replicas behind
  * the outbound sink answer its multi-range reads, and the point reads of replica filtering protection, from versions
- * of the rows that differ between them, and a correct read is computed from the versions of the contacted places.
+ * of the rows that differ between them, and a correct read is computed from the versions of the contacted places. Every
+ * test runs with the shared replica filtering protection and with the one that sends its reads in batches.
  */
+@RunWith(Parameterized.class)
 public class StopPositionMergeTest extends CQLTester
 {
     private static final ExecutorService network = Executors.newFixedThreadPool(4);
     private static final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
     private static final int MATCH = 0;
 
+    @Parameterized.Parameter
+    public boolean batches;
+
     private ColumnFamilyStore cfs;
     private ColumnMetadata column;
+
+    @Parameterized.Parameters(name = "batches={0}")
+    public static Object[] batches()
+    {
+        return new Object[]{ false, true };
+    }
 
     @BeforeClass
     public static void startNativeTransport()
@@ -163,7 +187,14 @@ public class StopPositionMergeTest extends CQLTester
         MergeIndex.results.clear();
         MergeIndex.retries = false;
         MergeIndex.strict = false;
-        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int, p blob)");
+        MergeIndex.batches = batches;
+        MergeIndex.window = 16;
+        createIndexedTable("CREATE TABLE %s (k int PRIMARY KEY, v int, p blob)");
+    }
+
+    private void createIndexedTable(String table)
+    {
+        createTable(table);
         createIndex(String.format("CREATE CUSTOM INDEX ON %%s(v) USING '%s'", MergeIndex.class.getName()));
         cfs = getCurrentColumnFamilyStore();
         column = cfs.metadata().getColumn(ByteBufferUtil.bytes("v"));
@@ -177,7 +208,25 @@ public class StopPositionMergeTest extends CQLTester
     @Test
     public void randomizedMergeMatchesTheOracle() throws Throwable
     {
-        long seed = TEST_RANDOM_SEED.getLong(System.nanoTime());
+        randomizedMerge(TEST_RANDOM_SEED.getLong(System.nanoTime()));
+    }
+
+    /**
+     * Seeds whose first partition of a window is large on the replica that returned it, and small or missing on the
+     * silent one.
+     */
+    @Test
+    public void randomizedMergeWithLargeFirstPartitions() throws Throwable
+    {
+        for (long seed : new long[]{ 260968295310396L, 260792539628270L })
+        {
+            cfs.truncateBlocking();
+            randomizedMerge(seed);
+        }
+    }
+
+    private void randomizedMerge(long seed) throws Throwable
+    {
         logger.info("Seed {}: -D{}={} reproduces the data", seed, TEST_RANDOM_SEED.getKey(), seed);
         Random random = new Random(seed);
         for (int run = 0; run < 150; run++)
@@ -195,6 +244,7 @@ public class StopPositionMergeTest extends CQLTester
             sim.stopAtMaxToken = data.nextBoolean();
             long[] spaces = { FLOOR, 2 * FLOOR, 8 * FLOOR, 1 << 30 };
             Space space = new Space(spaces[data.nextInt(spaces.length)]);
+            MergeIndex.window = 1 + data.nextInt(20);
             int limit = data.nextInt(3) == 0 ? Integer.MAX_VALUE : 1 + data.nextInt(60);
             List<ReplicaPlan.ForRangeRead> plans = sim.plans;
             if (data.nextInt(3) == 0)
@@ -203,8 +253,31 @@ public class StopPositionMergeTest extends CQLTester
                 continue;
             String context = "seed " + seed + ", run " + run + ", " + sim + ", versions " + versions + ", deletes "
                              + deletes + ", missing " + missing + ", large rows " + largeRows + ", space " + space.size
-                             + ", limit " + limit;
+                             + ", window " + MergeIndex.window + ", limit " + limit;
             sim.readAndCheck(space, plans, limit, context);
+        }
+    }
+
+    /**
+     * Partitions of several rows, some of them written in part: the read returns the rows that a correct read returns.
+     */
+    @Test
+    public void randomizedMergeOfPartitionsWithRowsMatchesTheOracle() throws Throwable
+    {
+        createIndexedTable("CREATE TABLE %s (k int, c int, v int, p blob, PRIMARY KEY (k, c))");
+        long seed = TEST_RANDOM_SEED.getLong(System.nanoTime());
+        logger.info("Seed {}: -D{}={} reproduces the data", seed, TEST_RANDOM_SEED.getKey(), seed);
+        Random random = new Random(seed);
+        for (int run = 0; run < 60; run++)
+        {
+            Random data = new Random(random.nextLong());
+            Sim sim = new Sim(data, 2 + data.nextInt(4), data.nextBoolean() ? 1 : 4, 2 + data.nextInt(2),
+                              data.nextBoolean() ? ConsistencyLevel.QUORUM : ConsistencyLevel.ALL);
+            sim.fill(20 + data.nextInt(100), 6, data.nextBoolean(), 0.3, 0);
+            sim.earlyStop = data.nextBoolean() ? 0 : 0.2;
+            MergeIndex.window = 1 + data.nextInt(20);
+            sim.readAndCheck(new Space(data.nextBoolean() ? FLOOR : 1 << 30), sim.plans, Integer.MAX_VALUE,
+                             "seed " + seed + ", run " + run + ", " + sim);
         }
     }
 
@@ -429,11 +502,17 @@ public class StopPositionMergeTest extends CQLTester
             {
                 if (data.nextInt(3) == 0)
                     sim.faults.put(node, randomFault(data));
+                // the shared protection does not ask another replica
+                else if (batches && data.nextInt(4) == 0)
+                    sim.failPointReads(node, data.nextInt(3), data.nextBoolean());
             }
             long[] spaces = { FLOOR, 2 * FLOOR, 8 * FLOOR, 1 << 30 };
             Space space = new Space(spaces[data.nextInt(spaces.length)]);
+            MergeIndex.window = 1 + data.nextInt(20);
             int limit = data.nextInt(3) == 0 ? Integer.MAX_VALUE : 1 + data.nextInt(60);
-            String context = "seed " + seed + ", run " + run + ", " + sim + ", faults " + sim.faults + ", strict "
+            String context = "seed " + seed + ", run " + run + ", " + sim + ", faults " + sim.faults
+                             + ", point reads left " + sim.pointReadsLeft + ", down " + sim.downAfterPointReads
+                             + ", window " + MergeIndex.window + ", strict "
                              + MergeIndex.strict + ", space " + space.size + ", limit " + limit;
             try
             {
@@ -592,6 +671,383 @@ public class StopPositionMergeTest extends CQLTester
     }
 
     /**
+     * A replica answers only once all the reads of a window wait for their answer: they are sent together, also those
+     * of partitions of different ranges, and those of the next window, twice as many up to 16, after them.
+     */
+    @Test
+    public void completionReadsAreSentInWindowsAcrossRanges() throws Throwable
+    {
+        Assume.assumeTrue(batches);
+        Sim sim = new Sim(new Random(16), 2, 16, 2, ConsistencyLevel.QUORUM);
+        sim.fillStale(64);
+        sim.pointReadWindows.addAll(Arrays.asList(4, 8, 16, 16, 16, 4));
+        assertEquals(Collections.emptyList(),
+                     sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "windows"));
+        assertEquals(64, sim.pointReads.get());
+        assertEquals(16, sim.mostWaitingPointReads.get());
+        assertTrue(sim.pointReadWindows.isEmpty());
+    }
+
+    /**
+     * A page of one row does not read a window for it.
+     */
+    @Test
+    public void completionReadsFollowTheRowsMissing() throws Throwable
+    {
+        Assume.assumeTrue(batches);
+        Sim sim = new Sim(new Random(17), 2, 1, 2, ConsistencyLevel.QUORUM);
+        for (int k = 0; k < 50; k++)
+            sim.put(0, sim.key(k), sim.row(sim.key(k), 10, MATCH, 100));
+        assertEquals(1, sim.readAndCheck(new Space(1 << 30), sim.plans, 1, "one row").size());
+        assertEquals(1, sim.pointReads.get());
+    }
+
+    /**
+     * The rows of a window do not fit in the space: it is cut to those that do, and the reads end within the space.
+     */
+    @Test
+    public void windowIsCutToThePartitionsThatFit() throws Throwable
+    {
+        Assume.assumeTrue(batches);
+        Sim sim = new Sim(new Random(18), 2, 1, 2, ConsistencyLevel.QUORUM);
+        sim.rowSize = 10_000;
+        sim.fillStale(40);
+        Space space = new Space(2 * FLOOR);
+        assertEquals(Collections.emptyList(), sim.readAndCheck(space, sim.plans, Integer.MAX_VALUE, "cut window"));
+        assertEquals(40, sim.pointReads.get());
+        int most = sim.mostWaitingPointReads.get();
+        assertTrue(most + " reads at once", most > 1 && most < MergeIndex.window);
+        // each replica passes its byte limit by one row at most, and so does the first partition of a window
+        long bound = space.size + (sim.last.attemptCount() + 1) * sim.largestRow;
+        assertTrue(space.max + " reserved", space.max <= bound);
+    }
+
+    /**
+     * A row larger than the whole space is still completed: a window has at least one partition.
+     */
+    @Test
+    public void windowHasAtLeastOnePartition() throws Throwable
+    {
+        Sim sim = new Sim(new Random(19), 2, 1, 2, ConsistencyLevel.QUORUM);
+        sim.rowSize = (int) (2 * FLOOR);
+        sim.fillStale(5);
+        assertEquals(Collections.emptyList(),
+                     sim.readAndCheck(new Space(FLOOR), sim.plans, Integer.MAX_VALUE, "large rows"));
+        assertEquals(5, sim.pointReads.get());
+    }
+
+    /**
+     * A replica that failed was replaced: its substitute gets the completion reads.
+     */
+    @Test
+    public void substituteOfAReplacedReplicaGetsTheCompletionReads() throws Throwable
+    {
+        MergeIndex.retries = true;
+        Sim sim = new Sim(new Random(20), 3, 1, 3, ConsistencyLevel.QUORUM);
+        sim.fillOnEnoughReplicas(200, 3, false, 0);
+        InetAddressAndPort failed = sim.contacted().get(0);
+        sim.faults.put(failed, new Fault(Fault.Kind.FAIL, 1, RequestFailureReason.INDEX_NOT_AVAILABLE));
+        sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "replaced replica");
+        assertTrue(sim.pointReads.get() > 0);
+        assertFalse(sim.pointReadsTo.containsKey(failed));
+    }
+
+    /**
+     * A replica that completed its ranges is down when it gets a completion read, or fails it: it loses its places, and
+     * its substitutes are asked for the partitions.
+     */
+    @Test
+    public void completedReplicaThatFailsACompletionReadIsReplaced() throws Throwable
+    {
+        Assume.assumeTrue(batches);
+        MergeIndex.retries = true;
+        for (boolean down : new boolean[]{ true, false })
+        {
+            Sim sim = new Sim(new Random(21), 3, 1, 3, ConsistencyLevel.QUORUM);
+            sim.fillOnEnoughReplicas(200, 3, true, 0);
+            InetAddressAndPort failed = sim.contacted().get(0);
+            sim.failPointReads(failed, 0, down);
+            sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "down " + down);
+            assertEquals(1, sim.requestsTo.get(failed).get());
+            assertEquals(!down, sim.pointReadsTo.containsKey(failed));
+            assertTrue(sim.last.attemptCount() > sim.last.endpoints());
+
+            // the third replica fails too, and none is left
+            for (InetAddressAndPort node : sim.nodes)
+                sim.failPointReads(node, 0, down);
+            Space space = new Space(1 << 30);
+            assertThatThrownBy(() -> sim.readAndCheck(space, sim.plans, Integer.MAX_VALUE, "all down"))
+            .hasRootCauseInstanceOf(ReadFailureException.class);
+            // the replica of one place at most did not fail
+            assertTrue(sim.last.placesAnswered() + " answered", sim.last.placesAnswered() < 2);
+            assertEquals(0, space.total);
+        }
+    }
+
+    /**
+     * Without retries per range, a completion read that fails fails the read.
+     */
+    @Test
+    public void failedCompletionReadFailsTheReadWithoutRetries()
+    {
+        Sim sim = new Sim(new Random(22), 3, 1, 3, ConsistencyLevel.QUORUM);
+        sim.fillOnEnoughReplicas(200, 3, false, 0);
+        sim.failPointReads(sim.contacted().get(0), 0, false);
+        Space space = new Space(1 << 30);
+        assertThatThrownBy(() -> sim.readAndCheck(space, sim.plans, Integer.MAX_VALUE, "no retries"))
+        .hasRootCauseInstanceOf(ReadFailureException.class);
+        assertEquals(0, space.total);
+    }
+
+    /**
+     * Partitions with static rows, partition, row, range and cell deletions, expired cells, a map and rows written in
+     * part, a filter on a regular column, a static one or both, and limits per partition too: both protections return
+     * the same rows, cell by cell.
+     */
+    @Test
+    public void batchesReturnTheRowsOfTheSharedProtection() throws Throwable
+    {
+        Assume.assumeTrue(batches);
+        long seed = TEST_RANDOM_SEED.getLong(System.nanoTime());
+        logger.info("Seed {}: -D{}={} reproduces the data", seed, TEST_RANDOM_SEED.getKey(), seed);
+        Random random = new Random(seed);
+        int withRows = 0;
+        for (String filtered : new String[]{ "v", "s", "vs" })
+        {
+            createIndexedTable("CREATE TABLE %s (k int, c int, s int static, v int, p blob, m map<int, int>, " +
+                               "PRIMARY KEY (k, c))");
+            for (int run = 0; run < 100; run++)
+            {
+                Random data = new Random(random.nextLong());
+                Sim sim = new Sim(data, 2 + data.nextInt(4), data.nextBoolean() ? 1 : 4, 3, randomLevel(data));
+                sim.appliesFilter = true;
+                sim.earlyStop = data.nextBoolean() ? 0 : 0.2;
+                long now = FBUtilities.nowInSeconds();
+                sim.fillWithDeletions(20 + data.nextInt(60), now, filtered.contains("s"));
+                MergeIndex.window = 1 + data.nextInt(20);
+                int limit = data.nextInt(3) == 0 ? Integer.MAX_VALUE : 1 + data.nextInt(40);
+                int perPartition = data.nextBoolean() ? Integer.MAX_VALUE : 1 + data.nextInt(3);
+                Space space = new Space(data.nextBoolean() ? FLOOR : 1 << 30);
+                PartitionRangeReadCommand command = filteredRead(filtered, limit, perPartition, now);
+                MergeIndex.batches = false;
+                List<String> shared = sim.readRows(space, command);
+                MergeIndex.batches = true;
+                List<String> batched = sim.readRows(space, command);
+                String context = "seed " + seed + ", filter on " + filtered + ", run " + run + ", " + sim + ", limit "
+                                 + limit + ", per partition " + perPartition;
+                assertEquals(context, shared, batched);
+                assertEquals(context, 0, space.total);
+                if (!shared.isEmpty())
+                    withRows++;
+            }
+        }
+        assertTrue(withRows + " reads with rows, seed " + seed, withRows > 100);
+    }
+
+    /**
+     * @param filtered the columns that must match, of v and s
+     */
+    private PartitionRangeReadCommand filteredRead(String filtered, int limit, int perPartition, long now)
+    {
+        ColumnMetadata staticColumn = cfs.metadata().getColumn(ByteBufferUtil.bytes("s"));
+        RowFilter.Builder filter = RowFilter.builder(false);
+        if (filtered.contains("v"))
+            filter.add(column, Operator.EQ, ByteBufferUtil.bytes(MATCH));
+        if (filtered.contains("s"))
+            filter.add(staticColumn, Operator.EQ, ByteBufferUtil.bytes(MATCH));
+        // the plan of the index, also for a filter on the static column only
+        RowFilter.Builder indexed = RowFilter.builder(false);
+        indexed.add(column, Operator.EQ, ByteBufferUtil.bytes(MATCH));
+        return PartitionRangeReadCommand.create(cfs.metadata(), now, ColumnFilter.all(cfs.metadata()), filter.build(),
+                                                DataLimits.cqlLimits(limit, perPartition),
+                                                DataRange.allData(cfs.getPartitioner()),
+                                                cfs.indexManager.getBestIndexQueryPlanFor(indexed.build()), false);
+    }
+
+    /**
+     * The stale replica holds small rows that match, the other one large newer versions of them: only the first window,
+     * of a few partitions, passes the space by more than one read, since the next ones expect what it gave.
+     */
+    @Test
+    public void largeRowsOfASilentReplicaPassTheSpaceByOneSmallWindow() throws Throwable
+    {
+        Assume.assumeTrue(batches);
+        int large = 1 << 20;
+        Sim sim = new Sim(new Random(23), 2, 1, 2, ConsistencyLevel.QUORUM);
+        MergeIndex.window = 128;
+        for (int k = 0; k < 64; k++)
+        {
+            DecoratedKey key = sim.key(k);
+            PartitionUpdate old = sim.row(key, 10, MATCH, 100);
+            sim.put(0, key, old);
+            sim.put(1, key, old, sim.row(key, 20, MATCH + 1, large));
+        }
+        Space space = new Space(2 * FLOOR);
+        assertEquals(Collections.emptyList(), sim.readAndCheck(space, sim.plans, Integer.MAX_VALUE, "large versions"));
+        assertEquals(64, sim.pointReads.get());
+        long bound = space.size + StopPositionCoordinator.FIRST_COMPLETION_WINDOW * sim.largestPointRead;
+        assertTrue(space.max + " reserved", space.max > large && space.max <= bound);
+
+        // with room for them, the windows grow to the partitions that fit
+        space = new Space(16L * large);
+        sim.readAndCheck(space, sim.plans, Integer.MAX_VALUE, "large versions that fit");
+        assertTrue(space.max + " reserved", space.max <= space.size);
+    }
+
+    /**
+     * The versions of the silent replica become large once the windows have grown: the partitions of one window bound
+     * what they take, whatever the index asks for.
+     */
+    @Test
+    public void rowsThatBecomeLargePassTheSpaceByOneWindow() throws Throwable
+    {
+        Assume.assumeTrue(batches);
+        int large = 1 << 20;
+        Sim sim = new Sim(new Random(27), 2, 1, 2, ConsistencyLevel.QUORUM);
+        MergeIndex.window = 128;
+        List<DecoratedKey> keys = new ArrayList<>();
+        for (int k = 0; k < 300; k++)
+            keys.add(sim.key(k));
+        Collections.sort(keys);
+        for (int i = 0; i < keys.size(); i++)
+        {
+            PartitionUpdate old = sim.row(keys.get(i), 10, MATCH, 100);
+            sim.put(0, keys.get(i), old);
+            sim.put(1, keys.get(i), old, sim.row(keys.get(i), 20, MATCH + 1, i < 200 ? 100 : large));
+        }
+        Space space = new Space(8L * large);
+        assertEquals(Collections.emptyList(), sim.readAndCheck(space, sim.plans, Integer.MAX_VALUE, "jump"));
+        assertEquals(BatchedReplicaFilteringProtection.MAX_WINDOW, sim.last.completionWindow());
+        assertTrue(sim.mostWaitingPointReads.get() <= BatchedReplicaFilteringProtection.MAX_WINDOW);
+        assertTrue(space.max + " reserved",
+                   space.max <= space.size + BatchedReplicaFilteringProtection.MAX_WINDOW * sim.largestPointRead);
+    }
+
+    /**
+     * The size expected of the completion reads follows the largest one of a window at once, and forgets it by halves.
+     */
+    @Test
+    public void expectedCompletionForgetsALargeOne() throws Throwable
+    {
+        Sim sim = new Sim(new Random(28), 2, 1, 2, ConsistencyLevel.QUORUM);
+        StopPositionCoordinator coordinator = sim.coordinator(sim.command(10), sim.plans, 10, 0);
+        assertEquals(0, coordinator.expectedCompletion());
+        coordinator.completedWindow(1000, false, 16);
+        assertEquals(1000, coordinator.expectedCompletion());
+        coordinator.completedWindow(10, true, 16);
+        assertEquals(500, coordinator.expectedCompletion());
+        coordinator.completedWindow(400, true, 16);
+        assertEquals(400, coordinator.expectedCompletion());
+        assertEquals(16, coordinator.completionWindow());
+        coordinator.close();
+    }
+
+    /**
+     * The merge of completed rows stops referring to a partition once it has read it.
+     */
+    @Test
+    public void completedRowsAreReleasedOnceMerged() throws Throwable
+    {
+        Sim sim = new Sim(new Random(29), 1, 1, 1, ConsistencyLevel.ONE);
+        List<ImmutableBTreePartition> rows = new ArrayList<>();
+        for (int k = 0; k < 4; k++)
+            sim.put(0, sim.key(k), sim.row(sim.key(k), 10, MATCH, 100));
+        for (DecoratedKey key : new TreeSet<>(sim.keys))
+            rows.add(sim.stateOf(sim.nodes.get(0), key));
+        PartitionRangeReadCommand command = sim.command(10);
+        ReplicaPlan.ForRangeRead plan = sim.plans.get(0);
+        StopPositionCoordinator.RangeState range =
+            new StopPositionCoordinator.RangeState(0, plan, command.forSubRange(plan.range(), true));
+        StopPositionCoordinator coordinator = sim.coordinator(command, sim.plans, 10, 0);
+        try (PartitionIterator merged = coordinator.resolveCompleted(range, Collections.singletonList(rows)))
+        {
+            merged.next().close();
+            assertNull(rows.get(0));
+            // the merge may have read the next one already
+            assertNotNull(rows.get(3));
+        }
+        coordinator.close();
+    }
+
+    /**
+     * A replica that is up and does not answer its completion reads loses its places after the timeout of a
+     * single-partition read, and the third one is asked before the deadline of the range read.
+     */
+    @Test
+    public void replicaThatDoesNotAnswerACompletionReadIsReplaced() throws Throwable
+    {
+        Assume.assumeTrue(batches);
+        MergeIndex.retries = true;
+        Sim sim = new Sim(new Random(24), 3, 1, 3, ConsistencyLevel.QUORUM);
+        sim.fillOnEnoughReplicas(200, 3, true, 0);
+        sim.silentToPointReads = sim.contacted().get(0);
+        long timeout = DatabaseDescriptor.getReadRpcTimeout(TimeUnit.MILLISECONDS);
+        DatabaseDescriptor.setReadRpcTimeout(500);
+        try
+        {
+            sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "no answer");
+        }
+        finally
+        {
+            DatabaseDescriptor.setReadRpcTimeout(timeout);
+        }
+        assertTrue(sim.pointReadsTo.containsKey(sim.silentToPointReads));
+        assertTrue(sim.last.attemptCount() > sim.last.endpoints());
+    }
+
+    /**
+     * An answer that cannot be reserved fails the read at once, instead of leaving it to wait for the deadline.
+     */
+    @Test
+    public void answerThatTheSpaceFailsToReserveFailsTheRead()
+    {
+        Assume.assumeTrue(batches);
+        Sim sim = new Sim(new Random(25), 2, 1, 2, ConsistencyLevel.QUORUM);
+        DecoratedKey key = sim.key(0);
+        PartitionUpdate old = sim.row(key, 10, MATCH, 100);
+        sim.put(0, key, old);
+        sim.put(1, key, old, sim.row(key, 20, MATCH + 1, (int) (2 * FLOOR)));
+        Space space = new Space(FLOOR);
+        space.failsBeyond = true;
+        assertThatThrownBy(() -> sim.readAndCheck(space, sim.plans, Integer.MAX_VALUE, "broken space"))
+        .hasRootCauseInstanceOf(ReadFailureException.class);
+    }
+
+    /**
+     * Every read sent is counted, those sent again to a substitute included, and the rows of the largest window.
+     */
+    @Test
+    public void completionReadsAndTheirRowsAreMeasured() throws Throwable
+    {
+        Assume.assumeTrue(batches);
+        MergeIndex.retries = true;
+        Sim sim = new Sim(new Random(21), 3, 1, 3, ConsistencyLevel.QUORUM);
+        sim.fillOnEnoughReplicas(200, 3, true, 0);
+        sim.failPointReads(sim.contacted().get(0), 0, false);
+        long reads = cfs.metric.replicaFilteringProtectionRequests.getCount();
+        long measured = cfs.metric.rfpRowsCachedPerQuery.getCount();
+        sim.readAndCheck(new Space(1 << 30), sim.plans, Integer.MAX_VALUE, "measured");
+        assertTrue(sim.pointReadsTo.containsKey(sim.contacted().get(0)));
+        assertEquals(sim.pointReads.get(), cfs.metric.replicaFilteringProtectionRequests.getCount() - reads);
+        assertTrue(cfs.metric.rfpRowsCachedPerQuery.getCount() > measured);
+        assertTrue(cfs.metric.rfpRowsCachedPerQuery.getSnapshot().getMax() > 1);
+    }
+
+    /**
+     * Without a row space nothing bounds a batch: the reads are sent one by one, by the shared protection.
+     */
+    @Test
+    public void completionReadsAreNotBatchedWithoutARowSpace() throws Throwable
+    {
+        Assume.assumeTrue(batches);
+        Sim sim = new Sim(new Random(26), 2, 1, 2, ConsistencyLevel.QUORUM);
+        sim.fillStale(20);
+        assertEquals(Collections.emptyList(), sim.readRows(null, sim.command(Integer.MAX_VALUE)));
+        assertEquals(20, sim.pointReads.get());
+        assertEquals(1, sim.mostWaitingPointReads.get());
+    }
+
+    /**
      * Simulated replicas, and the network between them and the coordinator.
      */
     private final class Sim
@@ -608,6 +1064,11 @@ public class StopPositionMergeTest extends CQLTester
         final AtomicInteger requests = new AtomicInteger();
         final Map<InetAddressAndPort, Set<List<Range<Token>>>> askedTokenRanges = new ConcurrentHashMap<>();
         final Map<InetAddressAndPort, Map<DecoratedKey, ImmutableBTreePartition>> states = new ConcurrentHashMap<>();
+        // whether the replicas apply the filter of the command, and not only the match of v
+        boolean appliesFilter;
+        // a node that is up and never answers a point read
+        @Nullable
+        InetAddressAndPort silentToPointReads;
         double earlyStop;
         // a node that stops after one token in every answer
         InetAddressAndPort laggard;
@@ -621,6 +1082,7 @@ public class StopPositionMergeTest extends CQLTester
         // the requests sent when the consumer got its first row
         int requestsAtFirstRow = -1;
         long largestRow;
+        long largestPointRead;
         final AtomicInteger requestsFromTheGreatestToken = new AtomicInteger();
         int rowSize = 100;
         // what goes wrong on a node, from one of its requests
@@ -631,6 +1093,16 @@ public class StopPositionMergeTest extends CQLTester
         // whether every version is on enough replicas that the read sees it whichever replicas serve the places
         boolean onEnoughReplicas;
         StopPositionCoordinator last;
+        final Map<InetAddressAndPort, AtomicInteger> pointReadsTo = new ConcurrentHashMap<>();
+        // the point reads that a node still answers before it fails them
+        final Map<InetAddressAndPort, AtomicInteger> pointReadsLeft = new ConcurrentHashMap<>();
+        // the nodes that are down once they have no point reads left
+        final Set<InetAddressAndPort> downAfterPointReads = ConcurrentHashMap.newKeySet();
+        // the point reads that must wait for any of them to be answered, for each window; one after the last
+        final Queue<Integer> pointReadWindows = new ArrayDeque<>();
+        private final List<Runnable> waitingPointReads = new ArrayList<>();
+        private final AtomicInteger unansweredPointReads = new AtomicInteger();
+        final AtomicInteger mostWaitingPointReads = new AtomicInteger();
 
         Sim(Random random, int nodeCount, int tokensPerNode, int rf, ConsistencyLevel consistency)
         {
@@ -710,10 +1182,45 @@ public class StopPositionMergeTest extends CQLTester
         PartitionUpdate row(DecoratedKey key, long timestamp, int value, int size)
         {
             TableMetadata metadata = cfs.metadata();
-            return new RowUpdateBuilder(metadata, timestamp, key.getKey()).add("v", value)
-                                                                          .add("p", ByteBuffer.allocate(size))
-                                                                          .build()
-                                                                          .getPartitionUpdate(metadata);
+            RowUpdateBuilder builder = new RowUpdateBuilder(metadata, timestamp, key.getKey());
+            if (metadata.comparator.size() > 0)
+            {
+                builder.clustering(random.nextInt(4));
+                if (random.nextInt(4) == 0)
+                    return builder.add("p", ByteBuffer.allocate(size)).build().getPartitionUpdate(metadata);
+            }
+            return builder.add("v", value).add("p", ByteBuffer.allocate(size)).build().getPartitionUpdate(metadata);
+        }
+
+        /**
+         * Puts on the first of two nodes rows that match, and on both a newer version of them that does not.
+         */
+        void fillStale(int count)
+        {
+            for (int k = 0; k < count; k++)
+            {
+                DecoratedKey key = key(k);
+                PartitionUpdate old = row(key, 10, MATCH, rowSize);
+                put(0, key, old);
+                put(1, key, old, row(key, 20, MATCH + 1, rowSize));
+            }
+        }
+
+        /**
+         * Makes a node fail its point reads after some, seen down from then on or not.
+         */
+        void failPointReads(InetAddressAndPort node, int after, boolean down)
+        {
+            pointReadsLeft.put(node, new AtomicInteger(after));
+            if (down)
+                downAfterPointReads.add(node);
+            else
+                downAfterPointReads.remove(node);
+        }
+
+        private boolean isAlive(InetAddressAndPort node)
+        {
+            return !downAfterPointReads.contains(node) || pointReadsLeft.get(node).get() > 0;
         }
 
         void put(int node, DecoratedKey key, PartitionUpdate... versions)
@@ -724,6 +1231,89 @@ public class StopPositionMergeTest extends CQLTester
                 keys.add(key);
                 Collections.sort(keys);
             }
+        }
+
+        /**
+         * Random writes and deletions of every kind to partitions with a static row, of which each replica misses some.
+         */
+        void fillWithDeletions(int count, long now, boolean statics)
+        {
+            TableMetadata metadata = cfs.metadata();
+            long timestamp = 1000;
+            for (int k = 0; k < count; k++)
+            {
+                DecoratedKey key = key(k);
+                keys.add(key);
+                List<PartitionUpdate> history = new ArrayList<>();
+                int n = 1 + random.nextInt(8);
+                for (int i = 0; i < n; i++)
+                {
+                    timestamp += random.nextInt(3);
+                    history.add(writeOrDeletion(metadata, key, timestamp, now, statics));
+                }
+                for (InetAddressAndPort replica : replicasOf(key))
+                {
+                    List<PartitionUpdate> mine = new ArrayList<>();
+                    for (PartitionUpdate update : history)
+                    {
+                        if (random.nextDouble() >= 0.3)
+                            mine.add(update);
+                    }
+                    if (!mine.isEmpty())
+                        applied.get(replica).put(key, mine);
+                }
+            }
+            Collections.sort(keys);
+        }
+
+        private PartitionUpdate writeOrDeletion(TableMetadata metadata, DecoratedKey key, long timestamp, long now,
+                                                boolean statics)
+        {
+            int c = random.nextInt(5);
+            RowUpdateBuilder builder = new RowUpdateBuilder(metadata, now - 1, timestamp, key.getKey());
+            switch (random.nextInt(12))
+            {
+                case 0:
+                    return PartitionUpdate.fullPartitionDelete(metadata, key, timestamp, now - 1);
+                case 1:
+                    return RowUpdateBuilder.deleteRowAt(metadata, timestamp, now - 1, key, c)
+                                           .getPartitionUpdate(metadata);
+                case 2:
+                    builder.addRangeTombstone(c, c + random.nextInt(3));
+                    break;
+                case 3:
+                    builder.clustering(c).delete("v");
+                    break;
+                case 4:
+                    // expired
+                    builder = new RowUpdateBuilder(metadata, now - 100, timestamp, 10, key.getKey());
+                    builder.clustering(c).add("v", random.nextInt(2)).add("p", ByteBuffer.allocate(5));
+                    break;
+                case 5:
+                    builder.clustering(c).add("p", ByteBuffer.allocate(random.nextInt(100)));
+                    break;
+                case 6:
+                case 7:
+                    if (statics && random.nextInt(4) == 0)
+                        builder.delete("s");
+                    else if (statics)
+                        builder.add("s", random.nextInt(2));
+                    else
+                        writeRow(builder, c);
+                    break;
+                default:
+                    writeRow(builder, c);
+            }
+            return builder.build().getPartitionUpdate(metadata);
+        }
+
+        private void writeRow(RowUpdateBuilder builder, int c)
+        {
+            builder.clustering(c).add("v", random.nextInt(3) == 0 ? MATCH + 1 : MATCH);
+            if (random.nextBoolean())
+                builder.add("p", ByteBuffer.allocate(random.nextInt(100)));
+            if (random.nextInt(3) == 0)
+                builder.add("m", Collections.singletonMap(random.nextInt(3), random.nextInt(100)));
         }
 
         void fill(int count, int versions, boolean deletes, double missing, int largeRows)
@@ -841,7 +1431,7 @@ public class StopPositionMergeTest extends CQLTester
                 int faulty = 0;
                 for (Replica replica : plan.readCandidates())
                 {
-                    if (faults.containsKey(replica.endpoint()))
+                    if (faults.containsKey(replica.endpoint()) || pointReadsLeft.containsKey(replica.endpoint()))
                         faulty++;
                 }
                 if (faulty > plan.readCandidates().size() - plan.contacts().size())
@@ -913,7 +1503,49 @@ public class StopPositionMergeTest extends CQLTester
         }
 
         /**
-         * @return the live row of the partition when it matches, or {@code null}
+         * @return the partition without its rows that do not match, which a replica answers to a range read
+         */
+        private ImmutableBTreePartition answered(ImmutableBTreePartition state, long nowInSec)
+        {
+            return ImmutableBTreePartition.create(Transformation.apply(state.unfilteredIterator(), new Transformation<>()
+            {
+                @Override
+                protected Row applyToRow(Row row)
+                {
+                    return matches(row, nowInSec) ? row : null;
+                }
+            }));
+        }
+
+        private boolean matches(Row row, long nowInSec)
+        {
+            Cell<?> cell = row.getCell(column);
+            return cell != null && cell.isLive(nowInSec) && ByteBufferUtil.toInt(cell.buffer()) == MATCH;
+        }
+
+        /**
+         * @return the clusterings of the live rows of the merged versions of a key on its contacted places that match
+         */
+        private List<String> matchingRows(DecoratedKey key, long nowInSec)
+        {
+            List<PartitionUpdate> union = new ArrayList<>();
+            for (Replica place : planOf(plans, key).contacts())
+                union.addAll(applied.get(place.endpoint()).getOrDefault(key, Collections.emptyList()));
+            List<String> matching = new ArrayList<>();
+            try (RowIterator rows = UnfilteredRowIterators.filter(merged(union).unfilteredIterator(), nowInSec))
+            {
+                while (rows.hasNext())
+                {
+                    Row row = rows.next();
+                    if (matches(row, nowInSec))
+                        matching.add(row.clustering().toString(cfs.metadata()));
+                }
+            }
+            return matching;
+        }
+
+        /**
+         * @return the first live row of the partition that matches, or {@code null}
          */
         @Nullable
         Row matching(@Nullable ImmutableBTreePartition partition, long nowInSec)
@@ -925,8 +1557,7 @@ public class StopPositionMergeTest extends CQLTester
                 while (rows.hasNext())
                 {
                     Row row = rows.next();
-                    Cell<?> cell = row.getCell(column);
-                    if (cell != null && cell.isLive(nowInSec) && ByteBufferUtil.toInt(cell.buffer()) == MATCH)
+                    if (matches(row, nowInSec))
                         return row;
                 }
             }
@@ -1090,10 +1721,29 @@ public class StopPositionMergeTest extends CQLTester
                             || nextDouble() < earlyStop))
                         return stopAfter(previous, token);
                     ImmutableBTreePartition state = stateOf(to, key);
+                    if (appliesFilter)
+                    {
+                        previous = token;
+                        if (state == null)
+                            continue;
+                        Partitions unfiltered = new Partitions(cfs.metadata(), Collections.singletonList(state));
+                        try (UnfilteredPartitionIterator filtered = command.rowFilter().filter(unfiltered, nowInSec))
+                        {
+                            if (filtered.hasNext())
+                            {
+                                try (UnfilteredRowIterator partition = filtered.next())
+                                {
+                                    answered.add(ImmutableBTreePartition.create(partition));
+                                }
+                                rows++;
+                            }
+                        }
+                        continue;
+                    }
                     Row row = matching(state, nowInSec);
                     if (row != null)
                     {
-                        answered.add(state);
+                        answered.add(answered(state, nowInSec));
                         rows++;
                         bytes += row.dataSize();
                         synchronized (this)
@@ -1142,28 +1792,68 @@ public class StopPositionMergeTest extends CQLTester
         private void onPointRead(Message<?> message, InetAddressAndPort to)
         {
             pointReads.incrementAndGet();
-            network.execute(() -> {
-                RequestCallbacks.CallbackInfo callback = MessagingService.instance().callbacks.remove(message.id(), to);
-                if (callback == null)
+            pointReadsTo.computeIfAbsent(to, t -> new AtomicInteger()).incrementAndGet();
+            if (to.equals(silentToPointReads))
+                return;
+            mostWaitingPointReads.accumulateAndGet(unansweredPointReads.incrementAndGet(), Math::max);
+            AtomicInteger left = pointReadsLeft.get(to);
+            boolean fails = left != null && left.getAndDecrement() <= 0;
+            List<Runnable> ready;
+            synchronized (waitingPointReads)
+            {
+                waitingPointReads.add(() -> answerPointRead(message, to, fails));
+                if (!pointReadWindows.isEmpty() && waitingPointReads.size() < pointReadWindows.peek())
                     return;
-                try
+                pointReadWindows.poll();
+                ready = new ArrayList<>(waitingPointReads);
+                waitingPointReads.clear();
+            }
+            for (Runnable answer : ready)
+                network.execute(answer);
+        }
+
+        private void answerPointRead(Message<?> message, InetAddressAndPort to, boolean fails)
+        {
+            unansweredPointReads.decrementAndGet();
+            RequestCallbacks.CallbackInfo callback = MessagingService.instance().callbacks.remove(message.id(), to);
+            if (callback == null)
+                return;
+            if (fails)
+            {
+                callback.callback.onFailure(to, RequestFailureReason.NODE_DOWN);
+                return;
+            }
+            try
+            {
+                SinglePartitionReadCommand command = (SinglePartitionReadCommand) message.payload;
+                ImmutableBTreePartition state = stateOf(to, command.partitionKey());
+                List<ImmutableBTreePartition> partitions = Collections.emptyList();
+                if (state != null)
                 {
-                    SinglePartitionReadCommand command = (SinglePartitionReadCommand) message.payload;
-                    ImmutableBTreePartition state = stateOf(to, command.partitionKey());
-                    List<ImmutableBTreePartition> partitions = state == null ? Collections.emptyList()
-                                                                             : Collections.singletonList(state);
-                    ReadResponse response = roundTrip(command.createResponse(new Partitions(cfs.metadata(), partitions),
-                                                                             RepairedDataInfo.NO_OP_REPAIRED_DATA_INFO),
-                                                      ReadResponse.serializer);
-                    callback.callback.onResponse(Message.remoteResponse(to, Verb.READ_RSP, Message.NO_PARAMS,
-                                                                        response));
+                    ImmutableBTreePartition read = ImmutableBTreePartition.create(
+                        command.clusteringIndexFilter().filterNotIndexed(command.columnFilter(),
+                                                                         state.unfilteredIterator()));
+                    partitions = Collections.singletonList(read);
+                    long bytes = read.staticRow().dataSize();
+                    for (Row row : read.rows())
+                        bytes += row.dataSize();
+                    Row last = state.lastRow();
+                    synchronized (this)
+                    {
+                        largestRow = Math.max(largestRow, last == null ? 0 : last.dataSize());
+                        largestPointRead = Math.max(largestPointRead, bytes);
+                    }
                 }
-                catch (Throwable t)
-                {
-                    logger.error("The simulated replica {} failed", to, t);
-                    callback.callback.onFailure(to, RequestFailureReason.UNKNOWN);
-                }
-            });
+                ReadResponse response = roundTrip(command.createResponse(new Partitions(cfs.metadata(), partitions),
+                                                                         RepairedDataInfo.NO_OP_REPAIRED_DATA_INFO),
+                                                  ReadResponse.serializer);
+                callback.callback.onResponse(Message.remoteResponse(to, Verb.READ_RSP, Message.NO_PARAMS, response));
+            }
+            catch (Throwable t)
+            {
+                logger.error("The simulated replica {} failed", to, t);
+                callback.callback.onFailure(to, RequestFailureReason.UNKNOWN);
+            }
         }
 
         private ReadResponse roundTrip(ReadResponse response, IVersionedSerializer<ReadResponse> serializer)
@@ -1192,12 +1882,7 @@ public class StopPositionMergeTest extends CQLTester
             MessagingService.instance().outboundSink.add(sink);
             List<DecoratedKey> returned = new ArrayList<>();
             long expectedBytes = limit == Integer.MAX_VALUE ? 0 : limit * 200L;
-            StopPositionCoordinator coordinator =
-                new StopPositionCoordinator(command, readPlans, limit, expectedBytes,
-                                            StopPositionCoordinator.MessagingTransport.instance,
-                                            Dispatcher.RequestTime.forImmediateExecution(),
-                                            QueryInfoTracker.ReadTracker.NOOP, ranges -> {},
-                                            () -> Clock.Global.nanoTime() + clockOffset.get());
+            StopPositionCoordinator coordinator = coordinator(command, readPlans, limit, expectedBytes);
             last = coordinator;
             requestsTo.clear();
             try
@@ -1210,6 +1895,13 @@ public class StopPositionMergeTest extends CQLTester
                         if (returned.isEmpty())
                             requestsAtFirstRow = requests.get();
                         returned.add(partition.partitionKey());
+                        if (cfs.metadata().comparator.size() > 0)
+                        {
+                            List<String> rows = new ArrayList<>();
+                            while (partition.hasNext())
+                                rows.add(partition.next().clustering().toString(cfs.metadata()));
+                            assertEquals(context, matchingRows(partition.partitionKey(), command.nowInSec()), rows);
+                        }
                     }
                 }
                 assertEquals(context, expected, returned);
@@ -1228,11 +1920,74 @@ public class StopPositionMergeTest extends CQLTester
             {
                 bound = space.size + (long) coordinator.attemptCount() * largestRow
                         + (coordinator.ignoredAnswers() + 1L) * coordinator.firstByteLimit();
+                // the reads of the first partition of a window are reserved for as much as a replica returned, whatever
+                // is free, and those of a window can give more than was expected
+                if (batches)
+                    bound += (rf - 1) * largestRow + (long) coordinator.completionWindow() * rf * largestPointRead;
             }
             assertTrue(context + ": reserved " + space.max + " beyond " + bound, space.max <= bound);
             assertEquals(context, 0, space.total);
             // a stop at the greatest token completes the ranges that end the ring
             assertEquals(context, 0, requestsFromTheGreatestToken.get());
+            return returned;
+        }
+
+        private StopPositionCoordinator coordinator(PartitionRangeReadCommand command,
+                                                    List<ReplicaPlan.ForRangeRead> readPlans,
+                                                    int limit,
+                                                    long expectedBytes)
+        {
+            StopPositionCoordinator.Transport transport = new StopPositionCoordinator.MessagingTransport()
+            {
+                @Override
+                public boolean isAlive(InetAddressAndPort endpoint)
+                {
+                    return Sim.this.isAlive(endpoint);
+                }
+            };
+            return new StopPositionCoordinator(command, readPlans, limit, expectedBytes, transport,
+                                               Dispatcher.RequestTime.forImmediateExecution(),
+                                               QueryInfoTracker.ReadTracker.NOOP, ranges -> {},
+                                               () -> Clock.Global.nanoTime() + clockOffset.get());
+        }
+
+        /**
+         * Reads through the coordinator and the limits of the command.
+         *
+         * @return the static row of each partition and its rows, with their cells
+         */
+        List<String> readRows(@Nullable Space space, PartitionRangeReadCommand command)
+        {
+            MergeIndex.space = space;
+            BiPredicate<Message<?>, InetAddressAndPort> sink = answering();
+            MessagingService.instance().outboundSink.add(sink);
+            TableMetadata metadata = cfs.metadata();
+            List<String> returned = new ArrayList<>();
+            StopPositionCoordinator coordinator = coordinator(command, plans, command.limits().count(), 0);
+            try
+            {
+                coordinator.start(true);
+                try (PartitionIterator partitions = command.limits().filter(coordinator, command.nowInSec(),
+                                                                            command.selectsFullPartition(),
+                                                                            metadata.enforceStrictLiveness()))
+                {
+                    while (partitions.hasNext())
+                    {
+                        try (RowIterator partition = partitions.next())
+                        {
+                            returned.add(partition.partitionKey() + " "
+                                         + partition.staticRow().toString(metadata, true));
+                            while (partition.hasNext())
+                                returned.add(partition.next().toString(metadata, true));
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                coordinator.close();
+                MessagingService.instance().outboundSink.remove(sink);
+            }
             return returned;
         }
 
@@ -1369,6 +2124,8 @@ public class StopPositionMergeTest extends CQLTester
         long max;
         // nothing more can be reserved, as when other statements hold the rest of the space
         volatile boolean full;
+        // whether reserving beyond the space throws
+        volatile boolean failsBeyond;
 
         Space(long size)
         {
@@ -1390,6 +2147,8 @@ public class StopPositionMergeTest extends CQLTester
         @Override
         public synchronized void reserveAnyway(long bytes)
         {
+            if (failsBeyond)
+                throw new IllegalStateException("The space is broken");
             total += bytes;
             max = Math.max(max, total);
         }
@@ -1431,6 +2190,8 @@ public class StopPositionMergeTest extends CQLTester
         static volatile boolean retries;
         // the plan refuses a result with incomplete sub-ranges, as a query with "strict": true
         static volatile boolean strict;
+        static volatile boolean batches;
+        static volatile int window;
         static final List<Object[]> results = new CopyOnWriteArrayList<>();
 
         public MergeIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
@@ -1442,6 +2203,12 @@ public class StopPositionMergeTest extends CQLTester
         public void register(IndexRegistry registry)
         {
             registry.registerIndex(this, new Index.Group.Key(this), MergeGroup::new);
+        }
+
+        @Override
+        public int partitionKeysReadWindow()
+        {
+            return window;
         }
     }
 
@@ -1494,6 +2261,12 @@ public class StopPositionMergeTest extends CQLTester
             public boolean retriesPerRange()
             {
                 return MergeIndex.retries;
+            }
+
+            @Override
+            public boolean batchesCompletionReads()
+            {
+                return MergeIndex.batches;
             }
 
             @Override
