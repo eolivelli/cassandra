@@ -477,18 +477,23 @@ shard of the old generation is written, every operand type and every negation.
   those keys: the replicas of each key, no Lucene, no refresh lag. The rest of the filter is applied by the matcher.
   - The rewrite is an index API, not a JSON special case in `SelectStatement`: at execution, after values are
     bound, the statement asks the index of a custom expression for **key restrictions**
-    (`Index.partitionKeysFor(expression)`); whether a statement is a key-range statement is decided at prepare
-    time, so that branch moves to execution for statements with a custom expression.
-  - The keys are read as **one group, in parallel**, in windows of `fetch_window` keys ([section
-    10.4](06-READ-PATH.md)), also when the statement is paged; today a paged multi-partition read is sequential.
-  - The guardrail on partition keys in a select applies with the number of `_id` values.
-  - Intersections: with a CQL key restriction (`IN` included, which Cassandra refuses today beside an index
-    expression) or a second `_id` clause, the intersection of the key sets; with a `token()` restriction, the keys
-    inside it. Two literals of an `$in` that give the same key (`1` and `1.0`) are one key, read once. An empty set of
-    keys returns no row and reads nothing, also when the rest of the filter matches nothing.
-  - `$in` at `SERIAL` is rejected (one partition only). A prepared statement with `_id` inside the bound JSON
-    carries no partition key index, so drivers cannot route it by token: `WHERE pk = ? AND expr(...)` is the
-    efficient form.
+    (`Index.partitionKeysFor(expression)`) and, when it yields keys, reads them instead of ranges, as
+    single-partition reads without a plan. This is decided at execution; what the statement checks at prepare time
+    does not change. An `included_indexes` hint that names the index is rejected for such a statement, as for any
+    read that cannot use the index.
+  - The keys are read in token order as **one group, in parallel**, in windows of `fetch_window` keys ([section
+    10.4](06-READ-PATH.md)), also when the statement is paged; elsewhere a paged multi-partition read is
+    sequential. A window is read only when the rows of the windows before it fill neither the page nor the limit.
+  - The guardrail on partition keys in a select applies with the number of keys left after the intersections; the
+    guardrail on index queries without a key restriction does not apply.
+  - Intersections: with a CQL key restriction (`IN` included, which Cassandra accepts beside a custom expression:
+    its refusal of `IN` beside an index concerns indexed columns) or a second `_id` clause, the intersection of the
+    key sets; with a `token()` restriction, the keys inside it. Two literals of an `$in` that give the same key (`1`
+    and `1.0`) are one key, read once. An empty set of keys returns no row and reads nothing, also when the rest of
+    the filter matches nothing.
+  - `$in` with several keys at `SERIAL` is rejected (one partition only); with no key the statement returns no row
+    and runs no Paxos round. A prepared statement with `_id` inside the bound JSON carries no partition key index,
+    so drivers cannot route it by token: `WHERE pk = ? AND expr(...)` is the efficient form.
 - **With `sort`, `skip`, a vector sort, a count or an aggregation**, the keys are all read without the limit, the
   matcher is applied, and the coordinator computes the sort keys or the similarity from the rows, sorts and cuts;
   counts and aggregations are computed from those rows. The same holds for `pk IN (...)` in CQL. A BM25 sort
