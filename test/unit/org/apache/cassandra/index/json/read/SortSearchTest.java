@@ -18,7 +18,6 @@ package org.apache.cassandra.index.json.read;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -32,6 +31,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -101,7 +101,7 @@ public class SortSearchTest extends CQLTester
 
     private JsonIndex index;
     /** What the threads of {@link #searches} would run; the tests run it. */
-    private final Deque<Runnable> started = new ArrayDeque<>();
+    private final Deque<Runnable> started = new ConcurrentLinkedDeque<>();
     private NodeSearches searches;
 
     @BeforeClass
@@ -111,6 +111,7 @@ public class SortSearchTest extends CQLTester
             Config config = DatabaseDescriptor.loadConfig();
             config.json_index.refresh_interval_ms = (int) INTERVAL_MS;
             config.json_index.refresh_max_interval_ms = (int) INTERVAL_MS;
+            config.json_index.refresh_wait_delay_ms = (int) INTERVAL_MS;
             return config;
         });
         CQLTester.setUpClass();
@@ -563,9 +564,81 @@ public class SortSearchTest extends CQLTester
         assertThat(failure(with(valid, TableId.generate(), valid.tokens, valid.nowInSec)))
         .isEqualTo(RequestFailureReason.UNKNOWN_TABLE);
         assertThat(failure(request("{}", null, null, 10, MIB))).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
-        // it would answer without the writes that the query waits for
-        assertThat(failure(request("{\"sort\": {\"age\": 1}, \"refresh\": \"wait_for\"}", null, null, 10, MIB)))
-        .isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+    }
+
+    private SortRequest waitingRequest()
+    {
+        return request("{\"sort\": {\"age\": 1}, \"refresh\": \"wait_for\"}", null, null, 1000, MIB);
+    }
+
+    /** It holds no thread meanwhile, and the time is not one of waiting for a thread. */
+    @Test
+    public void searchWaitsForTheWritesBeforeIt() throws Throwable
+    {
+        writeRows();
+        settings().search_queue_timeout = new DurationSpec.LongMillisecondsBound("1ms");
+        write(ROWS, document(ROWS));
+        // one that does not wait does not see the row
+        assertThat(keys(answer(request(BY_AGE, null, null, 1000, MIB)))).hasSize(ROWS).doesNotContain(ROWS);
+
+        Outcome waiting = start(waitingRequest());
+        started.poll().run();
+        assertThat(started).isEmpty();
+        assertThat(waiting.calls).isZero();
+        assertThat(searches.size()).isEqualTo(1);
+
+        settings().search_queue_timeout = new DurationSpec.LongMillisecondsBound("1m");
+        refresh();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !started.isEmpty());
+        runAll();
+        assertThat(waiting.calls).isEqualTo(1);
+        assertThat(keys(waiting.answer)).hasSize(ROWS + 1).contains(ROWS);
+
+        // nothing to wait for
+        assertThat(keys(answer(waitingRequest()))).hasSize(ROWS + 1);
+        // a continuation sees what the first request saw
+        write(ROWS + 1, document(ROWS + 1));
+        SortRequest next = request("{\"sort\": {\"age\": 1}, \"refresh\": \"wait_for\"}", null,
+                                   waiting.answer.entries.get(9).position, 1000, MIB);
+        assertThat(keys(answer(next))).hasSize(ROWS + 1 - 10);
+        refresh();
+    }
+
+    @Test
+    public void searchThatWaitsForARefreshIsCancelled() throws Throwable
+    {
+        write(1, document(1));
+        SortRequest request = waitingRequest();
+        Outcome cancelled = start(request);
+        runAll();
+        assertThat(searches.size()).isEqualTo(1);
+        searches.cancel(request.id);
+        assertThat(searches.size()).isZero();
+        refresh();
+        assertThat(started).isEmpty();
+        assertThat(cancelled.calls).isZero();
+    }
+
+    @Test
+    public void searchThatCannotWaitForARefreshIsRefused() throws Throwable
+    {
+        write(1, document(1));
+        int maxWaits = settings().refresh_wait_max_requests;
+        try
+        {
+            settings().refresh_wait_max_requests = 1;
+            Outcome waiting = start(waitingRequest());
+            runAll();
+            assertThat(failure(waitingRequest())).isEqualTo(RequestFailureReason.INDEX_OVERLOADED);
+            // the shards are closed
+            execute("DROP INDEX " + KEYSPACE + '.' + index.getIndexMetadata().name);
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> waiting.calls == 1);
+            assertThat(waiting.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        }
+        finally
+        {
+            settings().refresh_wait_max_requests = maxWaits;
+        }
     }
 
     @Test

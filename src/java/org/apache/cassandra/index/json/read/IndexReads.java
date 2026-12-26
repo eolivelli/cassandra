@@ -59,6 +59,7 @@ import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexReadRequest;
 import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.lifecycle.TableIndexes;
@@ -621,10 +622,31 @@ public final class IndexReads
     }
 
     /**
+     * As {@link #readiness}, for a sorted search. Only the first request to a replica waits: what it saw, the next ones
+     * see too.
+     *
+     * @param table of this index
+     * @param deadlineNanos of the request
+     * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression, or if no shard is open
+     */
+    @Nullable
+    Future<?> readiness(TableMetadata table, SortRequest request, long deadlineNanos)
+    {
+        if (request.continueAfter != null)
+            return null;
+        JsonExpression expression = (JsonExpression) customExpressionForReplica(table, request.expression);
+        if (!expression.ids().expression().waitsForRefresh())
+            return null;
+        TokenIntervals tokens = request.tokens;
+        return openShards(table).awaitVisible(shard -> ReadRanges.intersect(shard.lastCommit().slice(), tokens),
+                                              deadlineNanos);
+    }
+
+    /**
      * @param table of this index
      * @param stopped whether the request was cancelled or its time is over
-     * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression or sort by its paths, if
-     * the expression waits for a refresh, or if no shard is open
+     * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression or sort by its paths, or
+     * if no shard is open
      */
     SortSearch sortSearch(ColumnFamilyStore table, SortRequest request, BooleanSupplier stopped)
     {
@@ -633,9 +655,6 @@ public final class IndexReads
         if (expression.sort() == null)
             throw unavailable(metadata, "the expression of the index " + index.getIndexMetadata().name +
                                         " has no sort");
-        if (expression.ids().expression().waitsForRefresh())
-            throw unavailable(metadata, "the index " + index.getIndexMetadata().name +
-                                        " cannot wait for a refresh before it sorts");
         return new SortSearch(table, request, expression, openShards(metadata), queries, stopped);
     }
 

@@ -164,6 +164,14 @@ final class ReadRanges
      */
     boolean intersect(Range<Token> slice)
     {
+        return intersect(slice, intervals);
+    }
+
+    /**
+     * @return whether the tokens of a shard have one of the intervals
+     */
+    static boolean intersect(Range<Token> slice, TokenIntervals intervals)
+    {
         for (TokenIntervals part : sliceParts(slice))
         {
             if (!intersection(part, intervals).intervals().isEmpty())

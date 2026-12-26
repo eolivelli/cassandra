@@ -20,8 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -50,6 +50,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.concurrent.Future;
 
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 import static org.apache.cassandra.concurrent.ScheduledExecutors.scheduledFastTasks;
@@ -58,7 +59,8 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 
 /**
  * The searches that this node runs for the coordinators of sorted queries, by any table. The thread that receives a
- * message only hands the search over.
+ * message only hands the search over. A search of a query that waits for a refresh holds no thread and no slot
+ * meanwhile.
  */
 public final class NodeSearches implements SortCoordinator.Searches
 {
@@ -231,13 +233,17 @@ public final class NodeSearches implements SortCoordinator.Searches
         private volatile boolean isOverdue;
         /** Refuses it when it has waited too long. */
         @Nullable
-        private volatile Future<?> timeout;
+        private volatile ScheduledFuture<?> timeout;
         /** Set by the thread that prepares it. */
         @Nullable
         private volatile SortSearch search;
         /** What it waits for: its preparation, then its tasks. */
         @Nullable
         private volatile SearchExecutor.Request submitted;
+        /** Whether the search waited for what the query wants to see. Used by the threads that prepare it, in turn. */
+        private boolean isReady;
+        /** Whether it waits for a refresh, without a thread. Guarded by this. */
+        private boolean isParked;
 
         Search(SortRequest request, long deadline, Reply reply)
         {
@@ -287,6 +293,16 @@ public final class NodeSearches implements SortCoordinator.Searches
                 IndexReads index = indexes.apply(table);
                 if (index == null)
                     throw IndexReads.unavailable(table.metadata(), "it has no JSON index on this node");
+                if (!isReady)
+                {
+                    Future<?> visible = index.readiness(table.metadata(), request, deadline);
+                    isReady = true;
+                    if (visible != null)
+                    {
+                        park(visible);
+                        return;
+                    }
+                }
                 SortSearch prepared = index.sortSearch(table, request, this::isStopped);
                 search = prepared;
                 List<Runnable> tasks = prepared.tasks();
@@ -306,6 +322,47 @@ public final class NodeSearches implements SortCoordinator.Searches
             }
         }
 
+        /**
+         * Gives the thread back until the shards show the writes that the query waits for, then prepares again. That
+         * time is not one of waiting for a thread.
+         */
+        private void park(Future<?> visible)
+        {
+            synchronized (this)
+            {
+                isParked = true;
+                isOverdue = false;
+                timeout.cancel(false);
+            }
+            visible.addListener(() -> {
+                if (!unpark())
+                    return;
+                if (visible.isSuccess())
+                    start();
+                else
+                    end(visible.cause());
+            });
+            // what came before did not find it parked
+            if (isCancelled)
+                endParked();
+        }
+
+        /**
+         * @return false when it is not parked, or not any more
+         */
+        private synchronized boolean unpark()
+        {
+            boolean wasParked = isParked;
+            isParked = false;
+            return wasParked;
+        }
+
+        private void endParked()
+        {
+            if (unpark())
+                end(new OperationStoppedException());
+        }
+
         private RuntimeException overdue()
         {
             return new IndexOverloadedException("A sorted query waited for the threads and the slots of the searches " +
@@ -314,7 +371,13 @@ public final class NodeSearches implements SortCoordinator.Searches
 
         private void refuse()
         {
-            isOverdue = true;
+            synchronized (this)
+            {
+                // the timer and the refresh it waits for can come together
+                if (isParked)
+                    return;
+                isOverdue = true;
+            }
             withdraw(overdue());
         }
 
@@ -322,6 +385,7 @@ public final class NodeSearches implements SortCoordinator.Searches
         {
             isCancelled = true;
             withdraw(new OperationStoppedException());
+            endParked();
         }
 
         /**
@@ -372,7 +436,7 @@ public final class NodeSearches implements SortCoordinator.Searches
         private void end(@Nullable Throwable failure)
         {
             searches.remove(request.id, this);
-            Future<?> timeout = this.timeout;
+            ScheduledFuture<?> timeout = this.timeout;
             if (timeout != null)
                 timeout.cancel(false);
             if (search != null)

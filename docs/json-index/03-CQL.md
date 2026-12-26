@@ -207,7 +207,7 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 | :--- | :--- | :--- | :--- | :--- |
 | `v` | integer | all | grammar version: 1, the default | 1 |
 | `filter` | object | all | the filter below. Absent or `{}`: every valid document | 1 |
-| `refresh` | `"wait_for"` | all, but with a `sort` it is refused until row 9.5b of the plan | [section 6.4](04-WRITE-PATH.md) | 1 |
+| `refresh` | `"wait_for"` | all, but with a `sort` it is refused until row 9.6b of the plan | [section 6.4](04-WRITE-PATH.md) | 1 |
 | `strict` | boolean, default false | all | fail with `INDEX_RANGE_INCOMPLETE` instead of using a range that is not completely indexed ([section 10.6](06-READ-PATH.md)). Refused until row 4.3 of the plan | 1 |
 | `degraded` | boolean, default false | unsorted filters | [section 10.5](06-READ-PATH.md); an error together with `"strict": true` | 2 |
 | `sort` | object or array | rows | below | 4 |
@@ -1796,7 +1796,7 @@ document as one JSON column, with one document index, created with the option `'
   `{"_id": {"$gt": "(2, '9')"}}`, `{"_id": "(1, 'it''s')"}`. The types are those of the key: 1 string, `$uuid` and
   `$objectId`, 2 number, 3 boolean, 4 null, 5 date in milliseconds. A range on null is refused by the Data API itself.
 - **Sort paths.** `createCollection` takes an optional list `options.sort.paths`, which becomes the option `sort_paths`.
-  A sort whose every path is in the list goes to the index, where the index executes it: until rows 9.5b and 9.7 of the
+  A sort whose every path is in the list goes to the index, where the index executes it: until rows 9.6b and 9.7 of the
   plan, only when the node that receives the statement is the only replica of all the rows of the keyspace, as the node
   of a cluster of one. Elsewhere the statement is refused, and the Data API does the sort itself. `"refresh": "wait_for"`,
   which its reads send, must be left out of a sorted find, or the statement is refused; the find then does not see the
