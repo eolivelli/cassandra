@@ -15,6 +15,8 @@
  */
 
 package org.apache.cassandra.exceptions;
+import java.util.EnumSet;
+
 import org.junit.Test;
 
 import org.apache.cassandra.index.IndexOverloadedException;
@@ -63,6 +65,26 @@ public class RequestFailureReasonTest
         }
         assertEquals("Number of RequestFailureReason enum constants has changed. Update the test.",
                      EXPECTED_VALUES.length, REASONS.length);
+    }
+
+    @Test
+    public void testMayBeServedByAnotherReplica()
+    {
+        EnumSet<RequestFailureReason> actual = EnumSet.noneOf(RequestFailureReason.class);
+        for (RequestFailureReason reason : REASONS)
+        {
+            if (reason.mayBeServedByAnotherReplica())
+                actual.add(reason);
+        }
+        assertEquals(EnumSet.of(RequestFailureReason.TIMEOUT,
+                                RequestFailureReason.INCOMPATIBLE_SCHEMA,
+                                RequestFailureReason.NODE_DOWN,
+                                RequestFailureReason.INDEX_NOT_AVAILABLE,
+                                RequestFailureReason.UNKNOWN_TABLE,
+                                RequestFailureReason.UNKNOWN_COLUMN,
+                                RequestFailureReason.INDEX_BUILD_IN_PROGRESS,
+                                RequestFailureReason.INDEX_OVERLOADED),
+                     actual);
     }
 
     @Test

@@ -76,6 +76,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.Tables;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.reads.DigestResolver;
+import org.apache.cassandra.service.reads.ReadCallback;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -425,6 +426,80 @@ public abstract  class AbstractReadRepairTest
         repair.maybeSendAdditionalReads();
         Assert.assertEquals(epSet(target1, target2, target3), repair.getReadRecipients());
         Assert.assertNull(consumer.result);
+    }
+
+    /**
+     * A replica that fails will not answer: another one is asked at once, not after the speculation timeout.
+     */
+    @Test(timeout = 60000)
+    public void failureIsNotWaitedFor()
+    {
+        InstrumentedReadRepair repair = repairThatWaits(ConsistencyLevel.LOCAL_QUORUM, replicas, EndpointsForRange.of(replica1, replica2),
+                                                        waiting -> waiting.onFailure(target1, RequestFailureReason.INDEX_NOT_AVAILABLE));
+        Assert.assertEquals(epSet(target1, target2, target3), repair.getReadRecipients());
+    }
+
+    /**
+     * The wait for the slow replicas ends when the responses arrive.
+     */
+    @Test(timeout = 60000)
+    public void responsesEndTheWait()
+    {
+        InstrumentedReadRepair repair = repairThatWaits(ConsistencyLevel.LOCAL_QUORUM, replicas, EndpointsForRange.of(replica1, replica2),
+                                                        waiting -> {
+            waiting.onResponse(msg(target1, cell1));
+            waiting.onResponse(msg(target2, cell1));
+        });
+        Assert.assertEquals(epSet(target1, target2), repair.getReadRecipients());
+    }
+
+    /**
+     * A failure that leaves enough of the contacted replicas asks no other one.
+     */
+    @Test(timeout = 60000)
+    public void failureWithEnoughReplicasAsksNoOther()
+    {
+        EndpointsForRange all = EndpointsForRange.builder(replicas.range()).addAll(replicas).addAll(remoteReplicas).build();
+        EndpointsForRange contacted = all.subList(0, 5);
+        InstrumentedReadRepair repair = repairThatWaits(ConsistencyLevel.QUORUM, all, contacted, waiting -> {
+            waiting.onFailure(all.endpoint(0), RequestFailureReason.INDEX_NOT_AVAILABLE);
+            for (int i = 1; i < 5; i++)
+                waiting.onResponse(msg(all.endpoint(i), cell1));
+        });
+        Assert.assertEquals(contacted.endpoints(), repair.getReadRecipients());
+    }
+
+    /**
+     * Starts a repair that speculates after one hour and has a longer read timeout.
+     *
+     * @param event what happens while the repair waits before it asks another replica
+     * @return the repair, which has ended this wait
+     */
+    private InstrumentedReadRepair repairThatWaits(ConsistencyLevel consistencyLevel, EndpointsForRange candidates, EndpointsForRange contacts,
+                                                   Consumer<ReadCallback<?, ?>> event)
+    {
+        long previousTimeout = DatabaseDescriptor.getReadRpcTimeout(TimeUnit.MILLISECONDS);
+        DatabaseDescriptor.setReadRpcTimeout(TimeUnit.DAYS.toMillis(1));
+        cfs.sampleReadLatencyMicros = TimeUnit.HOURS.toMicros(1);
+        try
+        {
+            InstrumentedReadRepair repair = createInstrumentedReadRepair(ReplicaPlan.shared(replicaPlan(ks, consistencyLevel, candidates, contacts)));
+            repair.startRepair(mock(DigestResolver.class), new ResultConsumer());
+            Thread waiter = Thread.currentThread();
+            Thread thread = new Thread(() -> {
+                while (waiter.getState() != Thread.State.TIMED_WAITING)
+                    Thread.yield();
+                event.accept(repair.getReadCallback());
+            });
+            thread.setDaemon(true);
+            thread.start();
+            repair.maybeSendAdditionalReads();
+            return repair;
+        }
+        finally
+        {
+            DatabaseDescriptor.setReadRpcTimeout(previousTimeout);
+        }
     }
 
     /**

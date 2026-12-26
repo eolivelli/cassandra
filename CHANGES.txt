@@ -1,4 +1,5 @@
 5.0.9
+ * Ask another replica as soon as one fails a single-partition read with an error that the other may not have (HCD-740)
  * Fix incorrect fsync usage (CASSANDRA-21673)
  * Fix SAI searches: leaked postings inputs of range, prefix and pattern searches, queries with empty bounds on
    non-literal indexes, DESC inet, varint and decimal clustering columns, true booleans other than 0x01 and zero-byte

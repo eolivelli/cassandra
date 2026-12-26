@@ -1530,23 +1530,7 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
      */
     private boolean isRetriable(RequestFailureReason reason)
     {
-        if (!retries)
-            return false;
-        switch (reason)
-        {
-            case INDEX_NOT_AVAILABLE:
-            case INDEX_BUILD_IN_PROGRESS:
-            case INDEX_OVERLOADED:
-            // a replica that has not applied the schema of the table yet
-            case UNKNOWN_TABLE:
-            case INCOMPATIBLE_SCHEMA:
-            // a lost connection fails the request with a timeout
-            case TIMEOUT:
-            case NODE_DOWN:
-                return true;
-            default:
-                return false;
-        }
+        return retries && reason.mayBeServedByAnotherReplica();
     }
 
     private void fail(InetAddressAndPort from, RequestFailureReason reason)

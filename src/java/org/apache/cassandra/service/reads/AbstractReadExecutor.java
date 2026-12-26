@@ -60,7 +60,8 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.preciseTime;
  * Optionally, may perform additional requests to provide redundancy against replica failure:
  * AlwaysSpeculatingReadExecutor will always send a request to one extra replica, while
  * SpeculatingReadExecutor will wait until it looks like the original request is in danger
- * of timing out before performing extra reads.
+ * of timing out before performing extra reads, or until a replica fails with an error that another
+ * replica may not have.
  */
 public abstract class AbstractReadExecutor
 {
@@ -252,7 +253,8 @@ public abstract class AbstractReadExecutor
 
     /**
      *  Returns true if speculation should occur and if it should then block until it is time to
-     *  send the speculative reads
+     *  send the speculative reads: when the replicas are slow to answer, or as soon as one fails with an error that
+     *  another replica may not have
      */
     boolean shouldSpeculateAndMaybeWait()
     {
@@ -276,7 +278,7 @@ public abstract class AbstractReadExecutor
         if (logger.isTraceEnabled())
             logger.trace("Awaiting {}ns before speculating", sampleLatencyNanos);
 
-        return !handler.awaitUntil(requestTime.startedAtNanos() + sampleLatencyNanos);
+        return handler.awaitSpeculation(requestTime.startedAtNanos() + sampleLatencyNanos);
     }
 
     ReplicaPlan.ForTokenRead replicaPlan()

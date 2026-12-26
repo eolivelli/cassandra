@@ -197,7 +197,7 @@ public abstract class AbstractReadRepair<E extends Endpoints<E>, P extends Repli
         if (repair == null)
             return;
 
-        if (repair.speculate && !repair.readCallback.awaitUntil(requestTime.startedAtNanos() + MICROSECONDS.toNanos(repair.sampleLatencyMicros)))
+        if (repair.speculate && repair.readCallback.awaitSpeculation(requestTime.startedAtNanos() + MICROSECONDS.toNanos(repair.sampleLatencyMicros)))
         {
             Replica uncontacted = replicaPlan().firstUncontactedCandidate(replica -> true);
             if (uncontacted == null)

@@ -69,6 +69,8 @@ public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
 
     public final ResponseResolver<E, P> resolver;
     final Condition condition = newOneTimeCondition();
+    /** Signalled by a failure for which another replica has to be asked, and with {@link #condition}. */
+    private final Condition speculate = newOneTimeCondition();
     private final Dispatcher.RequestTime requestTime;
     final int blockFor; // TODO: move to replica plan as well?
     // this uses a plain reference, but is initialised before handoff to any other threads; the later updates
@@ -145,10 +147,25 @@ public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
 
     public boolean await(long commandTimeout, TimeUnit unit)
     {
-        return awaitUntil(requestTime.computeDeadline(unit.toNanos(commandTimeout)));
+        return awaitUntil(condition, requestTime.computeDeadline(unit.toNanos(commandTimeout)));
+    }
+
+    private static boolean awaitUntil(Condition condition, long deadline)
+    {
+        try
+        {
+            return condition.awaitUntil(deadline);
+        }
+        catch (InterruptedException e)
+        {
+            throw new UncheckedInterruptedException(e);
+        }
     }
 
     /**
+     * Waits until one more replica has to be asked: at the deadline, or as soon as a replica that is needed fails and
+     * another one may serve the read.
+     *
      * In case of speculation, we want to time out the request immediately if we have _also_ hit a deadline.
      *
      * For example, we have a read timeout of 10s, 99% latency of 5 seconds, native_transport_timeout of 12s,
@@ -160,17 +177,19 @@ public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
      *   * Request has spent 10 seconds in the queue. Here, we will only wait 2 seconds and then try to speculate
      *
      * We should _not_ speculate in all these cases, since by that time we are already past request deadline.
+     *
+     * @return false if the responses are enough, or the failures too many, so that no other replica is asked
      */
-    public boolean awaitUntil(long deadline)
+    public boolean awaitSpeculation(long deadline)
     {
-        try
-        {
-            return condition.awaitUntil(deadline);
-        }
-        catch (InterruptedException e)
-        {
-            throw new UncheckedInterruptedException(e);
-        }
+        awaitUntil(speculate, deadline);
+        return !condition.isSignalled();
+    }
+
+    private void signalDone()
+    {
+        condition.signalAll();
+        speculate.signalAll();
     }
 
     public void awaitResults() throws ReadFailureException, ReadTimeoutException
@@ -258,7 +277,7 @@ public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
          * be accessible when we do signal. (see CASSANDRA-16807)
          */
         if (resolver.isDataPresent() && resolver.responses.size() >= blockFor)
-            condition.signalAll();
+            signalDone();
     }
 
     private WarningContext getWarningContext()
@@ -323,7 +342,10 @@ public class ReadCallback<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
         // nodes we wait for in case of failures. It requests at most one more than the replicas it contacted first.
         int failFastPoint = (initialContacts < numCandidates && couldSpeculate) ? Math.max(numContacts, initialContacts + 1) : numContacts;
         if (blockFor + failed > failFastPoint)
-            condition.signalAll();
+            signalDone();
+        // the caller may still speculate and has to: it does so now if that may help
+        else if (blockFor + failed > numContacts && failureReason.mayBeServedByAnotherReplica())
+            speculate.signalAll();
     }
 
     /**

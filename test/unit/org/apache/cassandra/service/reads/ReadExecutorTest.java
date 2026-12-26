@@ -28,12 +28,14 @@ import org.apache.cassandra.locator.ReplicaPlan;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.mockito.Mockito;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.ReadResponse;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
@@ -48,6 +50,7 @@ import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.service.QueryInfoTracker;
 
 import static java.util.concurrent.TimeUnit.DAYS;
+import static java.util.concurrent.TimeUnit.HOURS;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.apache.cassandra.db.ConsistencyLevel.LOCAL_QUORUM;
 import static org.apache.cassandra.locator.ReplicaUtils.full;
@@ -82,6 +85,7 @@ public class ReadExecutorTest
     @Before
     public void resetCounters() throws Throwable
     {
+        cfs.sampleReadLatencyMicros = 0;
         cfs.metric.speculativeInsufficientReplicas.dec(cfs.metric.speculativeInsufficientReplicas.getCount());
         cfs.metric.speculativeRetries.dec(cfs.metric.speculativeRetries.getCount());
         cfs.metric.speculativeFailedRetries.dec(cfs.metric.speculativeFailedRetries.getCount());
@@ -236,6 +240,137 @@ public class ReadExecutorTest
         {
             assertSame(ExceptionUtils.getStackTrace(t), ReadFailureException.class, t.getClass());
             assertTrue(t.getMessage().contains(RequestFailureReason.READ_TOO_MANY_TOMBSTONES.name()));
+        }
+    }
+
+    /**
+     * A replica that fails will not answer: another one is asked at once, not after the time that a slow one is given.
+     */
+    @Test(timeout = 60000)
+    public void testFailureIsNotWaitedFor()
+    {
+        AbstractReadExecutor executor = speculatingAfterAnHour();
+        whileWaiting(() -> executor.handler.onFailure(targets.get(0).endpoint(), RequestFailureReason.INDEX_NOT_AVAILABLE));
+        executor.maybeTryAdditionalReplicas();
+        assertEquals(targets.endpoints(), executor.replicaPlan().contacts().endpoints());
+        assertEquals(1, cfs.metric.speculativeRetries.getCount());
+
+        // no quorum is left
+        executor.handler.onFailure(targets.get(1).endpoint(), RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertFails(executor, 2);
+    }
+
+    /**
+     * No other replica is asked for a read that has failed on too many already.
+     */
+    @Test(timeout = 60000)
+    public void testNoSpeculationWithoutQuorum()
+    {
+        AbstractReadExecutor executor = speculatingAfterAnHour();
+        executor.handler.onFailure(targets.get(0).endpoint(), RequestFailureReason.INDEX_NOT_AVAILABLE);
+        executor.handler.onFailure(targets.get(1).endpoint(), RequestFailureReason.INDEX_NOT_AVAILABLE);
+        executor.maybeTryAdditionalReplicas();
+        assertNotSpeculated(executor);
+        assertFails(executor, 2);
+    }
+
+    /**
+     * Another replica would fail in the same way: it is not asked at once, and not at all when the read ends before.
+     */
+    @Test(timeout = 60000)
+    public void testFailureOfTheDataAsksNoOtherReplica()
+    {
+        AbstractReadExecutor executor = speculatingAfterAnHour();
+        executor.handler.onFailure(targets.get(0).endpoint(), RequestFailureReason.READ_TOO_MANY_TOMBSTONES);
+        whileWaiting(() -> executor.handler.onFailure(targets.get(1).endpoint(), RequestFailureReason.READ_TOO_MANY_TOMBSTONES));
+        executor.maybeTryAdditionalReplicas();
+        assertNotSpeculated(executor);
+        assertFails(executor, 2);
+    }
+
+    /**
+     * The wait for the slow replicas ends when the responses arrive.
+     */
+    @Test(timeout = 60000)
+    public void testResponsesEndTheWait()
+    {
+        AbstractReadExecutor executor = speculatingAfterAnHour();
+        whileWaiting(() -> respond(executor, 0, 1));
+        executor.maybeTryAdditionalReplicas();
+        assertNotSpeculated(executor);
+    }
+
+    /**
+     * A failure that leaves enough of the contacted replicas is not a lack of replicas.
+     */
+    @Test(timeout = 60000)
+    public void testFailureWithEnoughReplicasIsNotInsufficient()
+    {
+        AbstractReadExecutor executor = executorAfterAnHour(targets, false);
+        executor.handler.onFailure(targets.get(0).endpoint(), RequestFailureReason.INDEX_NOT_AVAILABLE);
+        whileWaiting(() -> respond(executor, 1, 2));
+        executor.maybeTryAdditionalReplicas();
+        assertEquals(0, cfs.metric.speculativeInsufficientReplicas.getCount());
+    }
+
+    private AbstractReadExecutor speculatingAfterAnHour()
+    {
+        return executorAfterAnHour(targets.subList(0, 2), true);
+    }
+
+    private AbstractReadExecutor executorAfterAnHour(EndpointsForToken contacts, boolean speculating)
+    {
+        cfs.sampleReadLatencyMicros = HOURS.toMicros(1);
+        long now = System.nanoTime();
+        // the deadline of the client, which counts from the first time, is later than the speculation
+        Dispatcher.RequestTime requestTime = new Dispatcher.RequestTime(now + DAYS.toNanos(1), now);
+        MockSinglePartitionReadCommand command = new MockSinglePartitionReadCommand(DAYS.toMillis(1));
+        ReplicaPlan.ForTokenRead plan = plan(LOCAL_QUORUM, targets, contacts);
+        return speculating
+               ? new AbstractReadExecutor.SpeculatingReadExecutor(cfs, command, plan, requestTime, noopReadTracker())
+               : new AbstractReadExecutor.NeverSpeculatingReadExecutor(cfs, command, plan, requestTime, true, noopReadTracker());
+    }
+
+    /**
+     * Runs the action in another thread once this one waits.
+     */
+    private static void whileWaiting(Runnable action)
+    {
+        Thread waiter = Thread.currentThread();
+        Thread thread = new Thread(() -> {
+            while (waiter.getState() != Thread.State.TIMED_WAITING)
+                Thread.yield();
+            action.run();
+        });
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static void respond(AbstractReadExecutor executor, int... replicas)
+    {
+        for (int replica : replicas)
+        {
+            ReadResponse response = Mockito.mock(ReadResponse.class);
+            executor.handler.onResponse(Message.builder(Verb.READ_RSP, response).from(targets.get(replica).endpoint()).build());
+        }
+    }
+
+    private static void assertNotSpeculated(AbstractReadExecutor executor)
+    {
+        assertEquals(2, executor.replicaPlan().contacts().size());
+        assertEquals(0, cfs.metric.speculativeRetries.getCount());
+    }
+
+    private static void assertFails(AbstractReadExecutor executor, int failures)
+    {
+        try
+        {
+            executor.awaitResponses();
+            fail();
+        }
+        catch (ReadFailureException e)
+        {
+            assertEquals(failures, e.failureReasonByEndpoint.size());
         }
     }
 

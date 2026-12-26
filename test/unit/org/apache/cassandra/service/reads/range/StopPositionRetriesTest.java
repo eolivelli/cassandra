@@ -947,6 +947,7 @@ public class StopPositionRetriesTest extends CQLTester
                                                  RequestFailureReason.INDEX_BUILD_IN_PROGRESS,
                                                  RequestFailureReason.INDEX_OVERLOADED, RequestFailureReason.TIMEOUT,
                                                  RequestFailureReason.NODE_DOWN, RequestFailureReason.UNKNOWN_TABLE,
+                                                 RequestFailureReason.UNKNOWN_COLUMN,
                                                  RequestFailureReason.INCOMPATIBLE_SCHEMA };
             faults.put(node, fault);
             faultsFrom.put(node, from);

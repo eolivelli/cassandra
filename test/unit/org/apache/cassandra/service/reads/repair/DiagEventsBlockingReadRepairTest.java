@@ -143,7 +143,7 @@ public class DiagEventsBlockingReadRepairTest extends AbstractReadRepairTest
         {
             if (e.getType() == ReadRepairEventType.START_REPAIR) recipients = new HashSet<>(e.destinations);
             else if (e.getType() == ReadRepairEventType.SPECULATED_READ) recipients.addAll(e.destinations);
-            Assert.assertEquals(new HashSet<>(targets), new HashSet<>(e.allEndpoints));
+            Assert.assertEquals(replicaPlan().readCandidates().endpoints(), new HashSet<>(e.allEndpoints));
             Assert.assertNotNull(e.toMap());
         }
 

@@ -82,6 +82,30 @@ public enum RequestFailureReason
         return code;
     }
 
+    /**
+     * @return whether the failure comes from the state of the replica, so that another replica may serve the same
+     * request; false for the failures that come from the request or its data, which another replica would repeat
+     */
+    public boolean mayBeServedByAnotherReplica()
+    {
+        switch (this)
+        {
+            case INDEX_NOT_AVAILABLE:
+            case INDEX_BUILD_IN_PROGRESS:
+            case INDEX_OVERLOADED:
+            // a replica that has not applied the schema of the table yet
+            case UNKNOWN_TABLE:
+            case UNKNOWN_COLUMN:
+            case INCOMPATIBLE_SCHEMA:
+            // a lost connection fails the request with a timeout
+            case TIMEOUT:
+            case NODE_DOWN:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private static final Map<Integer, RequestFailureReason> codeToReasonMap = new HashMap<>();
     private static final Map<Class<? extends Throwable>, RequestFailureReason> exceptionToReasonMap = new HashMap<>();
 
