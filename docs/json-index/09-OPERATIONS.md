@@ -447,39 +447,49 @@ What an operator has to know, in one place; the runbook is written with the firs
 Table metrics are under `type=JsonIndex` with keyspace and table; node metrics have no table. A test checks that
 every metric of the phases delivered so far exists. The thresholds are the starting point of the operator's alerts.
 
+A gauge marked *total* counts since the shards of the table opened, and restarts at 0 when they open again, as after a
+restart of the node: monitoring treats it as a counter that can reset. The table metrics are removed at the drop of the
+index, and an index created again starts from 0. The name of a bean is `org.apache.cassandra.metrics:type=JsonIndex`,
+then `keyspace` and `table` for a table metric, then `name`.
+
 | Metric | Type | Scope | Meaning | Alert |
 | :--- | :--- | :--- | :--- | :--- |
-| `QueueDelay` | timer | table | time of a write between enqueue and apply | p99 over 10 s for 5 minutes |
-| `QueueUsedPercent` | gauge | node, table | share of `queue_space` in use | over 80% for 5 minutes |
-| `RefreshLag` | gauge | table | age of the oldest write not visible | over 30 s for 5 minutes |
-| `WritesRefusedByCoordinator` | meter | table | admission, and writes that found no space for their validation in time | any sustained |
-| `ValidationSkipped` | gauge | node | `skip_validation` is true | 1 for 1 hour |
-| `RejectedDocuments`, `TruncatedDocuments`, `LateDocuments`, `AnalysisCutDocuments` | gauge | table | documents Lucene rejected; cut at a limit; applied after the purge of their tombstone; with a text cut by the analysis | rejected growing; no alert |
-| `EntriesDropped`, `Gaps`, `GapAge` | meter, gauge, gauge | table | entries that left a gap; shards that have one; age of the oldest | `GapAge` over 15 minutes |
+| `QueueDelay` | timer, µs | table | time of a write between its enqueue and the end of the apply of its batch | p99 over 10 s for 5 minutes |
+| `QueueUsedPercent` | gauge, % | node, table | of the node, the share of `queue_space` in use; of a table, what it holds there over what it can hold now, its own share and the room left to all | over 80% for 5 minutes |
+| `Pressure` | gauge, % | table | the highest pressure that a shard of the table on this node reports ([section 6.3](04-WRITE-PATH.md)): a write is refused when more than half of its local replicas are at `admission_high_mark`; at 100 the shard can be full, and then it drops its entries | at or over `admission_high_mark` for 1 minute |
+| `RefreshLag` | gauge, ms | table | age of the oldest write that may not be visible, from the watermark of the shard the most behind; the failed shards do not count. Without writes it goes back near 0 at each tick of the refreshes | over 30 s, or 6 times `refresh_max_interval_ms` when that is more, for 5 minutes |
+| `WritesRefusedByCoordinator` | meter | table | writes refused by the admission, and those that found no space for their validation in time | any sustained |
+| `ValidationSkipped` | gauge, 0 or 1 | node | `skip_validation` is true | 1 for 1 hour |
+| `RejectedDocuments` | gauge, total | table | documents Lucene rejected | growing |
+| `TruncatedDocuments`, `LateDocuments`, `AnalysisCutDocuments` | gauge | table | documents cut at a limit; applied after the purge of their tombstone; with a text cut by the analysis | no alert |
+| `EntriesDropped` | gauge, total | table | entries dropped without being indexed: the index fails | over 0 at once |
+| `Gaps` | gauge, shards | table | shards that have a gap for an epoch that has not ended | over 0 for 15 minutes |
+| `GapAge` | gauge | table | age of the oldest gap | over 15 minutes |
 | `GapsNeedRestart` | gauge | table | gaps of an epoch whose flush failed, which only a restart ends; the switch of a rebuilt shard or of a new generation may wait for it ([section 9.1](05-BUILDS-LIFECYCLE.md)) | over 0 at once |
-| `StalledDirectories` | gauge | node | data directories in which an indexer thread or a commit does nothing | over 0 for 1 minute |
-| `IndexerBusyPercent` | gauge | node | share of the indexer threads that work | over 80% for 1 hour; over 50%: do not start a generation build |
+| `StalledDirectories` | gauge, directories | node | data directories in which an indexer thread or a commit does nothing | over 0 for 1 minute |
+| `IndexerBusyPercent` | gauge, % | node | share of `indexer_threads` that work at the moment of the read: average it over some minutes. A thread that died and could not be replaced counts as one that does not work | over 80% for 1 hour; over 50%: do not start a generation build |
 | `MergeRateUsedPercent` | gauge | directory, live or other | share of `merge_throughput` in use | live over 50%: do not start a generation build |
-| `RefreshReadFailures` | meter | table | base reads of refresh entries that failed | any sustained |
+| `RefreshReadFailures` | gauge, total | table | base reads of refresh entries that failed | growing |
 | `BarrierWait` | timer | table | time a barrier waits in the queues | over `flush_wait_timeout` |
 | `PendingSSTables`, `PendingSSTablesAge` | gauge | table | sstables not indexed yet, age of the oldest | age over 1 hour outside a bootstrap |
 | `UnindexedPercent` | gauge | table, cause | share of the node's tokens not indexed, in all and by cause: bootstrap and first build, which count toward `max_unindexed_percent`; failed shard; gap; other | over 0 for 1 hour; at once when the node's indexes are not queryable |
-| `FailedShards`, `ShardsNeedOperator`, `PausedShards` | gauge | table | failed shards; shards that no longer retry; shards paused for space | over 0 for 30 minutes; the last two at once |
+| `FailedShards` | gauge, shards | table | failed shards | over 0 for 30 minutes |
+| `ShardsNeedOperator`, `PausedShards` | gauge | table | shards that no longer retry; shards paused for space | over 0 at once |
 | `ShardLimitReached` | gauge | node | `max_shards_per_node` reached, or an effective backlog limit of 10 does not fit with the open shards: no split, no generation build, and in the second case no `CREATE INDEX` and no rebuild beside a serving shard | 1 at once |
 | `NotOwnedBytes` | gauge | table | index data outside the ranges of the node, until a cleanup | none |
 | `Placeholders`, `RecheckDocuments` | gauge | table | documents to refresh; documents always checked against the row | placeholders not falling for 1 hour |
-| `FlushWaitsExpired` | meter | table | flushes that did not wait for every shard | more than 1 per hour |
-| `ShardCommitTime` | timer | table | commit of one shard | p99 over 5 s |
+| `FlushWaitsExpired` | gauge, total | table | flushes that did not wait for every shard, each counted once | more than 1 per hour |
+| `ShardCommitTime` | timer, µs | table | commit of one shard, when it has something to commit; one that fails counts too | p99 over 5 s |
 | `JournalWriteFailures`, `JournalCopies` | meter, gauge | table | records that could not be written; good copies (2 normally, 0 = unavailable) | any; below 2 for 1 hour, 0 at once |
 | `OrphanedDirectories` | gauge | table | directories the journal does not name | over 0 |
 | `PurgeSuspended`, `GenerationBuildPaused` | gauge | table | a clock jump; too many failed nodes | 1 at once |
-| `MergeBacklogBytes` | gauge | node | bytes of the merges waiting | growing for 6 hours |
+| `MergeBacklogBytes` | gauge, bytes | node | size of the segments that the shards still have to merge, measured once a second; the failed shards do not count | growing for 6 hours |
 | `BuildProgress`, `BuildStalled` | gauge | table | share done; seconds without a new window | stalled over 30 minutes |
 | `FreeSpaceMargin` | gauge | directory | free space minus `min_free_space` | below 100% of `min_free_space`: builds are paused; below 0 at once: shards are paused |
 | `BudgetUsedPercent` | gauge | node, budget | each heap budget of section 20 | over 95% for 15 minutes |
 | `ReaderStateBytes`, `LiveDocsBytes` | gauge | node | heap outside the budgets; the second includes the live set of the vector stores | sum with the budgets over 70% of the heap |
 | `MappedFiles` | gauge | node | mapped index files, beside `vm.max_map_count` | over 70% of the limit; at `max_mapped_files_percent` splits and builds are refused |
-| `MergeBacklogLimit` | gauge | node | the effective backlog limit in segments per shard ([section 6.3](04-WRITE-PATH.md)) | 10, the floor, for 10 minutes: no room for more shards; raise `vm.max_map_count` or the heap |
+| `MergeBacklogLimit` | gauge, segments | node | the effective backlog limit in segments per shard ([section 6.3](04-WRITE-PATH.md)) | 10, the floor, for 10 minutes: no room for more shards; raise `vm.max_map_count` or the heap |
 | `Queries` | timer | table, kind | index queries: filter, sort, BM25, vector, count, aggregation | the service's own target |
 | `QueriesFailed` | meter | table, reason | one per failure reason | any reason above 1% of `Queries` |
 | `DegradedReads` | meter | table | reads answered with fewer replicas ([section 10.5](06-READ-PATH.md)) | any, unless expected |
@@ -487,7 +497,7 @@ every metric of the phases delivered so far exists. The thresholds are the start
 | `StatusEntriesOmitted` | gauge | node | JSON indexes left out of the gossiped status for its size ([section 10.6](06-READ-PATH.md)); does not cover a status that is not sent at all | over 0 |
 | `StatusNotSent` | gauge | node | 1 while the status is too long to be gossiped also without the JSON indexes that can be left out: the other nodes have older statuses, or none ([section 10.6](06-READ-PATH.md)) | over 0: drop unused indexes |
 | `IncompleteAnswers` | meter | table | answers that carried an "incomplete" warning | sustained outside a build |
-| `ReadsInReducedMode` | meter | table | searches and counts of a shard whose filter did not fit `filter_read_space` once the other segments were released, so that they closed and opened again its iterators at each use, also those that then stopped at their timeout ([section 10.3](06-READ-PATH.md)) | sustained: raise `filter_read_space`, or simplify the filter |
+| `ReadsInReducedMode` | gauge, total | table | searches and counts of a shard whose filter did not fit `filter_read_space` once the other segments were released, so that they closed and opened again its iterators at each use, also those that then stopped at their timeout ([section 10.3](06-READ-PATH.md)) | growing: raise `filter_read_space`, or simplify the filter |
 | `PatternTermsRead` | meter | table | terms read for `$wildcard`, `$regexp` and `$fuzzy` ([sections 5.6, 5.7](03-CQL.md)), and what an `$elemMatch` counts in the same budget ([section 5.8](03-CQL.md)); the reads that failed for `max_pattern_terms` are in `QueriesFailed` | sustained above 10 million per second, about one read thread: create a wildcard index |
 | `ActiveSearches`, `SearchesRefused` | gauge, meter | node, kind | running searches; requests over a concurrency limit, on replicas and on coordinators | refused sustained |
 | `SearchMessages`, `SearchRounds`, `SearchFetchedRows` | meter | table, kind | with the search verb: messages to replicas, rounds, rows fetched per statement | none |

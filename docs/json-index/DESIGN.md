@@ -87,7 +87,7 @@ Non-goals: clustering columns, static columns, counters, indexing other columns,
 
 The syntax is defined in [03-CQL.md](03-CQL.md); vector and lexical search in [07-SEARCH.md](07-SEARCH.md),
 counts and aggregations in [06-READ-PATH.md](06-READ-PATH.md). The examples show the complete design: the first release
-has the document index without `sort_paths`, and filters; the rest comes with the later phases
+has the document index, with its `sort_paths`, and filters; the rest comes with the later phases
 ([section 16](10-PROJECT.md)).
 
 **A table and its indexes.** One row per partition, one JSON `text` column. The first index is the document

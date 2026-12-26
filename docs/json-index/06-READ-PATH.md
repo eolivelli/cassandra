@@ -508,8 +508,11 @@ filter does (section 10.3):
   subclass of `ReadFailureException` carries it. For a vector sort the verified rows count in `search_space` only
   ([section 14.2](07-SEARCH.md)).
 
-**Verbs.** Four constants of `Verb`, with ids reserved above the range Cassandra uses
-([section 13](10-PROJECT.md)), sent only to nodes whose release knows them:
+**Verbs.** Four constants of `Verb`, with ids that Cassandra does not use ([section 13](10-PROJECT.md)), sent only to
+nodes whose gossiped release has them. A node that does not know an id closes the connection, at each such message. The
+check cannot tell an HCD 2 build without the verbs from one that has them, as both gossip the same release number: a
+search must not reach such a node, see C38. A replica that fails with `INCOMPATIBLE_SCHEMA`, as it has opened no JSON
+index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to another replica.
 
 | Verb | Use |
 | :--- | :--- |
@@ -639,13 +642,20 @@ the postings of one `o:p` term are already in result order. Two ways, chosen per
   from the start position, and take postings in order until enough entries are found. Each posting is checked: live,
   not expired, inside the token intervals, not excluded, matching the filter. The filter is checked in batches: the
   next candidates are sorted by document id, tested against one pass of the filter, and put back in order.
-- **Lucene's sort** on `(o:p1, o:p2, …, _token)` over the matches of the filter, for selective filters. Its
-  comparator skips part of the documents through the terms index.
+- **Sort of the matches** of the filter on `(o:p1, o:p2, …, _token, key)`, for selective filters. It examines every
+  document that the leading clause of the filter gives. The ordinals of the sort keys are compared first, so the filter
+  is verified only on the documents that would be kept. A segment whose sort keys on the first path are all after the
+  entries found, or all before the start, is not read.
+
+The documents without a usable sort key are given to the engine as a query of their own, which it excludes. A document
+that matches and has no sort key is then an error of the index, not a row that lacks. Expired documents are left out by
+a condition on `_ldt` in the filter. The entries kept have a limit of their number and one of their bytes; when the
+bytes end the answer, no entry at or after the first one left out is returned, so the next page has it.
 
 With `n` entries wanted and a filter that matches a part `d` of the `N` documents of the segment, the walk examines
 about `n / d` documents and the sort at most `d × N`: the walk is used when the first is smaller. When filter and
 sort key are correlated the estimate can be wrong: a walk that has examined four times its estimate continues as a
-Lucene sort from its current position.
+sort of the matches from its current position.
 
 **Several sort paths.** The walk runs on the first path. A term that matches more documents than are still wanted
 is a tie group, and the same choice is made again inside it, with the term as one more filter clause and the next
@@ -656,7 +666,7 @@ so far: a walk stops at the first term after it.
 
 Measured on 2 million documents in one segment, no filter, one sort path; both return the same list:
 
-| Values of the sort path | K | Documents visited by Lucene's sort | By the term walk |
+| Values of the sort path | K | Documents visited by Lucene's own sort, not used | By the term walk |
 | :--- | :--- | :--- | :--- |
 | 5 distinct | 20 | 400,491 | 20 |
 | unique | 1,100 | 2,000,000 | 1,100 |
@@ -677,7 +687,13 @@ There is no limit on the documents a search may visit: the deadline interrupts i
 | Number, in a sort key or in a key | a JSON number, or `{"$number": "9007199254740993"}`: its text in a string, read as that number would be. Recommended from 2^53 up and for `decimal` keys, since clients that read numbers as `double` change them and the traversal would then repeat or skip rows. Accepted in `after` only |
 | Key, one column | the `_id` literal of [section 5.4](03-CQL.md) |
 | Key, several columns | an array with one literal per key column, in order, with the conversions of the same table |
-| Key longer than 1024 bytes, optional form | `{"$hash": "<128-bit hash, hexadecimal>", "$token": "<token as a string>"}` |
+| Any key, by its hash | `{"$hash": "<128-bit hash, hexadecimal>", "$token": "<token as a string>"}`: shorter for a key of more than 1024 bytes, and the only form of a key that no literal names, below |
+| Sort key of `_id` | the literal of the key. With the key itself in the cursor the two must be of the same key, or the expression is refused; a hash is not checked. `{"$number": "1e400"}` for a `float` or `double` key that is `NaN` or an infinity: these are sorted together, after the other numbers |
+
+A `float` or `double` key that is `NaN` or an infinity, and a text key whose bytes are not well-formed UTF-8, have no
+literal. A page that ends on one continues with `$hash`, and in a sort by `_id` with the sort key above. **Limit**: a
+sort by `_id` cannot continue after a text key that is not well-formed UTF-8, since no JSON string has its bytes; it
+needs a range on `_id` that leaves the key out. A sort by paths can.
 
 The token is computed from the key and never sent as a JSON number, for the same reason. A search from a cursor starts
 at its sort keys and token included, and drops the keys up to the cursor's own (with the hash form, up to and including
