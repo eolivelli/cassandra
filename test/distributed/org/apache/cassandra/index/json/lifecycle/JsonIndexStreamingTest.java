@@ -24,12 +24,18 @@ import java.util.concurrent.TimeUnit;
 import com.google.common.base.Throwables;
 import org.junit.Test;
 
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.TokenSupplier;
 import org.apache.cassandra.distributed.shared.NetworkTopology;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.journal.Checkpoint;
+import org.apache.cassandra.index.json.journal.JournalState;
+import org.apache.cassandra.index.json.journal.KnownSSTable;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.awaitility.Awaitility;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
@@ -111,7 +117,10 @@ public class JsonIndexStreamingTest extends TestBaseImpl
             assertThat(rows(cluster.get(2))).isEqualTo(expected);
             assertThat(expected).hasSizeGreaterThan(ROWS / 2);
             for (IInvokableInstance node : cluster)
+            {
                 awaitIndexedRows(node, expected);
+                awaitJournal(node);
+            }
         }
     }
 
@@ -137,12 +146,14 @@ public class JsonIndexStreamingTest extends TestBaseImpl
             joined.startup(cluster);
             assertThat(rows(joined)).isNotEmpty();
             awaitIndexedRows(joined, rows(joined));
+            awaitJournal(joined);
 
             joined.nodetoolResult("decommission", "--force").asserts().success();
             Set<Integer> all = new TreeSet<>();
             for (int i = 1; i <= 2; i++)
             {
                 awaitIndexedRows(cluster.get(i), rows(cluster.get(i)));
+                awaitJournal(cluster.get(i));
                 all.addAll(rows(cluster.get(i)));
             }
             for (int key = 0; key < ROWS; key++)
@@ -180,6 +191,23 @@ public class JsonIndexStreamingTest extends TestBaseImpl
     {
         Awaitility.await().atMost(3, TimeUnit.MINUTES)
                   .untilAsserted(() -> assertThat(indexedRows(node)).isEqualTo(expected));
+    }
+
+    /** Waits until the journal of the index knows the sstables of the table, and no others. */
+    private static void awaitJournal(IInvokableInstance node)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> node.callOnInstance(() -> {
+            ColumnFamilyStore table = ColumnFamilyStore.getIfExists(KEYSPACE, "docs");
+            Checkpoint state = ((JsonIndex) table.indexManager.getIndexByName("docs_index"))
+                               .lifecycle().shards().journal().journal().read(JournalState::checkpoint);
+            Set<String> known = new TreeSet<>();
+            for (KnownSSTable sstable : state.known())
+                known.add(sstable.id().toString());
+            Set<String> live = new TreeSet<>();
+            for (SSTableReader sstable : table.getLiveSSTables())
+                live.add(sstable.descriptor.id.toString());
+            return state.openTransactions().isEmpty() && known.equals(live);
+        }));
     }
 
     /** @return the keys that the index of the node finds in its own data, null while the index is not built */

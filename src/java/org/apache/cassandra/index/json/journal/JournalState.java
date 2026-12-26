@@ -347,11 +347,8 @@ public final class JournalState
                 known.put(added.sstable().id(), added.sstable());
                 TokenRanges ranges = TokenRanges.of(added.ranges(), sequence);
                 for (Target target : targets)
-                {
-                    TokenRanges met = target.kind() == Target.Kind.GENERATION ? ranges
-                                                                              : ranges.intersection(slice(target));
-                    addEntry(new Key(target, added.sstable().id(), null, add.cause(), added.report()), met, time);
-                }
+                    addEntry(new Key(target, added.sstable().id(), null, add.cause(), added.report()),
+                             met(target, ranges), time);
             }
             notIndexed(add.notIndexed());
         }
@@ -762,10 +759,8 @@ public final class JournalState
         TokenRanges ranges = TokenRanges.of(List.of(new Range<>(sstable.first().prevValidToken(), sstable.last())),
                                             sequence);
         for (Target target : targets())
-        {
-            TokenRanges met = target.kind() == Target.Kind.GENERATION ? ranges : ranges.intersection(slice(target));
-            addEntry(new Key(target, null, CodedValue.of(PendingEntry.Mode.CHECKED), cause, report), met, time);
-        }
+            addEntry(new Key(target, null, CodedValue.of(PendingEntry.Mode.CHECKED), cause, report),
+                     met(target, ranges), time);
     }
 
     /**
@@ -1091,6 +1086,109 @@ public final class JournalState
                               unknownItems);
     }
 
+    /**
+     * @return the open transaction with this id, {@code null} when the state has none
+     */
+    @Nullable
+    public JournalRecord.TransactionRecord openTransaction(TimeUUID transaction)
+    {
+        Open found = open.get(transaction);
+        return found == null ? null : found.record;
+    }
+
+    /**
+     * @return whether the sstable is known, also as a new one of an open transaction
+     */
+    public boolean isKnown(SSTableId sstable)
+    {
+        return known.containsKey(sstable);
+    }
+
+    /**
+     * @return the sstables that an entry has as its source
+     */
+    public Set<SSTableId> pendingSources()
+    {
+        Set<SSTableId> sources = new HashSet<>();
+        for (Key key : pending.keySet())
+        {
+            if (key.source != null)
+                sources.add(key.source);
+        }
+        return sources;
+    }
+
+    /**
+     * @return what the target lacks: the entries of sstables and those of ranges, each with its ranges and its report
+     */
+    public List<PendingEntry> pendingOf(Target target)
+    {
+        List<PendingEntry> entries = new ArrayList<>();
+        for (Map.Entry<Key, Entry> entry : pending.entrySet())
+        {
+            if (entry.getKey().target.equals(target))
+                entries.add(entryOf(entry.getKey(), entry.getValue()));
+        }
+        return entries;
+    }
+
+    private static PendingEntry entryOf(Key key, Entry entry)
+    {
+        return new PendingEntry(key.target, entry.ranges.ranges(), key.source, key.mode, key.cause, key.report,
+                                entry.since);
+    }
+
+    /**
+     * @return a checked range entry over the ranges for each target, as the targets are and as they were before each
+     * switch that waits; for a shard being built, over the part in its slice
+     */
+    public List<PendingEntry> checkedEntries(List<Range<Token>> ranges, CodedValue<PendingEntry.Cause> cause,
+                                             CodedValue<PendingEntry.Report> report, long since)
+    {
+        Map<Target, TokenRanges> met = new LinkedHashMap<>();
+        TokenRanges all = TokenRanges.of(ranges, 1);
+        addMet(met, this, all);
+        for (Waiting w : waiting)
+            addMet(met, w.before, all);
+        List<PendingEntry> entries = new ArrayList<>(met.size());
+        for (Map.Entry<Target, TokenRanges> target : met.entrySet())
+            entries.add(new PendingEntry(target.getKey(), target.getValue().ranges(), null,
+                                         CodedValue.of(PendingEntry.Mode.CHECKED), cause, report, since));
+        return entries;
+    }
+
+    private static void addMet(Map<Target, TokenRanges> met, JournalState view, TokenRanges ranges)
+    {
+        for (Target target : view.targets())
+        {
+            TokenRanges ofTarget = view.met(target, ranges);
+            if (!ofTarget.isEmpty())
+                met.merge(target, ofTarget, TokenRanges::union);
+        }
+    }
+
+    /**
+     * The entries whose source is no longer known, as a rewrite or a drop removed it, each as a checked range entry
+     * that replaces it. None while a switch waits, whose undo would bring back the entries before it.
+     *
+     * @param referenced the sources that can still be read
+     */
+    public List<ReplacingEntry> goneSources(Set<SSTableId> referenced)
+    {
+        List<ReplacingEntry> entries = new ArrayList<>();
+        if (!waiting.isEmpty())
+            return entries;
+        for (Map.Entry<Key, Entry> entry : pending.entrySet())
+        {
+            Key key = entry.getKey();
+            if (key.source == null || known.containsKey(key.source) || referenced.contains(key.source))
+                continue;
+            Key range = new Key(key.target, null, CodedValue.of(PendingEntry.Mode.CHECKED), key.cause, key.report);
+            entries.add(new ReplacingEntry(entryOf(range, entry.getValue()), List.of(key.source)));
+        }
+        return entries;
+    }
+
     public long lastSequence()
     {
         return sequence;
@@ -1210,6 +1308,12 @@ public final class JournalState
             return generations.containsKey(target.id());
         Shard shard = shards.get(target.id());
         return shard != null && isBuilding(shard);
+    }
+
+    /** @return the part of the ranges that the target holds */
+    private TokenRanges met(Target target, TokenRanges ranges)
+    {
+        return target.kind() == Target.Kind.GENERATION ? ranges : ranges.intersection(slice(target));
     }
 
     private TokenRanges slice(Target shard)

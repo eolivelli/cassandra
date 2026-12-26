@@ -591,7 +591,7 @@ public final class IndexLifecycle
     }
 
     /**
-     * Records the flush, which waits for its record. For the other transactions, keeps which sstables a repair
+     * Records the transaction, which waits for its record. For those that are no flush, keeps which sstables a repair
      * streams, which the notification that the table has them does not say, and refuses the queries that would need
      * those of another stream or of an import: those of their tokens for the streams of {@link #isRefusedByRange},
      * else all.
@@ -611,8 +611,12 @@ public final class IndexLifecycle
             return;
         // not under the lock, for which the reads and the other transactions would wait
         if (memtable != null)
+        {
             open.records().committing(transactionId, memtable, outputs);
-        else if (!outputs.isEmpty())
+            return;
+        }
+        open.sstableRecords().committing(transactionId, operation, stream, inputs, outputs);
+        if (!outputs.isEmpty())
             sstablesCommitting(open, transactionId, operation, stream, inputs, outputs);
     }
 
@@ -707,7 +711,10 @@ public final class IndexLifecycle
     {
         LiveShards open = shards;
         if (open != null)
+        {
             open.records().aborted(transactionId);
+            open.sstableRecords().aborted(transactionId);
+        }
         awaited.remove(transactionId);
         Set<Descriptor> refused = byRange.remove(transactionId);
         if (refused != null && open != null)
@@ -846,13 +853,20 @@ public final class IndexLifecycle
         {
             SSTableAddedNotification added = (SSTableAddedNotification) notification;
             LiveShards open = shards;
+            if (open == null)
+                return;
+            List<SSTableReader> readers = Lists.newArrayList(added.added);
+            if (added.memtable().isPresent())
+                open.records().flushed(added.memtable().get(), readers);
+            open.sstableRecords().added(readers, added.memtable().isPresent());
             if (!added.memtable().isPresent())
                 sstablesAdded(added);
-            else if (open != null)
-                open.records().flushed(added.memtable().get(), Lists.newArrayList(added.added));
         }
         else if (notification instanceof SSTableListChangedNotification)
         {
+            LiveShards open = shards;
+            if (open != null)
+                open.sstableRecords().changed((SSTableListChangedNotification) notification);
             sstablesRemoved(((SSTableListChangedNotification) notification).removed);
         }
         else if (notification instanceof MemtableDiscardedNotification)

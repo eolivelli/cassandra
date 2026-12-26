@@ -34,7 +34,6 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.json.builds.IndexBuilds;
-import org.apache.cassandra.index.json.journal.SSTableEvents;
 import org.apache.cassandra.index.json.shard.TableShards;
 import org.apache.cassandra.index.json.snapshot.IndexSnapshots;
 import org.apache.cassandra.index.transactions.IndexTransaction;
@@ -57,7 +56,6 @@ public class JsonIndexGroup implements Index.Group
     private final Set<JsonIndex> indexes = new CopyOnWriteArraySet<>();
     private final IndexBuilds builds = new IndexBuilds();
     private final TableShards shards = new TableShards();
-    private final SSTableEvents events = new SSTableEvents();
     private final IndexSnapshots snapshots = new IndexSnapshots();
 
     /**
@@ -223,7 +221,7 @@ public class JsonIndexGroup implements Index.Group
     @Override
     public boolean observesSSTableTransactions()
     {
-        return events.observesSSTableTransactions();
+        return true;
     }
 
     @Override
@@ -234,7 +232,6 @@ public class JsonIndexGroup implements Index.Group
                                      Collection<SSTableReader> outputs,
                                      @Nullable Memtable memtable)
     {
-        events.onSSTablesCommitting(transactionId, operation, stream, inputs, outputs, memtable);
         JsonIndex index = documentIndex();
         if (index != null)
             index.lifecycle().onSSTablesCommitting(transactionId, operation, stream, inputs, outputs, memtable);
@@ -243,7 +240,6 @@ public class JsonIndexGroup implements Index.Group
     @Override
     public void onTransactionAborted(TimeUUID transactionId)
     {
-        events.onTransactionAborted(transactionId);
         JsonIndex index = documentIndex();
         if (index != null)
             index.lifecycle().onTransactionAborted(transactionId);
@@ -252,7 +248,7 @@ public class JsonIndexGroup implements Index.Group
     @Override
     public boolean requiresCompactionCallbacks()
     {
-        return events.requiresCompactionCallbacks();
+        return true;
     }
 
     // snapshots

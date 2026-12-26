@@ -366,6 +366,18 @@ public final class Journal implements AutoCloseable
     }
 
     /**
+     * As {@link #append(JournalRecord)}, for a small record made from the state it is applied to.
+     *
+     * @param record makes the record under the lock of the journal, or gives {@code null} for none; it must not wait
+     * @return the sequence of the record, 0 without one
+     */
+    public synchronized long append(Function<JournalState, JournalRecord> record)
+    {
+        JournalRecord made = record.apply(state);
+        return made == null ? 0 : append(made);
+    }
+
+    /**
      * Applies a note and waits until it is durable, at most for the timeout.
      *
      * @return whether it is durable; the record stays queued anyway

@@ -636,6 +636,73 @@ public class JournalStateTest
     }
 
     /**
+     * The entries of an sstable become ranges to check once a rewrite or a drop has removed it, not while its
+     * transaction is open, nor when the sstable can still be read, nor while a switch waits.
+     */
+    @Test
+    public void testSourcesThatAreGone()
+    {
+        JournalState state = new JournalState(checkpoint(), 1);
+        KnownSSTable added = sstable(1, 0, 7);
+        TimeUUID add = transaction();
+        append(state, new JournalRecord.Add(add, CodedValue.of(PendingEntry.Cause.REPAIR),
+                                            List.of(new AddedSSTable(added, List.of(ModelTokens.range(0, 1),
+                                                                                    ModelTokens.range(6, 7)),
+                                                                     CodedValue.of(PendingEntry.Report.INCOMPLETE))),
+                                            List.of()));
+        assertTrue(state.openTransaction(add) instanceof JournalRecord.Add);
+        assertTrue(state.isKnown(added.id()));
+        state.sstablesAdded(List.of(added.id()));
+        assertEquals(null, state.openTransaction(add));
+        assertEquals(Set.of(added.id()), state.pendingSources());
+
+        TimeUUID replace = transaction();
+        append(state, new JournalRecord.Replace(replace, List.of(added.id()), List.of(sstable(2, 0, 7))));
+        assertTrue(state.goneSources(Set.of()).isEmpty());
+        state.endTransaction(replace, true, Set.of());
+        assertFalse(state.isKnown(added.id()));
+        assertTrue(state.goneSources(Set.of(added.id())).isEmpty());
+
+        append(state, new JournalRecord.SettingsChange(settings(true, false, Map.of())), 1);
+        assertTrue(state.goneSources(Set.of()).isEmpty());
+        state.durable(state.lastSequence());
+        append(state, new JournalRecord.Pending(state.goneSources(Set.of()), null));
+        BitSet points = ModelTokens.slice(0, 1);
+        points.or(ModelTokens.slice(6, 7));
+        assertEquals(Map.of(key(GENERATION_TARGET, null, PendingEntry.Mode.CHECKED, PendingEntry.Cause.REPAIR,
+                                PendingEntry.Report.INCOMPLETE), points),
+                     pending(state));
+        assertTrue(state.goneSources(Set.of()).isEmpty());
+        assertEquals(1, state.pendingOf(GENERATION_TARGET).size());
+        assertEquals(points, ModelTokens.points(state.pendingOf(GENERATION_TARGET).get(0).ranges()));
+        assertTrue(state.pendingOf(Target.shard(1)).isEmpty());
+    }
+
+    /**
+     * The ranges of a drop are to be checked for every target, those before a switch that waits included: a shard being
+     * built takes those in its slice.
+     */
+    @Test
+    public void testCheckedEntriesOfEveryTarget()
+    {
+        JournalState state = new JournalState(checkpoint(), 1);
+        append(state, new JournalRecord.Shards(List.of(), List.of(shard(3, 0, 7, Shard.State.BUILDING, List.of(1L))),
+                                               null, List.of(), null));
+        append(state, new JournalRecord.Shards(List.of(3L), List.of(shard(4, 8, 15, Shard.State.BUILDING,
+                                                                         List.of(2L))),
+                                               null, List.of(), null));
+        Map<String, BitSet> entries = new TreeMap<>();
+        for (PendingEntry entry : state.checkedEntries(List.of(ModelTokens.range(6, 9)),
+                                                       CodedValue.of(PendingEntry.Cause.RECONCILE),
+                                                       CodedValue.of(PendingEntry.Report.INCOMPLETE), WALL_CLOCK))
+            entries.put(entry.target().toString(), ModelTokens.points(entry.ranges()));
+        assertEquals(Map.of(GENERATION_TARGET.toString(), ModelTokens.slice(6, 9),
+                            Target.shard(3).toString(), ModelTokens.slice(6, 7),
+                            Target.shard(4).toString(), ModelTokens.slice(8, 9)),
+                     entries);
+    }
+
+    /**
      * A generation is created building, takes entries and marks for its own target and its shards, and its removal
      * takes them with it; switched to serving, the old one is removed with its own.
      */

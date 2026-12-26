@@ -64,6 +64,7 @@ import org.apache.cassandra.index.json.journal.CodedValue;
 import org.apache.cassandra.index.json.journal.FormatVersion;
 import org.apache.cassandra.index.json.journal.JournalState;
 import org.apache.cassandra.index.json.journal.KnownSSTable;
+import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.journal.Shard;
 import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
 import org.apache.cassandra.index.json.read.IndexReads;
@@ -101,10 +102,10 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <p>
  * The rows that the table holds before the queues open, and the writes whose indexer ran before, are left to the
  * {@linkplain #builds builds}, which the {@link IndexLifecycle} asks for. The {@link IndexJournal} names the shards,
- * says that the ring is pending and records the flushes (see {@link FlushRecords}); it records neither the builds nor
- * the other changes of the table yet, so what the shards commit is not enough for a restart: the next opening deletes the
- * files of the index, its journal included, and starts again from empty shards. A startup that opens the shards a
- * journal names must not delete them.
+ * says that the ring is pending and records the flushes (see {@link FlushRecords}) and the other changes of the sstables
+ * of the table (see {@link SSTableRecords}); it does not record the builds yet, so what the shards commit is not enough
+ * for a restart: the next opening deletes the files of the index, its journal included, and starts again from empty
+ * shards. A startup that opens the shards a journal names must not delete them.
  * <p>
  * The {@link IndexLifecycle} of the index opens it once and closes it. A truncate and the close may come from two
  * threads: each of them holds the shards from its first change of them to its last. A read may find a shard closed.
@@ -133,6 +134,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private final RefreshScheduler.Refreshes refreshes;
     private final TableFlushes flushes;
     private final FlushRecords records;
+    private final SSTableRecords sstables;
     private final TableBuilds builds;
     private final TableEngineSettings settings;
     private final DocumentSettings documents;
@@ -158,6 +160,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                        RefreshScheduler.Refreshes refreshes,
                        TableFlushes flushes,
                        FlushRecords records,
+                       SSTableRecords sstables,
                        TableBuilds builds,
                        TableEngineSettings settings,
                        DocumentSettings documents,
@@ -175,6 +178,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         this.refreshes = refreshes;
         this.flushes = flushes;
         this.records = records;
+        this.sstables = sstables;
         this.builds = builds;
         this.settings = settings;
         this.documents = documents;
@@ -243,6 +247,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         RefreshScheduler.Refreshes refreshes = null;
         TableFlushes flushes = null;
         FlushRecords records = null;
+        SSTableRecords sstables = null;
         try
         {
             for (int id = 0; id < planned.size(); id++)
@@ -253,8 +258,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 Path directory = ShardPaths.shardDirectory(tableDirectory, nonce, IndexJournal.FIRST_GENERATION, id);
                 int splitFactor = ThreadLocalRandom.current().nextInt(MIN_SPLIT_FACTOR, MAX_SPLIT_FACTOR + 1);
                 // the role sets how the shard merges and what its queue takes: as a shard that answers, which it does
-                // once the builds have read the table; the journal, which says what a restart has to build, has it as
-                // BUILDING
+                // once the builds have read the table; the journal, which says what a restart has to build, has its
+                // generation as BUILDING
                 ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, IndexJournal.FIRST_GENERATION,
                                                             Map.of(), id, List.of(), ShardRole.SERVING, shard.slice(),
                                                             splitFactor, declared, IndexJournal.FIRST_BOOT, 0);
@@ -275,8 +280,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 }
                 shards.add(created);
                 shardDirectories.add(directory);
+                // as its commits say; one recorded as being built would be a target of its own in the pending set
                 recorded.add(new Shard(id, IndexJournal.FIRST_GENERATION, shard.slice(), data.toString(), splitFactor,
-                                       LuceneShards.version(), CodedValue.of(Shard.State.BUILDING), List.of(), null,
+                                       LuceneShards.version(), CodedValue.of(Shard.State.SERVING), List.of(), null,
                                        false, 0));
                 shardQueues.add(new ShardQueue(pool, created, documents, directory, data, view.limits(),
                                                sortPaths.size()));
@@ -288,6 +294,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             records = new FlushRecords(name, journal.journal(), queues, flushes);
             // before the first write, which a shard may drop
             queues.listenToGaps(records);
+            sstables = new SSTableRecords(table, journal.journal());
             writes.open(queues);
             refreshes = RefreshScheduler.node().register(queues, settings::maxBufferedBytes, failed,
                                                          reason -> IndexReads.unavailable(table.metadata(), reason));
@@ -306,6 +313,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 refreshes.close(0, TimeUnit.NANOSECONDS);
             if (records != null)
                 records.close();
+            if (sstables != null)
+                sstables.close();
             failure = closeShards(shards, shardDirectories, node, failure);
             if (journal != null)
                 journal.close(IndexJournal.MIN_CLOSE_NANOS, false);
@@ -315,8 +324,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         logger.info("JSON index {} on {} opened {} shards in {}", view.metadata().name, name, shards.size(),
                     indexDirectories);
         return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, journal, queues, refreshes,
-                              flushes, records, new TableBuilds(table, queues, view.column(), buildEnded), settings,
-                              documents, node, writes);
+                              flushes, records, sstables,
+                              new TableBuilds(table, queues, view.column(), buildEnded), settings, documents, node,
+                              writes);
     }
 
     /**
@@ -434,6 +444,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         queues.close();
         flushes.close(0, TimeUnit.NANOSECONDS);
         records.close();
+        sstables.close();
     }
 
     /**
@@ -487,6 +498,22 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     FlushRecords records()
     {
         return records;
+    }
+
+    /** @return what the journal records of the other changes of the sstables of the table */
+    SSTableRecords sstableRecords()
+    {
+        return sstables;
+    }
+
+    /**
+     * What the index lacks, from the moment before the table has the sstables: an entry with a source is of the rows of
+     * that sstable, one without is of every row in its ranges. It means nothing while {@link #journalFailure} is not
+     * null. Not for the queries: it takes the lock of the journal, for which the flushes wait, and copies the entries.
+     */
+    public List<PendingEntry> pending()
+    {
+        return sstables.pending();
     }
 
     @Override
@@ -629,6 +656,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 truncation = Truncates.submit(() -> {
                     synchronized (changeLock)
                     {
+                        sstables.truncating();
                         queues.truncate(barriers, timeout, unit, journal.bootCounter(),
                                         journal.durableSequence());
                         // no shard has a document of them; an index that failed stays so until it is dropped

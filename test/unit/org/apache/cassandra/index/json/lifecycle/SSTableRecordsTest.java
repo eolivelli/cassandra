@@ -1,0 +1,913 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+
+package org.apache.cassandra.index.json.lifecycle;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DurationSpec;
+import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Splitter;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.fault.Fault;
+import org.apache.cassandra.index.json.fault.FaultPointRule;
+import org.apache.cassandra.index.json.fault.FaultPoints;
+import org.apache.cassandra.index.json.fault.FaultRule;
+import org.apache.cassandra.index.json.journal.Checkpoint;
+import org.apache.cassandra.index.json.journal.CodedValue;
+import org.apache.cassandra.index.json.journal.JournalRecord;
+import org.apache.cassandra.index.json.journal.JournalState;
+import org.apache.cassandra.index.json.journal.KnownSSTable;
+import org.apache.cassandra.index.json.journal.PendingEntry;
+import org.apache.cassandra.index.json.journal.Target;
+import org.apache.cassandra.io.FSReadError;
+import org.apache.cassandra.io.sstable.Component;
+import org.apache.cassandra.io.sstable.SSTableId;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
+import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.notifications.SSTableListChangedNotification;
+import org.apache.cassandra.schema.CompactionParams;
+import org.apache.cassandra.streaming.StreamOperation;
+import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.TimeUUID;
+import org.awaitility.Awaitility;
+import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMRules;
+import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * What the journal of an index records of the sstables that its table gets and loses other than by a flush, and which
+ * of those that are pending stay readable.
+ */
+@RunWith(BMUnitRunner.class)
+@BMRules(rules = {
+@BMRule(name = "a sync of a journal",
+        targetClass = "org.apache.cassandra.index.json.journal.JournalCopy",
+        targetMethod = "sync",
+        targetLocation = "AT INVOKE force" + FaultPointRule.COMPILE,
+        action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" + SSTableRecordsTest.SYNC_JOURNAL +
+                 "\")"),
+@BMRule(name = "the search of the ranges where an sstable has keys",
+        targetClass = "org.apache.cassandra.index.json.lifecycle.ReceivedSSTables",
+        targetMethod = "piecesWithKeys",
+        targetLocation = FaultPointRule.AT_ENTRY,
+        action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" + SSTableRecordsTest.FIND_RANGES +
+                 "\")") })
+public class SSTableRecordsTest extends CQLTester
+{
+    static final String SYNC_JOURNAL = "sync of a journal";
+    static final String FIND_RANGES = "search of ranges with keys";
+
+    private static final Target GENERATION = Target.generation(IndexJournal.FIRST_GENERATION);
+
+    /** Of an sstable, enough for the estimates of the keys, whose unit is an interval of the index summary. */
+    private static final int INTERVAL = 128;
+
+    @Rule
+    public FaultRule faults = new FaultRule();
+
+    private StorageCompatibilityMode mode;
+    private boolean allowCreate;
+    private DurationSpec.LongMillisecondsBound flushWaitTimeout;
+    private int importPercent;
+    private int repairPercent;
+    private long window;
+    private int nextKey;
+
+    @Before
+    public void configure()
+    {
+        mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        JsonIndexOptions options = options();
+        allowCreate = options.allow_create;
+        flushWaitTimeout = options.flush_wait_timeout;
+        importPercent = options.large_import_percent;
+        repairPercent = options.large_repair_percent;
+        window = options.build_window_bytes;
+        options.allow_create = true;
+    }
+
+    @After
+    public void restore()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        JsonIndexOptions options = options();
+        options.allow_create = allowCreate;
+        options.flush_wait_timeout = flushWaitTimeout;
+        options.large_import_percent = importPercent;
+        options.large_repair_percent = repairPercent;
+        options.build_window_bytes = window;
+    }
+
+    private static JsonIndexOptions options()
+    {
+        return DatabaseDescriptor.getRawConfig().json_index;
+    }
+
+    private void createDocuments()
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        getCurrentColumnFamilyStore().disableAutoCompaction();
+    }
+
+    private LiveShards createIndex() throws Exception
+    {
+        String name = "docs_" + currentTable();
+        createIndexAsync("CREATE CUSTOM INDEX " + name + " ON %s (doc) USING 'JsonIndex'");
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name);
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        return index.lifecycle().shards();
+    }
+
+    private SSTableReader flushKeys(int keys) throws Throwable
+    {
+        Set<SSTableReader> before = getCurrentColumnFamilyStore().getLiveSSTables();
+        for (int i = 0; i < keys; i++, nextKey++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", nextKey, "{\"a\":" + nextKey + '}');
+        flush();
+        Set<SSTableReader> flushed = new HashSet<>(getCurrentColumnFamilyStore().getLiveSSTables());
+        flushed.removeAll(before);
+        assertThat(flushed).hasSize(1);
+        return flushed.iterator().next();
+    }
+
+    /**
+     * Creates another table, which becomes the current one.
+     *
+     * @return the sstable that the table gets by an import of so many new keys
+     */
+    private SSTableReader importKeys(ColumnFamilyStore table, int keys) throws Throwable
+    {
+        Set<SSTableReader> before = table.getLiveSSTables();
+        Path temp = Files.createTempDirectory("json-index-import");
+        PathUtils.deleteRecursiveOnExit(temp);
+        // the importer takes the keyspace and the table from the two last directories of the path
+        Path copy = Files.createDirectories(temp.resolve(KEYSPACE).resolve(table.name));
+        createDocuments();
+        SSTableReader written = flushKeys(keys);
+        for (Component component : written.components())
+        {
+            Path file = written.descriptor.fileFor(component).toPath();
+            Files.copy(file, copy.resolve(file.getFileName()));
+        }
+        assertThat(table.importNewSSTables(Set.of(copy.toString()), false, false, false, false, false, false, false))
+            .isEmpty();
+        Set<SSTableReader> imported = new HashSet<>(table.getLiveSSTables());
+        imported.removeAll(before);
+        assertThat(imported).hasSize(1);
+        return imported.iterator().next();
+    }
+
+    private void compact(ColumnFamilyStore table) throws Exception
+    {
+        rewrite(() -> {
+            table.forceMajorCompaction();
+            return null;
+        });
+        assertThat(table.getLiveSSTables()).hasSize(1);
+    }
+
+    private void rewrite(Callable<?> rewrite) throws Exception
+    {
+        // the history of the compactions has the columns of the mode that the node started with
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        rewrite.call();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+    }
+
+    private static Checkpoint state(LiveShards shards)
+    {
+        return shards.journal().journal().read(JournalState::checkpoint);
+    }
+
+    private static Set<String> known(LiveShards shards)
+    {
+        Set<String> ids = new TreeSet<>();
+        for (KnownSSTable sstable : state(shards).known())
+            ids.add(sstable.id().toString());
+        return ids;
+    }
+
+    private static Set<String> live(ColumnFamilyStore table)
+    {
+        Set<String> ids = new TreeSet<>();
+        for (SSTableReader sstable : table.getLiveSSTables())
+            ids.add(sstable.descriptor.id.toString());
+        return ids;
+    }
+
+    /** @return the cause and the report of each pending sstable */
+    private static Map<String, String> sources(LiveShards shards)
+    {
+        return sources(shards.pending());
+    }
+
+    private static Map<String, String> sources(List<PendingEntry> pending)
+    {
+        Map<String, String> sources = new TreeMap<>();
+        for (PendingEntry entry : pending)
+        {
+            if (entry.source() != null)
+                sources.put(entry.source().toString(), entry.cause().known() + " " + entry.report().known());
+        }
+        return sources;
+    }
+
+    /** @return the ranges to check, by cause and report */
+    private static Map<String, List<Range<Token>>> toCheck(LiveShards shards)
+    {
+        return toCheck(shards.pending());
+    }
+
+    private static Map<String, List<Range<Token>>> toCheck(List<PendingEntry> pending)
+    {
+        Map<String, List<Range<Token>>> ranges = new TreeMap<>();
+        for (PendingEntry entry : pending)
+        {
+            if (entry.mode() != null && entry.mode().is(PendingEntry.Mode.CHECKED))
+                ranges.put(entry.cause().known() + " " + entry.report().known(), entry.ranges());
+        }
+        return ranges;
+    }
+
+    private static String id(SSTableReader sstable)
+    {
+        return sstable.descriptor.id.toString();
+    }
+
+    private static List<Range<Token>> wholeOf(SSTableReader sstable)
+    {
+        return List.of(new Range<>(sstable.getFirst().getToken().prevValidToken(), sstable.getLast().getToken()));
+    }
+
+    /** Records that the index has the rows that the table has now, whole, as a build does. */
+    private static void recordBuilt(LiveShards shards, ColumnFamilyStore table)
+    {
+        List<SSTableId> read = new ArrayList<>();
+        for (SSTableReader sstable : table.getLiveSSTables())
+            read.add(sstable.descriptor.id);
+        Token minimum = table.getPartitioner().getMinimumToken();
+        for (JournalRecord.BuiltKind kind : JournalRecord.BuiltKind.values())
+            shards.journal().journal().append(state -> new JournalRecord.Built(
+                CodedValue.of(kind), GENERATION, List.of(new Range<>(minimum, minimum)), read,
+                state.lastSequence() + 1));
+        assertThat(shards.pending()).isEmpty();
+    }
+
+    private static void awaitDeletion(SSTableReader sstable)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> !sstable.descriptor.fileFor(Components.DATA).exists());
+    }
+
+    /** Asserts that the index lacks every row, by a truncate. */
+    private static void assertTruncated(LiveShards shards)
+    {
+        Token minimum = DatabaseDescriptor.getPartitioner().getMinimumToken();
+        List<List<Range<Token>>> ranges = new ArrayList<>();
+        for (PendingEntry entry : shards.pending())
+        {
+            if (!entry.cause().is(PendingEntry.Cause.TRUNCATE))
+                continue;
+            assertThat(entry.source()).isNull();
+            assertThat(entry.mode().is(PendingEntry.Mode.PLAIN)).isTrue();
+            assertThat(entry.report().is(PendingEntry.Report.NOT_INDEXED)).isTrue();
+            ranges.add(entry.ranges());
+        }
+        assertThat(ranges).containsExactly(List.of(new Range<>(minimum, minimum)));
+    }
+
+    /** @return the state that a start reads after a crash now, with these sstables */
+    private static JournalState afterCrash(LiveShards shards, SSTableReader... live)
+    {
+        JournalState state = new JournalState(state(shards),
+                                              shards.journal().journal().read(JournalState::lastSequence));
+        Set<SSTableId> ids = new HashSet<>();
+        for (SSTableReader sstable : live)
+            ids.add(sstable.descriptor.id);
+        state.resolve(ids);
+        assertThat(state.checkpoint().openTransactions()).isEmpty();
+        assertThat(state.checkpoint().known()).extracting(KnownSSTable::id).containsExactlyInAnyOrderElementsOf(ids);
+        return state;
+    }
+
+    /**
+     * A compaction, and a garbage collection with a transaction for each sstable, make the new sstables known and the
+     * old ones forgotten; nothing becomes pending.
+     */
+    @Test
+    public void testRewrites() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        for (int i = 0; i < 3; i++)
+            flushKeys(10);
+        int pending = state(shards).pending().size();
+        Set<String> before = live(table);
+        rewrite(() -> table.garbageCollect(CompactionParams.TombstoneOption.ROW, 1));
+        assertThat(live(table)).hasSize(3).doesNotContainAnyElementsOf(before);
+        assertThat(known(shards)).isEqualTo(live(table));
+        compact(table);
+        assertThat(known(shards)).isEqualTo(live(table));
+        assertThat(state(shards).openTransactions()).isEmpty();
+        assertThat(state(shards).pending()).hasSize(pending);
+    }
+
+    /**
+     * An abort forgets the new sstables and keeps the old ones. The tracker tells first that the old ones are back,
+     * which is not taken for a commit.
+     */
+    @Test
+    public void testAbortedRewrite() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        List<SSTableReader> inputs = List.of(flushKeys(10), flushKeys(10));
+        createDocuments();
+        List<SSTableReader> outputs = List.of(flushKeys(10));
+
+        SSTableRecords records = shards.sstableRecords();
+        TimeUUID transaction = TimeUUID.Generator.nextTimeUUID();
+        records.committing(transaction, OperationType.COMPACTION, null, inputs, outputs);
+        assertThat(known(shards)).contains(id(outputs.get(0))).containsAll(live(table));
+        records.changed(new SSTableListChangedNotification(inputs, outputs, OperationType.COMPACTION,
+                                                           Optional.of(transaction)));
+        assertThat(state(shards).openTransactions()).hasSize(1);
+        records.aborted(TimeUUID.Generator.nextTimeUUID());
+        assertThat(state(shards).openTransactions()).hasSize(1);
+        records.aborted(transaction);
+        assertThat(state(shards).openTransactions()).isEmpty();
+        assertThat(known(shards)).isEqualTo(live(table));
+    }
+
+    /**
+     * An sstable received is pending where it has keys before the table has it. One of few keys is incomplete, until the
+     * ones that are pending together pass the limit: then all of them are not indexed.
+     */
+    @Test
+    public void testImportsAddUp() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        flushKeys(8 * INTERVAL);
+        // one import is 11% of the keys, two are 20% and three 27%
+        options().large_import_percent = 22;
+        Set<String> imported = new TreeSet<>();
+        for (int i = 1; i <= 4; i++)
+        {
+            SSTableReader sstable = importKeys(table, INTERVAL);
+            imported.add(id(sstable));
+            Map<String, String> sources = sources(shards);
+            assertThat(sources.keySet()).isEqualTo(imported);
+            assertThat(new TreeSet<>(sources.values())).containsExactly(i <= 2 ? "IMPORT INCOMPLETE"
+                                                                               : "IMPORT NOT_INDEXED");
+        }
+        assertThat(known(shards)).isEqualTo(live(table));
+        assertThat(state(shards).openTransactions()).isEmpty();
+        for (PendingEntry entry : shards.pending())
+        {
+            for (SSTableReader sstable : table.getLiveSSTables())
+            {
+                if (sstable.descriptor.id.equals(entry.source()))
+                    assertThat(entry.ranges()).allMatch(range -> range.intersects(sstable.getBounds()));
+            }
+        }
+        assertThat(toCheck(shards)).isEmpty();
+    }
+
+    /**
+     * A small pending sstable stays readable, and pending, once it is compacted away; a larger one becomes ranges to
+     * check, with its cause and its report.
+     */
+    @Test
+    public void testCompactionOfPendingSSTables() throws Throwable
+    {
+        for (boolean isSmall : new boolean[]{ true, false })
+        {
+            createDocuments();
+            LiveShards shards = createIndex();
+            ColumnFamilyStore table = getCurrentColumnFamilyStore();
+            flushKeys(10);
+            options().build_window_bytes = isSmall ? window : 1;
+            SSTableReader imported = importKeys(table, 10);
+            assertThat(sources(shards)).containsExactly(Map.entry(id(imported), "IMPORT NOT_INDEXED"));
+            Set<SSTableId> referenced = shards.sstableRecords().referenced();
+            assertThat(referenced).isEqualTo(isSmall ? Set.of(imported.descriptor.id) : Set.of());
+            List<Range<Token>> pending = new ArrayList<>();
+            for (PendingEntry entry : shards.pending())
+            {
+                if (entry.source() != null)
+                    pending.addAll(entry.ranges());
+            }
+
+            compact(table);
+            assertThat(known(shards)).isEqualTo(live(table));
+            if (isSmall)
+            {
+                assertThat(sources(shards)).containsOnlyKeys(id(imported));
+                assertThat(toCheck(shards)).isEmpty();
+                assertThat(imported.descriptor.fileFor(Components.DATA).exists()).isTrue();
+                assertThat(imported.selfRef().globalCount()).isPositive();
+                List<SSTableId> read = List.of(imported.descriptor.id);
+                shards.journal().journal().append(state -> new JournalRecord.Built(
+                    CodedValue.of(JournalRecord.BuiltKind.SOURCE_SCAN), GENERATION, wholeOf(imported), read,
+                    state.lastSequence() + 1));
+                assertThat(sources(shards)).isEmpty();
+                // the next change of the table releases it
+                shards.sstableRecords().added(List.of(), true);
+                assertThat(shards.sstableRecords().referenced()).isEmpty();
+                awaitDeletion(imported);
+            }
+            else
+            {
+                assertThat(sources(shards)).isEmpty();
+                assertThat(toCheck(shards)).containsExactly(Map.entry("IMPORT NOT_INDEXED", pending));
+            }
+            shards.sstableRecords().close();
+            assertThat(shards.sstableRecords().referenced()).isEmpty();
+        }
+    }
+
+    /**
+     * Sstables removed without a rewrite leave ranges to check, from their first to their last token, and are no longer
+     * referenced. A truncate leaves none, but the whole ring as not indexed.
+     */
+    @Test
+    public void testDrops() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        SSTableReader dropped = flushKeys(10);
+        SSTableReader kept = flushKeys(10);
+        List<Range<Token>> ranges = wholeOf(dropped);
+        table.discardSSTables(table.getLiveSSTables(), sstable -> sstable.equals(dropped),
+                              OperationType.SSTABLE_DISCARD);
+        assertThat(live(table)).containsExactly(id(kept));
+        assertThat(known(shards)).isEqualTo(live(table));
+        assertThat(state(shards).openTransactions()).isEmpty();
+        assertThat(toCheck(shards)).containsExactly(Map.entry("RECONCILE INCOMPLETE", ranges));
+
+        SSTableReader imported = importKeys(table, 10);
+        assertThat(shards.sstableRecords().referenced()).containsExactly(imported.descriptor.id);
+        table.truncateBlocking();
+        assertTruncated(shards);
+        assertThat(live(table)).isEmpty();
+        assertThat(known(shards)).isEmpty();
+        assertThat(state(shards).openTransactions()).isEmpty();
+        assertThat(shards.sstableRecords().referenced()).isEmpty();
+        assertThat(toCheck(shards)).containsKeys("RECONCILE INCOMPLETE", "IMPORT NOT_INDEXED").hasSize(2);
+        assertThat(toCheck(shards).get("RECONCILE INCOMPLETE")).isEqualTo(ranges);
+    }
+
+    /**
+     * A drop that fails puts the sstables back: they stay known, and their ranges are checked.
+     */
+    @Test
+    public void testFailedDrop() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        SSTableReader sstable = flushKeys(10);
+        TimeUUID transaction = TimeUUID.Generator.nextTimeUUID();
+        shards.sstableRecords().committing(transaction, OperationType.REMOVE_UNREADEABLE, null, List.of(sstable),
+                                           List.of());
+        shards.sstableRecords().aborted(transaction);
+        assertThat(known(shards)).isEqualTo(live(table)).hasSize(1);
+        assertThat(state(shards).openTransactions()).isEmpty();
+        assertThat(toCheck(shards)).containsExactly(Map.entry("RECONCILE INCOMPLETE", wholeOf(sstable)));
+    }
+
+    /**
+     * The sstables of a stream are pending from its hook on, by its operation; an abort forgets them. Without its hook
+     * they are recorded, as those of an import, once the table has them.
+     */
+    @Test
+    public void testStreams() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        flushKeys(8 * INTERVAL);
+        createDocuments();
+        SSTableReader received = flushKeys(INTERVAL);
+        SSTableRecords records = shards.sstableRecords();
+        for (int percent : new int[]{ 5, 20 })
+        {
+            options().large_repair_percent = percent;
+            TimeUUID transaction = TimeUUID.Generator.nextTimeUUID();
+            records.committing(transaction, OperationType.STREAM, StreamOperation.REPAIR, List.of(),
+                               List.of(received));
+            assertThat(sources(shards)).containsExactly(Map.entry(id(received), percent == 5
+                                                                                ? "REPAIR NOT_INDEXED"
+                                                                                : "REPAIR INCOMPLETE"));
+            assertThat(records.referenced()).isEmpty();
+            records.aborted(transaction);
+            assertThat(sources(shards)).isEmpty();
+            assertThat(known(shards)).doesNotContain(id(received));
+            assertThat(state(shards).openTransactions()).isEmpty();
+        }
+        // the index is not told of these
+        table.getTracker().addInitialSSTables(List.of(received));
+        records.added(List.of(received), false);
+        assertThat(sources(shards)).containsExactly(Map.entry(id(received), "IMPORT NOT_INDEXED"));
+        assertThat(state(shards).openTransactions()).isEmpty();
+        assertThat(records.referenced()).containsExactly(received.descriptor.id);
+        table.getTracker().removeUnsafe(Set.of(received));
+    }
+
+    /**
+     * An sstable whose ranges with keys cannot be read is pending from its first to its last token, and stays readable
+     * when it is compacted.
+     */
+    @Test
+    public void testImportWhoseRangesCannotBeRead() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        flushKeys(100 * INTERVAL);
+        recordBuilt(shards, table);
+        SSTableReader imported;
+        options().large_import_percent = 50;
+        try (Fault search = FaultPoints.fail(FIND_RANGES, () -> new FSReadError(new IOException("injected"), "index")))
+        {
+            imported = importKeys(table, 10);
+        }
+        assertThat(sources(shards)).containsExactly(Map.entry(id(imported), "IMPORT NOT_INDEXED"));
+        assertThat(shards.pending()).extracting(PendingEntry::ranges).containsExactly(wholeOf(imported));
+        assertThat(known(shards)).isEqualTo(live(table));
+        compact(table);
+        assertThat(known(shards)).isEqualTo(live(table));
+        assertThat(sources(shards)).containsOnlyKeys(id(imported));
+    }
+
+    /**
+     * A rewrite of an sstable that the journal does not know leaves its range to check: its output would pass for one
+     * whose rows are in the index.
+     */
+    @Test
+    public void testRewriteOfAnUnknownSSTable() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        SSTableReader flushed = flushKeys(10);
+        recordBuilt(shards, table);
+        createDocuments();
+        SSTableReader unknown = flushKeys(10);
+        SSTableReader output = flushKeys(10);
+        shards.sstableRecords().committing(TimeUUID.Generator.nextTimeUUID(), OperationType.COMPACTION, null,
+                                           List.of(flushed, unknown), List.of(output));
+        assertThat(shards.pending()).hasSize(1);
+        assertThat(toCheck(shards)).containsExactly(Map.entry("RECONCILE NOT_INDEXED", wholeOf(unknown)));
+        assertThat(known(shards)).contains(id(output)).doesNotContain(id(unknown));
+    }
+
+    /**
+     * An sstable that is compacted before the index hears that the table has it is not recorded as one of the table.
+     */
+    @Test
+    public void testSSTableCompactedBeforeItsNotification() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        recordBuilt(shards, getCurrentColumnFamilyStore());
+        createDocuments();
+        SSTableReader received = flushKeys(10);
+        SSTableReader output = flushKeys(10);
+        SSTableRecords records = shards.sstableRecords();
+        records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, StreamOperation.REBUILD,
+                           List.of(), List.of(received));
+        TimeUUID compaction = TimeUUID.Generator.nextTimeUUID();
+        records.committing(compaction, OperationType.COMPACTION, null, List.of(received), List.of(output));
+        records.changed(new SSTableListChangedNotification(List.of(output), List.of(received),
+                                                           OperationType.COMPACTION, Optional.of(compaction)));
+        records.added(List.of(received), false);
+        assertThat(known(shards)).containsExactly(id(output));
+        assertThat(sources(shards)).isEmpty();
+        assertThat(records.referenced()).isEmpty();
+        assertThat(toCheck(shards)).containsKey("IMPORT NOT_INDEXED");
+        assertThat(toCheck(shards).values()).allMatch(ranges -> Range.normalize(ranges)
+                                                                     .equals(wholeOf(received)));
+    }
+
+    /**
+     * A truncate empties the index, also of the rows that the table keeps: the whole ring is not indexed from the
+     * record of the dropped sstables on, and also when it drops none.
+     */
+    @Test
+    public void testTruncateThatKeepsRows() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        SSTableReader dropped = flushKeys(10);
+        SSTableReader kept = flushKeys(10);
+        recordBuilt(shards, table);
+        table.discardSSTables(table.getLiveSSTables(), sstable -> sstable.equals(dropped),
+                              OperationType.TRUNCATE_TABLE);
+        assertTruncated(shards);
+        assertThat(known(shards)).containsExactly(id(kept));
+        assertThat(toCheck(shards)).isEmpty();
+
+        recordBuilt(shards, table);
+        table.indexManager.truncateAllIndexesBlocking(Clock.Global.currentTimeMillis());
+        assertTruncated(shards);
+        assertThat(known(shards)).containsExactly(id(kept));
+    }
+
+    /**
+     * A truncate releases also the pending sstables that a compaction had replaced: their rows are truncated.
+     */
+    @Test
+    public void testTruncateAfterTheCompactionOfAPendingSSTable() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        flushKeys(10);
+        SSTableReader imported = importKeys(table, 10);
+        compact(table);
+        assertThat(shards.sstableRecords().referenced()).containsExactly(imported.descriptor.id);
+        table.truncateBlocking();
+        assertThat(shards.sstableRecords().referenced()).isEmpty();
+        assertThat(sources(shards)).isEmpty();
+        assertThat(known(shards)).isEmpty();
+        awaitDeletion(imported);
+    }
+
+    /**
+     * A truncate waits for its record only for a part of its time: a journal that does not answer leaves it enough to
+     * empty the shards.
+     */
+    @Test
+    public void testTruncateDoesNotWaitForAStuckJournal() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        options().flush_wait_timeout = new DurationSpec.LongMillisecondsBound("60s");
+        try (Fault sync = FaultPoints.stop(SYNC_JOURNAL))
+        {
+            getCurrentColumnFamilyStore().indexManager.truncateAllIndexesBlocking(Clock.Global.currentTimeMillis());
+            sync.awaitHit();
+            assertThat(shards.queues().failure()).isNull();
+        }
+        assertTruncated(shards);
+    }
+
+    /**
+     * What a start finds when the node stops between a record and the end of its transaction, committed or not.
+     */
+    @Test
+    public void testCrashAfterARecord() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        SSTableReader first = flushKeys(10);
+        SSTableReader second = flushKeys(10);
+        recordBuilt(shards, table);
+        createDocuments();
+        SSTableReader added = flushKeys(10);
+        SSTableRecords records = shards.sstableRecords();
+
+        TimeUUID transaction = TimeUUID.Generator.nextTimeUUID();
+        records.committing(transaction, OperationType.STREAM, StreamOperation.DECOMMISSION, List.of(),
+                           List.of(added));
+        List<PendingEntry> pending = afterCrash(shards, first, second, added).pendingOf(GENERATION);
+        assertThat(sources(pending)).containsExactly(Map.entry(id(added), "OWNERSHIP_CHANGE NOT_INDEXED"));
+        assertThat(toCheck(pending)).isEmpty();
+        pending = afterCrash(shards, first, second).pendingOf(GENERATION);
+        assertThat(sources(pending)).isEmpty();
+        assertThat(toCheck(pending)).containsExactly(Map.entry("OWNERSHIP_CHANGE NOT_INDEXED", wholeOf(added)));
+        records.aborted(transaction);
+
+        transaction = TimeUUID.Generator.nextTimeUUID();
+        records.committing(transaction, OperationType.COMPACTION, null, List.of(first, second), List.of(added));
+        assertThat(afterCrash(shards, added).pendingOf(GENERATION)).isEmpty();
+        assertThat(afterCrash(shards, first, second).pendingOf(GENERATION)).isEmpty();
+        records.aborted(transaction);
+
+        transaction = TimeUUID.Generator.nextTimeUUID();
+        records.committing(transaction, OperationType.REMOVE_UNREADEABLE, null, List.of(first), List.of());
+        for (SSTableReader[] live : new SSTableReader[][]{ { second }, { first, second } })
+        {
+            pending = afterCrash(shards, live).pendingOf(GENERATION);
+            assertThat(sources(pending)).isEmpty();
+            assertThat(toCheck(pending)).containsExactly(Map.entry("RECONCILE INCOMPLETE", wholeOf(first)));
+        }
+    }
+
+    /**
+     * Every operation of the streams says how its sstables are reported.
+     */
+    @Test
+    public void testEveryStreamOperationIsListed()
+    {
+        assertThat(ReceivedSSTables.STREAMS.keySet()).containsExactlyInAnyOrder(StreamOperation.values());
+        assertThat(ReceivedSSTables.kindOf(null)).isEqualTo(ReceivedSSTables.Kind.IMPORT);
+    }
+
+    /**
+     * The ranges of an sstable are the pieces that the bounds of the local ranges cut the ring into and where it has a
+     * key, cut to its first and last token.
+     */
+    @Test
+    public void testRangesWithKeys() throws Throwable
+    {
+        createDocuments();
+        SSTableReader sstable = flushKeys(300);
+        List<Token> tokens = new ArrayList<>();
+        for (int key = nextKey - 300; key < nextKey; key++)
+            tokens.add(sstable.getPartitioner().getToken(Int32Type.instance.decompose(key)));
+        long seed = System.nanoTime();
+        Random random = new Random(seed);
+        Token minimum = sstable.getPartitioner().getMinimumToken();
+        for (int run = 0; run < 100; run++)
+        {
+            List<Splitter.WeightedRange> local = new ArrayList<>();
+            TreeSet<Token> bounds = new TreeSet<>();
+            int count = random.nextInt(run + 1);
+            while (bounds.size() < 2 * count)
+                // the token of a key too, which ends its piece
+                bounds.add(random.nextInt(4) == 0 ? tokens.get(random.nextInt(tokens.size()))
+                                                  : sstable.getPartitioner().getRandomToken(random));
+            List<Token> sorted = new ArrayList<>(bounds);
+            for (int i = 0; i < sorted.size(); i += 2)
+                local.add(new Splitter.WeightedRange(1, new Range<>(sorted.get(i), sorted.get(i + 1))));
+            List<Range<Token>> pieces = ReceivedSSTables.pieces(local, minimum);
+            assertThat(pieces).hasSize(2 * count + 1);
+
+            List<Range<Token>> expected = new ArrayList<>();
+            for (Range<Token> piece : pieces)
+            {
+                if (tokens.stream().anyMatch(piece::contains))
+                    expected.add(piece);
+            }
+            List<Range<Token>> found = ReceivedSSTables.piecesWithKeys(sstable, pieces, () -> false);
+            assertThat(found).as("seed %s", seed).isEqualTo(expected);
+            List<Range<Token>> cut = ReceivedSSTables.cut(sstable, found);
+            assertThat(cut.get(0).left).isEqualTo(sstable.getFirst().getToken().prevValidToken());
+            assertThat(cut.get(cut.size() - 1).right).isEqualTo(sstable.getLast().getToken());
+            for (Token token : tokens)
+                assertThat(cut).as("seed %s", seed).anyMatch(range -> range.contains(token));
+        }
+    }
+
+    /**
+     * The search of the ranges with keys gives up when its time is over, and the count of the keys then takes them for
+     * many. A single row counts as one, although the estimates count whole intervals of the partition index.
+     */
+    @Test
+    public void testSizeOfReceivedSSTables() throws Throwable
+    {
+        createDocuments();
+        SSTableReader large = flushKeys(8 * INTERVAL);
+        SSTableReader one = flushKeys(1);
+        Token minimum = one.getPartitioner().getMinimumToken();
+        List<Range<Token>> ring = List.of(new Range<>(minimum, minimum));
+        assertThat(ReceivedSSTables.piecesWithKeys(one, ring, () -> false)).isEqualTo(ring);
+        assertThat(ReceivedSSTables.isLarge(ring, List.of(one), List.of(large), 1, () -> false)).isFalse();
+        assertThat(ReceivedSSTables.isLarge(ring, List.of(large), List.of(one), 1, () -> false)).isTrue();
+
+        assertThat(ReceivedSSTables.piecesWithKeys(one, ring, () -> true)).isNull();
+        assertThat(ReceivedSSTables.isLarge(ring, List.of(one), List.of(large), 1, () -> true)).isTrue();
+    }
+
+    /**
+     * An import whose record the journal cannot sync goes on, at the end of its wait.
+     */
+    @Test
+    public void testImportDoesNotWaitForAStuckJournal() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        options().flush_wait_timeout = new DurationSpec.LongMillisecondsBound("5s");
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        try (Fault sync = FaultPoints.stop(SYNC_JOURNAL))
+        {
+            SSTableReader imported = importKeys(table, 10);
+            sync.awaitHit();
+            assertThat(live(table)).containsExactly(id(imported));
+            assertThat(sources(shards)).containsOnlyKeys(id(imported));
+        }
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.journalFailure() == null);
+    }
+
+    /**
+     * A rewrite takes its wait from the budget, and does not wait for a stuck journal once the budget is spent.
+     */
+    @Test
+    public void testRewritesShareTheirWaits() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        List<SSTableReader> inputs = List.of(flushKeys(10));
+        createDocuments();
+        List<SSTableReader> outputs = List.of(flushKeys(10));
+        options().flush_wait_timeout = new DurationSpec.LongMillisecondsBound("1h");
+        long timeout = TimeUnit.HOURS.toNanos(1);
+        SSTableRecords.WaitBudget budget = new SSTableRecords.WaitBudget(Clock.Global.clock());
+        SSTableRecords records = new SSTableRecords(table, shards.journal().journal(), budget);
+        TimeUUID slow = TimeUUID.Generator.nextTimeUUID();
+        try (Fault sync = FaultPoints.delay(SYNC_JOURNAL, 100))
+        {
+            records.committing(slow, OperationType.COMPACTION, null, inputs, outputs);
+        }
+        assertThat(budget.available(timeout)).isLessThan(timeout);
+        records.aborted(slow);
+
+        budget.waited(budget.now() - 2 * timeout);
+        try (Fault sync = FaultPoints.stop(SYNC_JOURNAL))
+        {
+            CompletableFuture.runAsync(() -> records.committing(TimeUUID.Generator.nextTimeUUID(),
+                                                                OperationType.COMPACTION, null, inputs, outputs))
+                             .get(1, TimeUnit.MINUTES);
+            sync.awaitHit();
+        }
+    }
+
+    /**
+     * The rewrites of a run wait for one timeout in all, and a tenth of the time that passes.
+     */
+    @Test
+    public void testBudgetOfTheRewrites()
+    {
+        long[] now = { 1000 };
+        SSTableRecords.WaitBudget budget = new SSTableRecords.WaitBudget(new Clock.Default()
+        {
+            @Override
+            public long nanoTime()
+            {
+                return now[0];
+            }
+        });
+        assertThat(budget.available(300)).isEqualTo(300);
+        long started = budget.now();
+        now[0] += 200;
+        budget.waited(started);
+        assertThat(budget.available(300)).isEqualTo(100);
+        started = budget.now();
+        now[0] += 100;
+        budget.waited(started);
+        assertThat(budget.available(300)).isEqualTo(10);
+        started = budget.now();
+        now[0] += 200;
+        budget.waited(started);
+        assertThat(budget.available(300)).isZero();
+        now[0] += 10_000;
+        assertThat(budget.available(300)).isEqualTo(300);
+    }
+}

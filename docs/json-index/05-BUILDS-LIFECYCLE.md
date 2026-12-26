@@ -312,6 +312,11 @@ tells coordinators which ranges it lacks ([section 10.6](06-READ-PATH.md)).
   compared with the keys the table holds there (`estimatedKeysForRanges`). When the sum passes the limit all of them
   become not indexed, in the record that adds the last one: a backup loaded in a hundred small imports is one large
   import. A report is never lowered before the build.
+  - This reads the partition indexes before the stream or the import commits, so it has 1 second for each: after that, or
+    when a read fails, the new sstables are not indexed, from their first to their last token when the pieces are not
+    known. Nothing is counted when a piece is not indexed already for the same limit.
+  - The keys of an sstable count at most as many as it has partitions: the estimate alone counts whole intervals of the
+    partition index, 128 keys for a single row.
 - **Order.** Builds take the entries of the local ranges first. When `nodetool cleanup` has finished, the pending set is
   cut to the ranges that are kept ([section 8.3](04-WRITE-PATH.md)): data that was given away is not built, and does not
   hold up the next ownership change.
@@ -473,6 +478,12 @@ happens when a record cannot be made durable.
     copy is left the journal is **unavailable** (below). The epoch of the flush is confirmed once its record is durable,
     not before. After a crash in between, when no copy had synced it, the sstable is live and unknown, and the epoch
     open, as when the journal was unavailable during the flush.
+  - **One stuck copy holds every flush too**: a record is durable once every copy in use has synced it, so while one copy
+    does not answer each flush waits for its 5 seconds, also when the other copy has the record. That ends when the
+    stuck copy is dropped, `flush_wait_timeout` after the first record that it did not sync.
+  - **The rewrites of a table share their waits**: scrub, cleanup, `upgradesstables`, garbage collection and relocation
+    commit one transaction, and so one record, per sstable. All the `replace` records of a table together wait at most
+    `flush_wait_timeout`, plus a tenth of the time that passes; a rewrite that finds this budget spent does not wait.
 - **Lazy**: appended without a sync of its own; it becomes durable with the next record. Losing it repeats work.
 
 | Record | Fields | Class | Written |
@@ -485,7 +496,7 @@ happens when a record cannot be made durable.
 | `flush` | transaction id, epoch, identities of the sstables (possibly none), a list of gaps, one per target: target, token ranges | note | before the flush transaction commits |
 | `add` | transaction id (a new one for an import, which has no transaction), cause; per sstable, once: identity, ranges, report; the pending sources whose report becomes not indexed. The entries apply to every generation, and to every shard being built whose slice they meet | note | before a stream transaction commits; before imported sstables become live |
 | `replace` | transaction id, ids of the inputs, identities of the outputs (possibly none) | note | before the transaction of a compaction or another rewrite commits |
-| `drop` | transaction id, ids, pending entries added | note | before sstables are dropped without a rewrite. Outside a truncate and a drop of the table (an unreadable directory) their token ranges get a checked range entry, incomplete, which is built once the sstables have left the tracker or the drop has failed |
+| `drop` | transaction id, ids, pending entries added | note | before sstables are dropped without a rewrite. Outside a truncate and a drop of the table (an unreadable directory) their token ranges get a checked range entry, incomplete, which is built once the sstables have left the tracker or the drop has failed. That of a truncate holds a plain entry over the whole ring, *not indexed*, cause *truncate* ([section 12](05-BUILDS-LIFECYCLE.md)) |
 | `abort` | transaction id | lazy | the transaction failed after its record. The entries that name its new sstables are removed; those of a `drop` stay |
 | `built` | kind (source scan, range build), target, token ranges without the slices that failed, ids of the sstables read that have an entry for the target, start sequence of the window | note | after the commit of the shards that hold the ranges |
 | `pending` | entries added, of a source or of a range, with the ids of the sources they replace; or the token ranges that are kept (cleanup) | note | reconcile, a source that has disappeared, a gap after its `flush` record, cleanup |
@@ -796,6 +807,13 @@ The third site is in the commit and not in the prepare step because a prepared t
 `log.commit` throws and the transaction aborts, the abort path calls the index: the inputs keep the state they had, and
 `abort` is written. `log.commit` can throw after its COMMIT record is durable: the transaction then aborts in memory,
 but after a restart its outputs are live, and step 6 of the startup trusts them over the `abort` record.
+
+**What the journal did not hear of in time.** An input of a `replace` that is not known had rows that the index may
+lack: a `pending` record written just before the `replace` gives it a checked entry from its first to its last token,
+*not indexed*, else the output would count as covered. The sstables of a stream or an import whose hook failed are
+recorded as an import once the tracker has them, and those that a compaction has replaced before that get the same
+checked entry.
+
 A transaction that read the flag of the table before its first JSON index was registered is not recorded, and one that
 began before may be recorded without its start: `CREATE INDEX` makes all live sstables known with a whole-ring range
 entry whose cause is *first build*, and step 9 of the startup compares the live sstables with the known ones. An
@@ -992,8 +1010,8 @@ record explains: the ranges are not indexed until a build of about the whole nod
 `nodetool upgradesstables` and `scrub` are recorded as any rewrite.
 
 **Before the startup is built.** The creation of an index writes its journal, whose first checkpoint names its shards,
-of generation 1, that generation as *building* and the whole ring as pending; it then records the flushes. Until it
-records the builds and the other changes of the table too, this is not enough for a restart: opening the index deletes
+of generation 1, that generation as *building* and the whole ring as pending; it then records the flushes and the other
+changes of the sstables. Until it records the builds too, this is not enough for a restart: opening the index deletes
 the `json_index/<nonce>/` left by an earlier start, its journal included, and creates empty shards. The startup removes
 that deletion: a shard directory that no journal record names is deleted, never adopted. Whether the index is queryable
 does not depend on the state of the generation in the journal: the index of an empty table is, once its shards are open
@@ -1164,14 +1182,20 @@ is, or undone. A `settings` switch holds nothing back. The wait for the marker c
 finds the marker not durable changes nothing and returns, and steps 2 to 4 run together, with the compactions of the
 table stopped again, when the marker is durable, or at the next start.
 
-**Until the journal exists**, a truncate only empties the open shards, in its task: it drops what is queued, waits for
-the batches that run, deletes, refreshes and commits. While a truncate runs, a query may miss rows written since it
-began. When it returns, the index is built if the table holds no row, else it is building until a build has read the
-rows left; a truncate that cannot empty a shard leaves the index failed. What touches a file runs on a node-wide pool of
-at most 32 threads (`JsonIndexTruncate`), and the task returns after `flush_wait_timeout` at the latest, so that the
-table saves its truncation record: the shards not emptied by then are failed. The thread that a stuck disk holds goes on
-until the disk answers, one per table at most: a truncate sent meanwhile fails the shards at once and takes no thread,
-as does one that finds all the threads taken.
+**Until this protocol is built**, a truncate only empties the open shards, in its task: it drops what is queued, waits
+for the batches that run, deletes, refreshes and commits. The shards also lose the documents of the sstables and of the
+memtable that the truncate keeps, so the whole ring is *not indexed* by a plain entry, cause *truncate*, in the `drop`
+record and again in a `pending` record at the start of the task, as a truncate that drops no sstable has no `drop`. The
+task waits for that record at most 5 seconds, the time that a flush keeps for its own: with the whole
+`flush_wait_timeout` a stuck journal would leave no time to empty the shards. The task also releases the pending
+sstables that a compaction had replaced, which are not live and so not in the `drop`: their rows are truncated.
+
+While a truncate runs, a query may miss rows written since it began. When it returns, the index is built if the table
+holds no row, else it is building until a build has read the rows left; a truncate that cannot empty a shard leaves the
+index failed. What touches a file runs on a node-wide pool of at most 32 threads (`JsonIndexTruncate`), and the task
+returns after `flush_wait_timeout` at the latest, so that the table saves its truncation record: the shards not emptied
+by then are failed. The thread that a stuck disk holds goes on until the disk answers, one per table at most: a truncate
+sent meanwhile fails the shards at once and takes no thread, as does one that finds all the threads taken.
 
 **The way out of a failed index**: it refuses its queries and takes no part in the writes of the table. Drop it and
 create it again, which works also while a thread is still held, once new files can be written in every data directory.

@@ -1,0 +1,218 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+
+package org.apache.cassandra.index.json.lifecycle;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+import java.util.function.BooleanSupplier;
+import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
+
+import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Splitter;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.journal.PendingEntry;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.streaming.StreamOperation;
+
+/**
+ * What is pending of an sstable that the table gets other than by a flush: the token ranges where it has keys, why, and
+ * how they are reported until they are built.
+ */
+final class ReceivedSSTables
+{
+    /** What brings sstables to a table: the cause of their entries and how these are reported. */
+    enum Kind
+    {
+        BOOTSTRAP(PendingEntry.Cause.BOOTSTRAP, false),
+        OWNERSHIP_CHANGE(PendingEntry.Cause.OWNERSHIP_CHANGE, false),
+        REPAIR(PendingEntry.Cause.REPAIR, true),
+        IMPORT(PendingEntry.Cause.IMPORT, true);
+
+        final PendingEntry.Cause cause;
+        /** Whether the ranges are only incomplete while few keys come this way; else they are not indexed. */
+        final boolean isBySize;
+
+        Kind(PendingEntry.Cause cause, boolean isBySize)
+        {
+            this.cause = cause;
+            this.isBySize = isBySize;
+        }
+
+        /** @return the percentage of the keys of a range above which it is not indexed; for a kind by size */
+        int limitPercent(JsonIndexOptions options)
+        {
+            return this == REPAIR ? options.large_repair_percent : options.large_import_percent;
+        }
+    }
+
+    @VisibleForTesting
+    static final Map<StreamOperation, Kind> STREAMS = new EnumMap<>(StreamOperation.class);
+
+    static
+    {
+        STREAMS.put(StreamOperation.BOOTSTRAP, Kind.BOOTSTRAP);
+        STREAMS.put(StreamOperation.DECOMMISSION, Kind.OWNERSHIP_CHANGE);
+        STREAMS.put(StreamOperation.REGION_DECOMMISSION, Kind.OWNERSHIP_CHANGE);
+        STREAMS.put(StreamOperation.RELOCATION, Kind.OWNERSHIP_CHANGE);
+        STREAMS.put(StreamOperation.RESTORE_REPLICA_COUNT, Kind.OWNERSHIP_CHANGE);
+        STREAMS.put(StreamOperation.REBUILD, Kind.OWNERSHIP_CHANGE);
+        STREAMS.put(StreamOperation.REPAIR, Kind.REPAIR);
+        STREAMS.put(StreamOperation.REGION_REPAIR, Kind.REPAIR);
+        STREAMS.put(StreamOperation.BULK_LOAD, Kind.IMPORT);
+        STREAMS.put(StreamOperation.OTHER, Kind.IMPORT);
+    }
+
+    private ReceivedSSTables()
+    {
+    }
+
+    /**
+     * @param stream {@code null} for an import
+     */
+    static Kind kindOf(@Nullable StreamOperation stream)
+    {
+        // an operation that is not listed may give the node a range
+        return stream == null ? Kind.IMPORT : STREAMS.getOrDefault(stream, Kind.OWNERSHIP_CHANGE);
+    }
+
+    /**
+     * @param localRanges those of the node, empty when it has none yet
+     * @return the pieces, local and not, that their bounds cut the ring into, in ring order
+     */
+    static List<Range<Token>> pieces(List<Splitter.WeightedRange> localRanges, Token minimum)
+    {
+        TreeSet<Token> bounds = new TreeSet<>();
+        for (Splitter.WeightedRange range : localRanges)
+        {
+            bounds.add(range.left());
+            bounds.add(range.right());
+        }
+        bounds.remove(minimum);
+        List<Range<Token>> pieces = new ArrayList<>(bounds.size() + 1);
+        Token left = minimum;
+        for (Token bound : bounds)
+        {
+            pieces.add(new Range<>(left, bound));
+            left = bound;
+        }
+        pieces.add(new Range<>(left, minimum));
+        return pieces;
+    }
+
+    /**
+     * Seeks once in the index of the sstable for each piece where it has a key.
+     *
+     * @param pieces of the whole ring, in ring order
+     * @return those where the sstable has a key, null when the time was over before the last one
+     */
+    @Nullable
+    static List<Range<Token>> piecesWithKeys(SSTableReader sstable, List<Range<Token>> pieces,
+                                             BooleanSupplier isExpired)
+    {
+        List<Range<Token>> found = new ArrayList<>();
+        int next = 0;
+        DecoratedKey key = sstable.getFirst();
+        while (key != null)
+        {
+            if (isExpired.getAsBoolean())
+                return null;
+            while (!pieces.get(next).contains(key.getToken()))
+                next++;
+            Range<Token> piece = pieces.get(next++);
+            found.add(piece);
+            key = next == pieces.size() ? null : sstable.firstKeyBeyond(piece.right.maxKeyBound());
+        }
+        return found;
+    }
+
+    /**
+     * @param pieces those where the sstable has a key, in ring order
+     * @return the pieces, cut to the first and the last token of the sstable
+     */
+    static List<Range<Token>> cut(SSTableReader sstable, List<Range<Token>> pieces)
+    {
+        List<Range<Token>> cut = new ArrayList<>(pieces);
+        cut.set(0, new Range<>(sstable.getFirst().getToken().prevValidToken(), cut.get(0).right));
+        int last = cut.size() - 1;
+        cut.set(last, new Range<>(cut.get(last).left, sstable.getLast().getToken()));
+        return cut;
+    }
+
+    /**
+     * Whether, in one of the pieces, the sstables that are pending hold more than the percentage of the keys of the
+     * table. The other sstables, the ones with the most keys first, are read only until they show that a piece is
+     * below it. Also true when the time is over before the answer: a report that is too high only costs answers.
+     *
+     * @param pending those of one kind, the new ones included
+     * @param others the other sstables of the table
+     */
+    static boolean isLarge(Collection<Range<Token>> pieces, Collection<SSTableReader> pending,
+                           Collection<SSTableReader> others, int percent, BooleanSupplier isExpired)
+    {
+        List<SSTableReader> largestFirst = new ArrayList<>(others);
+        largestFirst.sort((a, b) -> Long.compare(b.estimatedKeys(), a.estimatedKeys()));
+        for (Range<Token> piece : pieces)
+        {
+            long pendingKeys = 0;
+            for (SSTableReader sstable : pending)
+            {
+                if (isExpired.getAsBoolean())
+                    return true;
+                pendingKeys += keysIn(sstable, piece);
+            }
+            long keys = pendingKeys;
+            for (int i = 0; i < largestFirst.size() && isAbove(pendingKeys, keys, percent); i++)
+            {
+                if (isExpired.getAsBoolean())
+                    return true;
+                keys += keysIn(largestFirst.get(i), piece);
+            }
+            if (isAbove(pendingKeys, keys, percent))
+                return true;
+        }
+        return false;
+    }
+
+    private static boolean isAbove(long pendingKeys, long keys, int percent)
+    {
+        return pendingKeys > keys * (percent / 100.0);
+    }
+
+    /** @return an estimate, 0 only for an sstable without a key in the piece */
+    private static long keysIn(SSTableReader sstable, Range<Token> piece)
+    {
+        if (!piece.intersects(sstable.getBounds()))
+            return 0;
+        DecoratedKey first = sstable.firstKeyBeyond(piece.left.maxKeyBound());
+        if (first == null || !piece.contains(first.getToken()))
+            return 0;
+        // the estimate counts whole intervals of the partition index, the histogram has every partition
+        long estimate = Math.min(sstable.estimatedKeysForRanges(Collections.singleton(piece)),
+                                 sstable.getEstimatedPartitionSize().count());
+        return Math.max(1, estimate);
+    }
+}

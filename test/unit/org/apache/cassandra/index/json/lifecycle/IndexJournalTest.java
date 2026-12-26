@@ -128,7 +128,7 @@ public class IndexJournalTest extends CQLTester
             assertThat(recorded.generation()).isEqualTo(generation.id());
             assertThat(recorded.slice()).isEqualTo(open.lastCommit().slice());
             assertThat(recorded.splitFactor()).isEqualTo(open.lastCommit().splitFactor());
-            assertThat(recorded.state().known()).isEqualTo(Shard.State.BUILDING);
+            assertThat(recorded.state().known()).isEqualTo(Shard.State.SERVING);
             assertThat(open.lastCommit().generation()).isEqualTo(generation.id());
             assertThat(open.lastCommit().bootCounter()).isEqualTo(IndexJournal.FIRST_BOOT);
             assertThat(shards.indexDirectories().get(0).startsWith(recorded.dataDirectory())).isTrue();

@@ -1,0 +1,799 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+
+package org.apache.cassandra.index.json.lifecycle;
+
+import java.io.IOError;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.lifecycle.SSTableSet;
+import org.apache.cassandra.db.lifecycle.View;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.journal.AddedSSTable;
+import org.apache.cassandra.index.json.journal.CodedValue;
+import org.apache.cassandra.index.json.journal.Journal;
+import org.apache.cassandra.index.json.journal.JournalRecord;
+import org.apache.cassandra.index.json.journal.JournalState;
+import org.apache.cassandra.index.json.journal.KnownSSTable;
+import org.apache.cassandra.index.json.journal.PendingEntry;
+import org.apache.cassandra.index.json.journal.ReplacingEntry;
+import org.apache.cassandra.index.json.journal.SSTableIdentity;
+import org.apache.cassandra.index.json.journal.Target;
+import org.apache.cassandra.index.json.write.FlushBudget;
+import org.apache.cassandra.io.sstable.SSTableId;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.notifications.SSTableListChangedNotification;
+import org.apache.cassandra.streaming.StreamOperation;
+import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.concurrent.Ref;
+
+import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+
+/**
+ * The sstables that a table gets and loses other than by its flushes, in the journal of its index. The hook of the
+ * transaction writes the record before the transaction commits: {@code add} for a stream or an import, whose sstables
+ * become pending in the ranges where they have keys (see {@link ReceivedSSTables}), {@code replace} for a compaction or
+ * another rewrite, which changes nothing of what is pending, and {@code drop} for sstables removed without a rewrite,
+ * whose ranges have to be checked; a truncate makes the whole ring pending instead, see {@link #truncating}. The
+ * notifications of the tracker, or an {@code abort}, end the transaction.
+ * <p>
+ * A small sstable that is pending is referenced from its entry in the tracker until it is no longer pending, so that
+ * its rows can be read, with the deletions that a compaction purges. When another one leaves the table, a
+ * {@code pending} record turns its entries into ranges to check.
+ * <p>
+ * The operation waits for its record at most {@code flush_wait_timeout}, after the reads that make the one of received
+ * sstables, which have a limit of their own. It goes on without it: a record that a crash loses is work for the next
+ * start. The operations that rewrite the sstables one by one have a budget for these waits, see {@link WaitBudget}.
+ * Nothing here fails the operation.
+ * <p>
+ * A drop of the table is not recorded, as it deletes the journal.
+ * <p>
+ * Thread-safe. The locks are taken in this order: {@link #receiving}, that of this object, that of the journal.
+ */
+final class SSTableRecords
+{
+    private static final Logger logger = LoggerFactory.getLogger(SSTableRecords.class);
+
+    /** The operations that remove sstables, and whose rows are nowhere else in the table. */
+    private static final Set<OperationType> DROPS = EnumSet.of(OperationType.TRUNCATE_TABLE,
+                                                               OperationType.REMOVE_UNREADEABLE,
+                                                               OperationType.SSTABLE_DISCARD);
+
+    /** What the index has: its only generation. */
+    private static final Target TARGET = Target.generation(IndexJournal.FIRST_GENERATION);
+
+    /** For the reads that find where received sstables have keys, and how many: they come before a commit. */
+    private static final long RECEIVED_READS_NANOS = TimeUnit.SECONDS.toNanos(1);
+
+    private final ColumnFamilyStore table;
+    private final Journal journal;
+    private final WaitBudget rewrites;
+    /** Held to compare the keys received with those of the table and to record them, which reads files. */
+    private final Object receiving = new Object();
+    /** The sstables of the {@code add} records whose transactions are open, not referenced. Guarded by this. */
+    private final Map<TimeUUID, List<SSTableReader>> arriving = new HashMap<>();
+    /** The references to small pending sstables. Guarded by this. */
+    private final Map<SSTableId, Ref<SSTableReader>> references = new HashMap<>();
+    /** Guarded by this. */
+    private boolean isClosed;
+
+    SSTableRecords(ColumnFamilyStore table, Journal journal)
+    {
+        this(table, journal, new WaitBudget(Clock.Global.clock()));
+    }
+
+    @VisibleForTesting
+    SSTableRecords(ColumnFamilyStore table, Journal journal, WaitBudget rewrites)
+    {
+        this.table = table;
+        this.journal = journal;
+        this.rewrites = rewrites;
+    }
+
+    private static JsonIndexOptions options()
+    {
+        return DatabaseDescriptor.getRawConfig().json_index;
+    }
+
+    private static long timeoutNanos()
+    {
+        return TimeUnit.MILLISECONDS.toNanos(options().flush_wait_timeout.toMilliseconds());
+    }
+
+    /**
+     * What the caller does goes on without the record.
+     */
+    private void failed(String what, Throwable t)
+    {
+        if (t instanceof OutOfMemoryError)
+            throw (OutOfMemoryError) t;
+        logger.error("{} of {} is not recorded in the journal of its JSON index", what, table.metadata(), t);
+    }
+
+    /**
+     * A transaction that is no flush is about to commit: writes its record and waits for it.
+     */
+    void committing(TimeUUID transaction,
+                    OperationType operation,
+                    @Nullable StreamOperation stream,
+                    Collection<SSTableReader> inputs,
+                    Collection<SSTableReader> outputs)
+    {
+        if (operation == OperationType.DROP_TABLE || inputs.isEmpty() && outputs.isEmpty())
+            return;
+        try
+        {
+            // a transaction that removes nothing brings rows that the index has not seen
+            if (stream != null || inputs.isEmpty())
+                await(recordReceived(transaction, ReceivedSSTables.kindOf(stream), outputs, false),
+                      timeoutNanos());
+            else if (DROPS.contains(operation))
+                await(recordDropped(transaction, operation, inputs), timeoutNanos());
+            else
+                awaitRewrite(recordRewritten(transaction, inputs, outputs));
+        }
+        catch (Throwable t)
+        {
+            failed("The operation " + operation + ' ' + transaction, t);
+        }
+    }
+
+    private void awaitRewrite(long sequence)
+    {
+        long started = rewrites.now();
+        await(sequence, rewrites.available(timeoutNanos()));
+        rewrites.waited(started);
+    }
+
+    /**
+     * @param sequence 0 when nothing was written
+     */
+    private void await(long sequence, long nanos)
+    {
+        if (sequence != 0 && !journal.awaitDurable(sequence, nanos, false))
+            logger.debug("A change of the sstables of {} goes on before its record in the journal of the JSON index " +
+                         "is durable", table.metadata());
+    }
+
+    /**
+     * An input that is not known had rows that the index may lack, and the outputs hold them: they are to be checked.
+     */
+    private long recordRewritten(TimeUUID transaction, Collection<SSTableReader> inputs,
+                                 Collection<SSTableReader> outputs)
+    {
+        List<KnownSSTable> known = new ArrayList<>(outputs.size());
+        for (SSTableReader sstable : outputs)
+            known.add(SSTableIdentity.of(sstable));
+        synchronized (this)
+        {
+            if (isClosed)
+                return 0;
+            List<SSTableReader> unknown = new ArrayList<>();
+            for (SSTableReader sstable : inputs)
+            {
+                if (!journal.read(state -> state.isKnown(sstable.descriptor.id)))
+                    unknown.add(sstable);
+            }
+            toCheck(unknown, PendingEntry.Cause.RECONCILE);
+            return journal.append(new JournalRecord.Replace(transaction, ids(inputs), known));
+        }
+    }
+
+    /**
+     * The index may hold the rows of dropped sstables. A truncate empties it, also of the rows that the table keeps.
+     */
+    private long recordDropped(TimeUUID transaction, OperationType operation, Collection<SSTableReader> dropped)
+    {
+        List<SSTableId> ids = ids(dropped);
+        boolean isTruncate = operation == OperationType.TRUNCATE_TABLE;
+        List<Range<Token>> ranges = isTruncate ? List.of() : wholeOf(dropped);
+        synchronized (this)
+        {
+            if (isClosed)
+                return 0;
+            return journal.append(state -> new JournalRecord.Drop(
+                transaction, ids, isTruncate ? List.of(truncated())
+                                             : state.checkedEntries(ranges,
+                                                                    CodedValue.of(PendingEntry.Cause.RECONCILE),
+                                                                    CodedValue.of(PendingEntry.Report.INCOMPLETE),
+                                                                    currentTimeMillis())));
+        }
+    }
+
+    /** @return the entry of the whole ring, not indexed, that a truncate leaves until the build that follows it */
+    private PendingEntry truncated()
+    {
+        Token minimum = table.getPartitioner().getMinimumToken();
+        return new PendingEntry(TARGET, List.of(new Range<>(minimum, minimum)), null,
+                                CodedValue.of(PendingEntry.Mode.PLAIN), CodedValue.of(PendingEntry.Cause.TRUNCATE),
+                                CodedValue.of(PendingEntry.Report.NOT_INDEXED), currentTimeMillis());
+    }
+
+    private static List<Range<Token>> wholeOf(Collection<SSTableReader> sstables)
+    {
+        List<Range<Token>> ranges = new ArrayList<>(sstables.size());
+        for (SSTableReader sstable : sstables)
+            ranges.add(wholeOf(sstable));
+        return ranges;
+    }
+
+    /** @return the range from its first to its last token, known without a read */
+    private static Range<Token> wholeOf(SSTableReader sstable)
+    {
+        return new Range<>(sstable.getFirst().getToken().prevValidToken(), sstable.getLast().getToken());
+    }
+
+    /**
+     * Records sstables that become pending. This reads their partition indexes and those of the table for at most
+     * {@link #RECEIVED_READS_NANOS}, the wait for other calls included: when it takes longer, or fails, they are pending
+     * from their first to their last token, and not indexed.
+     *
+     * @param received that the caller holds
+     * @param isLate whether the table has them already, so that a compaction can take them meanwhile
+     */
+    private long recordReceived(TimeUUID transaction, ReceivedSSTables.Kind kind, Collection<SSTableReader> received,
+                                boolean isLate)
+    {
+        long deadline = nanoTime() + RECEIVED_READS_NANOS;
+        BooleanSupplier isExpired = () -> nanoTime() - deadline > 0;
+        Map<SSTableReader, List<Range<Token>>> withKeys = piecesWithKeys(received, isExpired);
+        synchronized (receiving)
+        {
+            PendingEntry.Report report = PendingEntry.Report.NOT_INDEXED;
+            List<SSTableId> notIndexed = new ArrayList<>();
+            if (kind.isBySize)
+            {
+                List<PendingEntry> before = pendingFor(kind);
+                if (withKeys == null || isLargeNow(kind, withKeys, before, isExpired))
+                {
+                    Set<SSTableId> sources = new HashSet<>();
+                    for (PendingEntry entry : before)
+                    {
+                        if (!entry.report().is(PendingEntry.Report.NOT_INDEXED))
+                            sources.add(entry.source());
+                    }
+                    notIndexed.addAll(sources);
+                }
+                else
+                {
+                    report = PendingEntry.Report.INCOMPLETE;
+                }
+            }
+            synchronized (this)
+            {
+                if (isClosed)
+                    return 0;
+                Collection<SSTableReader> present = isLate ? recordCompacted(received) : received;
+                if (present.isEmpty())
+                    return 0;
+                List<AddedSSTable> added = new ArrayList<>(present.size());
+                for (SSTableReader sstable : present)
+                {
+                    List<Range<Token>> ranges = withKeys == null
+                                                ? List.of(wholeOf(sstable))
+                                                : ReceivedSSTables.cut(sstable, withKeys.get(sstable));
+                    added.add(new AddedSSTable(SSTableIdentity.of(sstable), ranges, CodedValue.of(report)));
+                }
+                long sequence = journal.append(new JournalRecord.Add(transaction, CodedValue.of(kind.cause), added,
+                                                                     notIndexed));
+                arriving.put(transaction, List.copyOf(present));
+                return sequence;
+            }
+        }
+    }
+
+    /** @return the pieces of the ring where each sstable has keys, null when they cannot be read in time */
+    @Nullable
+    private Map<SSTableReader, List<Range<Token>>> piecesWithKeys(Collection<SSTableReader> sstables,
+                                                                  BooleanSupplier isExpired)
+    {
+        try
+        {
+            List<Range<Token>> pieces = ReceivedSSTables.pieces(table.getLocalRanges().getRanges(),
+                                                                table.getPartitioner().getMinimumToken());
+            Map<SSTableReader, List<Range<Token>>> withKeys = new HashMap<>();
+            for (SSTableReader sstable : sstables)
+            {
+                List<Range<Token>> found = ReceivedSSTables.piecesWithKeys(sstable, pieces, isExpired);
+                if (found == null)
+                    return null;
+                withKeys.put(sstable, found);
+            }
+            return withKeys;
+        }
+        catch (RuntimeException | IOError e)
+        {
+            logger.warn("The ranges with keys of {}, which {} receives, cannot be read: the JSON index lacks all " +
+                        "that is between their first and last keys until they are built", sstables, table.metadata(), e);
+            return null;
+        }
+    }
+
+    /**
+     * Some of the sstables may have been compacted before this heard of them, into others that hold their rows, and
+     * that are known with nothing pending: what is between their first and last tokens is to be checked. Guarded by
+     * this, which the record of a later compaction waits for.
+     *
+     * @return those that the table still has
+     */
+    private List<SSTableReader> recordCompacted(Collection<SSTableReader> sstables)
+    {
+        Set<SSTableReader> live = table.getTracker().getView().liveSSTables();
+        List<SSTableReader> present = new ArrayList<>(sstables.size());
+        List<SSTableReader> compacted = new ArrayList<>();
+        for (SSTableReader sstable : sstables)
+            (live.contains(sstable) ? present : compacted).add(sstable);
+        toCheck(compacted, PendingEntry.Cause.IMPORT);
+        return present;
+    }
+
+    /** Records that the index may lack rows of these sstables, which it does not know. Guarded by this. */
+    private void toCheck(Collection<SSTableReader> sstables, PendingEntry.Cause cause)
+    {
+        if (sstables.isEmpty())
+            return;
+        List<Range<Token>> ranges = wholeOf(sstables);
+        journal.append(state -> {
+            List<ReplacingEntry> entries = new ArrayList<>();
+            for (PendingEntry entry : state.checkedEntries(ranges, CodedValue.of(cause),
+                                                           CodedValue.of(PendingEntry.Report.NOT_INDEXED),
+                                                           currentTimeMillis()))
+                entries.add(new ReplacingEntry(entry, List.of()));
+            return new JournalRecord.Pending(entries, null);
+        });
+    }
+
+    /** @return the entries of the sstables pending for the cause of the kind */
+    private List<PendingEntry> pendingFor(ReceivedSSTables.Kind kind)
+    {
+        List<PendingEntry> entries = new ArrayList<>();
+        for (PendingEntry entry : pending())
+        {
+            if (entry.source() != null && entry.cause().is(kind.cause))
+                entries.add(entry);
+        }
+        return entries;
+    }
+
+    /** @return as {@link #isLarge}, and true when it cannot be known in time */
+    private boolean isLargeNow(ReceivedSSTables.Kind kind, Map<SSTableReader, List<Range<Token>>> received,
+                               List<PendingEntry> before, BooleanSupplier isExpired)
+    {
+        try
+        {
+            return isLarge(kind, received, before, isExpired);
+        }
+        catch (RuntimeException | IOError e)
+        {
+            logger.warn("The keys that {} receives cannot be counted: its JSON index does not answer for their " +
+                        "ranges until they are built", table.metadata(), e);
+            return true;
+        }
+    }
+
+    /**
+     * Whether the sstables received and those pending for the same kind, in the pieces of the first, hold more keys
+     * than the limit of the kind, or one of the pieces is not indexed already.
+     */
+    private boolean isLarge(ReceivedSSTables.Kind kind, Map<SSTableReader, List<Range<Token>>> received,
+                            List<PendingEntry> before, BooleanSupplier isExpired)
+    {
+        Set<Range<Token>> pieces = new HashSet<>();
+        for (List<Range<Token>> withKeys : received.values())
+            pieces.addAll(withKeys);
+        Set<SSTableId> sources = new HashSet<>();
+        for (PendingEntry entry : before)
+        {
+            sources.add(entry.source());
+            if (!entry.report().is(PendingEntry.Report.NOT_INDEXED))
+                continue;
+            for (Range<Token> piece : pieces)
+            {
+                if (isExpired.getAsBoolean() || piece.intersects(entry.ranges()))
+                    return true;
+            }
+        }
+        Map<SSTableId, SSTableReader> all = new HashMap<>();
+        List<Ref<SSTableReader>> referenced = new ArrayList<>();
+        try (ColumnFamilyStore.RefViewFragment live =
+                 table.selectAndReference(View.selectFunction(SSTableSet.CANONICAL)))
+        {
+            // those that are pending and in the table no more, or not yet
+            for (SSTableReader sstable : outsideTheTable())
+            {
+                Ref<SSTableReader> reference = sources.contains(sstable.descriptor.id) ? sstable.tryRef() : null;
+                if (reference == null)
+                    continue;
+                referenced.add(reference);
+                all.put(sstable.descriptor.id, sstable);
+            }
+            for (SSTableReader sstable : live.sstables)
+                all.put(sstable.descriptor.id, sstable);
+            for (SSTableReader sstable : received.keySet())
+                all.put(sstable.descriptor.id, sstable);
+            sources.addAll(ids(received.keySet()));
+            List<SSTableReader> pending = new ArrayList<>();
+            List<SSTableReader> others = new ArrayList<>();
+            for (Map.Entry<SSTableId, SSTableReader> sstable : all.entrySet())
+                (sources.contains(sstable.getKey()) ? pending : others).add(sstable.getValue());
+            return ReceivedSSTables.isLarge(pieces, pending, others, kind.limitPercent(options()), isExpired);
+        }
+        finally
+        {
+            for (Ref<SSTableReader> reference : referenced)
+                reference.release();
+        }
+    }
+
+    private synchronized List<SSTableReader> outsideTheTable()
+    {
+        List<SSTableReader> sstables = new ArrayList<>();
+        for (Ref<SSTableReader> reference : references.values())
+            sstables.add(reference.get());
+        for (List<SSTableReader> added : arriving.values())
+            sstables.addAll(added);
+        return sstables;
+    }
+
+    private static List<SSTableId> ids(Collection<SSTableReader> sstables)
+    {
+        List<SSTableId> ids = new ArrayList<>(sstables.size());
+        for (SSTableReader sstable : sstables)
+            ids.add(sstable.descriptor.id);
+        return ids;
+    }
+
+    /**
+     * The transaction failed after its hook; nothing for one without an open record here, as a flush.
+     */
+    void aborted(TimeUUID transaction)
+    {
+        try
+        {
+            synchronized (this)
+            {
+                JournalRecord.TransactionRecord record = openTransaction(transaction);
+                if (record == null)
+                    return;
+                Set<SSTableId> live = new HashSet<>();
+                // a drop puts the sstables back
+                if (record instanceof JournalRecord.Drop)
+                    live.addAll(ids(table.getLiveSSTables()));
+                journal.append(new JournalRecord.Abort(transaction));
+                journal.endTransaction(transaction, false, live);
+                arriving.remove(transaction);
+                sourcesChanged();
+            }
+        }
+        catch (Throwable t)
+        {
+            failed("The abort of " + transaction, t);
+        }
+    }
+
+    /** Guarded by this. */
+    @Nullable
+    private JournalRecord.TransactionRecord openTransaction(TimeUUID transaction)
+    {
+        if (isClosed)
+            return null;
+        JournalRecord.TransactionRecord record = journal.read(state -> state.openTransaction(transaction));
+        return record instanceof JournalRecord.Flush ? null : record;
+    }
+
+    /**
+     * The table has received sstables, by a flush or not. Those of a stream or an import whose record is missing, as
+     * its hook failed or came before the index was open, are recorded now as an import.
+     */
+    void added(List<SSTableReader> sstables, boolean isFlush)
+    {
+        try
+        {
+            if (!isFlush)
+                recordMissing(sstables);
+            synchronized (this)
+            {
+                if (isClosed)
+                    return;
+                if (!isFlush)
+                    journal.sstablesAdded(ids(sstables));
+                arrived(sstables);
+            }
+        }
+        catch (Throwable t)
+        {
+            failed("The addition of " + sstables, t);
+        }
+    }
+
+    private void recordMissing(List<SSTableReader> sstables)
+    {
+        List<SSTableReader> missing = new ArrayList<>();
+        for (SSTableReader sstable : sstables)
+        {
+            if (!journal.read(state -> state.isKnown(sstable.descriptor.id)))
+                missing.add(sstable);
+        }
+        if (missing.isEmpty())
+            return;
+        List<SSTableReader> readable = new ArrayList<>(missing.size());
+        List<SSTableReader> compacted = new ArrayList<>();
+        List<Ref<SSTableReader>> held = new ArrayList<>(missing.size());
+        try
+        {
+            for (SSTableReader sstable : missing)
+            {
+                Ref<SSTableReader> reference = sstable.tryRef();
+                if (reference != null)
+                    held.add(reference);
+                (reference == null ? compacted : readable).add(sstable);
+            }
+            synchronized (this)
+            {
+                if (!isClosed)
+                    toCheck(compacted, PendingEntry.Cause.IMPORT);
+            }
+            if (!readable.isEmpty())
+                recordReceived(TimeUUID.Generator.nextTimeUUID(), ReceivedSSTables.Kind.IMPORT, readable, true);
+        }
+        finally
+        {
+            for (Ref<SSTableReader> reference : held)
+                reference.release();
+        }
+    }
+
+    /** The table has the sstables: references the small ones that are pending. Guarded by this. */
+    private void arrived(Collection<SSTableReader> sstables)
+    {
+        for (Iterator<List<SSTableReader>> i = arriving.values().iterator(); i.hasNext(); )
+        {
+            List<SSTableReader> added = i.next();
+            // one of an import that failed is told by nothing but its closed files
+            if (sstables.contains(added.get(0)) || added.get(0).selfRef().globalCount() == 0)
+                i.remove();
+        }
+        Set<SSTableId> pending = journal.read(JournalState::pendingSources);
+        JsonIndexOptions options = options();
+        long window = options.build_window_bytes;
+        long held = referencedBytes();
+        for (SSTableReader sstable : sstables)
+        {
+            SSTableId id = sstable.descriptor.id;
+            if (sstable.onDiskLength() > window || held / options.build_threads >= window || !pending.contains(id)
+                || references.containsKey(id))
+                continue;
+            Ref<SSTableReader> reference = sstable.tryRef();
+            if (reference == null)
+                continue;
+            references.put(id, reference);
+            held += sstable.onDiskLength();
+        }
+        sourcesChanged();
+    }
+
+    /**
+     * Releases the references to sstables that are no longer pending, and turns the entries of the sstables that have
+     * left the table without a reference into ranges to check. Guarded by this.
+     */
+    private void sourcesChanged()
+    {
+        Set<SSTableId> pending = journal.read(JournalState::pendingSources);
+        for (SSTableId id : new ArrayList<>(references.keySet()))
+        {
+            if (!pending.contains(id))
+                references.remove(id).release();
+        }
+        journal.append(state -> {
+            List<ReplacingEntry> gone = state.goneSources(references.keySet());
+            return gone.isEmpty() ? null : new JournalRecord.Pending(gone, null);
+        });
+    }
+
+    /**
+     * The sstables of the table have changed. A transaction that aborts tells it too, before its
+     * {@link #aborted abort}: it gives back the sstables that it was to remove, or takes those that it was to add.
+     */
+    void changed(SSTableListChangedNotification notification)
+    {
+        if (!notification.operationId.isPresent())
+            return;
+        TimeUUID transaction = notification.operationId.get();
+        try
+        {
+            synchronized (this)
+            {
+                JournalRecord.TransactionRecord record = openTransaction(transaction);
+                if (record == null || !isCommitted(record, notification))
+                    return;
+                if (record instanceof JournalRecord.Drop)
+                {
+                    // the files cannot be read, or their rows are not wanted
+                    for (SSTableId id : ((JournalRecord.Drop) record).ids())
+                    {
+                        Ref<SSTableReader> reference = references.remove(id);
+                        if (reference != null)
+                            reference.release();
+                    }
+                }
+                journal.endTransaction(transaction, true, Set.of());
+                arrived(notification.added);
+            }
+        }
+        catch (Throwable t)
+        {
+            failed("The end of " + transaction, t);
+        }
+    }
+
+    private static boolean isCommitted(JournalRecord.TransactionRecord record,
+                                       SSTableListChangedNotification notification)
+    {
+        List<SSTableId> removed = List.of();
+        Set<SSTableId> added = new HashSet<>();
+        if (record instanceof JournalRecord.Drop)
+            removed = ((JournalRecord.Drop) record).ids();
+        else if (record instanceof JournalRecord.Replace)
+            removed = ((JournalRecord.Replace) record).inputs();
+        else
+            for (AddedSSTable sstable : ((JournalRecord.Add) record).sstables())
+                added.add(sstable.sstable().id());
+        // without inputs, only what it adds tells
+        if (removed.isEmpty())
+            return ids(notification.added).containsAll(added);
+        return !ids(notification.added).contains(removed.get(0));
+    }
+
+    /**
+     * The table was truncated, and its shards are about to be emptied, also of the rows of the sstables and of the
+     * memtable that the truncate keeps: the whole ring is not indexed, until the build that follows. The record of the
+     * dropped sstables says so already, but there is none when the truncate drops no sstable. Waits for the record, as
+     * a crash before that build ends would leave those rows out of the index, but only for a part of the time that the
+     * truncate has. The pending sstables that a compaction had replaced are no longer referenced: their rows are not to
+     * be built.
+     */
+    void truncating()
+    {
+        try
+        {
+            long sequence;
+            synchronized (this)
+            {
+                if (isClosed)
+                    return;
+                sequence = journal.append(new JournalRecord.Pending(List.of(new ReplacingEntry(truncated(), List.of())),
+                                                                    null));
+                Set<SSTableId> live = new HashSet<>(ids(table.getLiveSSTables()));
+                for (SSTableId id : new ArrayList<>(references.keySet()))
+                {
+                    if (!live.contains(id))
+                        references.remove(id).release();
+                }
+                sourcesChanged();
+            }
+            await(sequence, FlushBudget.RECORD_NANOS);
+        }
+        catch (Throwable t)
+        {
+            failed("The truncate", t);
+        }
+    }
+
+    /** Guarded by this. */
+    private long referencedBytes()
+    {
+        long bytes = 0;
+        for (Ref<SSTableReader> reference : references.values())
+            bytes += reference.get().onDiskLength();
+        return bytes;
+    }
+
+    /** Nothing is written from now on, and nothing is referenced. */
+    synchronized void close()
+    {
+        isClosed = true;
+        arriving.clear();
+        for (Ref<SSTableReader> reference : references.values())
+            reference.release();
+        references.clear();
+    }
+
+    /** @return what the index lacks, see {@link LiveShards#pending} */
+    List<PendingEntry> pending()
+    {
+        return journal.read(state -> state.pendingOf(TARGET));
+    }
+
+    /** @return the ids of the sstables referenced */
+    @VisibleForTesting
+    synchronized Set<SSTableId> referenced()
+    {
+        return new HashSet<>(references.keySet());
+    }
+
+    /**
+     * How long the rewrites of the sstables of a table may wait for their records: {@code flush_wait_timeout} in all,
+     * and a tenth of the time that passes. Scrub, cleanup, {@code upgradesstables}, garbage collection and relocation
+     * have a transaction, and so a wait, for each sstable: thousands of them are held up at most that much by a slow
+     * disk, and not at all once the budget is spent.
+     */
+    @VisibleForTesting
+    static final class WaitBudget
+    {
+        private static final int SHARE = 10;
+
+        private final Clock clock;
+        /** The waits that the time has not paid back yet. Guarded by this. */
+        private long spent;
+        /** When {@link #spent} was computed. Guarded by this. */
+        private long computedAt;
+
+        WaitBudget(Clock clock)
+        {
+            this.clock = clock;
+            this.computedAt = clock.nanoTime();
+        }
+
+        long now()
+        {
+            return clock.nanoTime();
+        }
+
+        /** @return how long a rewrite may wait now, in nanoseconds */
+        synchronized long available(long timeoutNanos)
+        {
+            payBack();
+            return Math.max(0, timeoutNanos - spent);
+        }
+
+        synchronized void waited(long startedAt)
+        {
+            payBack();
+            spent += Math.max(0, computedAt - startedAt);
+        }
+
+        /** Guarded by this. */
+        private void payBack()
+        {
+            long now = clock.nanoTime();
+            spent = Math.max(0, spent - (now - computedAt) / SHARE);
+            computedAt = now;
+        }
+    }
+}
