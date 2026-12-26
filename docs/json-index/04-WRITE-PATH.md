@@ -1186,7 +1186,7 @@ What happens in the base table without telling the index:
 | `json_index_shards` | …, `generation`, `shard` | `start_token`, `end_token`, `directory`, `state` (building, serving, opening, failed, paused), `failure_reason`, `attempts`, `documents`, `pending_documents`, `segments`, `size`, `queue_delay_ms`, `pressure`, `refresh_lag_ms`, `has_gap`, `build_progress` |
 | `json_index_pending` | …, `target`, `entry` | `source` (an sstable, or null), `ranges`, `mode`, `cause`, `report`, `since` |
 | `json_index_vector_stores` (with vector search) | …, `index_name`, `directory` | `segments`, `vectors`, `dead_percent`, `queue`, `bulk_log_vectors` |
-| `json_index_queries` | `query_id` alone | the index queries running on the node: `keyspace_name`, `table_name`, `kind`, `expression` (cut), `age_ms`, `phase`, `documents_visited` |
+| `json_index_queries` | `query_id` alone | the index queries running on the node: `keyspace_name`, `table_name`, `kind`, `expression` (cut), `age_ms`, `phase`, `documents_visited`, `wildcard_terms` (read so far for `$wildcard`, [section 5.6](03-CQL.md)) |
 
 - The index size is part of `tablestats`.
 
