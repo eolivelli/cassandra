@@ -28,8 +28,6 @@ import org.apache.cassandra.index.json.model.ValuePath;
 public final class QueryExpression
 {
     private final Filter filter;
-    private final boolean waitsForRefresh;
-    private final boolean isStrict;
     @Nullable
     private final ValuePath idPath;
     private final List<Filter.Condition> idConditions;
@@ -46,8 +44,6 @@ public final class QueryExpression
      * @param sort {@code null} when the rows are not sorted
      */
     QueryExpression(Filter filter,
-                    boolean waitsForRefresh,
-                    boolean isStrict,
                     @Nullable ValuePath idPath,
                     List<Filter.Condition> idConditions,
                     List<ValuePath> idConditionPaths,
@@ -55,8 +51,6 @@ public final class QueryExpression
                     @Nullable Sort sort)
     {
         this.filter = filter;
-        this.waitsForRefresh = waitsForRefresh;
-        this.isStrict = isStrict;
         this.idPath = idPath;
         this.idConditions = Collections.unmodifiableList(idConditions);
         this.idConditionPaths = idConditionPaths;
@@ -67,22 +61,6 @@ public final class QueryExpression
     public Filter filter()
     {
         return filter;
-    }
-
-    /**
-     * @return whether the query waits until the writes before it are visible
-     */
-    public boolean waitsForRefresh()
-    {
-        return waitsForRefresh;
-    }
-
-    /**
-     * @return whether the query fails instead of using a range that is not completely indexed
-     */
-    public boolean isStrict()
-    {
-        return isStrict;
     }
 
     /**

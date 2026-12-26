@@ -880,17 +880,19 @@ public class DataApiFilterConformanceTest extends CQLTester
     }
 
     /**
-     * {@code "refresh": "wait_for"} is accepted and does not wait yet: a write that is not refreshed is not seen. The
-     * Data API reads its own writes.
+     * A write that is not refreshed is not seen, and the key that asks to wait for it is refused. The Data API reads
+     * its own writes.
      */
     @Test
     public void testWaitForRefreshIsAKnownGap() throws Throwable
     {
         createTableAndIndex("text", "");
         execute("INSERT INTO %s (k, doc) VALUES ('a', '{\"a\": 1}')");
-        String filter = "{\"filter\": {\"a\": 1}, \"refresh\": \"wait_for\"}";
-        assertThat(execute(select("k"), filter).size()).isZero();
+        assertThat(execute(select("k"), "{\"filter\": {\"a\": 1}}").size()).isZero();
+        assertRefused("{\"filter\": {\"a\": 1}, \"refresh\": \"wait_for\"}", "", "does not support waiting for a refresh",
+                      "refresh");
+        assertRefused("{\"filter\": {\"a\": 1}, \"strict\": true}", "", "does not support strict reads", "strict");
         refresh();
-        assertRows(execute(select("k"), filter), row("a"));
+        assertRows(execute(select("k"), "{\"filter\": {\"a\": 1}}"), row("a"));
     }
 }

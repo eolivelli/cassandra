@@ -203,7 +203,7 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 | `v` | integer | all | grammar version: 1, the default | 1 |
 | `filter` | object | all | the filter below. Absent or `{}`: every valid document | 1 |
 | `refresh` | `"wait_for"` | all | [section 6.4](04-WRITE-PATH.md) | 1 |
-| `strict` | boolean, default false | all | fail with `INDEX_RANGE_INCOMPLETE` instead of using a range that is not completely indexed ([section 10.6](06-READ-PATH.md)) | 1 |
+| `strict` | boolean, default false | all | fail with `INDEX_RANGE_INCOMPLETE` instead of using a range that is not completely indexed ([section 10.6](06-READ-PATH.md)). Refused until row 4.3 of the plan | 1 |
 | `degraded` | boolean, default false | unsorted filters | [section 10.5](06-READ-PATH.md); an error together with `"strict": true` | 2 |
 | `sort` | object or array | rows | below | 4 |
 | `after` | array | `sort` on paths | cursor ([section 10.4](06-READ-PATH.md)); not with `skip` | 4 |
@@ -1682,26 +1682,44 @@ Differences from the Data API:
     array. Ranges look at the value alone, as in the Data API; those of MongoDB look at the elements too;
   - `_id` is accepted under `$or` and several times;
   - an empty `$in` under `$or` matches nothing; the Data API drops the clause;
-  - `$uuid` elements of an array are typed strings; the Data API hashes them as objects.
+  - `{"$or": []}` and `{"$not": {}}` match nothing; the Data API drops them, so alone they match every document;
+  - an empty `$in` beside an `$in` with values, in one conjunction, matches nothing; the Data API drops the empty one.
+    A layer that wants the behaviour of the Data API drops the empty clauses before it sends the filter;
+  - `$uuid` elements of an array are typed strings; the Data API hashes them as objects;
+  - ranges on strings match strings only; the Data API keeps the hashes of arrays and objects in the same column, so
+    its ranges can match those too;
+  - `$exists` is accepted on `$lexical`; the Data API has only `$match` there, which it refuses under `$not`;
+  - a value that has an operator and another member, `{"a": {"$gt": 1, "b": 2}}`, is an error; the Data API can take
+    it for the operator and an equality with the whole object;
+  - a path below `_id` is an error, and an empty string on `_id` matches nothing; in the Data API the first matches
+    nothing and the second is an error.
 - **Sort**
   - sort and aggregations work only on declared sort paths; the Data API sorts on any path in memory, up to 10,000
     matching documents;
   - sorted queries have a cursor and no limit of 10,000 sorted documents; one page returns at most
-    `search_max_limit` rows;
+    `search_max_limit` rows. A sorted query of the Data API fails when 10,000 documents or more match, and returns at
+    most 50 documents, after `skip`, without a page state to read on from;
   - `sort` can also be an array of single-member objects;
   - a sort by `_id` needs a key with an order (section 5.4): it is refused on the collections of the Data API, whose
     key is a `tuple<tinyint, text>`;
-  - objects and arrays are groups of their own, unordered inside. Strings sort by UTF-8 bytes of their first 256
-    bytes. Ties are broken by token and key;
+  - objects and arrays are groups of their own, unordered inside; the Data API orders them by their content. Strings
+    sort by UTF-8 bytes of their first 256 bytes; those of the Data API by all their UTF-16 units, which puts the
+    characters above U+FFFF before those from U+E000 on. Ties are broken by token and key; those of the Data API by
+    `_id`;
   - BM25 scores use the statistics of the node that is searched.
 - **Values**
   - `_id` is the partition key with its CQL type;
   - numbers are `long` or `double`; the Data API compares exact decimals. Two decimals that differ beyond the
     precision of a `double` are equal here, and a large decimal with a fraction is rounded, so it can compare below an
-    integer that it exceeds ([section 4.4](02-DOCUMENT-MODEL.md));
+    integer that it exceeds ([section 4.4](02-DOCUMENT-MODEL.md)). A number of a filter beyond the range of a `double`,
+    such as `1e400`, is an error; the Data API accepts it;
+  - `$date` accepts an integer written with a fraction of zero, `5.0`; the Data API does not;
   - several vector indexes per table, on any path, up to 8,192 dimensions by default; the Data API has one, on
     `$vector`, up to 4,096.
 - **Limits**
+  - `$all` has at most `max_in_values` values, `$and`, `$or` and `$not` are nested at most `max_filter_depth` times,
+    and a filter has at most `max_filter_objects` filter objects (section 5.2); the Data API limits the values of
+    `$in` and `$nin` and the number of conditions only;
   - strings longer than 1024 bytes are indexed by prefix and checked by the matcher; the Data API rejects strings
     over 8,000 bytes;
   - `max_document_bytes` counts bytes; the Data API counts characters;
