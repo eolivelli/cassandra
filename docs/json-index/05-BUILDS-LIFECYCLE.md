@@ -968,7 +968,7 @@ fixed codes:
 
 | Event | Behaviour |
 | :--- | :--- |
-| Drop table, drop the document index | status `DROPPED`; cancel builds; close the shards and stores; delete `json_index/<nonce>/`, and `json_index/` itself only when it is empty, since an index created meanwhile has its files there. An error from a writer or a merge of a dropped generation is ignored. If the node dies first, the next opening of the table deletes the directory (section 9.3). Until a closer task takes the close off the schema thread, the invalidate task waits there, up to `flush_wait_timeout`, for the refreshes and batches in flight, fails the queues whose batch still runs, and closes the shards anyway |
+| Drop table, drop the document index | status `DROPPED`; cancel builds; close the shards and stores; delete `json_index/<nonce>/`, and `json_index/` itself only when it is empty, since an index created meanwhile has its files there. An error from a writer or a merge of a dropped generation is ignored. If the node dies first, the next opening of the table deletes the directory (section 9.3). The schema thread only stops the writes, the refreshes and the flushes: the wait for an opening that runs, the other waits, the close and the deletion run on the threads of `JsonIndexCloser`, one more than the data directories: a few closes held by a stuck disk do not hold the next ones; more than that do, until it answers |
 | Add or drop a path index | section 9.4 |
 | Truncate | see below |
 | Restart | [section 6.5](04-WRITE-PATH.md), then section 9.3 |
@@ -1033,6 +1033,21 @@ given up as when its record fails. One whose record is written came before the m
 is, or undone. A `settings` switch holds nothing back. The wait for the marker comes **before step 2**: a task that
 finds the marker not durable changes nothing and returns, and steps 2 to 4 run together, with the compactions of the
 table stopped again, when the marker is durable, or at the next start.
+
+**Until the builds and the journal exist**, a truncate only empties the open shards, in its task: it drops what is
+queued, waits for the batches that run, deletes, refreshes and commits. While a truncate runs, a query may miss rows
+written since it began. When it returns, the index is built only if it holds every row of the table. A truncate that
+leaves a row in the table leaves the index building, until a truncate that leaves none; one that cannot empty a shard
+leaves the index failed. What touches a file runs on a node-wide pool of at most 32 threads (`JsonIndexTruncate`), and
+the task returns after `flush_wait_timeout` at the latest, so that the table saves its truncation record: the shards not
+emptied by then are failed. The thread that a stuck disk holds goes on until the disk answers, one per table at most: a
+truncate sent meanwhile fails the shards at once and takes no thread, as does one that finds all the threads taken.
+
+**The way out of a failed index**: it refuses its queries and takes no part in the writes of the table. Drop it and
+create it again, which works also while a thread is still held, once new files can be written in every data directory.
+While the disk is dead the drop returns, and its close waits for the disk; an index created then hangs in its opening,
+on `SecondaryIndexManagement`, the one thread of the node that initializes indexes, and the indexes created later wait
+behind it.
 
 Compactions of the table are stopped from the notification to the end of the task, and again while steps 2 to 4 run
 later; streams, imports, drops and flushes are not, and step 3 covers the open `flush` and `add` transactions; the
