@@ -200,7 +200,7 @@ the table; when the references pass `build_threads` × `build_window_bytes` they
 scanned, which does not see a deletion that a compaction purged meanwhile: the document it deleted stays in the shard,
 and the read of the base row leaves it out of the answers. One build of a table runs at a time. There are no windows and
 no resume where it ended. A new sort path is built by a second scan of this kind, with its own threads (section 9.4). It
-commits what it wrote too, and records nothing: only the builds of the document index change the pending set.
+records nothing, as only the builds of the document index change the pending set, and waits for no commit.
 
 **What a build records.** When the rows that a scan read are applied, the build commits the shard as a flush does, waits
 for that commit, and only then writes the `built` record of the slice: a source scan of the sstables read that are

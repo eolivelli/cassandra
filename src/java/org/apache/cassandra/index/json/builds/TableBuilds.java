@@ -91,12 +91,12 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * read, so that a deletion that a compaction purges meanwhile is seen; when the references take too much disk, the
  * whole table is built instead. The scans share the throughput of the compactions of the node.
  * <p>
- * A build ends when its rows, and the base rows read again for them, are visible to the readers of the shards and in a
- * durable commit of each shard, which is then recorded as built for the next start of the node. One that
- * fails is tried again after {@code shard_rebuild_backoff}, doubled at each failure in a row up to an hour. One stopped
- * by the user, or by the shutdown of the node, is not: the shards miss rows until {@link #rebuild}, a truncate or the
- * next start. A truncate ends the build and forgets what was asked for, but the tokens refused for it stay refused
- * until the table is found empty or built again.
+ * A build ends when its rows, and the base rows read again for them, are visible to the readers of the shards and, when
+ * it is recorded for the next start of the node, in a durable commit of each shard. One that fails is tried again
+ * after {@code shard_rebuild_backoff}, doubled at each failure in a row up to an hour. One stopped by the user, or by
+ * the shutdown of the node, is not: the shards miss rows until {@link #rebuild}, a truncate or the next start. A
+ * truncate ends the build and forgets what was asked for, but the tokens refused for it stay refused until the table is
+ * found empty or built again.
  * <p>
  * An instance that rewrites builds the whole table only, for path indexes added to the shards: a document of the same
  * version as its row is made again, with the sort paths that the queues have when the row is applied. It has threads of
@@ -808,6 +808,8 @@ public final class TableBuilds implements AutoCloseable
         private void addPending()
         {
             Refs<SSTableReader> pending = records.referencePending();
+            if (pending.isEmpty())
+                return;
             synchronized (TableBuilds.this)
             {
                 // the end of a failed build gives them to the next one
@@ -911,10 +913,12 @@ public final class TableBuilds implements AutoCloseable
             }
 
             /**
-             * Commits all that the scan has applied, and records it.
+             * Commits all that the scan has applied, and records it. Nothing waits for a commit that is not recorded.
              */
             private boolean commit() throws InterruptedException
             {
+                if (records == BuildRecords.NONE)
+                    return true;
                 if (!flushes.commit(shard, this::ends) || shard.startedTruncates() != truncates)
                     return false;
                 Set<SSTableId> read = new HashSet<>();
