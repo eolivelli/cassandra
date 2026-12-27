@@ -33,6 +33,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.PartitionRangeReadQuery;
 import org.apache.cassandra.db.ReadCommand;
@@ -71,6 +72,7 @@ import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.concurrent.Future;
 
 /**
@@ -587,6 +589,13 @@ public class JsonIndex implements Index
     public ReadQuery orderedQuery(RowFilter.CustomExpression expression, PartitionRangeReadQuery range)
     {
         return reads.orderedQuery(expression, range);
+    }
+
+    /** Not supported yet. */
+    public long countRows(RowFilter.CustomExpression expression, PartitionRangeReadQuery range,
+                          ConsistencyLevel consistency, ClientState state, Dispatcher.RequestTime requestTime)
+    {
+        throw new InvalidRequestException("The index " + getIndexMetadata().name + " does not count rows");
     }
 
     @Override
