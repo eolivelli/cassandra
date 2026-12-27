@@ -511,6 +511,9 @@ such entry, and a count reads no row.
     another count at that moment. So copies wait in no queue, and do not push the first requests out of it. The time
     that a replica has a count in its queue is not known to the coordinator, and makes it slow. A replica that refused a
     copy can be asked for the same ranges again when no other answer is to come.
+  - When several replicas search each range and one of them fails, the last replica left for its ranges can be a copy
+    that helps a slow one, or the slow one that its copy has beaten. It is asked for the ranges of the failed one, and
+    the slow one goes on without its copy.
   - Each copy may send half as many bytes as the request it helps, so the answers held together stay within what is left
     of `search_merge_space`.
 - **A ring that changes.** The page is read again when the ring that the coordinator knows changed meanwhile, whether the

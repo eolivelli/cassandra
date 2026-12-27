@@ -477,6 +477,7 @@ final class ReplicaRequests
             if (areAnswered(search.substitutes))
             {
                 search.isAside = false;
+                search.beatenFor = search.notRefused();
                 search.giveUp(null);
                 replacements.failed(search.request, null);
             }
@@ -539,11 +540,41 @@ final class ReplicaRequests
                     return;
                 }
                 requests = replacements.replaceIncomplete(search.request, missing, reason, isCopy);
+                if (requests == null && !isCopy && releaseCopies(missing))
+                    requests = replacements.replaceIncomplete(search.request, missing, reason, false);
             }
             if (requests != null)
                 startSubstitutes(search, requests);
             else if (!isCopy)
                 nobodyIsLeft = reason;
+        }
+
+        /**
+         * When several replicas search each token, one that only helps a slow one, or that was slower than its copy, can
+         * be the last one left for the tokens of another that failed.
+         *
+         * @return whether some replica can be asked for some of the tokens again
+         */
+        private boolean releaseCopies(TokenIntervals tokens)
+        {
+            boolean isAnyReleased = false;
+            for (Search search : all)
+            {
+                if (search.beatenFor != null
+                    && !ReadRanges.intersection(search.beatenFor, tokens).intervals().isEmpty())
+                {
+                    replacements.discard(search.request, search.beatenFor);
+                    search.beatenFor = null;
+                    isAnyReleased = true;
+                }
+                if (search.isPending() && search.substitutes != null
+                    && !ReadRanges.intersection(search.request.tokens, tokens).intervals().isEmpty())
+                {
+                    drop(search);
+                    isAnyReleased = true;
+                }
+            }
+            return isAnyReleased;
         }
 
         /** While both can answer, what they send together stays below what the first one could. */
@@ -568,6 +599,7 @@ final class ReplicaRequests
                     drop(substitute);
                 replacements.discard(substitute.request, substitute.notRefused());
                 substitute.giveUp(null);
+                substitute.beatenFor = null;
             }
             search.substitutes = null;
         }
@@ -716,6 +748,9 @@ final class ReplicaRequests
         boolean isAside;
         /** Whether no replica is left that has the tokens complete. */
         boolean isExhausted;
+        /** The tokens that its substitutes were faster for: the replica could still be asked for them. */
+        @Nullable
+        TokenIntervals beatenFor;
 
         Search(SortReplicas.Request request, int parts, Messages messages, BlockingQueue<Search> ended)
         {

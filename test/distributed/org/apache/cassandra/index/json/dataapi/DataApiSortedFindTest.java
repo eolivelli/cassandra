@@ -329,7 +329,10 @@ public class DataApiSortedFindTest extends DataApiClusterTester
         SortsInProgress.assertNone(cluster);
         slow.off();
 
-        cluster.get(1).runOnInstance(() -> DatabaseDescriptor.setRangeRpcTimeout(120_000));
+        cluster.get(1).runOnInstance(() -> {
+            DatabaseDescriptor.setRangeRpcTimeout(120_000);
+            DatabaseDescriptor.setNativeTransportTimeout(120, TimeUnit.SECONDS);
+        });
         // while so many owe an answer none is replaced as slow
         cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_RSP.id).from(3, 4).messagesMatching((from, to, message) -> {
             Uninterruptibles.sleepUninterruptibly(4, TimeUnit.SECONDS);

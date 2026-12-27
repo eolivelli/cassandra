@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.read;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -244,9 +245,19 @@ public class ReplicaRequestsTest extends CQLTester
         /** Searches until every token has an answer, as a count does. */
         void run(SortReplicas.RingRange... ring)
         {
+            run(1, ring);
+        }
+
+        /**
+         * @param copies how many replicas search each token
+         */
+        void run(int copies, SortReplicas.RingRange... ring)
+        {
             SortReplicas replicas = new SortReplicas(List.of(ring), null, ConsistencyLevel.ONE, A, e -> true, this);
             int known = replicas.start().size();
-            TokenIntervals answered = TokenIntervals.NONE;
+            // the tokens that have one answer, those that have two...
+            TokenIntervals[] answered = new TokenIntervals[copies];
+            Arrays.fill(answered, TokenIntervals.NONE);
             for (int asked = 0; asked < known; )
             {
                 List<SortMerge.Request> next = new ArrayList<>();
@@ -260,11 +271,17 @@ public class ReplicaRequestsTest extends CQLTester
                 {
                     if (answer == null)
                         continue;
-                    assertThat(ReadRanges.intersection(answered, tokens.get(answer)).intervals()).isEmpty();
-                    answered = SortReplicas.union(answered, tokens.get(answer));
+                    TokenIntervals more = tokens.get(answer);
+                    for (int copy = 0; copy < copies; copy++)
+                    {
+                        TokenIntervals before = answered[copy];
+                        answered[copy] = SortReplicas.union(before, more);
+                        more = ReadRanges.intersection(before, more);
+                    }
+                    assertThat(more.intervals()).isEmpty();
                 }
             }
-            assertThat(answered).isEqualTo(TokenIntervals.ALL);
+            assertThat(answered).containsOnly(TokenIntervals.ALL);
             lacksRows = replicas.lacksReceivedRows();
         }
     }
@@ -375,6 +392,27 @@ public class ReplicaRequestsTest extends CQLTester
         statement.run(range(TokenIntervals.ALL, A, B));
         assertThat(statement.partsOfMemory).containsExactly(1, 1);
         assertThat(asked()).containsExactly(A, B);
+    }
+
+    /**
+     * Two replicas search each token, and one of them goes down once the third one has been asked in place of the
+     * other, which is only slow. The two that are left can answer.
+     */
+    @Test
+    public void nodeThatGoesDownWhileAnotherIsSlow()
+    {
+        nodes.get(B).millis = 1200;
+        nodes.get(C).millis = NEVER;
+        for (int millis : new int[]{ 900, 250 })
+        {
+            sent.clear();
+            nodes.get(C).isDown = false;
+            nodes.get(D).millis = millis;
+            executor.schedule(() -> nodes.get(C).isDown = true, 600, TimeUnit.MILLISECONDS);
+            new Statement(60_000).run(2, new SortReplicas.RingRange(TokenIntervals.ALL, List.of(B, C, D), 2));
+            // the third one takes the place of the one that is down, or the slow one when the third was faster
+            assertThat(asked()).containsExactly(B, C, D, millis == 900 ? D : B);
+        }
     }
 
     /** What takes the place of a slow replica fails: the slow one is still waited for. */
