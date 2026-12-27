@@ -200,6 +200,17 @@ public class LuceneShardCrashTest
         public void readInReducedMode()
         {
         }
+
+        @Override
+        public long maxPatternTerms()
+        {
+            return 10_000_000;
+        }
+
+        @Override
+        public void patternTermsRead(long terms)
+        {
+        }
     }
 
     private ShardEngine create() throws IOException

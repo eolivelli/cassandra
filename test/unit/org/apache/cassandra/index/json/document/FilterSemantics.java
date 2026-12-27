@@ -18,8 +18,10 @@ package org.apache.cassandra.index.json.document;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.model.JsonValue;
@@ -114,6 +116,15 @@ final class FilterSemantics
         JsonValue value = resolve(root, segments);
         if (value == null)
             return false;
+        if (condition.operator().isPattern())
+        {
+            for (JsonValue string : stringsAt(value))
+            {
+                if (utf8(string).length >= maxExactBytes)
+                    return true;
+            }
+            return false;
+        }
         for (JsonValue literal : condition.literals())
         {
             if (kind(literal) != Kind.STRING)
@@ -126,6 +137,46 @@ final class FilterSemantics
                 if (kind(element) == Kind.STRING && haveOneTerm(utf8(element), utf8(literal), maxExactBytes))
                     return true;
             }
+        }
+        return false;
+    }
+
+    /**
+     * @return the value when it is a string, or the elements that are strings when it is an array
+     */
+    private static List<JsonValue> stringsAt(@Nullable JsonValue value)
+    {
+        List<JsonValue> strings = new ArrayList<>();
+        if (value != null && kind(value) == Kind.STRING)
+            strings.add(value);
+        for (int i = 0; value != null && value.kind() == Kind.ARRAY && i < value.size(); i++)
+        {
+            JsonValue element = ((ArrayValue) value).element(i);
+            if (kind(element) == Kind.STRING)
+                strings.add(element);
+        }
+        return strings;
+    }
+
+    private static boolean hasMatch(@Nullable JsonValue value, JsonValue wildcard)
+    {
+        String text = ((TextValue) wildcard).text();
+        StringBuilder regex = new StringBuilder();
+        for (int i = 0; i < text.length(); i++)
+        {
+            char character = text.charAt(i);
+            if (character == '*')
+                regex.append(".*");
+            else if (character == '?')
+                regex.append('.');
+            else
+                regex.append(Pattern.quote(String.valueOf(character == '\\' ? text.charAt(++i) : character)));
+        }
+        Pattern pattern = Pattern.compile(regex.toString(), Pattern.DOTALL);
+        for (JsonValue string : stringsAt(value))
+        {
+            if (pattern.matcher(((TextValue) string).text()).matches())
+                return true;
         }
         return false;
     }
@@ -211,6 +262,10 @@ final class FilterSemantics
                 return hasSize(value, condition.size());
             case NOT_SIZE:
                 return !hasSize(value, condition.size());
+            case WILDCARD:
+                return hasMatch(value, literals.get(0));
+            case NOT_WILDCARD:
+                return !hasMatch(value, literals.get(0));
             default:
                 return inRange(condition, value, literals.get(0));
         }

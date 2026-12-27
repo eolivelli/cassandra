@@ -622,6 +622,17 @@ final class QueueFixture implements AutoCloseable
             public void readInReducedMode()
             {
             }
+
+            @Override
+            public long maxPatternTerms()
+            {
+                return 10_000_000;
+            }
+
+            @Override
+            public void patternTermsRead(long terms)
+            {
+            }
         };
     }
 }

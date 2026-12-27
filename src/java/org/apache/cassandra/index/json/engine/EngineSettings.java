@@ -62,4 +62,16 @@ public interface EngineSettings
      * so it closed members after each use and opened them again. It counts these reads for the metrics of the table.
      */
     void readInReducedMode();
+
+    /**
+     * @return the most terms that the patterns of one search or one count of a shard read, see
+     * {@link TooManyTermsException}
+     */
+    long maxPatternTerms();
+
+    /**
+     * Told the terms that the patterns of a search or a count of a shard read, once it ended, for the metrics of the
+     * table.
+     */
+    void patternTermsRead(long terms);
 }

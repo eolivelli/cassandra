@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.query;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -70,7 +71,8 @@ public final class QueryExpressionParser
                                                                          Map.entry("$nin", Operator.NOT_IN),
                                                                          Map.entry("$all", Operator.ALL),
                                                                          Map.entry("$exists", Operator.EXISTS),
-                                                                         Map.entry("$size", Operator.SIZE));
+                                                                         Map.entry("$size", Operator.SIZE),
+                                                                         Map.entry("$wildcard", Operator.WILDCARD));
     private static final String MATCH = "$match";
 
     /** The keys of the features that are not implemented yet. */
@@ -88,6 +90,7 @@ public final class QueryExpressionParser
     private final FilterLimits limits;
     private int properties;
     private int objects;
+    private int patterns;
     @Nullable
     private ValuePath idPath;
     private final List<Filter.Condition> idConditions = new ArrayList<>();
@@ -497,6 +500,8 @@ public final class QueryExpressionParser
             return parseExists(field, value, position, isNegated);
         if (field.hasOnlyExistence)
             throw InvalidExpressionException.at(position, "Only $exists is accepted on this path");
+        if (operator == Operator.WILDCARD)
+            return parseWildcard(field, value, position, isNegated);
 
         List<JsonValue> literals;
         switch (operator)
@@ -531,6 +536,41 @@ public final class QueryExpressionParser
             idConditionPaths.add(position);
         }
         return condition;
+    }
+
+    /**
+     * A pattern without a wildcard is the equality with a string.
+     */
+    private Filter parseWildcard(Field field, JsonValue value, ValuePath position, boolean isNegated)
+    throws InvalidExpressionException
+    {
+        if (field.isId)
+            throw InvalidExpressionException.at(position, "The operator is not accepted on " + SpecialNames.ID);
+        if (value.kind() != Kind.STRING)
+            throw InvalidExpressionException.at(position, "Not a string with a pattern");
+        String text = ((TextValue) value).text();
+        int bytes = text.getBytes(StandardCharsets.UTF_8).length;
+        if (bytes > limits.maxPatternBytes)
+            throw InvalidExpressionException.at(position, "Pattern of " + bytes + " bytes, more than " +
+                                                          limits.maxPatternBytes);
+        patterns++;
+        if (patterns > limits.maxPatterns)
+            throw InvalidExpressionException.at(position, "More than " + limits.maxPatterns + " patterns");
+        WildcardOperand operand;
+        try
+        {
+            operand = WildcardOperand.parse(text);
+        }
+        catch (IllegalArgumentException e)
+        {
+            throw InvalidExpressionException.at(position, e.getMessage());
+        }
+        if (operand.pattern == null)
+            return new Filter.Condition(field.path, field.segments, isNegated ? Operator.NE : Operator.EQ,
+                                        Collections.singletonList(JsonValue.string(operand.literal)));
+        return new Filter.Condition(field.path, field.segments,
+                                    isNegated ? Operator.NOT_WILDCARD : Operator.WILDCARD, value,
+                                    operand.pattern);
     }
 
     private void countProperty(ValuePath position) throws InvalidExpressionException

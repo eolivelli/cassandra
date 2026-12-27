@@ -18,7 +18,9 @@ package org.apache.cassandra.index.json.query;
 
 import java.util.Collections;
 import java.util.List;
+import javax.annotation.Nullable;
 
+import org.apache.cassandra.index.json.engine.WildcardPattern;
 import org.apache.cassandra.index.json.model.EscapedPaths;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.JsonValue.NumberValue;
@@ -113,6 +115,8 @@ public abstract class Filter
         private final List<String> segments;
         private final Operator operator;
         private final List<JsonValue> literals;
+        @Nullable
+        private final WildcardPattern pattern;
 
         /**
          * @param segments the segments of the path; kept, and must not change
@@ -120,11 +124,27 @@ public abstract class Filter
          */
         Condition(String path, List<String> segments, Operator operator, List<JsonValue> literals)
         {
+            this(path, segments, operator, literals, null);
+        }
+
+        /**
+         * @param operator {@link Operator#WILDCARD} or its negation
+         * @param text the pattern as it is written
+         */
+        Condition(String path, List<String> segments, Operator operator, JsonValue text, WildcardPattern pattern)
+        {
+            this(path, segments, operator, Collections.singletonList(text), pattern);
+        }
+
+        private Condition(String path, List<String> segments, Operator operator, List<JsonValue> literals,
+                          @Nullable WildcardPattern pattern)
+        {
             super(Kind.CONDITION);
             this.path = path;
             this.segments = Collections.unmodifiableList(segments);
             this.operator = operator;
             this.literals = Collections.unmodifiableList(literals);
+            this.pattern = pattern;
         }
 
         /**
@@ -150,8 +170,9 @@ public abstract class Filter
 
         /**
          * @return the values of the operand: the whole list, also with equal values, for {@link Operator#IN},
-         * {@link Operator#ALL} and their negations, never empty; none for {@link Operator#EXISTS} and its negation; one
-         * for the others. A number is never unrepresentable, and no value contains a {@code $binary}.
+         * {@link Operator#ALL} and their negations, never empty; none for {@link Operator#EXISTS} and its negation; the
+         * text of the pattern for {@link Operator#WILDCARD} and its negation; one for the others. A number is never
+         * unrepresentable, and no value contains a {@code $binary}.
          * <p>
          * A {@link JsonValue.Kind#UUID} or {@link JsonValue.Kind#OBJECT_ID} is equal to the plain string of its text:
          * only a condition on {@code _id} has to tell them apart.
@@ -159,6 +180,16 @@ public abstract class Filter
         public List<JsonValue> literals()
         {
             return literals;
+        }
+
+        /**
+         * @return the operand of {@link Operator#WILDCARD} or of its negation, with at least one wildcard
+         */
+        public WildcardPattern pattern()
+        {
+            if (pattern == null)
+                throw new IllegalStateException("No pattern for " + operator);
+            return pattern;
         }
 
         /**

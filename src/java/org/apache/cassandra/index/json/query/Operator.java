@@ -32,7 +32,9 @@ public enum Operator
     /** At least one value of the list is missing. */
     NOT_ALL,
     EXISTS, NOT_EXISTS,
-    SIZE, NOT_SIZE;
+    SIZE, NOT_SIZE,
+    /** A string, or an element of the array that is a string, matches {@link Filter.Condition#pattern}. */
+    WILDCARD, NOT_WILDCARD;
 
     /**
      * @return the operator that takes the place of this one under a {@code $not}
@@ -69,9 +71,21 @@ public enum Operator
                 return NOT_SIZE;
             case NOT_SIZE:
                 return SIZE;
+            case WILDCARD:
+                return NOT_WILDCARD;
+            case NOT_WILDCARD:
+                return WILDCARD;
             default:
                 throw new IllegalStateException("No negation of " + this);
         }
+    }
+
+    /**
+     * @return whether the condition has a {@link Filter.Condition#pattern}
+     */
+    public boolean isPattern()
+    {
+        return this == WILDCARD || this == NOT_WILDCARD;
     }
 
     public boolean isRange()

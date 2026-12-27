@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.engine;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1567,6 +1568,125 @@ public class LuceneSearchTest extends LuceneSearchTester
             assertThat(reader.estimateMatches(term(ANY, bytes("small")))).isZero();
             assertThat(reader.estimateMatches(term(ANY, bytes("large")))).isEqualTo(910);
             assertThat(matches(reader, term(ANY, bytes("small")))).hasSize(10);
+        }
+    }
+
+    private static LuceneSearch search(ShardReader reader, SearchRequest request, PatternTerms patterns, long budget)
+    {
+        return new LuceneSearch((LuceneShardReader) reader, request, budget, patterns);
+    }
+
+    private static int matches(LuceneSearch cursor) throws IOException
+    {
+        try (cursor)
+        {
+            int matches = 0;
+            while (cursor.next())
+                matches++;
+            assertThat(cursor.memory().bytes()).isZero();
+            return matches;
+        }
+    }
+
+    private static SearchRequest request(QueryDescription query, int window, boolean mayLeaveMembersOut)
+    {
+        SearchRequest.Builder request = SearchRequest.builder(query, TokenIntervals.ALL, window);
+        return (mayLeaveMembersOut ? request.mayLeaveMembersOut() : request).build();
+    }
+
+    /** 2,000 documents, each with a string of its own; the broad term is in all of them. */
+    private ShardEngine oneSegment() throws IOException
+    {
+        ShardEngine engine = create(lucene, "shard");
+        List<DocumentUpdate> updates = new ArrayList<>();
+        for (int token = 0; token < 2000; token++)
+            updates.add(replace(token, FieldValue.ofBytes(STRING, bytes(String.format("s%04d", token))),
+                                FieldValue.ofBytes(ANY, bytes("broad")),
+                                FieldValue.ofBytes(ANY, bytes("own" + token)),
+                                FieldValue.mark(VALID)));
+        apply(engine, updates);
+        engine.refresh();
+        return engine;
+    }
+
+    private static final WildcardPattern ENDS_WITH_5 = WildcardPattern.builder().anyString().literal((byte) '5')
+                                                                        .build();
+
+    /**
+     * The terms of a pattern are read once by a search of many windows, also when its members are closed after each
+     * use, and the search fails at the first one over the limit; so does a count.
+     */
+    @Test
+    public void testLimitOfTheTermsOfPatterns() throws Exception
+    {
+        QueryDescription pattern = wildcard(STRING, Bytes.wrap(), ENDS_WITH_5, 100, false);
+        QueryDescription certain = wildcard(STRING, Bytes.wrap(), ENDS_WITH_5, 100, true);
+        QueryDescription both = and(List.of(pattern, term(ANY, bytes("broad")), certain));
+        try (ShardReader reader = oneSegment().acquireReader())
+        {
+            assertThat(((LuceneShardReader) reader).leaves()).hasSize(1);
+            for (QueryDescription query : List.of(pattern, both, andNot(marked(VALID), pattern)))
+            {
+                int expected = query instanceof QueryDescription.AndNot ? 1800 : 200;
+                PatternTerms patterns = new PatternTerms(2000);
+                assertThat(matches(search(reader, request(query, 3, true), patterns, BUDGET))).isEqualTo(expected);
+                assertThat(patterns.read()).isEqualTo(2000);
+                LuceneSearch.Memory memory = new LuceneSearch.Memory(BUDGET, new PatternTerms(2000), () -> false);
+                assertThat(LuceneSearch.count((LuceneShardReader) reader, query, TokenIntervals.ALL, memory))
+                .isEqualTo(expected);
+                assertThat(memory.patterns().read()).isEqualTo(2000);
+                assertThat(memory.bytes()).isZero();
+
+                for (long most : new long[]{ 0, 1, 1999 })
+                {
+                    LuceneSearch cursor = search(reader, request(query, 3, true), new PatternTerms(most), BUDGET);
+                    assertThatThrownBy(cursor::next).isInstanceOf(TooManyTermsException.class);
+                    assertThat(cursor.memory().bytes()).isZero();
+                    cursor.close();
+                    LuceneSearch.Memory failed = new LuceneSearch.Memory(BUDGET, new PatternTerms(most), () -> false);
+                    assertThatThrownBy(() -> LuceneSearch.count((LuceneShardReader) reader, query, TokenIntervals.ALL,
+                                                                failed)).isInstanceOf(TooManyTermsException.class);
+                    assertThat(failed.bytes()).isZero();
+                }
+            }
+        }
+    }
+
+    /**
+     * A member is left out once its terms cost more than the rows of the other members, only when the search allows it
+     * and these rows cost less than all the terms that it may read.
+     */
+    @Test
+    public void testPatternsLeftToTheMatcher() throws Exception
+    {
+        QueryDescription pattern = wildcard(STRING, Bytes.wrap(), ENDS_WITH_5, 100, false);
+        BitSet first = new BitSet();
+        first.set(0);
+        QueryDescription selective = and(List.of(pattern, term(ANY, bytes("own7"))), first);
+        QueryDescription broad = and(List.of(pattern, marked(VALID)), first);
+        try (ShardReader reader = oneSegment().acquireReader())
+        {
+            // its string does not match, so the document is a candidate only when the pattern is left out
+            PatternTerms patterns = new PatternTerms(10_000);
+            assertThat(matches(search(reader, request(selective, 10, true), patterns, BUDGET))).isEqualTo(1);
+            assertThat(patterns.read()).isEqualTo(1000);
+            patterns = new PatternTerms(10_000);
+            assertThat(matches(search(reader, request(selective, 10, false), patterns, BUDGET))).isZero();
+            // the rows of more than 10 documents cost as much as the 10,000 terms
+            patterns = new PatternTerms(10_000);
+            assertThat(matches(search(reader, request(broad, 10, true), patterns, BUDGET))).isEqualTo(200);
+            assertThat(patterns.read()).isEqualTo(2000);
+            assertThatThrownBy(() -> matches(search(reader, request(broad, 10, true), new PatternTerms(1500), BUDGET)))
+            .isInstanceOf(TooManyTermsException.class);
+            // the documents of a small interval lead
+            SearchRequest small = SearchRequest.builder(broad, TokenIntervals.of(10, 10), 10).mayLeaveMembersOut()
+                                               .build();
+            patterns = new PatternTerms(10_000);
+            assertThat(matches(search(reader, small, patterns, BUDGET))).isEqualTo(1);
+            assertThat(patterns.read()).isEqualTo(1000);
+            // enough terms may be read
+            patterns = new PatternTerms(10_000, 2000);
+            assertThat(matches(search(reader, request(selective, 10, true), patterns, BUDGET))).isZero();
         }
     }
 }

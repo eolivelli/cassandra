@@ -20,8 +20,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 
 import com.google.common.base.Strings;
 import org.junit.Test;
@@ -34,6 +36,7 @@ import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.FieldDescription;
 import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.QueryDescription;
+import org.apache.cassandra.index.json.engine.WildcardPattern;
 import org.apache.cassandra.index.json.matcher.JsonMatcher;
 import org.apache.cassandra.index.json.model.Cut;
 import org.apache.cassandra.index.json.model.DocumentLimits;
@@ -1223,5 +1226,141 @@ public class QueryBuilderTest
         for (QueryDescription member : members)
             largest = Math.max(largest, largestCompound(member));
         return largest;
+    }
+
+    private static QueryDescription wildcard(FieldDescription field, byte[] prefix, WildcardPattern pattern,
+                                             boolean certain)
+    {
+        return QueryDescription.wildcard(field, Bytes.wrap(prefix), pattern, MAX_EXACT_BYTES, certain);
+    }
+
+    private static List<QueryDescription> wildcards(Kind kind, WildcardPattern pattern, boolean certain)
+    {
+        List<QueryDescription> queries = new ArrayList<>();
+        if (kind.hasDedicated())
+        {
+            queries.add(wildcard(A.strings, new byte[0], pattern, certain));
+            queries.add(wildcard(A.elements, TypedValueEncoder.stringsStart(), pattern, certain));
+        }
+        if (kind.hasCatchAll())
+        {
+            queries.add(wildcard(Fields.CATCH_ALL, TypedValueEncoder.catchAllStringsStart(HASH), pattern, certain));
+            queries.add(wildcard(Fields.CATCH_ALL, TypedValueEncoder.catchAllStringElementsStart(HASH), pattern,
+                                 certain));
+        }
+        return queries;
+    }
+
+    private static List<QueryDescription> prefixes(Kind kind, String literal)
+    {
+        List<QueryDescription> queries = new ArrayList<>();
+        queries.addAll(stringsFrom(kind, new byte[0], TypedValueEncoder.catchAllStringsStart(HASH), literal,
+                                   A.strings));
+        queries.addAll(stringsFrom(kind, TypedValueEncoder.stringsStart(),
+                                   TypedValueEncoder.catchAllStringElementsStart(HASH), literal, A.elements));
+        return queries;
+    }
+
+    private static Set<QueryDescription> membersOf(QueryDescription query)
+    {
+        return new HashSet<>(((QueryDescription.Or) query).members());
+    }
+
+    /**
+     * A pattern takes the strings of which a term has the beginning, its negation excludes only whole ones.
+     */
+    @Test
+    public void testWildcard() throws Exception
+    {
+        WildcardPattern pattern = WildcardPattern.builder().literal((byte) 'x').anyString().literal((byte) 'y').build();
+        for (Kind kind : Kind.values())
+        {
+            List<QueryDescription> expected = wildcards(kind, pattern, false);
+            expected.add(CUT_PLUS);
+            QueryDescription.Or found = (QueryDescription.Or) build("{\"a\":{\"$wildcard\":\"x*y\"}}", kind);
+            assertThat(found.members().get(1)).isEqualTo(RECHECKED);
+            assertThat(membersOf(found.members().get(0))).isEqualTo(new HashSet<>(expected));
+
+            found = (QueryDescription.Or) build("{\"$not\":{\"a\":{\"$wildcard\":\"x*y\"}}}", kind);
+            QueryDescription.AndNot negation = (QueryDescription.AndNot) found.members().get(0);
+            assertThat(negation.included()).isEqualTo(VALID);
+            assertThat(membersOf(negation.excluded())).isEqualTo(new HashSet<>(wildcards(kind, pattern, true)));
+        }
+    }
+
+    /**
+     * A pattern that is a prefix is a range, whose strings are certain unless the literal is as long as a term.
+     */
+    @Test
+    public void testWildcardOfAPrefix() throws Exception
+    {
+        for (Kind kind : Kind.values())
+        {
+            for (String literal : List.of("", "ab", "abcdefg", "abcdefgh", "abcdefghij", "abcdef\u20ac"))
+            {
+                String filter = "{\"a\":{\"$wildcard\":\"" + literal + "*\"}}";
+                List<QueryDescription> expected = prefixes(kind, literal);
+                QueryDescription.Or found = (QueryDescription.Or) build("{\"$not\":" + filter + '}', kind);
+                boolean isCut = literal.getBytes(StandardCharsets.UTF_8).length >= MAX_EXACT_BYTES;
+                QueryDescription negation = found.members().get(0);
+                if (isCut)
+                    assertThat(negation).as(filter).isEqualTo(VALID);
+                else
+                    assertThat(membersOf(((QueryDescription.AndNot) negation).excluded()))
+                    .as(filter).isEqualTo(new HashSet<>(expected));
+                expected.add(CUT_PLUS);
+                assertThat(membersOf(((QueryDescription.Or) build(filter, kind)).members().get(0)))
+                .as(filter).isEqualTo(new HashSet<>(expected));
+            }
+        }
+    }
+
+    /**
+     * For the matcher a conjunction may leave out each whole member with a pattern, and has another member; no other
+     * node may leave out anything.
+     */
+    @Test
+    public void testPatternsThatTheMatcherVerifies() throws Exception
+    {
+        String son = "{\"a\":{\"$wildcard\":\"*son*\"}}";
+        String or = "{\"$or\":[" + son + ",{\"a\":5}]}";
+        for (String filter : List.of(son, or, "{\"$not\":" + son + '}'))
+        {
+            QueryDescription.And and = forMatcher(filter);
+            assertThat(and.members()).as(filter).hasSize(2);
+            assertThat(and.members().get(0))
+            .isEqualTo(((QueryDescription.Or) build(filter, Kind.BOTH)).members().get(0));
+            assertThat(and.members().get(1)).isEqualTo(VALID);
+            assertThat(and.mayBeLeftOut(0)).isTrue();
+            assertThat(and.mayBeLeftOut(1)).isFalse();
+
+            and = forMatcher("{\"$and\":[{\"b\":5}," + filter + "]}");
+            assertThat(and.members()).as(filter).hasSize(2);
+            assertThat(and.mayBeLeftOut(0)).isFalse();
+            assertThat(and.mayBeLeftOut(1)).isTrue();
+        }
+        // a conjunction inside a disjunction
+        QueryDescription.And root = forMatcher("{\"$or\":[{\"$and\":[{\"b\":5}," + son + "]},{\"b\":6}]}");
+        QueryDescription.Or members = (QueryDescription.Or) root.members().get(0);
+        QueryDescription.And inner = (QueryDescription.And) members.members().get(0);
+        assertThat(inner.mayBeLeftOut(0)).isFalse();
+        assertThat(inner.mayBeLeftOut(1)).isTrue();
+        // without a pattern to walk it is the same query
+        for (String filter : List.of("{\"a\":5}", "{\"$and\":[{\"b\":5},{\"a\":{\"$wildcard\":\"x*\"}}]}"))
+        {
+            QueryExpression expression = parse(filter);
+            assertThat(new QueryBuilder(settings()).prepare(expression.filter(), ids(expression))
+                                                   .bindForMatcher(paths(Kind.BOTH)))
+            .isEqualTo(build(filter, Kind.BOTH));
+        }
+    }
+
+    private static QueryDescription.And forMatcher(String filter) throws Exception
+    {
+        QueryExpression expression = parse(filter);
+        QueryDescription query = new QueryBuilder(settings()).prepare(expression.filter(), ids(expression))
+                                                             .bindForMatcher(paths(Kind.BOTH));
+        assertThat(((QueryDescription.Or) query).members().get(1)).isEqualTo(RECHECKED);
+        return (QueryDescription.And) ((QueryDescription.Or) query).members().get(0);
     }
 }

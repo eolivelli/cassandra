@@ -138,30 +138,41 @@ final class LuceneSearch implements SearchCursor
         private long documentsNotKept;
         private final BooleanSupplier stopped;
         private final BooleanSupplier releaseOther;
+        private final PatternTerms patterns;
 
         /**
          * A memory of a read that is never stopped.
          */
+        @VisibleForTesting
         Memory(long budget)
         {
             this(budget, () -> false);
         }
 
-        /**
-         * @param stopped the stop signal of the read, as {@link SearchRequest#stopped}
-         */
+        @VisibleForTesting
         Memory(long budget, BooleanSupplier stopped)
         {
-            this(budget, stopped, () -> false);
+            this(budget, new PatternTerms(Long.MAX_VALUE), stopped);
         }
 
         /**
+         * @param patterns of the read alone
+         * @param stopped the stop signal of the read, as {@link SearchRequest#stopped}
+         */
+        Memory(long budget, PatternTerms patterns, BooleanSupplier stopped)
+        {
+            this(budget, patterns, stopped, () -> false);
+        }
+
+        /**
+         * @param patterns of the read alone
          * @param stopped the stop signal of the read, as {@link SearchRequest#stopped}
          * @param releaseOther releases the plan of a segment other than the one searched, and answers false when none
          * is left to release
          */
-        private Memory(long budget, BooleanSupplier stopped, BooleanSupplier releaseOther)
+        private Memory(long budget, PatternTerms patterns, BooleanSupplier stopped, BooleanSupplier releaseOther)
         {
+            this.patterns = patterns;
             this.budget = budget;
             this.stopped = stopped;
             this.releaseOther = releaseOther;
@@ -220,12 +231,38 @@ final class LuceneSearch implements SearchCursor
         @Override
         public boolean isFull()
         {
-            while (exceeds())
+            return !fits(0);
+        }
+
+        @Override
+        public boolean fits(long more)
+        {
+            while (bytes + more + reserve > budget)
             {
                 if (!releaseOther.getAsBoolean())
-                    return true;
+                    return false;
             }
-            return false;
+            return true;
+        }
+
+        @Override
+        public PatternTerms patterns()
+        {
+            return patterns;
+        }
+
+        /**
+         * Releases the documents that the patterns found.
+         */
+        private void releasePatterns()
+        {
+            add(-patterns.clear());
+        }
+
+        @Override
+        public BooleanSupplier stopped()
+        {
+            return stopped;
         }
 
         /**
@@ -477,7 +514,8 @@ final class LuceneSearch implements SearchCursor
                 if (plan == null)
                 {
                     memory.check();
-                    plan = query.plan(query.segment(reader, memory, false));
+                    plan = query.plan(query.segment(reader, memory, false,
+                                                          request.mayLeaveMembersOut() ? remaining() : -1));
                     memory.plan();
                 }
                 candidates = new Candidates(plan.open(Long.MAX_VALUE), ranges);
@@ -868,10 +906,16 @@ final class LuceneSearch implements SearchCursor
      */
     LuceneSearch(LuceneShardReader reader, SearchRequest request, long budget)
     {
+        this(reader, request, budget, new PatternTerms(reader.maxPatternTerms()));
+    }
+
+    @VisibleForTesting
+    LuceneSearch(LuceneShardReader reader, SearchRequest request, long budget, PatternTerms patterns)
+    {
         this.reader = reader;
         this.request = request;
         this.query = new ShardQuery(request.query());
-        this.memory = new Memory(budget, request.stopped(), this::releaseOther);
+        this.memory = new Memory(budget, patterns, request.stopped(), this::releaseOther);
         this.document = reader.new Document()
         {
             @Override
@@ -969,7 +1013,7 @@ final class LuceneSearch implements SearchCursor
         {
             if (plan == null)
             {
-                plan = query.plan(query.segment(stoppable, memory, true));
+                plan = query.plan(query.segment(stoppable, memory, true, -1));
                 memory.plan();
             }
             return plan;
@@ -1051,6 +1095,7 @@ final class LuceneSearch implements SearchCursor
             {
                 if (segment.plan != null)
                     segment.plan.drop();
+                memory.releasePatterns();
                 memory.charged(-SEGMENT_BYTES);
             }
             visited += segment.visited;
@@ -1216,6 +1261,7 @@ final class LuceneSearch implements SearchCursor
                 window.clear();
                 window = null;
             }
+            memory.releasePatterns();
             memory.charged(-segmentBytes);
             segmentBytes = 0;
         }
@@ -1518,8 +1564,12 @@ final class LuceneSearch implements SearchCursor
             for (Match match : matches)
                 memory.charged(-match.bytes());
             matches.clear();
-            if (!wasClosed && memory.closings() > 0)
-                reader.readInReducedMode(memory, request.query());
+            if (!wasClosed)
+            {
+                reader.patternTermsRead(memory.patterns().read());
+                if (memory.closings() > 0)
+                    reader.readInReducedMode(memory, request.query());
+            }
         }
     }
 }

@@ -76,6 +76,19 @@ public class TableEngineSettingsTest
     }
 
     @Test
+    public void testTermsOfPatterns()
+    {
+        JsonIndexOptions options = new JsonIndexOptions();
+        TableEngineSettings settings = new TableEngineSettings("ks.docs", options, () -> 1);
+        assertThat(settings.maxPatternTerms()).isEqualTo(10_000_000);
+        options.max_pattern_terms = 2_000_000;
+        assertThat(settings.maxPatternTerms()).isEqualTo(2_000_000);
+        settings.patternTermsRead(5);
+        settings.patternTermsRead(7);
+        assertThat(settings.patternTermsRead()).isEqualTo(12);
+    }
+
+    @Test
     public void testReadsInReducedModeAreCounted()
     {
         TableEngineSettings settings = new TableEngineSettings("ks.docs", new JsonIndexOptions(), () -> 1);

@@ -48,6 +48,7 @@ import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.engine.TooManyTermsException;
 import org.apache.cassandra.index.json.read.SortAnswer.Reason;
 import org.apache.cassandra.index.json.read.SortAnswer.Scope;
 import org.apache.cassandra.index.json.shard.IndexShard;
@@ -245,6 +246,10 @@ abstract class ReplicaSearch implements AutoCloseable
         catch (OperationStoppedException e)
         {
             // the answer says why, when somebody waits for it
+        }
+        catch (TooManyTermsException e)
+        {
+            fail(part, IndexReads.tooManyTerms(table, expression));
         }
         catch (IOException e)
         {

@@ -244,6 +244,15 @@ public class JsonIndexOptions
     public volatile int max_filter_objects = 256;
     public volatile int max_filter_depth = 16;
 
+    /** Operators with a pattern in one filter: at most 16. */
+    public volatile int max_filter_patterns = 4;
+
+    /** Length of one pattern: at most 1,000. */
+    public volatile int max_pattern_bytes = 256;
+
+    /** Terms that the patterns of one request to a replica read in one shard: from 1 million to 100 million. */
+    public volatile long max_pattern_terms = 10_000_000;
+
     /** Length above which an expression is cut in the audit log and in the table of the running queries. */
     public volatile int logged_expression_max_bytes = 1024;
 
@@ -488,6 +497,9 @@ public class JsonIndexOptions
         checkRange("max_filter_properties", max_filter_properties, 1, 100);
         checkRange("max_filter_objects", max_filter_objects, 1, 1000);
         checkRange("max_filter_depth", max_filter_depth, 1, Integer.MAX_VALUE);
+        checkRange("max_filter_patterns", max_filter_patterns, 1, 16);
+        checkRange("max_pattern_bytes", max_pattern_bytes, 1, 1000);
+        checkRange("max_pattern_terms", max_pattern_terms, 1_000_000, 100_000_000);
         checkRange("logged_expression_max_bytes", logged_expression_max_bytes, 0, Integer.MAX_VALUE);
         checkRange("filter_max_concurrent", filter_max_concurrent, 1, Integer.MAX_VALUE);
         checkPositive("filter_read_space", filter_read_space);

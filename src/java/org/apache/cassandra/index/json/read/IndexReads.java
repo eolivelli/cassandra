@@ -60,6 +60,7 @@ import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexReadRequest;
+import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.ShardReader;
@@ -68,6 +69,7 @@ import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.lifecycle.TableIndexes;
 import org.apache.cassandra.index.json.metrics.ReadMetrics;
+import org.apache.cassandra.index.json.query.Filter;
 import org.apache.cassandra.index.json.query.FilterLimits;
 import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.IdType;
@@ -104,6 +106,12 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 public final class IndexReads
 {
     private static final Logger logger = LoggerFactory.getLogger(IndexReads.class);
+
+    /** Why a read fails with {@code INDEX_RESULT_TOO_LARGE}, and what to do. */
+    static final String TOO_MANY_TERMS =
+    "the patterns of its filter have more strings to read in a shard than json_index.max_pattern_terms, or find more " +
+    "documents than json_index.filter_read_space holds: start the pattern with the first characters of the strings, " +
+    "or add a selective condition beside it";
 
     /** For how long the estimate of a filter is kept, so that the pages of a query share it. */
     @VisibleForTesting
@@ -276,6 +284,8 @@ public final class IndexReads
                            .maxProperties(settings.max_filter_properties)
                            .maxObjects(settings.max_filter_objects)
                            .maxDepth(settings.max_filter_depth)
+                           .maxPatterns(settings.max_filter_patterns)
+                           .maxPatternBytes(settings.max_pattern_bytes)
                            .build();
     }
 
@@ -349,6 +359,16 @@ public final class IndexReads
         if (storeOf(table) == null)
             return new TableNotFoundException(table.id);
         return new IndexExpressionUnavailableException("A read of " + table + " cannot be served: " + reason);
+    }
+
+    /**
+     * @return the failure of a read whose patterns have too many terms to read in a shard: another replica has about
+     * the same
+     */
+    static RuntimeException tooManyTerms(TableMetadata table, JsonExpression expression)
+    {
+        return new IndexResultTooLargeException("A read of " + table + " with the JSON index " +
+                                                expression.getTargetIndex().name + " failed: " + TOO_MANY_TERMS);
     }
 
     /**
@@ -842,7 +862,7 @@ public final class IndexReads
      * {@link ShardReader#estimateMatches} gives it. A shard has the rows of a slice of the ring, so those of the shards
      * asked so far, the largest first, are scaled to the documents of all of them. No other shard is asked once the
      * scaled number is below the limit, or {@link #ESTIMATE_ENOUGH_MATCHES} are found. Kept for
-     * {@link #ESTIMATE_LIFETIME_SECONDS} by the text of the filter.
+     * {@link #ESTIMATE_LIFETIME_SECONDS} by the text of the filter. A filter with a pattern has none.
      *
      * @param limit the rows wanted, below which how many match makes no difference; 0 when it does
      */
@@ -851,13 +871,14 @@ public final class IndexReads
         ReadShards open = shards.get();
         if (open == null)
             return Estimate.NONE;
+        Filter filter = expression.ids().expression().filter();
+        // the strings that match are not known before all are read, and each round of the read reads them again
+        if (hasPattern(filter))
+            return Estimate.NONE;
         Estimate kept = estimates.getIfPresent(expression.text());
         if (kept != null && kept.answers(limit))
             return kept;
-        QueryBuilder.PreparedQuery query = new QueryBuilder(open.documentSettings()).prepare(expression.ids()
-                                                                                                       .expression()
-                                                                                                       .filter(),
-                                                                                             expression.ids());
+        QueryBuilder.PreparedQuery query = new QueryBuilder(open.documentSettings()).prepare(filter, expression.ids());
         Map<IndexShard, Long> documents = new IdentityHashMap<>();
         long total = 0;
         for (IndexShard shard : open.shards())
@@ -900,6 +921,20 @@ public final class IndexReads
         }
         keep(expression.text(), estimate);
         return estimate;
+    }
+
+    private static boolean hasPattern(Filter filter)
+    {
+        if (filter instanceof Filter.Group)
+        {
+            for (Filter member : ((Filter.Group) filter).members())
+            {
+                if (hasPattern(member))
+                    return true;
+            }
+            return false;
+        }
+        return filter instanceof Filter.Condition && ((Filter.Condition) filter).operator().isPattern();
     }
 
     /** The shard failed or was closed meanwhile. */

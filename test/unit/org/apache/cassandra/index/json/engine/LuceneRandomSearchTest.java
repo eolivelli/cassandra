@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
@@ -152,6 +153,11 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
         Shape shape = small();
         for (long seed = firstSeed; seed < firstSeed + seeds; seed++)
             new RandomRun(seed, shape).run();
+        if (seeds == SEEDS)
+        {
+            assertThat(leftOut).isGreaterThan(50);
+            assertThat(refused).isBetween(50L, withMarks / 2);
+        }
     }
 
     /**
@@ -167,6 +173,11 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
         for (long seed = firstSeed; seed < firstSeed + seeds; seed++)
             new RandomRun(seed, shape).run();
     }
+
+    /** The searches whose query had marks, those that failed for their terms and those with more matches than it. */
+    private long withMarks;
+    private long refused;
+    private long leftOut;
 
     private final class RandomRun
     {
@@ -332,6 +343,7 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
             assertThat(matches(luceneReader, request, budget)).as(description).isEqualTo(expected);
             assertThat(matchesInSteps(luceneReader, request, 1 + random.nextInt(shape.stepVisits), budget))
             .as(description).isEqualTo(expected);
+            checkMembersLeftOut(luceneReader, referenceReader, request);
             long count = referenceReader.count(query, intervals, () -> false);
             assertThat(luceneReader.count(query, intervals, () -> false)).as(description).isEqualTo(count);
             long max = Math.max(1, count + checks % 3 - 1);
@@ -349,6 +361,94 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
             if (checks % 4 == 0)
                 checkBest(luceneReader, referenceReader, query, intervals, description);
             checks++;
+        }
+
+        /**
+         * With members that may be left out and few terms to read, the matches are at least those of the query and at
+         * most those of the query without these members, or the search fails for its terms.
+         */
+        private void checkMembersLeftOut(ShardReader luceneReader, ShardReader referenceReader, SearchRequest request)
+        throws IOException
+        {
+            QueryDescription query = and(List.of(randomWildcard(), request.query()));
+            QueryDescription marked = withMarks(query, false);
+            String description = context() + " query=" + marked + " intervals=" + request.intervals();
+            withMarks++;
+            SearchRequest.Builder exact = SearchRequest.builder(query, request.intervals(), WINDOW);
+            SearchRequest.Builder most = SearchRequest.builder(withMarks(query, true), request.intervals(), WINDOW);
+            SearchRequest.Builder left = SearchRequest.builder(marked, request.intervals(), request.maxWindowMatches())
+                                                      .mayLeaveMembersOut();
+            if (request.withTombstones())
+            {
+                exact.withTombstones();
+                most.withTombstones();
+                left.withTombstones();
+            }
+            PatternTerms patterns = new PatternTerms(random.nextInt(2 * shape.terms.size()), 1 + random.nextInt(3));
+            List<String> matches = new ArrayList<>();
+            LuceneShardReader reader = (LuceneShardReader) luceneReader;
+            try (LuceneSearch cursor = new LuceneSearch(reader, left.build(), budget, patterns))
+            {
+                while (cursor.next())
+                    matches.add(cursor.token() + " " + cursor.key());
+            }
+            catch (TooManyTermsException e)
+            {
+                refused++;
+                return;
+            }
+            List<String> expected = matches(referenceReader, exact.build());
+            assertThat(matches).as(description).containsAll(expected);
+            assertThat(matches(referenceReader, most.build())).as(description).containsAll(matches);
+            if (matches.size() > expected.size())
+                leftOut++;
+        }
+
+        /**
+         * @param leaveOut whether to leave out the members that may be, rather than to mark them
+         */
+        private QueryDescription withMarks(QueryDescription query, boolean leaveOut)
+        {
+            if (query instanceof QueryDescription.Or)
+            {
+                List<QueryDescription> members = new ArrayList<>();
+                for (QueryDescription member : ((QueryDescription.Or) query).members())
+                    members.add(withMarks(member, leaveOut));
+                return or(members);
+            }
+            if (!(query instanceof QueryDescription.And))
+                return query;
+            List<QueryDescription> members = new ArrayList<>();
+            BitSet marks = new BitSet();
+            for (QueryDescription member : ((QueryDescription.And) query).members())
+            {
+                boolean isMarked = hasWildcard(member);
+                if (isMarked && leaveOut)
+                    continue;
+                marks.set(members.size(), isMarked);
+                members.add(withMarks(member, leaveOut));
+            }
+            if (marks.cardinality() == members.size())
+                members.add(everyDocument());
+            return and(members, marks);
+        }
+
+        private boolean hasWildcard(QueryDescription query)
+        {
+            if (query instanceof QueryDescription.AndNot)
+                return hasWildcard(((QueryDescription.AndNot) query).included())
+                       || hasWildcard(((QueryDescription.AndNot) query).excluded());
+            List<QueryDescription> members = query instanceof QueryDescription.And
+                                             ? ((QueryDescription.And) query).members()
+                                             : query instanceof QueryDescription.Or
+                                               ? ((QueryDescription.Or) query).members()
+                                               : List.of();
+            for (QueryDescription member : members)
+            {
+                if (hasWildcard(member))
+                    return true;
+            }
+            return query instanceof QueryDescription.Wildcard;
         }
 
         /**

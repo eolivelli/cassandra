@@ -35,6 +35,7 @@ public final class TableEngineSettings implements EngineSettings
     private final JsonIndexOptions settings;
     private final IntSupplier openShards;
     private final LongAdder readsInReducedMode = new LongAdder();
+    private final LongAdder patternTermsRead = new LongAdder();
 
     /**
      * @param table the keyspace and the name of the table
@@ -108,5 +109,28 @@ public final class TableEngineSettings implements EngineSettings
     public long readsInReducedMode()
     {
         return readsInReducedMode.sum();
+    }
+
+    /**
+     * @return {@code max_pattern_terms}
+     */
+    @Override
+    public long maxPatternTerms()
+    {
+        return settings.max_pattern_terms;
+    }
+
+    @Override
+    public void patternTermsRead(long terms)
+    {
+        patternTermsRead.add(terms);
+    }
+
+    /**
+     * @return the terms read for the patterns of the searches and counts of the shards of the table
+     */
+    public long patternTermsRead()
+    {
+        return patternTermsRead.sum();
     }
 }

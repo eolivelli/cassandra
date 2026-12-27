@@ -878,6 +878,18 @@ final class SortReplicas implements SortMerge.Replicas
     {
         if (last == RequestFailureReason.TIMEOUT)
             return new ReadTimeoutException(consistency, 0, 1, false);
+        if (last == RequestFailureReason.INDEX_RESULT_TOO_LARGE)
+            return new TooManyTermsFailure(consistency, failures);
         return new ReadFailureException(consistency, 0, 1, false, failures);
+    }
+
+    /** The failure of a query whose patterns read too many terms on a replica, whose message says what to do. */
+    private static final class TooManyTermsFailure extends ReadFailureException
+    {
+        TooManyTermsFailure(ConsistencyLevel consistency, Map<InetAddressAndPort, RequestFailureReason> failures)
+        {
+            super("The search of the JSON index failed: " + IndexReads.TOO_MANY_TERMS, consistency, 0, 1, false,
+                  Map.copyOf(failures));
+        }
     }
 }

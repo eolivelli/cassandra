@@ -591,16 +591,57 @@ public abstract class QueryDescription
 
         /**
          * @param term holds a term of the field at the offset, with that length
+         * @return whether the pattern matches the string of the term, or can match one that begins with it when the
+         * term holds only the beginning, unless those are left out
          */
         public boolean accepts(byte[] term, int offset, int length)
+        {
+            return (!certain || isWhole(length))
+                   && accepts(term, offset, length, new WildcardPattern.Steps(() -> false));
+        }
+
+        /**
+         * As {@link #accepts(byte[], int, int)}, but the strings that may be the beginning of a longer one are never
+         * left out.
+         */
+        boolean accepts(byte[] term, int offset, int length, WildcardPattern.Steps steps)
         {
             int start = offset + prefix.length();
             int end = offset + length;
             if (length < prefix.length() || !Arrays.equals(term, offset, start, prefix.array(), 0, prefix.length()))
                 return false;
-            if (end - start < maxStringBytes)
-                return pattern.matches(term, start, end - start);
-            return !certain && pattern.canMatchAfter(term, start, end - start);
+            return isWhole(length) ? pattern.matches(term, start, end - start, steps)
+                                   : pattern.canMatchAfter(term, start, end - start);
+        }
+
+        /**
+         * @param length of a term
+         * @return whether it holds a whole string for certain
+         */
+        boolean isWhole(int length)
+        {
+            return length - prefix.length() < maxStringBytes;
+        }
+
+        boolean isCertain()
+        {
+            return certain;
+        }
+
+        /**
+         * @return whether both accept the same terms, but for those that may be the beginning of a longer string
+         */
+        boolean hasTermsOf(Wildcard that)
+        {
+            return field().equals(that.field())
+                   && prefix.equals(that.prefix)
+                   && pattern.equals(that.pattern)
+                   && maxStringBytes == that.maxStringBytes;
+        }
+
+        int hashOfTerms()
+        {
+            return Objects.hash(field(), prefix, pattern, maxStringBytes);
         }
 
         @Override
@@ -615,17 +656,13 @@ public abstract class QueryDescription
             if (!(other instanceof Wildcard))
                 return false;
             Wildcard that = (Wildcard) other;
-            return field().equals(that.field())
-                   && prefix.equals(that.prefix)
-                   && pattern.equals(that.pattern)
-                   && maxStringBytes == that.maxStringBytes
-                   && certain == that.certain;
+            return certain == that.certain && hasTermsOf(that);
         }
 
         @Override
         public int hashCode()
         {
-            return Objects.hash(field(), prefix, pattern, maxStringBytes, certain);
+            return 31 * hashOfTerms() + Boolean.hashCode(certain);
         }
 
         @Override

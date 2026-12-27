@@ -16,17 +16,20 @@
 
 package org.apache.cassandra.index.json.matcher;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
+import org.apache.cassandra.index.json.engine.WildcardPattern;
 import org.apache.cassandra.index.json.model.EscapedPaths;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.JsonValue.ArrayValue;
 import org.apache.cassandra.index.json.model.JsonValue.NumberValue;
 import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
+import org.apache.cassandra.index.json.model.JsonValue.TextValue;
 import org.apache.cassandra.index.json.query.Filter;
 import org.apache.cassandra.index.json.query.Operator;
 
@@ -46,6 +49,9 @@ final class PathCondition
     private final JsonValue[] literals;
     private final boolean hasScalar;
     private final long size;
+    /** {@code null} for an operator without a pattern. */
+    @Nullable
+    private final WildcardPattern pattern;
 
     PathCondition(Filter.Condition condition)
     {
@@ -60,6 +66,7 @@ final class PathCondition
             hasScalar |= !literal.isContainer();
         this.hasScalar = hasScalar;
         size = operator == Operator.SIZE || operator == Operator.NOT_SIZE ? condition.size() : -1;
+        pattern = operator.isPattern() ? condition.pattern() : null;
     }
 
     private static JsonValue[] sortedOnce(List<JsonValue> literals)
@@ -76,7 +83,8 @@ final class PathCondition
     }
 
     /**
-     * @param stopped asked every {@link #ELEMENTS_BETWEEN_CHECKS_MASK} + 1 elements of an array that is searched
+     * @param stopped asked every {@link #ELEMENTS_BETWEEN_CHECKS_MASK} + 1 elements of an array that is searched, and
+     * during the comparison of long strings with a pattern
      * @throws OperationStoppedException if it said so
      */
     boolean matches(ObjectValue document, BooleanSupplier stopped)
@@ -109,6 +117,10 @@ final class PathCondition
                 return hasSize(value);
             case NOT_SIZE:
                 return !hasSize(value);
+            case WILDCARD:
+                return hasMatch(value, stopped);
+            case NOT_WILDCARD:
+                return !hasMatch(value, stopped);
             default:
                 throw new IllegalStateException("Unknown operator " + operator);
         }
@@ -192,6 +204,40 @@ final class PathCondition
             }
         }
         return missing == 0;
+    }
+
+    /**
+     * @return whether the value is a string that the pattern matches, or an array with such a string
+     */
+    private boolean hasMatch(@Nullable JsonValue value, BooleanSupplier stopped)
+    {
+        if (value == null)
+            return false;
+        WildcardPattern.Steps steps = new WildcardPattern.Steps(stopped);
+        if (value.kind() != JsonValue.Kind.ARRAY)
+            return isMatch(value, steps);
+        ArrayValue array = (ArrayValue) value;
+        for (int i = 0; i < array.size(); i++)
+        {
+            checkStopped(i, stopped);
+            if (isMatch(array.element(i), steps))
+                return true;
+        }
+        return false;
+    }
+
+    private boolean isMatch(JsonValue value, WildcardPattern.Steps steps)
+    {
+        switch (value.kind())
+        {
+            case STRING:
+            case UUID:
+            case OBJECT_ID:
+                byte[] string = ((TextValue) value).text().getBytes(StandardCharsets.UTF_8);
+                return pattern.matches(string, 0, string.length, steps);
+            default:
+                return false;
+        }
     }
 
     private static void checkStopped(int element, BooleanSupplier stopped)

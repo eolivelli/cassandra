@@ -1932,6 +1932,12 @@ transparent_data_encryption_options:
   # max_filter_properties: 64
   # max_filter_objects: 256
   # max_filter_depth: 16
+  ## Limits of the patterns of a filter, such as those of $wildcard: how many, and the bytes of each: at most 16, 1000.
+  # max_filter_patterns: 4
+  # max_pattern_bytes: 256
+  ## Distinct strings that the patterns of one request to a replica read in one shard, from 1 to 100 million. Beyond it
+  ## the read fails. It also bounds the time that such a request takes: about one second for 10 million.
+  # max_pattern_terms: 10000000
   ## Length above which an expression is cut in the audit log and in the table of the running queries.
   # logged_expression_max_bytes: 1024
   ## Range reads with a JSON filter that run at once. Default: half of concurrent_reads.

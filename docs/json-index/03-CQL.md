@@ -1113,6 +1113,24 @@ value and element. The rewrites follow the same rule:
 traced request, and a line of the index in the log for a request that lasts longer than `slow_query_log_timeout`: the
 name of the index and the terms read, never the expression.
 
+**First release of the patterns.** The operator, its limits, its candidates and its negations are those above. What is
+simpler, for a later release where the rest of this section says more:
+
+- **Every pattern but `*`, `lit*` and one without wildcards reads the terms of the range of `lit`**, on dedicated paths
+  too: no doc values, no sample, no table of answers, no automaton for a head with a `?`. `*` alone reads the string
+  terms on a catch-all path for every search, not `X`.
+- **The budget is that of one search of a shard.** Beyond it the read fails: there are no bounded steps in its place.
+- **A member is left to the matcher** only when the others have at most `max_pattern_terms` ÷ 1,000 documents in the
+  segment, 10,000 by default, and once it has read 1,000 terms for each of them. The number of documents is the cost
+  that these members report, an upper bound: an equality with a number on a dedicated path reports some hundreds.
+  Behind more documents the terms are read, and the read fails if they do not fit.
+- **A count or a sort reads the terms twice**, for the documents that the index decides and for those that it cannot
+  (section 11 of [the read path](06-READ-PATH.md)), each time with a whole budget.
+- **The estimate**: a filter with a pattern has none, on any path, so its read is one round.
+- **The message** that names `max_pattern_terms` and what to do reaches the client of a sort and of a count. For any
+  other read the client gets the reason 506 alone, and the replica logs the message. No path is in it.
+- **What an operator sees** is the metric alone: the terms are not in the table of running queries, the trace or the log.
+
 **With a wildcard index on the path** (phase 3) an infix or suffix pattern reads a few terms in place of every string of
 the path:
 

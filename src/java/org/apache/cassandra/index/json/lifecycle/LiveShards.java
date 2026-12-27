@@ -1323,6 +1323,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         return settings.readsInReducedMode();
     }
 
+    @Override
+    public long patternTermsRead()
+    {
+        return settings.patternTermsRead();
+    }
+
     private long sum(ToLongFunction<ShardQueue> value)
     {
         long sum = 0;

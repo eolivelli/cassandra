@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import com.google.common.base.Strings;
 import org.junit.Test;
 
+import org.apache.cassandra.index.json.engine.WildcardPattern;
 import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.PathTree;
@@ -659,6 +660,10 @@ public class QueryExpressionParserTest
                                                     FilterLimits.builder().maxProperties(0),
                                                     FilterLimits.builder().maxObjects(0),
                                                     FilterLimits.builder().maxDepth(0),
+                                                    FilterLimits.builder().maxPatterns(0),
+                                                    FilterLimits.builder().maxPatternBytes(0),
+                                                    FilterLimits.builder().maxPatterns(17),
+                                                    FilterLimits.builder().maxPatternBytes(1_001),
                                                     FilterLimits.builder().maxInValues(1_001),
                                                     FilterLimits.builder().maxProperties(101),
                                                     FilterLimits.builder().maxObjects(1_001)))
@@ -876,5 +881,94 @@ public class QueryExpressionParserTest
     private static ByteBuffer utf8(String text)
     {
         return ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static boolean matches(String pattern, String string) throws InvalidExpressionException
+    {
+        Filter.Condition condition = condition("{\"a\": {\"$wildcard\": \"" + pattern + "\"}}");
+        assertThat(condition.operator()).as(pattern).isEqualTo(Operator.WILDCARD);
+        byte[] utf8 = string.getBytes(StandardCharsets.UTF_8);
+        return condition.pattern().matches(utf8, 0, utf8.length, new WildcardPattern.Steps(() -> false));
+    }
+
+    @Test
+    public void testWildcard() throws Exception
+    {
+        assertThat(matches("a*c?", "abbcd")).isTrue();
+        assertThat(matches("a*c?", "abbc")).isFalse();
+        assertThat(matches("*?*?", "ab")).isTrue();
+        assertThat(matches("*?*?", "a")).isFalse();
+        assertThat(matches("?\u20ac*", "\ud83d\ude00\u20ac")).isTrue();
+        // each backslash is written twice in JSON
+        assertThat(matches("\\\\**", "*x")).isTrue();
+        assertThat(matches("\\\\**", "ax")).isFalse();
+        assertThat(matches("\\\\?*", "?")).isTrue();
+        assertThat(matches("\\\\?*", "a")).isFalse();
+        assertThat(matches("\\\\\\\\*", "\\x")).isTrue();
+        assertThat(matches("\\\\\\\\*", "*")).isFalse();
+        assertThat(filter("{\"a\": {\"$wildcard\": \"x*\", \"$ne\": \"xy\"}}").toString())
+        .isEqualTo("AND['a' WILDCARD, 'a' NE]");
+        assertFilter("{\"$not\":{\"$not\":{\"a\":{\"$wildcard\":\"x*\"}}}}", "{\"a\":{\"$wildcard\":\"x*\"}}");
+        assertThat(condition("{\"$not\": {\"a\": {\"$wildcard\": \"x*\"}}}").operator())
+        .isEqualTo(Operator.NOT_WILDCARD);
+    }
+
+    /** Without a wildcard it is the equality with the string. */
+    @Test
+    public void testWildcardWithoutWildcards() throws Exception
+    {
+        assertFilter("{\"a\": {\"$wildcard\": \"xy\"}}", "{\"a\":{\"$eq\":\"xy\"}}");
+        assertFilter("{\"a\": {\"$wildcard\": \"\"}}", "{\"a\":{\"$eq\":\"\"}}");
+        assertFilter("{\"$not\": {\"a\": {\"$wildcard\": \"xy\"}}}", "{\"a\":{\"$ne\":\"xy\"}}");
+        Filter.Condition escaped = condition("{\"a\": {\"$wildcard\": \"x\\\\*\\\\?\\\\\\\\\"}}");
+        assertThat(escaped.operator()).isEqualTo(Operator.EQ);
+        assertThat(((JsonValue.TextValue) escaped.literals().get(0)).text()).isEqualTo("x*?\\");
+    }
+
+    @Test
+    public void testInvalidWildcard()
+    {
+        String at = ", at path 'filter.a.$wildcard'";
+        for (String pattern : List.of("\\\\", "x*\\\\", "\\\\x", "*\\\\n"))
+            assertInvalidFilter("{\"a\": {\"$wildcard\": \"" + pattern + "\"}}",
+                                "A backslash must be followed by *, ? or a backslash" + at);
+        for (String operand : List.of("5", "null", "[\"x*\"]", "{}", "{\"$objectId\":\"0123456789abcdef01234567\"}"))
+            assertInvalidFilter("{\"a\": {\"$wildcard\": " + operand + "}}", "Not a string with a pattern" + at);
+        assertInvalidFilter("{\"_id\": {\"$wildcard\": \"x*\"}}",
+                            "The operator is not accepted on _id, at path 'filter._id.$wildcard'");
+        assertInvalidStatement("{\"$lexical\": {\"$wildcard\": \"x*\"}}",
+                               "Only $exists is accepted on this path, at path 'filter.$lexical.$wildcard'");
+        assertInvalidStatement("{\"v\": {\"$wildcard\": \"x*\"}}",
+                               "Only $exists is accepted on this path, at path 'filter.v.$wildcard'");
+    }
+
+    @Test
+    public void testLimitsOnPatterns() throws Exception
+    {
+        FilterLimits.Builder bytes = FilterLimits.builder().maxPatternBytes(4);
+        assertAccepted("{\"a\": {\"$wildcard\": \"\u20ac*\"}}", bytes);
+        // each escape counts as it is written
+        assertRejected("{\"a\": {\"$wildcard\": \"\u20acx*\"}}", bytes,
+                       "Pattern of 5 bytes, more than 4, at path 'filter.a.$wildcard'");
+        assertRejected("{\"a\": {\"$wildcard\": \"\\\\*\\\\*x\"}}", bytes,
+                       "Pattern of 5 bytes, more than 4, at path 'filter.a.$wildcard'");
+
+        String two = "{\"a\": {\"$wildcard\": \"x*\"}, \"$or\": [{\"b\": {\"$wildcard\": \"x\"}}, {\"b\": 1}]}";
+        assertAccepted(two, FilterLimits.builder().maxPatterns(2).maxProperties(3));
+        assertRejected(two, FilterLimits.builder().maxPatterns(1),
+                       "More than 1 patterns, at path 'filter.$or.0.b.$wildcard'");
+        assertRejected(two, FilterLimits.builder().maxProperties(2), "More than 2 operators, at path 'filter.$or.1.b'");
+
+        // a replica applies the maxima
+        String longest = "{\"a\":{\"$wildcard\":\"" + Strings.repeat("x", 999) + "*\"}}";
+        assertThat(replicaFilter(longest)).isNotNull();
+        assertInvalidReplicaFilter(longest.replace("*", "x*"),
+                                   "Pattern of 1001 bytes, more than 1000, at path 'filter.a.$wildcard'");
+        StringBuilder many = new StringBuilder("{\"$and\":[");
+        for (int i = 0; i < 16; i++)
+            many.append(i == 0 ? "" : ",").append("{\"a\":{\"$wildcard\":\"x*\"}}");
+        assertThat(replicaFilter(many + "]}")).isNotNull();
+        assertInvalidReplicaFilter(many + ",{\"a\":{\"$wildcard\":\"x*\"}}]}",
+                                   "More than 16 patterns, at path 'filter.$and.16.a.$wildcard'");
     }
 }

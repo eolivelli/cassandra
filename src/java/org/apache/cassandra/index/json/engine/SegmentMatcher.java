@@ -19,6 +19,9 @@ package org.apache.cassandra.index.json.engine;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntPredicate;
 import javax.annotation.Nullable;
 
 import org.apache.lucene.index.LeafReaderContext;
@@ -31,7 +34,6 @@ import org.apache.lucene.search.TwoPhaseIterator;
 import org.apache.lucene.search.Weight;
 import org.apache.lucene.util.BitDocIdSet;
 import org.apache.lucene.util.BitSetIterator;
-import org.apache.lucene.util.DocIdSetBuilder;
 import org.apache.lucene.util.FixedBitSet;
 
 /**
@@ -173,6 +175,24 @@ abstract class SegmentMatcher
             public void check()
             {
             }
+
+            @Override
+            public BooleanSupplier stopped()
+            {
+                return () -> false;
+            }
+
+            @Override
+            public PatternTerms patterns()
+            {
+                return new PatternTerms(Long.MAX_VALUE);
+            }
+
+            @Override
+            public boolean fits(long bytes)
+            {
+                return true;
+            }
         };
 
         /**
@@ -226,6 +246,18 @@ abstract class SegmentMatcher
          * @throws OperationStoppedException once the stop signal of the read answers true
          */
         void check();
+
+        BooleanSupplier stopped();
+
+        /**
+         * @return the terms that the patterns of the read may read, and what they found
+         */
+        PatternTerms patterns();
+
+        /**
+         * @return whether that many bytes can be kept as long as the read lasts, once what can be released is
+         */
+        boolean fits(long bytes);
     }
 
     /**
@@ -373,6 +405,63 @@ abstract class SegmentMatcher
     }
 
     /**
+     * @param documents none, one or two sets
+     * @param bytes those of the sets, when only the matcher keeps them
+     * @return the documents of all the sets
+     */
+    static SegmentMatcher ofDocuments(List<DocIdSetIterator> documents, long bytes, Tracker tracker)
+    {
+        tracker.opened(LEAF_BYTES + bytes);
+        DocIdSetIterator all = documents.isEmpty() ? DocIdSetIterator.empty() : documents.get(0);
+        if (documents.size() == 2)
+            all = new EitherIterator(all, documents.get(1));
+        return new LeafMatcher(all, null, tracker, LEAF_BYTES + bytes);
+    }
+
+    /**
+     * The documents of two iterators.
+     */
+    private static final class EitherIterator extends DocIdSetIterator
+    {
+        private final DocIdSetIterator one;
+        private final DocIdSetIterator other;
+        private int document = -1;
+
+        private EitherIterator(DocIdSetIterator one, DocIdSetIterator other)
+        {
+            this.one = one;
+            this.other = other;
+        }
+
+        @Override
+        public int docID()
+        {
+            return document;
+        }
+
+        @Override
+        public int nextDoc() throws IOException
+        {
+            return advance(document + 1);
+        }
+
+        @Override
+        public int advance(int target) throws IOException
+        {
+            int first = one.docID() < target ? one.advance(target) : one.docID();
+            int second = other.docID() < target ? other.advance(target) : other.docID();
+            document = Math.min(first, second);
+            return document;
+        }
+
+        @Override
+        public long cost()
+        {
+            return one.cost() + other.cost();
+        }
+    }
+
+    /**
      * @return the bytes that a query on a field that Lucene builds over a segment can keep beyond its scorer
      */
     private static long builtBytes(int documents)
@@ -397,10 +486,12 @@ abstract class SegmentMatcher
 
     /**
      * @param cheap a cost at which a member leads without costing the following ones
+     * @param mayBeLeftOut the members that may be left out of the conjunction, not all of them
+     * @param wanted the documents that the read looks at in the segment, when members may be left out
      */
-    static Plan and(Members members, long cheap, Tracker tracker)
+    static Plan and(Members members, long cheap, IntPredicate mayBeLeftOut, long wanted, Tracker tracker)
     {
-        return new AndPlan(members, cheap, tracker);
+        return new AndPlan(members, cheap, mayBeLeftOut, wanted, tracker);
     }
 
     static Plan or(Members members, Tracker tracker)
@@ -430,7 +521,6 @@ abstract class SegmentMatcher
         @Nullable
         private Weight weight;
         private long cost = -1;
-        private boolean wasOpened;
         /** The documents of the query. */
         @Nullable
         private DocIdSet kept;
@@ -486,7 +576,6 @@ abstract class SegmentMatcher
             if (isReopened)
             {
                 DocIdSet set = setOf(scorer);
-                wasOpened = true;
                 if (set != null)
                     return keep(set);
             }
@@ -510,15 +599,7 @@ abstract class SegmentMatcher
         private DocIdSet setOf(Scorer scorer) throws IOException
         {
             if (scorer instanceof CountedTermsQuery.TermsScorer)
-            {
-                CountedTermsQuery.TermsScorer terms = (CountedTermsQuery.TermsScorer) scorer;
-                if (terms.set() != null || !wasOpened || !terms.areOfWildcard())
-                    return terms.set();
-                // the few terms that a wildcard matches are found among all those of its range
-                DocIdSetBuilder builder = new DocIdSetBuilder(segment.reader().maxDoc());
-                builder.add(scorer.iterator());
-                return builder.build();
-            }
+                return ((CountedTermsQuery.TermsScorer) scorer).set();
             if (scorer.twoPhaseIterator() != null)
                 return null;
             // the documents of a range or a set of points
@@ -617,17 +698,22 @@ abstract class SegmentMatcher
 
         private final Members members;
         private final long cheap;
+        private final IntPredicate mayBeLeftOut;
+        private final long wanted;
         private final Tracker tracker;
         /** The members in the order in which they are opened, null until the lead is chosen. */
         @Nullable
         private int[] order;
-        private long cost;
+        /** Those of the first members in the order. */
+        private long[] costs;
         private boolean dropped;
 
-        private AndPlan(Members members, long cheap, Tracker tracker)
+        private AndPlan(Members members, long cheap, IntPredicate mayBeLeftOut, long wanted, Tracker tracker)
         {
             this.members = members;
             this.cheap = cheap;
+            this.mayBeLeftOut = mayBeLeftOut;
+            this.wanted = wanted;
             this.tracker = tracker;
             tracker.charged(PLAN_BYTES);
         }
@@ -655,11 +741,14 @@ abstract class SegmentMatcher
                 sorted[i] = i;
             Arrays.sort(sorted, Comparator.comparingLong(member -> costs[member]));
             int[] ordered = new int[size];
+            this.costs = new long[costed];
             for (int i = 0; i < costed; i++)
+            {
                 ordered[i] = sorted[i];
+                this.costs[i] = costs[ordered[i]];
+            }
             for (int i = costed; i < size; i++)
                 ordered[i] = i;
-            cost = costs[ordered[0]];
             order = ordered;
             tracker.charged(orderBytes());
             return order;
@@ -667,21 +756,22 @@ abstract class SegmentMatcher
 
         private long orderBytes()
         {
-            return 16 + 4L * members.size();
+            return 32 + 4L * members.size() + 8L * costs.length;
         }
 
         @Override
         long cost() throws IOException
         {
             order();
-            return cost;
+            return costs[0];
         }
 
         @Override
         SegmentMatcher open(long leadCost) throws IOException
         {
             int[] ordered = order();
-            return new AndMatcher(members, ordered, Math.min(leadCost, cost), tracker);
+            return new AndMatcher(members, ordered, costs, mayBeLeftOut, wanted, Math.min(leadCost, costs[0]),
+                                  tracker);
         }
 
         @Override
@@ -1025,68 +1115,195 @@ abstract class SegmentMatcher
 
     /**
      * The first member leads; the others are opened at the first candidate that they verify.
+     * <p>
+     * A member that may be left out has a limit on the terms that its patterns read, when the rows of the documents of
+     * the others cost less than all the terms that the read may read. A member that reaches it is left out: when it
+     * leads, the next one takes its place.
      */
     private static final class AndMatcher extends NodeMatcher
     {
         private final Members plans;
         /** The members by their order of opening. */
         private final int[] order;
+        /** Those of the first members in the order. */
+        private final long[] costs;
+        private final IntPredicate mayBeLeftOut;
+        private final long wanted;
         private final long leadCost;
         private final Tracker tracker;
+        private final PatternTerms patterns;
         private final Member[] members;
+        private final boolean[] isLeftOut;
+        /** The first member that is not left out. */
+        private int lead;
 
-        private AndMatcher(Members plans, int[] order, long leadCost, Tracker tracker)
+        private AndMatcher(Members plans, int[] order, long[] costs, IntPredicate mayBeLeftOut, long wanted,
+                           long leadCost, Tracker tracker)
         {
             super(tracker, NODE_BYTES + MEMBER_BYTES * order.length);
             this.plans = plans;
             this.order = order;
+            this.costs = costs;
+            this.mayBeLeftOut = mayBeLeftOut;
+            this.wanted = wanted;
             this.leadCost = leadCost;
             this.tracker = tracker;
+            this.patterns = tracker.patterns();
             this.members = new Member[order.length];
+            this.isLeftOut = new boolean[order.length];
             members[0] = new Member(plans, order[0], leadCost, tracker);
+        }
+
+        private Member member(int position)
+        {
+            if (members[position] == null)
+                members[position] = new Member(plans, order[position], leadCost, tracker);
+            return members[position];
+        }
+
+        /**
+         * @return the documents that the others leave to verify when a member is left out, at most
+         */
+        private long documentsWithout(int position)
+        {
+            // those costed come first, by ascending cost
+            for (int i = 0; i < costs.length; i++)
+            {
+                if (i != position && !isLeftOut[i])
+                    return Math.min(wanted, costs[i]);
+            }
+            return wanted;
+        }
+
+        /**
+         * @return whether the member is left out when its patterns have too many terms to read
+         */
+        private boolean isLimited(int position)
+        {
+            return mayBeLeftOut.test(order[position]) && patterns.maySpare(documentsWithout(position));
+        }
+
+        private void leaveOut(int position)
+        {
+            isLeftOut[position] = true;
+            members[position].done();
+            while (isLeftOut[lead])
+                lead++;
+        }
+
+        /**
+         * @return as {@link SegmentMatcher#check} of a member, the document when the member is left out
+         */
+        private int check(int position, int document) throws IOException
+        {
+            if (isLeftOut[position])
+                return document;
+            Member member = member(position);
+            boolean isLimited = isLimited(position);
+            long previous = isLimited ? patterns.limitTo(documentsWithout(position)) : 0;
+            try
+            {
+                int next = member.get().check(document);
+                member.used();
+                return next;
+            }
+            catch (TooManyTermsException e)
+            {
+                if (!isLimited)
+                    throw e;
+                leaveOut(position);
+                return document;
+            }
+            finally
+            {
+                if (isLimited)
+                    patterns.restore(previous);
+            }
         }
 
         @Override
         int docID()
         {
-            Member lead = members[0];
-            return lead.matcher != null ? lead.matcher.docID() : lead.document;
+            Member leading = member(lead);
+            return leading.matcher != null ? leading.matcher.docID() : leading.document;
         }
 
         @Override
         int advance(int target) throws IOException
         {
-            int document = members[0].get().advance(target);
-            members[0].used();
-            return document;
+            while (true)
+            {
+                int position = lead;
+                Member member = member(position);
+                boolean isLimited = isLimited(position);
+                long previous = isLimited ? patterns.limitTo(documentsWithout(position)) : 0;
+                try
+                {
+                    int document = member.get().advance(target);
+                    member.used();
+                    return document;
+                }
+                catch (TooManyTermsException e)
+                {
+                    if (!isLimited)
+                        throw e;
+                    leaveOut(position);
+                }
+                finally
+                {
+                    if (isLimited)
+                        patterns.restore(previous);
+                }
+            }
         }
 
         @Override
         int confirm() throws IOException
         {
-            SegmentMatcher lead = members[0].get();
-            int document = lead.docID();
-            int next = lead.confirm();
-            members[0].used();
+            int document = docID();
+            int position = lead;
+            Member member = member(position);
+            boolean isLimited = isLimited(position);
+            long previous = isLimited ? patterns.limitTo(documentsWithout(position)) : 0;
+            int next;
+            try
+            {
+                next = member.get().confirm();
+                member.used();
+            }
+            catch (TooManyTermsException e)
+            {
+                if (!isLimited)
+                    throw e;
+                leaveOut(position);
+                next = END;
+            }
+            finally
+            {
+                if (isLimited)
+                    patterns.restore(previous);
+            }
+            if (isLeftOut[position])
+            {
+                // the candidate of the member that leads now
+                int candidate = advance(document);
+                return candidate == document ? confirm() : candidate;
+            }
             return next == document ? checkOthers(document) : next;
         }
 
         @Override
         int check(int document) throws IOException
         {
-            int next = members[0].get().check(document);
-            members[0].used();
+            int next = check(lead, document);
             return next == document ? checkOthers(document) : next;
         }
 
         private int checkOthers(int document) throws IOException
         {
-            for (int i = 1; i < members.length; i++)
+            for (int i = lead + 1; i < members.length; i++)
             {
-                if (members[i] == null)
-                    members[i] = new Member(plans, order[i], leadCost, tracker);
-                int next = members[i].get().check(document);
-                members[i].used();
+                int next = check(i, document);
                 if (next != document)
                     return next;
             }

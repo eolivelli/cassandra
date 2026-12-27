@@ -17,8 +17,10 @@
 package org.apache.cassandra.index.json.document;
 
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -29,12 +31,11 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import javax.annotation.Nullable;
 
-import com.google.common.annotations.VisibleForTesting;
-
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.FieldDescription;
 import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.QueryDescription;
+import org.apache.cassandra.index.json.engine.WildcardPattern;
 import org.apache.cassandra.index.json.model.Cut;
 import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.EscapedPaths;
@@ -164,10 +165,78 @@ public final class QueryBuilder
         }
 
         /**
+         * The documents of {@link #bind}, for a search whose matches the matcher verifies. The members of conjunctions
+         * that read patterns may be left out of it, but for one member of each.
+         *
+         * @param paths as for {@link #bind}
+         */
+        public QueryDescription bindForMatcher(DedicatedPaths paths)
+        {
+            QueryDescription accepted = filter.bind(paths, true);
+            if (!readsPattern(accepted))
+                return bind(paths);
+            QueryDescription marked = withPatternsToLeaveOut(accepted);
+            // the disjunction of the documents that match and of those that every query must look at
+            if (!(accepted instanceof QueryDescription.And))
+                marked = conjunction(List.of(marked));
+            return QueryDescription.or(List.of(marked, RECHECKED_DOCUMENTS));
+        }
+
+        private static boolean readsPattern(QueryDescription query)
+        {
+            if (query instanceof QueryDescription.AndNot)
+            {
+                QueryDescription.AndNot andNot = (QueryDescription.AndNot) query;
+                return readsPattern(andNot.included()) || readsPattern(andNot.excluded());
+            }
+            List<QueryDescription> members = query instanceof QueryDescription.And
+                                             ? ((QueryDescription.And) query).members()
+                                             : query instanceof QueryDescription.Or
+                                               ? ((QueryDescription.Or) query).members()
+                                               : List.of();
+            for (QueryDescription member : members)
+            {
+                if (readsPattern(member))
+                    return true;
+            }
+            return query instanceof QueryDescription.Wildcard;
+        }
+
+        private static QueryDescription withPatternsToLeaveOut(QueryDescription query)
+        {
+            boolean isAnd = query instanceof QueryDescription.And;
+            if (!isAnd && !(query instanceof QueryDescription.Or))
+                return query;
+            List<QueryDescription> members = isAnd ? ((QueryDescription.And) query).members()
+                                                   : ((QueryDescription.Or) query).members();
+            List<QueryDescription> marked = new ArrayList<>(members.size());
+            for (QueryDescription member : members)
+                marked.add(withPatternsToLeaveOut(member));
+            return isAnd ? conjunction(marked) : QueryDescription.or(marked);
+        }
+
+        /**
+         * With the valid documents as one more member when the others may all be left out.
+         */
+        private static QueryDescription conjunction(List<QueryDescription> members)
+        {
+            BitSet mayBeLeftOut = new BitSet();
+            for (int i = 0; i < members.size(); i++)
+                mayBeLeftOut.set(i, readsPattern(members.get(i)));
+            if (mayBeLeftOut.cardinality() == members.size())
+            {
+                members = new ArrayList<>(members);
+                members.add(VALID_DOCUMENTS);
+            }
+            return QueryDescription.and(members, mayBeLeftOut);
+        }
+
+        /**
          * The documents of {@link #bind} for which the index does not have what the filter asks: those that every query
          * must look at, those that were not parsed, and those that match or not by a value that was cut or by a long
-         * string, of which the index has the first bytes. The matcher accepts the others, but for a number or a date
-         * at a path whose hash starts as that of the path in the filter.
+         * string, of which the index has the first bytes. For a pattern it finds the documents by its terms. The
+         * matcher accepts the others, but for a number or a date at a path whose hash starts as that of the path in the
+         * filter.
          *
          * @param paths as for {@link #bind}
          */
@@ -389,6 +458,11 @@ public final class QueryBuilder
             for (Bytes cut : cuts)
                 union.addTerm(Fields.CUTS, cut);
             Target target = new Target(this, dedicated(paths), true);
+            if (condition.operator().isPattern())
+            {
+                addMatches(union, target, false);
+                return;
+            }
             for (Filter.Condition condition : conditions)
             {
                 for (JsonValue literal : condition.literals())
@@ -574,6 +648,19 @@ public final class QueryBuilder
                 return target.validExcept(all(target, literals));
             case NOT_EXISTS:
                 return target.validExcept(exists(target));
+            case WILDCARD:
+            {
+                Union union = new Union();
+                addMatches(union, target, !target.withUndecided);
+                target.addCuts(union);
+                return union.build();
+            }
+            case NOT_WILDCARD:
+            {
+                Union union = new Union();
+                addMatches(union, target, target.withUndecided);
+                return union.isEmpty() ? target.validDocuments() : target.validExcept(union.build());
+            }
             case NOT_SIZE:
             {
                 if (condition.size() > Integer.MAX_VALUE)
@@ -663,6 +750,44 @@ public final class QueryBuilder
             union.addTerm(target.dedicated.elements, encoder.typedValue(literal));
         if (target.isCatchAll)
             union.addTerm(Fields.CATCH_ALL, encoder.catchAllElement(target.hash(), literal));
+    }
+
+    /**
+     * The strings that the pattern of the condition matches, as values and as elements.
+     *
+     * @param certain whether to leave out the strings of which a term has only the beginning, rather than to take those
+     * that can match
+     */
+    private void addMatches(Union union, Target target, boolean certain)
+    {
+        if (target.dedicated != null)
+        {
+            addMatches(union, target, target.dedicated.strings, new byte[0], certain);
+            addMatches(union, target, target.dedicated.elements, TypedValueEncoder.stringsStart(), certain);
+        }
+        if (target.isCatchAll)
+        {
+            addMatches(union, target, Fields.CATCH_ALL, TypedValueEncoder.catchAllStringsStart(target.hash()), certain);
+            addMatches(union, target, Fields.CATCH_ALL, TypedValueEncoder.catchAllStringElementsStart(target.hash()),
+                       certain);
+        }
+    }
+
+    /**
+     * @param prefix the bytes before a string in the terms of the strings
+     */
+    private void addMatches(Union union, Target target, FieldDescription field, byte[] prefix, boolean certain)
+    {
+        WildcardPattern pattern = target.condition.pattern();
+        if (!pattern.isPrefix())
+        {
+            union.add(QueryDescription.wildcard(field, Bytes.wrap(prefix), pattern, maxExactBytes, certain));
+            return;
+        }
+        // a string that begins with the whole literal matches, also when its term has only its beginning
+        Bytes literal = pattern.literalStart();
+        if (!certain || literal.length() < maxExactBytes)
+            union.add(stringsFrom(field, prefix, new String(literal.array(), StandardCharsets.UTF_8), maxExactBytes));
     }
 
     private static void addLength(Union union, Target target, int length)
@@ -795,6 +920,8 @@ public final class QueryBuilder
             case NOT_IN:
             case ALL:
             case NOT_ALL:
+            case WILDCARD:
+            case NOT_WILDCARD:
                 withBelow = true;
                 break;
             case GT:
@@ -1173,7 +1300,6 @@ public final class QueryBuilder
      *
      * @param prefix the bytes before a string in the terms of the strings
      */
-    @VisibleForTesting
     static QueryDescription stringsFrom(FieldDescription field, byte[] prefix, String literal, int maxExactBytes)
     {
         byte[] string = Encodings.stringTerm(literal, maxExactBytes);

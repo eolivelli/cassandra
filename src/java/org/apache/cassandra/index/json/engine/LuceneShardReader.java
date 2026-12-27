@@ -85,6 +85,16 @@ final class LuceneShardReader implements ShardReader
         this.onFailure = onFailure;
     }
 
+    long maxPatternTerms()
+    {
+        return settings.maxPatternTerms();
+    }
+
+    void patternTermsRead(long terms)
+    {
+        settings.patternTermsRead(terms);
+    }
+
     /**
      * Tells the settings, and the log at a limited rate, that a search or a count closed members after each use
      * because its filter did not fit in its bytes: with the size of the filter, the documents of the largest segment
@@ -241,13 +251,15 @@ final class LuceneShardReader implements ShardReader
         checkOpen();
         try
         {
-            LuceneSearch.Memory memory = new LuceneSearch.Memory(settings.maxReadBytes(), stopped);
+            LuceneSearch.Memory memory = new LuceneSearch.Memory(settings.maxReadBytes(),
+                                                                  new PatternTerms(maxPatternTerms()), stopped);
             try
             {
                 return read.run(memory);
             }
             finally
             {
+                settings.patternTermsRead(memory.patterns().read());
                 if (memory.closings() > 0)
                     readInReducedMode(memory, query);
             }

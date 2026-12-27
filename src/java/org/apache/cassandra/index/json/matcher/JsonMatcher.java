@@ -71,7 +71,7 @@ public final class JsonMatcher
      * @param key the serialized partition key; its position is not changed
      * @param document the stored text, or {@code null} when the row has none; its position is not changed
      * @param stopped asked before and after the text is read, between the members of a group, and every 1,024 elements
-     * of an array that a condition searches
+     * of an array that a condition searches, and every 65,536 steps of the comparison of strings with a pattern
      * @throws OperationStoppedException as soon as {@code stopped} says so
      */
     public boolean matches(ByteBuffer key, @Nullable ByteBuffer document, BooleanSupplier stopped)

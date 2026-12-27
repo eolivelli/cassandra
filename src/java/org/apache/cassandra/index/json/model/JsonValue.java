@@ -50,6 +50,14 @@ public abstract class JsonValue
 
     public abstract Kind kind();
 
+    /**
+     * @param text well-formed
+     */
+    public static JsonValue string(String text)
+    {
+        return new TextValue(Kind.STRING, text);
+    }
+
     public final boolean isContainer()
     {
         return kind() == Kind.ARRAY || kind() == Kind.OBJECT;

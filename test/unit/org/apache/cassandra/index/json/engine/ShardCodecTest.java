@@ -206,6 +206,17 @@ public class ShardCodecTest
         public void readInReducedMode()
         {
         }
+
+        @Override
+        public long maxPatternTerms()
+        {
+            return 10_000_000;
+        }
+
+        @Override
+        public void patternTermsRead(long terms)
+        {
+        }
     }
 
     /** The clones of the terms of the keys: a term enum takes one when it seeks in the terms dictionary. */

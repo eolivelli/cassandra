@@ -188,7 +188,7 @@ final class LuceneQueries implements QueryDescription.Visitor<Query, RuntimeExce
     @Override
     public Query visitWildcard(QueryDescription.Wildcard query)
     {
-        return CountedTermsQuery.wildcard(new WildcardTermsQuery(query, between(query.range())));
+        throw new IllegalArgumentException("A wildcard is run by a WildcardPlan");
     }
 
     private static boolean isInside(QueryDescription.TermRange range, Bytes term)

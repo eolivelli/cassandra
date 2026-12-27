@@ -50,8 +50,8 @@ import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.DocIdSetBuilder;
 
 /**
- * A range or a set of terms, or the terms of a wildcard, whose cost in a segment is the number of documents it counts,
- * see {@link #countSet} and {@link #countRange}. The cost that Lucene gives it can be about the size of the field when
+ * A range or a set of terms, whose cost in a segment is the number of documents it counts, see {@link #countSet} and
+ * {@link #countRange}. The cost that Lucene gives it can be about the size of the field when
  * a few documents match, so it would not lead a conjunction that it should lead.
  * <p>
  * Its scorer reads the postings of up to {@link SegmentMatcher#MAX_POSTINGS} terms as a disjunction, and builds a set
@@ -64,7 +64,7 @@ final class CountedTermsQuery extends Query
     static final int MAX_COUNTED_TERMS = 256;
 
     private final MultiTermQuery terms;
-    /** The values of a set, sorted, or null for a range or a wildcard. */
+    /** The values of a set, sorted, or null for a range. */
     @Nullable
     private final List<BytesRef> values;
     /** The range whose documents are the cost, or null for a set. */
@@ -89,14 +89,6 @@ final class CountedTermsQuery extends Query
     static CountedTermsQuery range(TermsBetweenQuery range)
     {
         return new CountedTermsQuery(range, null, range);
-    }
-
-    /**
-     * Its cost is that of all the terms among which the wildcard accepts some.
-     */
-    static CountedTermsQuery wildcard(WildcardTermsQuery wildcard)
-    {
-        return new CountedTermsQuery(wildcard, null, wildcard.range());
     }
 
     /**
@@ -259,11 +251,6 @@ final class CountedTermsQuery extends Query
         DocIdSet set()
         {
             return set;
-        }
-
-        boolean areOfWildcard()
-        {
-            return ((CountedTermsQuery) getWeight().getQuery()).terms instanceof WildcardTermsQuery;
         }
 
         @Override

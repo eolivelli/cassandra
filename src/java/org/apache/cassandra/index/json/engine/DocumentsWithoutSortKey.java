@@ -141,7 +141,7 @@ final class DocumentsWithoutSortKey
                     continue;
                 if (matcher == null)
                 {
-                    plan = query.plan(query.segment(stoppable, memory, true));
+                    plan = query.plan(query.segment(stoppable, memory, true, -1));
                     matcher = plan.open(segment.maxDoc());
                 }
                 if (matcher.check(document) == document)

@@ -28,7 +28,9 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import com.google.common.base.Strings;
 import org.junit.Test;
 
 import org.apache.cassandra.db.marshal.AbstractType;
@@ -635,5 +637,41 @@ public class JsonMatcherTest
     private static String cut(String text)
     {
         return text.length() > 200 ? text.substring(0, 200) + "..." : text;
+    }
+
+    @Test
+    public void testWildcard() throws Exception
+    {
+        for (int i = 0; i < KINDS.length; i++)
+        {
+            // the string, the uuid and the object id
+            boolean isString = i == 3 || i == 5 || i == 6;
+            assertOperator("$wildcard", null, "\"*\"", KINDS[i], isString);
+            assertOperator("$wildcard", null, "\"*\"", "[7," + KINDS[i] + ']', isString);
+            assertOperator("$wildcard", null, "\"*\"", "[[" + KINDS[i] + "]]", false);
+        }
+        assertOperator("$wildcard", null, "\"a*c\"", "\"abc\"", true);
+        // the case and the accents count
+        assertOperator("$wildcard", null, "\"a*c\"", "\"aBC\"", false);
+        assertOperator("$wildcard", null, "\"caf?\"", "\"caf\u00e9\"", true);
+        assertOperator("$wildcard", null, "\"cafe*\"", "\"caf\u00e9\"", false);
+        assertOperator("$wildcard", null, "\"b*\"", "[\"abc\",\"bc\"]", true);
+        rejects("{\"a\":{\"$wildcard\":\"*\"}}", "{}", "{\"b\":\"x\"}");
+        accepts("{\"$not\":{\"a\":{\"$wildcard\":\"*\"}}}", "{}", "{\"b\":\"x\"}");
+    }
+
+    /**
+     * The signal is asked inside the comparison of one string.
+     */
+    @Test
+    public void testWildcardOnALongStringIsStopped() throws Exception
+    {
+        String filter = "{\"a\":{\"$wildcard\":\"*" + Strings.repeat("?", 200) + "b*\"}}";
+        JsonMatcher matcher = Matchers.onReplica(filter, Int32Type.instance);
+        ByteBuffer document = Matchers.utf8("{\"a\":\"" + Strings.repeat("a", 1 << 20) + "\"}");
+        AtomicInteger questions = new AtomicInteger();
+        assertThatThrownBy(() -> matcher.matches(KEY, document,
+                                                 () -> questions.incrementAndGet() == 10))
+        .isInstanceOf(OperationStoppedException.class);
     }
 }

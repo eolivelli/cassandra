@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
+import com.datastax.driver.core.exceptions.ReadFailureException;
 import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.Before;
@@ -57,6 +58,7 @@ import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.BootStrapper;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexBuildInProgressException;
 import org.apache.cassandra.index.IndexStatusManager;
@@ -140,6 +142,11 @@ public class JsonQueryTest extends CQLTester
                                               "{\"filter\": {\"big\": {\"$lt\": 9007199254740993}}}",
                                               "{\"filter\": {\"long\": \"" + LONG_PREFIX + "1\"}}",
                                               "{\"filter\": {\"long\": {\"$gt\": \"" + LONG_PREFIX + "0\"}}}",
+                                              "{\"filter\": {\"name\": {\"$wildcard\": \"n1*\"}}}",
+                                              "{\"filter\": {\"name\": {\"$wildcard\": \"?2\"}}}",
+                                              "{\"filter\": {\"$not\": {\"name\": {\"$wildcard\": \"*1\"}}}}",
+                                              "{\"filter\": {\"tags\": {\"$wildcard\": \"*2\"}, \"flag\": true}}",
+                                              "{\"filter\": {\"long\": {\"$wildcard\": \"p*1\"}}}",
                                               "{\"filter\": {\"_id\": 7}}",
                                               "{\"filter\": {\"_id\": {\"$in\": [3, 4, 5000]}}}",
                                               "{\"filter\": {\"_id\": {\"$gt\": 30}, \"name\": \"n2\"}}" };
@@ -1063,5 +1070,65 @@ public class JsonQueryTest extends CQLTester
             index.reads().useClock(approxTime::now);
         }
         assertThat(keys(executeNet(select("k"), filter))).isEqualTo(expected);
+    }
+
+    /**
+     * A read whose patterns have more strings to read in a shard than allowed fails, unless its other conditions leave
+     * so few rows that the matcher reads them all; a count and a sort never leave the pattern to the matcher.
+     */
+    @Test
+    public void testPatternsWithTooManyStrings() throws Throwable
+    {
+        createTableAndIndex();
+        int rows = 3000 * live().queues().queues().size();
+        for (int k = 0; k < rows; k++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k,
+                    "{\"s\": \"s" + (k % 2 == 0 ? "a" : "b") + k + "e\", \"t\": \"t" + k + "\"}");
+        refresh();
+        String infix = "{\"s\": {\"$wildcard\": \"*5e\"}}";
+        String one = "{\"s\": {\"$wildcard\": \"*5e\"}, \"t\": \"t15\"}";
+        String many = "{\"s\": {\"$wildcard\": \"*5e\"}, \"t\": {\"$gte\": \"t\"}}";
+        String prefix = "{\"s\": {\"$wildcard\": \"sa*\"}}";
+        long maxTerms = settings().max_pattern_terms;
+        try
+        {
+            assertThat(executeNet(select("k", infix)).all()).hasSize(rows / 10);
+            assertThat(executeNet(select("json_index_count(doc)", infix)).one().getLong(0)).isEqualTo(rows / 10);
+
+            settings().max_pattern_terms = 1000;
+            assertThat(executeNet(select("k", one)).one().getInt(0)).isEqualTo(15);
+            // a range of the index, which has no such limit
+            assertThat(executeNet(select("k", prefix)).all()).hasSize(rows / 2);
+            for (String filter : List.of(infix, many, "{\"$not\": " + infix + '}'))
+                assertTooManyStrings(select("k", filter));
+            for (String filter : List.of(infix, one, many))
+                assertTooManyStrings(select("json_index_count(doc)", filter));
+            String sorted = "SELECT k FROM %s WHERE expr(" + indexName + ", '{\"filter\": " + one +
+                            ", \"sort\": {\"_id\": 1}}') LIMIT 10";
+            assertTooManyStrings(sorted);
+            for (String query : List.of(select("json_index_count(doc)", one), sorted))
+                assertThatThrownBy(() -> QueryProcessor.process(formatQuery(query),
+                                                               org.apache.cassandra.db.ConsistencyLevel.ONE))
+                .hasMessageContaining("json_index.max_pattern_terms");
+        }
+        finally
+        {
+            settings().max_pattern_terms = maxTerms;
+        }
+        assertThat(live().patternTermsRead()).isGreaterThan(2L * rows);
+        assertThat(executeNet(select("k", infix)).all()).hasSize(rows / 10);
+    }
+
+    private void assertTooManyStrings(String query)
+    {
+        int reason = RequestFailureReason.INDEX_RESULT_TOO_LARGE.codeForNativeProtocol();
+        assertThatThrownBy(() -> executeNet(query))
+        .isInstanceOfSatisfying(ReadFailureException.class,
+                                e -> assertThat(e.getFailuresMap().values()).containsOnly(reason));
+    }
+
+    private String select(String columns, String filter)
+    {
+        return "SELECT " + columns + " FROM %s WHERE expr(" + indexName + ", '{\"filter\": " + filter + "}')";
     }
 }

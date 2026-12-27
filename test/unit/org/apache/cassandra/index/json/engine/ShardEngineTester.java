@@ -191,6 +191,17 @@ public abstract class ShardEngineTester
         }
 
         @Override
+        public long maxPatternTerms()
+        {
+            return 10_000_000;
+        }
+
+        @Override
+        public void patternTermsRead(long terms)
+        {
+        }
+
+        @Override
         public String tableName()
         {
             return "keyspace.table";

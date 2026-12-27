@@ -200,10 +200,14 @@ public class RandomQueriesTest
                                      .isEqualTo(index.builder.prepare(parsed.filter, parsed.ids)
                                                              .bind(shard.queryPaths));
                     QueryDescription undecided = prepared.bindUndecided(shard.queryPaths);
+                    QueryDescription forMatcher = prepared.bindForMatcher(shard.queryPaths);
                     for (Row row : shard.rows)
                     {
                         check(seed, text, parsed, query, row, coverage);
                         checkUndecided(seed, text, parsed, query, undecided, row, index.maxExactBytes, coverage);
+                        assertThat(DescriptionMatcher.matches(forMatcher, row.document))
+                        .as("seed %d: %s on %s", seed, text, row.description)
+                        .isEqualTo(DescriptionMatcher.matches(query, row.document));
                     }
                 }
             }
@@ -247,6 +251,9 @@ public class RandomQueriesTest
                             }
                             assertThat(search(reader, query)).as("seed %d: %s", seed, text).isEqualTo(expected);
                         }
+                        Set<Bytes> candidates = searchForMatcher(reader, prepared.bindForMatcher(shard.queryPaths));
+                        assertThat(candidates).as("seed %d: %s", seed, text)
+                                              .containsAll(search(reader, prepared.bind(shard.queryPaths)));
                         compared++;
                     }
                 }
@@ -329,8 +336,18 @@ public class RandomQueriesTest
 
     private static Set<Bytes> search(ShardReader reader, QueryDescription query) throws IOException
     {
+        return search(reader, SearchRequest.builder(query, TokenIntervals.ALL, 1_000).build());
+    }
+
+    private static Set<Bytes> searchForMatcher(ShardReader reader, QueryDescription query) throws IOException
+    {
+        return search(reader, SearchRequest.builder(query, TokenIntervals.ALL, 1_000).mayLeaveMembersOut().build());
+    }
+
+    private static Set<Bytes> search(ShardReader reader, SearchRequest request) throws IOException
+    {
         Set<Bytes> keys = new TreeSet<>();
-        try (SearchCursor cursor = reader.search(SearchRequest.builder(query, TokenIntervals.ALL, 1_000).build()))
+        try (SearchCursor cursor = reader.search(request))
         {
             while (cursor.next())
                 keys.add(cursor.key());
@@ -801,7 +818,7 @@ public class RandomQueriesTest
             if (random.nextInt(10) == 0)
                 return idCondition(random);
             String path = quote(PATHS[random.nextInt(PATHS.length)]);
-            switch (random.nextInt(15))
+            switch (random.nextInt(17))
             {
                 case 0:
                     return path + ':' + literal(random);
@@ -841,9 +858,42 @@ public class RandomQueriesTest
                     String string = strings[random.nextInt(strings.length)];
                     return path + (random.nextBoolean() ? ":{\"$ne\":" + string + '}' : ":{\"$nin\":[" + string + "]}");
                 }
+                case 15:
+                case 16:
+                    return path + ":{\"$wildcard\":" + quote(pattern(random)) + '}';
                 default:
                     return path + ':' + ordered(random);
             }
+        }
+
+        /**
+         * A string of the documents, with wildcards in place of some characters or beside them.
+         */
+        private String pattern(Random random)
+        {
+            String string = strings[random.nextInt(strings.length)];
+            // some are written as an object with their text
+            string = string.substring(string.lastIndexOf(':') + 1).replace("\"", "").replace("}", "");
+            int kind = random.nextInt(4);
+            if (kind == 0)
+                return string.substring(0, random.nextInt(string.length() + 1)) + '*';
+            if (kind == 1)
+                return '*' + string.substring(random.nextInt(string.length() + 1));
+            StringBuilder pattern = new StringBuilder();
+            for (int i = 0; i < string.length(); i++)
+            {
+                int choice = random.nextInt(string.length() + 3);
+                if (choice == 0)
+                    pattern.append('*');
+                else if (choice == 1)
+                    pattern.append('?');
+                else
+                    pattern.append(string.charAt(i));
+                // an escaped character that no string has
+                if (choice == 2 && random.nextInt(4) == 0)
+                    pattern.append("\\\\*");
+            }
+            return pattern.toString();
         }
 
         private String idCondition(Random random)
@@ -1091,6 +1141,17 @@ public class RandomQueriesTest
 
         @Override
         public void readInReducedMode()
+        {
+        }
+
+        @Override
+        public long maxPatternTerms()
+        {
+            return 10_000_000;
+        }
+
+        @Override
+        public void patternTermsRead(long terms)
         {
         }
     }

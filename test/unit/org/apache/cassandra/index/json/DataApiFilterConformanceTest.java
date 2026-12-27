@@ -411,6 +411,51 @@ public class DataApiFilterConformanceTest extends CQLTester
                 .run();
     }
 
+    /** The index alone has it. */
+    @Test
+    public void testWildcard() throws Throwable
+    {
+        String unknown = "an unknown operator";
+        String prefix = "p".repeat(1023);
+        values().doc("star", "{'v': 'a*c'}")
+                .doc("backslash", "{'v': 'a\\\\c'}")
+                .doc("accent", "{'v': 'caf\u00e9'}")
+                .doc("words", "{'v': 'The son of the smith'}")
+                .doc("cut", "{'v': '" + prefix + "\u20acson'}")
+                .doc("cutToo", "{'v': ['" + prefix + "\u20acmith']}")
+                .doc("nested", "{'v': [['abc']]}")
+                .different(unknown, "{'v': {'$wildcard': 'a*'}}", "text", "array", "star", "backslash")
+                .different(unknown, "{'v': {'$wildcard': 'a?c'}}", "text", "array", "star", "backslash")
+                .different(unknown, "{'v': {'$wildcard': 'a\\\\*c'}}", "star")
+                .different(unknown, "{'v': {'$wildcard': 'a\\\\\\\\*'}}", "backslash")
+                .different(unknown, "{'v': {'$wildcard': 'abc'}}", "text", "array")
+                .different(unknown, "{'v': {'$wildcard': ''}}", "empty")
+                .different(unknown, "{'v': {'$wildcard': '?'}}", "digit")
+                .different(unknown, "{'v': {'$wildcard': 'caf?'}}", "accent")
+                .different(unknown, "{'v': {'$wildcard': 'cafe*'}}")
+                .different(unknown, "{'v': {'$wildcard': '*Son*'}}")
+                .different(unknown, "{'v': {'$wildcard': '*son*'}}", "words", "cut")
+                .different(unknown, "{'v': {'$wildcard': '*son'}}", "cut")
+                .different(unknown, "{'v': {'$wildcard': 'p*mith'}}", "cutToo")
+                .different(unknown, "{'v': {'$wildcard': 'p*'}}", "cut", "cutToo")
+                .different(unknown, "{'v': {'$wildcard': '2f*-*ab'}}", "uuid")
+                .different(unknown, "{'v': {'$wildcard': '*'}}", "text", "upper", "empty", "digit", "uuid", "objectId",
+                           "array", "star", "backslash", "accent", "words", "cut", "cutToo")
+                .different(unknown, "{'$not': {'v': {'$wildcard': '*'}}}", "five", "fiveDecimal", "fraction",
+                           "negative", "true", "false", "null", "date", "millis", "nullArray", "emptyArray", "object",
+                           "emptyObject", "missing", "nested")
+                .different(unknown, "{'$not': {'v': {'$wildcard': '*?*'}}, 'v': {'$wildcard': '*'}}", "empty")
+                .different(unknown, "{'$and': [{'v': {'$wildcard': '*s*'}}, {'$not': {'v': {'$wildcard': '*son'}}}]}",
+                           "words")
+                .different(unknown, "{'v': {'$wildcard': 'a*', '$ne': 'abc'}}", "star", "backslash")
+                .different(unknown, "{'$or': [{'v': {'$wildcard': '*b?'}}, {'v': 5.5}]}", "text", "array", "fraction")
+                .different(unknown, "{'other': {'$wildcard': '*'}}")
+                .refused("{'v': {'$wildcard': 'a\\\\b'}}", "A backslash must be followed by")
+                .refused("{'v': {'$wildcard': 5}}", "Not a string with a pattern")
+                .refused("{'_id': {'$wildcard': 'a*'}}", "The operator is not accepted on _id")
+                .run();
+    }
+
     @Test
     public void testRanges() throws Throwable
     {

@@ -63,6 +63,7 @@ import org.apache.cassandra.index.json.engine.SearchCursor;
 import org.apache.cassandra.index.json.engine.SearchRequest;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.engine.TooManyTermsException;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.net.ParamType;
@@ -367,6 +368,11 @@ final class JsonSearcher implements Index.Searcher
                 command.abort();
                 throw new QueryCancelledException(command);
             }
+            catch (TooManyTermsException e)
+            {
+                close();
+                throw IndexReads.tooManyTerms(table, expression);
+            }
             catch (IOException e)
             {
                 close();
@@ -523,8 +529,9 @@ final class JsonSearcher implements Index.Searcher
             long left = Math.max(1, maxVisited - visited);
             // the paths are read after the reader, so that they cover every document it sees
             int rowLimit = request == null ? command.limits().count() : request.rowLimit;
-            SearchRequest search = SearchRequest.builder(query.bind(part.shard.dedicatedPaths()), part.tokens,
-                                                         Math.max(MIN_WINDOW_MATCHES, rowLimit))
+            SearchRequest search = SearchRequest.builder(query.bindForMatcher(part.shard.dedicatedPaths()),
+                                                         part.tokens, Math.max(MIN_WINDOW_MATCHES, rowLimit))
+                                                .mayLeaveMembersOut()
                                                 .maxVisited(left)
                                                 .stopped(stop)
                                                 .build();

@@ -89,7 +89,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "Pressure",
                                                             "QueueDelay",
                                                             "QueueUsedPercent",
-                                                            "ReadsInReducedMode",
+                                                            "PatternTermsRead", "ReadsInReducedMode",
                                                             "RefreshLag",
                                                             "RefreshReadFailures",
                                                             "RejectedDocuments",
@@ -115,7 +115,7 @@ public class JsonIndexMetricsTest extends CQLTester
                         "OrphanedDirectories|PurgeSuspended|GenerationBuildPaused|Build(Progress|Stalled)|" +
                         "FreeSpaceMargin|BudgetUsedPercent|ReaderStateBytes|LiveDocsBytes|MappedFiles|" +
                         "Queries(Failed)?|DegradedReads|StaleEntriesNotRepaired|Status(EntriesOmitted|NotSent)|" +
-                        "PatternTermsRead|ActiveSearches|SearchesRefused|" +
+                        "ActiveSearches|SearchesRefused|" +
                         "Search(Messages|Rounds|FetchedRows|Continuations|MovedAttempts|EntriesDropped|" +
                         "IncompleteRanges|Latency|FetchLatency|QueueTime)|Disabled|UnreadableFormat|Vector.*");
 
@@ -413,6 +413,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("RefreshReadFailures", 8L),
                                                      Map.entry("FailedShards", 9L),
                                                      Map.entry("ReadsInReducedMode", 10L),
+                                                     Map.entry("PatternTermsRead", 16L),
                                                      Map.entry("BuildFailures", 11L),
                                                      Map.entry("UnindexedRanges", 12L),
                                                      Map.entry("RowsReadByBuilds", 13L),
@@ -574,6 +575,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public long placeholders()
         {
             return 15;
+        }
+
+        @Override
+        public long patternTermsRead()
+        {
+            return 16;
         }
 
         @Override

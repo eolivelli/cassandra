@@ -66,6 +66,9 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
 
         long readsInReducedMode();
 
+        /** @return the terms read for patterns */
+        long patternTermsRead();
+
         /** @return the token ranges that the reads report as not indexed */
         int unindexedRanges();
     }
@@ -98,6 +101,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         gauge("StartupRebuilds", open, Shards::startupRebuilds);
         gauge("Placeholders", open, Shards::placeholders);
         gauge("ReadsInReducedMode", open, Shards::readsInReducedMode);
+        gauge("PatternTermsRead", open, Shards::patternTermsRead);
         gauge("UnindexedRanges", open, Shards::unindexedRanges);
     }
 

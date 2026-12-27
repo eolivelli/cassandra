@@ -25,6 +25,8 @@ public final class FilterLimits
     private static final int MAX_IN_VALUES = 1_000;
     private static final int MAX_PROPERTIES = 100;
     private static final int MAX_OBJECTS = 1_000;
+    private static final int MAX_PATTERNS = 16;
+    private static final int MAX_PATTERN_BYTES = 1_000;
 
     /**
      * For an expression that another node has checked with its own settings. Each {@code $and}, {@code $or} and
@@ -34,12 +36,16 @@ public final class FilterLimits
                                                 .maxProperties(MAX_PROPERTIES)
                                                 .maxObjects(MAX_OBJECTS)
                                                 .maxDepth(MAX_OBJECTS)
+                                                .maxPatterns(MAX_PATTERNS)
+                                                .maxPatternBytes(MAX_PATTERN_BYTES)
                                                 .build();
 
     public final int maxInValues;
     public final int maxProperties;
     public final int maxObjects;
     public final int maxDepth;
+    public final int maxPatterns;
+    public final int maxPatternBytes;
 
     private FilterLimits(Builder builder)
     {
@@ -47,6 +53,8 @@ public final class FilterLimits
         maxProperties = builder.maxProperties;
         maxObjects = builder.maxObjects;
         maxDepth = builder.maxDepth;
+        maxPatterns = builder.maxPatterns;
+        maxPatternBytes = builder.maxPatternBytes;
     }
 
     /**
@@ -63,6 +71,8 @@ public final class FilterLimits
         private int maxProperties = 64;
         private int maxObjects = 256;
         private int maxDepth = 16;
+        private int maxPatterns = 4;
+        private int maxPatternBytes = 256;
 
         private Builder()
         {
@@ -99,6 +109,20 @@ public final class FilterLimits
             return this;
         }
 
+        /** Operators with a pattern, which count among all the operators too: at most 16. */
+        public Builder maxPatterns(int limit)
+        {
+            maxPatterns = limit;
+            return this;
+        }
+
+        /** Bytes of one pattern as it is written, in UTF-8: at most 1,000. */
+        public Builder maxPatternBytes(int limit)
+        {
+            maxPatternBytes = limit;
+            return this;
+        }
+
         /**
          * @throws IllegalArgumentException if a limit is not positive or is above its maximum
          */
@@ -108,6 +132,8 @@ public final class FilterLimits
             checkRange("maxProperties", maxProperties, MAX_PROPERTIES);
             checkRange("maxObjects", maxObjects, MAX_OBJECTS);
             checkRange("maxDepth", maxDepth, Integer.MAX_VALUE);
+            checkRange("maxPatterns", maxPatterns, MAX_PATTERNS);
+            checkRange("maxPatternBytes", maxPatternBytes, MAX_PATTERN_BYTES);
             return new FilterLimits(this);
         }
 

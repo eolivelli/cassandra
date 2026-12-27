@@ -23,11 +23,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
+import com.google.common.base.Strings;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The patterns against regular expressions on the characters. In the text of a pattern of these tests {@code *} and
@@ -75,7 +78,7 @@ public class WildcardPatternTest
      */
     private static boolean matches(WildcardPattern pattern, byte[] string)
     {
-        return pattern.matches(padded(string), 1, string.length);
+        return pattern.matches(padded(string), 1, string.length, new WildcardPattern.Steps(() -> false));
     }
 
     private static boolean canMatchAfter(WildcardPattern pattern, byte[] start)
@@ -200,6 +203,67 @@ public class WildcardPatternTest
                 assertThat(canMatchAfter(pattern, Arrays.copyOf(encoded, length))).as(context).isTrue();
         }
         assertThat(found).isBetween(RUNS / 10, RUNS - RUNS / 10);
+    }
+
+    /**
+     * Literal pieces and pieces with a wildcard for a character between two wildcards for a sequence, over two letters,
+     * so that a piece begins again inside a place where it does not end.
+     */
+    @Test
+    public void testPiecesThatOverlapThemselves()
+    {
+        List<String> strings = texts(List.of("a", "b"), 10);
+        for (String piece : texts(List.of("a", "b"), 5))
+        {
+            for (String text : List.of('*' + piece + '*', "*a?" + piece + '*', '*' + piece + "*ab*" + piece))
+            {
+                Pattern regex = regex(text);
+                WildcardPattern pattern = pattern(text);
+                for (String string : strings)
+                {
+                    if (matches(pattern, utf8(string)) != regex.matcher(string).matches())
+                        throw new AssertionError(text + " on " + string);
+                }
+            }
+        }
+    }
+
+    /**
+     * A literal piece costs the length of the string, and any other one asks the signal inside the string.
+     */
+    @Test
+    public void testLongStrings()
+    {
+        byte[] string = new byte[4 << 20];
+        Arrays.fill(string, (byte) 'a');
+        String piece = Strings.repeat("a", 254);
+        for (String text : List.of("*" + piece + "b*", "*" + Strings.repeat("ab", 127) + "*"))
+        {
+            AtomicLong questions = new AtomicLong();
+            boolean matches = pattern(text).matches(string, 0, string.length, new WildcardPattern.Steps(() -> {
+                questions.incrementAndGet();
+                return false;
+            }));
+            assertThat(matches).isFalse();
+            assertThat(questions).as(text).hasValue(string.length >> 16);
+        }
+        for (String text : List.of("*?" + piece + "b*", "*" + Strings.repeat("?", 254) + "b*"))
+        {
+            AtomicLong questions = new AtomicLong();
+            WildcardPattern.Steps steps = new WildcardPattern.Steps(() -> questions.incrementAndGet() == 3);
+            assertThatThrownBy(() -> pattern(text).matches(string, 0, string.length, steps))
+            .isInstanceOf(OperationStoppedException.class);
+            assertThat(questions).hasValue(3);
+        }
+    }
+
+    @Test
+    public void testPrefix()
+    {
+        for (String text : List.of("*", "ab*", "a**"))
+            assertThat(pattern(text).isPrefix()).as(text).isTrue();
+        for (String text : List.of("", "ab", "a?*", "*b", "a*b", "a*b*", "?"))
+            assertThat(pattern(text).isPrefix()).as(text).isFalse();
     }
 
     @Test

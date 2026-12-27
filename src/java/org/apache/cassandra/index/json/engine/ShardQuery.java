@@ -136,10 +136,12 @@ final class ShardQuery extends Query
     /**
      * @param tracker told of the weights that the plans of the segment make, and of the matchers they open and release
      * @param isReopened whether the plan is opened many times, see {@link SegmentMatcher#leaf}
+     * @param wanted about the documents that the search still looks at in the segment, when it may leave out the
+     * members for which {@link QueryDescription.And#mayBeLeftOut} is true, otherwise -1
      */
-    Segment segment(LeafReader segment, SegmentMatcher.Tracker tracker, boolean isReopened)
+    Segment segment(LeafReader segment, SegmentMatcher.Tracker tracker, boolean isReopened, long wanted)
     {
-        return new Segment(segment, tracker, isReopened);
+        return new Segment(segment, tracker, isReopened, wanted);
     }
 
     /**
@@ -159,9 +161,11 @@ final class ShardQuery extends Query
         private final LeafReaderContext context;
         private final SegmentMatcher.Tracker tracker;
         private final boolean isReopened;
+        private final long wanted;
 
-        private Segment(LeafReader segment, SegmentMatcher.Tracker tracker, boolean isReopened)
+        private Segment(LeafReader segment, SegmentMatcher.Tracker tracker, boolean isReopened, long wanted)
         {
+            this.wanted = wanted;
             this.isReopened = isReopened;
             this.searcher = new IndexSearcher(segment);
             searcher.setQueryCache(null);
@@ -282,7 +286,7 @@ final class ShardQuery extends Query
         @Override
         public Node visitWildcard(QueryDescription.Wildcard query)
         {
-            return field(query);
+            return segment -> new WildcardPlan(query, segment.context.reader(), segment.tracker);
         }
 
         @Override
@@ -323,6 +327,8 @@ final class ShardQuery extends Query
                 return members.get(0);
             return segment -> SegmentMatcher.and(segment.members(members),
                                                  Math.max(CHEAP, segment.documents() >> CHEAP_SHIFT),
+                                                 segment.wanted < 0 ? member -> false : query::mayBeLeftOut,
+                                                 segment.wanted,
                                                  segment.tracker);
         }
 
@@ -377,7 +383,7 @@ final class ShardQuery extends Query
         @Override
         public Scorer scorer(LeafReaderContext segment) throws IOException
         {
-            SegmentMatcher.Plan plan = plan(segment(segment.reader(), SegmentMatcher.Tracker.NONE, false));
+            SegmentMatcher.Plan plan = plan(segment(segment.reader(), SegmentMatcher.Tracker.NONE, false, -1));
             if (plan == SegmentMatcher.NONE)
                 return null;
             Candidates candidates = new Candidates(plan.open(Long.MAX_VALUE), segment.reader().maxDoc());

@@ -16,27 +16,47 @@
 
 package org.apache.cassandra.index.json.engine;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /**
  * A pattern over the UTF-8 form of whole strings: literal bytes, wildcards for one character, which is one code point,
  * and wildcards for any sequence of characters, the empty one included. Two patterns whose runs of wildcards mean the
  * same are equal.
  * <p>
- * A string costs at most as many steps as the length of the pattern times that of the string.
+ * What comes before the first wildcard for a sequence is compared at the start of the string and what comes after the
+ * last one at its end; each piece between two of them is found at its first place after the one before it. A string
+ * costs as many steps as its length for each literal piece, whatever the length of the piece, and at most the length of
+ * the piece times that of the string for a piece with a wildcard for one character.
  */
 public final class WildcardPattern
 {
     /** The symbols below are literal bytes. */
     private static final short ANY_CHARACTER = 0x100;
     private static final short ANY_STRING = 0x101;
+    private static final int NOT_FOUND = -1;
 
     /** No {@link #ANY_STRING} comes before another wildcard. */
     private final short[] symbols;
+    /** What is between the wildcards for a sequence, one more than these; none is empty but the first and the last. */
+    private final Piece[] pieces;
 
     private WildcardPattern(short[] symbols)
     {
         this.symbols = symbols;
+        List<Piece> pieces = new ArrayList<>();
+        int start = 0;
+        for (int i = 0; i <= symbols.length; i++)
+        {
+            if (i == symbols.length || symbols[i] == ANY_STRING)
+            {
+                pieces.add(new Piece(Arrays.copyOfRange(symbols, start, i)));
+                start = i + 1;
+            }
+        }
+        this.pieces = pieces.toArray(new Piece[0]);
     }
 
     public static Builder builder()
@@ -47,7 +67,7 @@ public final class WildcardPattern
     /**
      * @return the bytes before the first wildcard, with which every string that matches begins
      */
-    Bytes literalStart()
+    public Bytes literalStart()
     {
         int length = 0;
         while (length < symbols.length && symbols[length] < ANY_CHARACTER)
@@ -59,50 +79,34 @@ public final class WildcardPattern
     }
 
     /**
-     * @param string holds the whole string, in UTF-8
+     * @return whether every string that begins with the {@link #literalStart} matches, and no other one
      */
-    public boolean matches(byte[] string, int offset, int length)
+    public boolean isPrefix()
+    {
+        return pieces.length == 2 && pieces[1].symbols.length == 0 && !pieces[0].hasAnyCharacter;
+    }
+
+    /**
+     * @param string holds the whole string, in UTF-8
+     * @param steps asks whether to stop
+     */
+    public boolean matches(byte[] string, int offset, int length, Steps steps)
     {
         int end = offset + length;
-        int position = offset;
-        int symbol = 0;
-        // after the last wildcard for a sequence that was passed, and where the string goes on after its sequence
-        int retrySymbol = -1;
-        int retryPosition = -1;
-        while (position < end)
+        int position = pieces[0].matchAt(string, offset, end, steps);
+        if (pieces.length == 1)
+            return position == end;
+        if (position == NOT_FOUND)
+            return false;
+        int last = pieces.length - 1;
+        end = pieces[last].matchBefore(string, position, end, steps);
+        for (int i = 1; i < last && end != NOT_FOUND; i++)
         {
-            int wanted = symbol < symbols.length ? symbols[symbol] : -1;
-            if (wanted == ANY_STRING)
-            {
-                symbol++;
-                if (symbol == symbols.length)
-                    return true;
-                retrySymbol = symbol;
-                retryPosition = position;
-            }
-            else if (wanted == ANY_CHARACTER)
-            {
-                symbol++;
-                position = afterCharacter(string, position, end);
-            }
-            else if (wanted == (string[position] & 0xFF))
-            {
-                symbol++;
-                position++;
-            }
-            else if (retrySymbol >= 0)
-            {
-                symbol = retrySymbol;
-                position = ++retryPosition;
-            }
-            else
-            {
+            position = pieces[i].find(string, position, end, steps);
+            if (position == NOT_FOUND)
                 return false;
-            }
         }
-        if (symbol < symbols.length && symbols[symbol] == ANY_STRING)
-            symbol++;
-        return symbol == symbols.length;
+        return end != NOT_FOUND;
     }
 
     /**
@@ -133,6 +137,148 @@ public final class WildcardPattern
         while (next < end && (string[next] & 0xC0) == 0x80)
             next++;
         return next;
+    }
+
+    /**
+     * Literal bytes, which are whole characters, and wildcards for one character.
+     */
+    private static final class Piece
+    {
+        private final short[] symbols;
+        private final boolean hasAnyCharacter;
+        /**
+         * For each number of bytes of a literal piece, the length of the longest part of the piece, shorter than them,
+         * that both begins the piece and ends these bytes.
+         */
+        private final int[] borders;
+
+        private Piece(short[] symbols)
+        {
+            this.symbols = symbols;
+            boolean hasAnyCharacter = false;
+            for (short symbol : symbols)
+                hasAnyCharacter |= symbol == ANY_CHARACTER;
+            this.hasAnyCharacter = hasAnyCharacter;
+            this.borders = hasAnyCharacter ? null : borders(symbols);
+        }
+
+        private static int[] borders(short[] symbols)
+        {
+            int[] borders = new int[symbols.length + 1];
+            int border = 0;
+            for (int i = 1; i < symbols.length; i++)
+            {
+                while (border > 0 && symbols[i] != symbols[border])
+                    border = borders[border];
+                if (symbols[i] == symbols[border])
+                    border++;
+                borders[i + 1] = border;
+            }
+            return borders;
+        }
+
+        /**
+         * @return where the string goes on after the piece, when it has the piece at the position
+         */
+        private int matchAt(byte[] string, int position, int end, Steps steps)
+        {
+            for (short symbol : symbols)
+            {
+                steps.next();
+                if (position == end)
+                    return NOT_FOUND;
+                if (symbol == ANY_CHARACTER)
+                    position = afterCharacter(string, position, end);
+                else if (symbol == (string[position] & 0xFF))
+                    position++;
+                else
+                    return NOT_FOUND;
+            }
+            return position;
+        }
+
+        /**
+         * @param start the piece does not begin before it
+         * @return where the piece begins, when the string has it just before the end
+         */
+        private int matchBefore(byte[] string, int start, int end, Steps steps)
+        {
+            int position = end;
+            for (int i = symbols.length - 1; i >= 0; i--)
+            {
+                steps.next();
+                if (position == start)
+                    return NOT_FOUND;
+                position--;
+                if (symbols[i] == ANY_CHARACTER)
+                {
+                    while (position > start && (string[position] & 0xC0) == 0x80)
+                        position--;
+                }
+                else if (symbols[i] != (string[position] & 0xFF))
+                {
+                    return NOT_FOUND;
+                }
+            }
+            return position;
+        }
+
+        /**
+         * @return where the string goes on after the first place of the piece at or after the start
+         */
+        private int find(byte[] string, int start, int end, Steps steps)
+        {
+            if (hasAnyCharacter)
+            {
+                for (int from = start; from < end; from = afterCharacter(string, from, end))
+                {
+                    int position = matchAt(string, from, end, steps);
+                    if (position != NOT_FOUND)
+                        return position;
+                }
+                return NOT_FOUND;
+            }
+            int matched = 0;
+            for (int position = start; position < end; position++)
+            {
+                steps.next();
+                while (matched > 0 && symbols[matched] != (string[position] & 0xFF))
+                    matched = borders[matched];
+                if (symbols[matched] == (string[position] & 0xFF))
+                    matched++;
+                if (matched == symbols.length)
+                    return position + 1;
+            }
+            return NOT_FOUND;
+        }
+    }
+
+    /**
+     * Counts the steps of comparisons, over any number of strings, to ask from time to time whether to stop.
+     */
+    public static final class Steps
+    {
+        private static final int BETWEEN_CHECKS = 1 << 16;
+
+        private final BooleanSupplier stopped;
+        private int left = BETWEEN_CHECKS;
+
+        public Steps(BooleanSupplier stopped)
+        {
+            this.stopped = stopped;
+        }
+
+        /**
+         * @throws OperationStoppedException if {@code stopped}, asked every 65,536 steps, says so
+         */
+        private void next()
+        {
+            if (--left > 0)
+                return;
+            left = BETWEEN_CHECKS;
+            if (stopped.getAsBoolean())
+                throw new OperationStoppedException();
+        }
     }
 
     @Override
