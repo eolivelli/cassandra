@@ -1038,6 +1038,17 @@ Estimates per document, to be measured:
 - **A value that is not indexed** ([section 5.1](03-CQL.md)) costs its parsing only. Documents of 1.3 KB with 100 numbers
   and strings, 90 of them excluded, took 35 µs instead of 212 µs each to parse, build and write in a shard, and 207
   bytes of index instead of 1,554 (measured, one thread, no Cassandra write).
+- **A value path** ([section 5.1](03-CQL.md)) costs the member terms of its object. To parse, build and write the
+  reference documents in a shard, with and without one of their objects as a value path (measured: CPU time of one
+  thread, medians of 41 pairs of runs, one segment of 40,000 or 10,000 documents, no merges and no Cassandra write, on a
+  machine that ran other work, so the times are high and vary by a third; the bytes are exact):
+
+  | Document, value path | Without | With |
+  | :--- | :--- | :--- |
+  | 1 KB, 20 paths; `customer`, 5 members | 132 µs, 1,168 bytes | 138 µs, 1,222 bytes |
+  | 4 KB, 200 paths; `a`, 20 members | 476 µs, 4,333 bytes | 551 µs, 4,503 bytes |
+
+  So 9 to 11 bytes per member, and about 4 µs in the wide document. The 6 µs of the small one are within the noise.
 - 20,000 documents per second per node of the second reference need 6 to 10 indexer threads.
 - **Ceiling per shard**: one thread applies about 7,000 to 16,000 reference documents per second, or 2,000 to 3,000
   wide ones; two threads twice that. A token range that receives more is refused by its coordinators, whatever the
