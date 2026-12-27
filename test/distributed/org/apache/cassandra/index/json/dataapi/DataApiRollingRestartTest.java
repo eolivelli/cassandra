@@ -47,8 +47,8 @@ import org.apache.cassandra.distributed.shared.ClusterUtils;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Restarts of the three nodes, one after the other, each once the index of the one before is built again, as the nodes
- * lose the journals of their indexes: the clients of the other nodes get right answers all the time.
+ * Restarts of the three nodes, one after the other, each once the index of the one before is built: the clients of the
+ * other nodes get right answers all the time.
  */
 public class DataApiRollingRestartTest extends DataApiClusterTester
 {
@@ -67,13 +67,32 @@ public class DataApiRollingRestartTest extends DataApiClusterTester
     private volatile String phase = "all up";
 
     @FunctionalInterface
+    private interface Restart
+    {
+        void run(Cluster cluster, int node) throws IOException;
+    }
+
+    @FunctionalInterface
     private interface Request<T>
     {
         T send(Client client);
     }
 
+    /** The index of each node is built as soon as it is up, without a build. */
     @Test
     public void testRollingRestart() throws Throwable
+    {
+        testRollingRestart(this::restart);
+    }
+
+    /** The nodes lose the journals of their indexes, which are then built again from the whole table. */
+    @Test
+    public void testRollingRestartWithoutJournals() throws Throwable
+    {
+        testRollingRestart(this::restartWithoutJournal);
+    }
+
+    private void testRollingRestart(Restart restart) throws Throwable
     {
         try (Cluster cluster = startCluster(config -> {}))
         {
@@ -102,7 +121,7 @@ public class DataApiRollingRestartTest extends DataApiClusterTester
                 }
                 awaitFinds();
                 for (int node = 1; node <= NODES; node++)
-                    restart(cluster, node);
+                    restart.run(cluster, node);
                 phase = "all up again";
                 // reads that need every replica
                 for (Client client : clients)
@@ -127,7 +146,40 @@ public class DataApiRollingRestartTest extends DataApiClusterTester
         }
     }
 
-    private void restart(Cluster cluster, int node) throws IOException
+    private void restart(Cluster cluster, int node)
+    {
+        IInvokableInstance instance = cluster.get(node);
+        locks.get(node - 1).writeLock().lock();
+        try
+        {
+            clients.get(node - 1).close();
+            phase = "node " + node + " stops";
+            long mark = instance.logs().mark();
+            // a build would last longer than the start
+            slowBuilds(instance);
+            ClusterUtils.stopUnchecked(instance);
+            awaitSeen(cluster, node, "Down");
+            phase = "node " + node + " is down";
+            awaitFinds();
+            phase = "node " + node + " starts";
+            instance.startup();
+            assertThat(indexStatus(instance)).isEqualTo("BUILD_SUCCEEDED");
+            awaitSeen(cluster, node, "Up");
+            clients.set(node - 1, new Client(cluster, node));
+            assertThat(clients.get(node - 1).find(filter("{'group': 1}"))).hasSize(GROUP_SIZE);
+            awaitBuilt(clients.get(node % NODES), instance);
+            awaitBuilt(clients.get((node + 1) % NODES), instance);
+            assertThat(instance.logs().grep(mark, "is built again from|Built the JSON index of").getResult()).isEmpty();
+        }
+        finally
+        {
+            locks.get(node - 1).writeLock().unlock();
+        }
+        phase = "node " + node + " is back";
+        awaitFinds();
+    }
+
+    private void restartWithoutJournal(Cluster cluster, int node) throws IOException
     {
         IInvokableInstance instance = cluster.get(node);
         Client observer = clients.get(node % NODES);
