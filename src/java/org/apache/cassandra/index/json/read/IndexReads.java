@@ -634,17 +634,21 @@ public final class IndexReads
      * @param table of this index
      * @param deadlineNanos of the request
      * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression, or if no shard is open
+     * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when the index
+     * is not queryable on this node: the search does not wait to be refused
      */
     @Nullable
-    Future<?> readiness(TableMetadata table, SortRequest request, long deadlineNanos)
+    Future<?> readiness(ColumnFamilyStore table, SortRequest request, long deadlineNanos)
     {
         if (request.continueAfter != null)
             return null;
-        JsonExpression expression = (JsonExpression) customExpressionForReplica(table, request.expression);
+        TableMetadata metadata = table.metadata();
+        JsonExpression expression = (JsonExpression) customExpressionForReplica(metadata, request.expression);
         if (!expression.ids().expression().waitsForRefresh())
             return null;
+        table.indexManager.checkQueryability(index);
         TokenIntervals tokens = request.tokens;
-        return openShards(table).awaitVisible(shard -> ReadRanges.intersect(shard.lastCommit().slice(), tokens),
+        return openShards(metadata).awaitVisible(shard -> ReadRanges.intersect(shard.lastCommit().slice(), tokens),
                                               nanoTime() - request.elapsedNanos,
                                               deadlineNanos);
     }
@@ -671,7 +675,8 @@ public final class IndexReads
             throw unavailable(metadata, "the expression of the index " + index.getIndexMetadata().name +
                                         " has no sort");
         TokenIntervals tokens = replicated.get(table.keyspace);
-        // after the tokens: a node that gets those of another one has an index to build, and coordinators may not know
+        // what the index lacks is looked at after the tokens, and before the readers: a node can get some tokens before
+        // it has indexed their rows
         table.indexManager.checkQueryability(index);
         return new SortSearch(table, request, expression, openShards(metadata), tokens, queries, space, maxTasks,
                               stopped);

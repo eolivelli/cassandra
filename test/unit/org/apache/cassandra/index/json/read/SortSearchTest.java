@@ -210,10 +210,32 @@ public class SortSearchTest extends CQLTester
         indexes.reportIndexBuilding(index);
         assertThat(failure(request(BY_AGE, null, null, 10, MIB)))
             .isEqualTo(RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
+        Outcome waiting = start(waitingRequest());
+        runAll();
+        assertThat(waiting.failure).isEqualTo(RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
         indexes.reportIndexFailed(index);
         assertThat(failure(request(BY_AGE, null, null, 10, MIB))).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
         indexes.reportIndexBuilt(index);
-        assertThat(answer(request(BY_AGE, null, null, 10, MIB)).entries).hasSize(10);
+        SortAnswer first = answer(request(BY_AGE, null, null, 10, MIB));
+        assertThat(first.entries).hasSize(10);
+
+        // the build starts after the request has come, after the first answer, or while the search waits for a refresh
+        Outcome queued = start(request(BY_AGE, null, null, 10, MIB));
+        indexes.reportIndexBuilding(index);
+        runAll();
+        assertThat(queued.failure).isEqualTo(RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
+        assertThat(failure(request(BY_AGE, null, first.bound, 10, MIB)))
+            .isEqualTo(RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
+        indexes.reportIndexBuilt(index);
+        write(ROWS, document(ROWS));
+        Outcome parked = start(waitingRequest());
+        runAll();
+        assertThat(parked.calls).isZero();
+        indexes.reportIndexBuilding(index);
+        refresh();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !started.isEmpty());
+        runAll();
+        assertThat(parked.failure).isEqualTo(RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
     }
 
     /** Waits until the indexer threads have applied what the shards have queued, which no reader shows yet. */
@@ -419,6 +441,14 @@ public class SortSearchTest extends CQLTester
         assertThat(answer.excluded).hasSize(1);
         assertThat(answer.excluded.get(0).reason).isEqualTo(NOT_INDEXED);
         assertThat(answer.excluded.get(0).tokens).isEqualTo(unbuilt);
+        // a continuation too, also when the sstable came after the first answer
+        index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
+        SortPosition bound = answer(request(BY_AGE, null, null, 50, MIB)).bound;
+        index.lifecycle().shards().builds().unbuilt().add(Map.of(sstable, unbuilt));
+        SortAnswer next = answer(request(BY_AGE, null, bound, 1000, MIB));
+        assertThat(keys(next)).isNotEmpty().allMatch(k -> !unbuilt.contains(token(k)));
+        assertThat(next.excluded).hasSize(1);
+        assertThat(next.excluded.get(0).tokens).isEqualTo(unbuilt);
         // only those that the request asks for
         TokenIntervals asked = TokenIntervals.of(-1, 1L << 61);
         answer = answer(with(request, request.table, asked, request.nowInSec));

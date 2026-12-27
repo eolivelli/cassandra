@@ -315,7 +315,7 @@ public final class NodeSearches implements SortCoordinator.Searches
                     throw IndexReads.unavailable(table.metadata(), "it has no JSON index on this node");
                 if (!isReady)
                 {
-                    Future<?> visible = index.readiness(table.metadata(), request, deadline);
+                    Future<?> visible = index.readiness(table, request, deadline);
                     isReady = true;
                     if (visible != null)
                     {
