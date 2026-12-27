@@ -354,6 +354,8 @@ final class ReplicaRequests
          */
         private final long incompleteFrom;
         private final long incompleteAtLast;
+        /** From when a replica that had no room for a copy can be given a request that takes a place in its queue. */
+        private final long refusedFrom;
         private List<Search> roots = List.of();
         private final List<Search> all = new ArrayList<>();
         /** Those that have ended. */
@@ -374,6 +376,7 @@ final class ReplicaRequests
             this.firstLimit = Math.min(nextLimit, settings.search_move_after.to(TimeUnit.NANOSECONDS));
             this.incompleteFrom = now + nextLimit;
             this.incompleteAtLast = now + 2 * nextLimit;
+            this.refusedFrom = now + firstLimit;
             this.refusalsUntil = now + settings.search_queue_timeout.to(TimeUnit.NANOSECONDS);
         }
 
@@ -501,22 +504,37 @@ final class ReplicaRequests
         {
             long now = preciseTime.now();
             long limit = limit(search);
-            boolean isLate = now >= search.startedAt + 2 * limit;
-            if (now < search.startedAt + limit)
-                wakeUpAt(search.startedAt + limit);
+            long slowAt = search.startedAt + limit;
+            long lateAt = lateAt(slowAt, limit);
+            boolean isLate = now >= lateAt;
+            if (now < slowAt)
+                wakeUpAt(slowAt);
             else if (!isLate)
-                wakeUpAt(search.startedAt + 2 * limit);
-            if (now < search.startedAt + limit || deadline - now < LEAST_NANOS_FOR_A_MOVE
+                wakeUpAt(lateAt);
+            if (now < slowAt || deadline - now < LEAST_NANOS_FOR_A_MOVE
                 || owing(roots).size() > settings.search_max_moved)
                 return;
             TokenIntervals tokens = search.request.tokens;
             List<SortReplicas.Request> requests =
                 replacements.replace(search.request, tokens, RequestFailureReason.TIMEOUT, true, Set.of());
             if (requests == null && isLate)
-                requests = replaceLate(search, tokens, RequestFailureReason.TIMEOUT, search.startedAt + 2 * limit);
-            search.isExhausted = requests == null && isLate;
+                requests = replaceLate(search, tokens, RequestFailureReason.TIMEOUT);
+            // its work is not given up for the lack of time alone
+            long exhaustedAt = search.startedAt + 2 * (usualLimit(search) + refreshDelay());
+            search.isExhausted = requests == null && now >= exhaustedAt;
+            if (now < exhaustedAt)
+                wakeUpAt(exhaustedAt);
             if (requests != null)
                 startSubstitutes(search, requests);
+        }
+
+        /**
+         * @return when a search that nobody could help at a time has not been answered for too long: after the time of
+         * another slow one, but early enough for those that may lack a few rows
+         */
+        private long lateAt(long from, long limit)
+        {
+            return Math.max(from, Math.min(from + limit, incompleteAtLast));
         }
 
         /** For what a search that has ended does not answer for. */
@@ -549,9 +567,9 @@ final class ReplicaRequests
                 }
                 else
                 {
-                    long lateAt = search.endedAt + limit(search);
+                    long lateAt = lateAt(search.endedAt, limit(search));
                     if (now >= lateAt)
-                        requests = replaceLate(search, missing, reason, lateAt);
+                        requests = replaceLate(search, missing, reason);
                     else
                         wakeUpAt(lateAt);
                 }
@@ -565,25 +583,23 @@ final class ReplicaRequests
         /**
          * No replica was left to help one that may still answer, and it has not for some time: those that others were
          * faster than, those that had no room for a copy, then those that may lack a few rows.
-         *
-         * @param lateAt since when
          */
         @Nullable
         private List<SortReplicas.Request> replaceLate(Search search, TokenIntervals tokens,
-                                                       RequestFailureReason reason, long lateAt)
+                                                       RequestFailureReason reason)
         {
             List<SortReplicas.Request> requests = null;
             if (replacements.releaseBeaten(search.request, tokens))
                 requests = replacements.replace(search.request, tokens, reason, true, Set.of());
-            if (requests == null)
+            long now = preciseTime.now();
+            if (requests == null && now >= refusedFrom)
                 requests = replacements.replaceRefused(search.request, tokens, reason);
-            if (requests != null)
-                return requests;
-            long at = Math.max(incompleteFrom, Math.min(lateAt, incompleteAtLast));
-            if (preciseTime.now() >= at)
-                return replacements.replaceIncomplete(search.request, tokens, reason);
-            wakeUpAt(at);
-            return null;
+            if (requests == null && now >= incompleteFrom)
+                requests = replacements.replaceIncomplete(search.request, tokens, reason);
+            // the first of them is not after the second one
+            if (requests == null && now < incompleteFrom)
+                wakeUpAt(now < refusedFrom ? refusedFrom : incompleteFrom);
+            return requests;
         }
 
         /**
@@ -637,10 +653,23 @@ final class ReplicaRequests
             search.substitutes = null;
         }
 
+        /** After how long another replica is to help, which must have the time for it. */
+        private long limit(Search search)
+        {
+            return Math.min(nextLimit, usualLimit(search)) + refreshDelay();
+        }
+
+        private long refreshDelay()
+        {
+            return expression.ids().expression().waitsForRefresh()
+                   ? TimeUnit.MILLISECONDS.toNanos(settings.refresh_max_interval_ms)
+                   : 0;
+        }
+
         /**
          * A multiple of what the answers of the statement took for the same part of the ring.
          */
-        private long limit(Search search)
+        private long usualLimit(Search search)
         {
             // a replica that had no room has not worked: the time runs only for the one that it was to help
             long limit = search.request.isSubstitute && !search.isRefusedCopy() ? nextLimit : firstLimit;
@@ -651,8 +680,6 @@ final class ReplicaRequests
                 double expected = sorted.get(sorted.size() / 2) * SortReplicas.share(search.request.tokens);
                 limit = Math.max(LEAST_NANOS_FOR_A_MOVE, (long) (SLOW_FACTOR * expected));
             }
-            if (expression.ids().expression().waitsForRefresh())
-                limit += TimeUnit.MILLISECONDS.toNanos(settings.refresh_max_interval_ms);
             return limit;
         }
 

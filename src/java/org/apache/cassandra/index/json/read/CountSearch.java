@@ -183,9 +183,12 @@ final class CountSearch extends ReplicaSearch
         Map<SortAnswer.Note, Long> notes = Map.of();
         if (count < max && unread > 0)
         {
-            notes = Map.of(SortAnswer.Note.UNDECIDED_DOCUMENTS, unread);
+            long certain = count;
             if (rows > 0)
-                count += Math.round((double) unread * matchingRows / rows);
+                count = Math.min(max, count + Math.round((double) unread * matchingRows / rows));
+            notes = count == certain ? Map.of(SortAnswer.Note.UNDECIDED_DOCUMENTS, unread)
+                                     : Map.of(SortAnswer.Note.UNDECIDED_DOCUMENTS, unread,
+                                              SortAnswer.Note.ESTIMATED_MATCHES, count - certain);
         }
         // each shard counts up to the maximum
         return new SortAnswer(Math.min(count, max), excluded, incomplete, notes, counters(submittedNanos, rows));

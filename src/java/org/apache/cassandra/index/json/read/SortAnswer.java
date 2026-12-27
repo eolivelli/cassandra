@@ -140,7 +140,9 @@ final class SortAnswer
          * The index cannot tell whether they match, and they were too many to read their rows: the count is off by as
          * many at most.
          */
-        UNDECIDED_DOCUMENTS
+        UNDECIDED_DOCUMENTS,
+        /** How many of them the count takes for matches, when any. */
+        ESTIMATED_MATCHES
     }
 
     /** The work of the search, for tracing and metrics. */

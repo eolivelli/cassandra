@@ -98,6 +98,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
+import static org.apache.cassandra.index.json.read.SortAnswer.Note.ESTIMATED_MATCHES;
 import static org.apache.cassandra.index.json.read.SortAnswer.Note.UNDECIDED_DOCUMENTS;
 import static org.apache.cassandra.index.json.read.SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT;
 import static org.apache.cassandra.index.json.read.SortAnswer.Reason.INCOMPLETE;
@@ -399,7 +400,14 @@ public class SortSearchTest extends CQLTester
         assertThat(answer.excluded).isEmpty();
         assertThat(answer.count).isEqualTo(count);
         assertThat(answer.counters.rowsRead).isEqualTo(rowsRead);
-        assertThat(answer.notes).isEqualTo(undecided == 0 ? Map.of() : Map.of(UNDECIDED_DOCUMENTS, undecided));
+        assertThat(answer.notes.getOrDefault(UNDECIDED_DOCUMENTS, 0L)).isEqualTo(undecided);
+        if (undecided == 0)
+            assertThat(answer.notes).isEmpty();
+    }
+
+    private long estimatedMatches(String expression)
+    {
+        return answer(countRequest(expression)).notes.getOrDefault(ESTIMATED_MATCHES, 0L);
     }
 
     private static SortRequest with(SortRequest request, TableId table, TokenIntervals tokens, long nowInSec)
@@ -2208,6 +2216,11 @@ public class SortSearchTest extends CQLTester
                                 FBUtilities.nowInSeconds() + 2000), rowsOfAge(4) - 1, 60, 0);
         TokenIntervals others = TokenIntervals.of(token(placeholders.get(59)) + 1, Long.MAX_VALUE);
         checkCount(countRequest("{}", others, false, FBUtilities.nowInSeconds()), ROWS - 60, 0, 0);
+        // another replica counts the others
+        TokenIntervals last = TokenIntervals.of(token(placeholders.get(30)), Long.MAX_VALUE);
+        checkCount(countRequest("{}", last, false, FBUtilities.nowInSeconds()), ROWS - 30, 30, 0);
+        TokenIntervals first = TokenIntervals.of(Long.MIN_VALUE, token(placeholders.get(9)));
+        checkCount(countRequest("{}", first, false, FBUtilities.nowInSeconds()), 10, 10, 0);
     }
 
     /** They are counted in the proportion of the rows that were read, and the answer says how many they are. */
@@ -2219,7 +2232,10 @@ public class SortSearchTest extends CQLTester
         checkCount("{}", ROWS, ROWS, 0);
         settings().max_recheck_rows = 40;
         checkCount("{}", ROWS, 40, ROWS - 40);
+        assertThat(estimatedMatches("{}")).isEqualTo(ROWS - 40);
+        assertThat(estimatedMatches("{\"max_count\": 50}")).isEqualTo(10);
         checkCount("{\"filter\": {\"age\": 1000}}", 0, 40, ROWS - 40);
+        assertThat(estimatedMatches("{\"filter\": {\"age\": 1000}}")).isZero();
         long sample = allRows(TOKEN).subList(0, 40).stream().filter(k -> age(k) != null && age(k) < 5).count();
         assertThat(sample).isBetween(5L, 35L);
         checkCount("{\"filter\": {\"age\": {\"$lt\": 5}}}", sample * (ROWS / 40), 40, ROWS - 40);

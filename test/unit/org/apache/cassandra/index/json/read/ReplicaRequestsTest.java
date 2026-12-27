@@ -646,6 +646,45 @@ public class ReplicaRequestsTest extends CQLTester
         assertThat(sent).extracting(request -> request.isCopy).containsExactly(false, true, true, false, true, false);
     }
 
+    /** It answers soon: the others are too busy for a copy, and nothing takes a place in their queues. */
+    @Test
+    public void replicaThatIsALittleSlowBesideOnesThatRefuseCopies()
+    {
+        settings().search_move_after = new DurationSpec.LongMillisecondsBound("3s");
+        nodes.get(A).millis = 600;
+        nodes.get(B).refusesCopies = true;
+        nodes.get(C).refusesCopies = true;
+        new Statement(60_000).run(range(LOW, A, B, C), range(HIGH, D));
+        assertThat(asked()).containsExactlyInAnyOrder(A, D, B, C);
+        assertThat(sent.stream().filter(request -> request.isCopy)).hasSize(2);
+    }
+
+    /** The rows of the last one are searched while there is time for it. */
+    @Test
+    public void twoSilentReplicasBesideAnIncompleteOne()
+    {
+        settings().search_move_after = new DurationSpec.LongMillisecondsBound("3s");
+        nodes.get(A).millis = NEVER;
+        nodes.get(B).millis = NEVER;
+        nodes.get(C).lacking = TokenIntervals.ALL;
+        nodes.get(C).reason = SortAnswer.Reason.INCOMPLETE;
+        Statement statement = new Statement(6000);
+        assertThat(millisOf(() -> statement.run(range(TokenIntervals.ALL, A, B, C)))).isBetween(3900L, 5000L);
+        assertThat(statement.lacksRows).isTrue();
+    }
+
+    /** By the time of the answer the silent one would be slow when it is too late to ask another one. */
+    @Test
+    public void silentReplicaBesideOneThatNeedsMuchOfTheTime()
+    {
+        settings().search_move_after = new DurationSpec.LongMillisecondsBound("3s");
+        nodes.get(A).millis = NEVER;
+        nodes.get(B).millis = 2000;
+        nodes.get(D).millis = 1500;
+        assertThat(millisOf(() -> new Statement(6000).run(range(LOW, A, B), range(HIGH, D)))).isLessThan(5000);
+        assertThat(asked()).containsExactlyInAnyOrder(A, D, B);
+    }
+
     /** Its rows are complete, those of the other one are not. */
     @Test
     public void refusedCopyBesideAnIncompleteReplica()

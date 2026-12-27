@@ -366,7 +366,7 @@ two beginnings of the messages below; a test pins each whole sentence. `<name>` 
 | :--- | :--- |
 | `The answer of the JSON index <name> can miss rows received by an import or a repair until they are indexed` | a replica whose answer was used has received sstables of few rows that its index does not have yet ([section 10.6](06-READ-PATH.md)), at every consistency level; for a sort, only when no other replica has the range complete. Only small repairs give it now: until the reads take their ranges from the journal, an import makes the index of the node refuse every query until it is built |
 | `The answer of the JSON index <name> can miss up to <n> rows whose documents the sort cannot place` | a sort by path, when every replica of a range has more cut or rejected documents than a request may read ([section 10.4](06-READ-PATH.md)). Two replicas can count the same document |
-| `The answer of the JSON index <name> can be off by up to <n> rows: the index cannot tell whether they match, and they are too many to be read` | `json_index_count`, when a replica whose answer was used has more documents that its index cannot decide on than a request may read ([section 11](06-READ-PATH.md)), unless `max_count` is reached without them |
+| `The answer of the JSON index <name> can be off because of <n> documents: the index cannot tell whether they match, and they are too many to be read` | `json_index_count`, when a replica whose answer was used has more documents that its index cannot decide on than a request may read ([section 11](06-READ-PATH.md)), unless `max_count` is reached without them |
 
 A read by key has no such warning: it does not use the index. The warnings of `CREATE INDEX` and `ALTER TABLE` are not
 about an answer and have their own texts.

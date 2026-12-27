@@ -54,7 +54,9 @@ final class CountCoordinator implements SortReplicas.Transport
     private final ReplicaRequests requests;
     /** By the answers used so far. */
     private long counted;
-    /** How many of the documents behind these answers may have been counted wrongly. */
+    /** The part of it that is not an estimate. */
+    private long certain;
+    /** How many documents the estimates are for. */
     private long undecided;
 
     /**
@@ -86,7 +88,7 @@ final class CountCoordinator implements SortReplicas.Transport
         {
             long count = requests.search(null, false, this, deadline, this::count);
             // a maximum that is reached without them is certain
-            if (undecided > 0 && counted - undecided < expression.maxCount())
+            if (undecided > 0 && certain < expression.maxCount())
                 expression.warnUndecided(undecided);
             return count;
         }
@@ -119,6 +121,7 @@ final class CountCoordinator implements SortReplicas.Transport
     private long count(SortReplicas replicas)
     {
         counted = 0;
+        certain = 0;
         undecided = 0;
         int asked = 0;
         int known = replicas.start().size();
@@ -143,6 +146,7 @@ final class CountCoordinator implements SortReplicas.Transport
             if (answer == null)
                 continue;
             counted += answer.count;
+            certain += answer.count - answer.notes.getOrDefault(SortAnswer.Note.ESTIMATED_MATCHES, 0L);
             undecided += answer.notes.getOrDefault(SortAnswer.Note.UNDECIDED_DOCUMENTS, 0L);
         }
     }

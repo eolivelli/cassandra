@@ -244,9 +244,9 @@ final class JsonExpression extends RowFilter.CustomExpression
     void warnUndecided(long documents)
     {
         metrics.incompleteAnswers.mark();
-        warn("undecided", "The answer of the JSON index " + getTargetIndex().name + " can be off by up to " +
-                          documents + " rows: the index cannot tell whether they match, and they are too many to be " +
-                          "read");
+        warn("undecided", "The answer of the JSON index " + getTargetIndex().name + " can be off because of " +
+                          documents + " documents: the index cannot tell whether they match, and they are too many " +
+                          "to be read");
     }
 
     /** @param cause each one of each index is logged on its own */

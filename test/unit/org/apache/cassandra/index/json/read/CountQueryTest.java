@@ -318,19 +318,40 @@ public class CountQueryTest extends CQLTester
     public void testRowsThatWereTooManyToRead()
     {
         SortAnswer answer = new SortAnswer(30, List.of(), List.of(),
-                                           Map.of(SortAnswer.Note.UNDECIDED_DOCUMENTS, 10L), SortAnswer.Counters.NONE);
-        String warning = "The answer of the JSON index " + indexName() + " can be off by up to 10 rows: the index " +
-                         "cannot tell whether they match, and they are too many to be read";
+                                           Map.of(SortAnswer.Note.UNDECIDED_DOCUMENTS, 10L,
+                                                  SortAnswer.Note.ESTIMATED_MATCHES, 6L), SortAnswer.Counters.NONE);
+        String warning = "The answer of the JSON index " + indexName() + " can be off because of 10 documents: the " +
+                         "index cannot tell whether they match, and they are too many to be read";
         checkWarnings("{}", 30, answer, warning);
         checkWarnings("{\"max_count\": 30}", 30, answer, warning);
-        checkWarnings("{\"max_count\": 21}", 21, answer, warning);
-        checkWarnings("{\"max_count\": 20}", 20, answer);
+        checkWarnings("{\"max_count\": 25}", 25, answer, warning);
+        checkWarnings("{\"max_count\": 24}", 24, answer);
+    }
+
+    /** What several replicas are sure of reaches it together, whatever the other documents of one of them are. */
+    @Test
+    public void testCertainMaximumOfSeveralAnswers()
+    {
+        SortAnswer.Report report = report(1, 5, SortAnswer.Reason.INCOMPLETE);
+        SortAnswer first = new SortAnswer(60, List.of(report), List.of(),
+                                          Map.of(SortAnswer.Note.UNDECIDED_DOCUMENTS, 50L), SortAnswer.Counters.NONE);
+        SortAnswer second = new SortAnswer(60, List.of(), List.of(), Map.of(), SortAnswer.Counters.NONE);
+        String warning = "The answer of the JSON index " + indexName() + " can be off because of 50 documents: the " +
+                         "index cannot tell whether they match, and they are too many to be read";
+        checkWarnings("{\"max_count\": 120}", 120, List.of(first, second));
+        checkWarnings("{\"max_count\": 121}", 120, List.of(first, second), warning);
     }
 
     private void checkWarnings(String expression, long count, SortAnswer answer, String... warnings)
     {
+        checkWarnings(expression, count, List.of(answer), warnings);
+    }
+
+    private void checkWarnings(String expression, long count, List<SortAnswer> answers, String... warnings)
+    {
         FakeSearches searches = new FakeSearches();
-        searches.answers.add(reply -> reply.answer(answer));
+        for (SortAnswer answer : answers)
+            searches.answers.add(reply -> reply.answer(answer));
         ClientWarn.instance.captureWarnings();
         try
         {
