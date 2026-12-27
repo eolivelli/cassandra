@@ -750,6 +750,33 @@ public final class JournalState
     }
 
     /**
+     * After {@link #resolve}, for a startup: takes out what the table lost while nothing recorded it, as an offline
+     * tool does. The shards may hold the rows of a known sstable that is gone: a checked range entry, incomplete. The
+     * entries of a source that is gone become checked range entries over the ranges left.
+     *
+     * @param live as for {@link #resolve}
+     */
+    public void removeGone(Set<SSTableId> live)
+    {
+        for (KnownSSTable sstable : new ArrayList<>(known.values()))
+        {
+            if (live.contains(sstable.id()))
+                continue;
+            known.remove(sstable.id());
+            checkGone(sstable, CodedValue.of(PendingEntry.Cause.RECONCILE),
+                      CodedValue.of(PendingEntry.Report.INCOMPLETE));
+        }
+        for (Key key : new ArrayList<>(pending.keySet()))
+        {
+            if (key.source == null || live.contains(key.source))
+                continue;
+            Entry gone = pending.remove(key);
+            addEntry(new Key(key.target, null, CodedValue.of(PendingEntry.Mode.CHECKED), key.cause, key.report),
+                     gone.ranges, gone.since);
+        }
+    }
+
+    /**
      * An sstable is gone and nothing says what read it: a checked range entry from its first to its last token for
      * every target.
      */

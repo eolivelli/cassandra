@@ -41,6 +41,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.db.lifecycle.View;
+import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.builds.BuildRecords;
@@ -100,7 +101,7 @@ final class SSTableRecords implements BuildRecords
                                                                OperationType.SSTABLE_DISCARD);
 
     /** What the index has: its only generation. */
-    private static final Target TARGET = Target.generation(IndexJournal.FIRST_GENERATION);
+    static final Target TARGET = Target.generation(IndexJournal.FIRST_GENERATION);
 
     /** For the reads that find where received sstables have keys, and how many: they come before a commit. */
     private static final long RECEIVED_READS_NANOS = TimeUnit.SECONDS.toNanos(1);
@@ -158,6 +159,32 @@ final class SSTableRecords implements BuildRecords
     {
         notRecorded(what, t);
         unrecorded.mark(what);
+        recordUnknown(journal, table.getPartitioner());
+    }
+
+    /**
+     * After a change that is not recorded, for the next start of the node, which does not know of it: no shard can be
+     * opened as it is.
+     */
+    static void recordUnknown(Journal journal, IPartitioner partitioner)
+    {
+        Token minimum = partitioner.getMinimumToken();
+        try
+        {
+            journal.append(state -> {
+                List<ReplacingEntry> entries = new ArrayList<>();
+                for (PendingEntry entry : state.checkedEntries(List.of(new Range<>(minimum, minimum)),
+                                                               CodedValue.of(PendingEntry.Cause.RECONCILE),
+                                                               CodedValue.of(PendingEntry.Report.NOT_INDEXED),
+                                                               currentTimeMillis()))
+                    entries.add(new ReplacingEntry(entry, List.of()));
+                return new JournalRecord.Pending(entries, null);
+            });
+        }
+        catch (RuntimeException e)
+        {
+            logger.error("The next start of the node may open a JSON index that lacks rows: rebuild it before", e);
+        }
     }
 
     private void notRecorded(String what, Throwable t)

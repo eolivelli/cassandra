@@ -238,6 +238,18 @@ final class PathIndexes
         return builds;
     }
 
+    /** As {@link TableBuilds#hold}. */
+    void hold()
+    {
+        builds.hold();
+    }
+
+    /** As {@link TableBuilds#start}. */
+    void start()
+    {
+        builds.start();
+    }
+
     /** Starts no build from now on, and ends the one that runs. Waits for nothing. */
     void close()
     {

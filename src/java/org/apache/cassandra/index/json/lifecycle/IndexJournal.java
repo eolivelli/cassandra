@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.lifecycle;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -61,7 +62,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 /**
  * The journal of the document index of a table: what it holds when the index is created, then what the shards and
  * their flushes ask of it. A new index has one generation, which is being built: the sstables of the table are known,
- * and the whole ring is pending for it. Thread-safe.
+ * and the whole ring is pending for it. The next starts of the node go on with it (see {@link #resume}). Thread-safe.
  */
 public final class IndexJournal
 {
@@ -70,20 +71,19 @@ public final class IndexJournal
     /** The generation of a new index. */
     static final long FIRST_GENERATION = 1;
 
-    /** The boot counter of a new index, the high part of the epochs of its memtables. */
-    static final int FIRST_BOOT = 1;
-
     /** That of the state of a new index, below the one of its first file. */
     private static final long FIRST_SEQUENCE = 1;
 
     /** What the journal has to close its files, even when what came before took the whole time. */
     static final long MIN_CLOSE_NANOS = TimeUnit.SECONDS.toNanos(5);
 
-    private static final String DIRECTORY = "journal";
+    static final String DIRECTORY = "journal";
 
     private final String table;
     private final Journal journal;
     private final int bootCounter;
+    /** Whether both copies were written at the opening. */
+    private boolean hasEveryCopy;
 
     private IndexJournal(String table, Journal journal, int bootCounter)
     {
@@ -99,11 +99,51 @@ public final class IndexJournal
      *
      * @param view of the document index
      * @param shards of the first generation, which cover the ring, created and empty
+     * @param bootCounter above that of every file of the index found, which are deleted
+     * @param firstFile above the number of every file of its journal found
      * @param availability called when {@link #failure} changes, see {@link Journal#listenToAvailability}
      * @throws IOException when no data directory can be written, with the reason; the journal is closed
      */
     static IndexJournal create(ColumnFamilyStore table, IndexView view, List<Directories.DataDirectory> dataDirectories,
-                               List<Shard> shards, Runnable availability) throws IOException
+                               List<Shard> shards, int bootCounter, long firstFile, Runnable availability)
+    throws IOException
+    {
+        JournalState state = new JournalState(firstCheckpoint(table, view, shards, bootCounter), FIRST_SEQUENCE);
+        return open(table, view, dataDirectories, state, bootCounter, firstFile, availability);
+    }
+
+    /**
+     * Goes on with the journal of an earlier start, in new files. The files of the copies that were not chosen are
+     * deleted once every copy of the new one is written.
+     *
+     * @throws IOException as {@link #create}: this start cannot be told from the last one then, so nothing may be
+     * written to the shards
+     */
+    static IndexJournal resume(ColumnFamilyStore table, IndexView view, List<Directories.DataDirectory> dataDirectories,
+                               StoredIndex stored, Runnable availability) throws IOException
+    {
+        IndexJournal resumed = open(table, view, dataDirectories, stored.state(), stored.nextBootCounter(),
+                                    stored.nextJournalFile(), availability);
+        if (!resumed.hasEveryCopy)
+            return resumed;
+        for (Path file : stored.unusedJournalFiles())
+        {
+            try
+            {
+                Files.deleteIfExists(file);
+            }
+            catch (IOException e)
+            {
+                // its boot counter is below that of the new files
+                logger.warn("The unused file {} of the journal of {} is not deleted", file, resumed.table, e);
+            }
+        }
+        return resumed;
+    }
+
+    private static IndexJournal open(ColumnFamilyStore table, IndexView view,
+                                     List<Directories.DataDirectory> dataDirectories, JournalState state,
+                                     int bootCounter, long firstFile, Runnable availability) throws IOException
     {
         JsonIndexOptions options = DatabaseDescriptor.getRawConfig().json_index;
         List<Path> directories = directories(table, view.nonce(), dataDirectories);
@@ -111,15 +151,15 @@ public final class IndexJournal
         for (int i = 0; i < directories.size(); i++)
             locations.add(new Journal.Location(dataDirectories.get(i).location.toPath(), directories.get(i)));
         Journal.Identity identity = new Journal.Identity(table.metadata().id, view.nonce(), view.definitionHash(),
-                                                         FIRST_BOOT);
-        Journal journal = new Journal(identity, new JournalState(firstCheckpoint(table, view, shards), FIRST_SEQUENCE),
-                                      1, locations, NodeJournals.disks(), options.journal_file_size.toBytes(),
+                                                         bootCounter);
+        Journal journal = new Journal(identity, state, firstFile, locations, NodeJournals.disks(),
+                                      options.journal_file_size.toBytes(),
                                       () -> TimeUnit.MILLISECONDS.toNanos(options.flush_wait_timeout.toMilliseconds()));
         journal.listenToAvailability(availability);
-        IndexJournal created = new IndexJournal(table.metadata().toString(), journal, FIRST_BOOT);
+        IndexJournal created = new IndexJournal(table.metadata().toString(), journal, bootCounter);
         try
         {
-            journal.open();
+            created.hasEveryCopy = journal.open() == Journal.COPIES;
         }
         catch (Throwable t)
         {
@@ -130,7 +170,8 @@ public final class IndexJournal
         return created;
     }
 
-    private static Checkpoint firstCheckpoint(ColumnFamilyStore table, IndexView view, List<Shard> shards)
+    private static Checkpoint firstCheckpoint(ColumnFamilyStore table, IndexView view, List<Shard> shards,
+                                              int bootCounter)
     {
         IndexMetadata index = view.metadata();
         Generation generation = new Generation(FIRST_GENERATION, Generation.State.BUILDING,
@@ -145,7 +186,7 @@ public final class IndexJournal
                                                   CodedValue.of(PendingEntry.Report.NOT_INDEXED), now);
         Settings settings = new Settings(false, false, false, Map.of(), FormatVersion.V1_0);
         return new Checkpoint(now, FIRST_GENERATION + 1, shards.size(), List.of(generation), shards,
-                              MemtableEpochs.lastBefore(FIRST_BOOT), List.of(),
+                              MemtableEpochs.lastBefore(bootCounter), List.of(),
                               known(table), List.of(new CheckpointEntry(wholeRing, List.of(FIRST_SEQUENCE))), null,
                               settings, List.of(), List.of());
     }

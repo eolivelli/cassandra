@@ -55,6 +55,12 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
 
         long failedBuilds();
 
+        /** @return the rows that the builds have read since the shards opened, without those of path indexes */
+        long rowsReadByBuilds();
+
+        /** @return what the opening had to build from nothing although it found files: the index, or shards of it */
+        long startupRebuilds();
+
         long readsInReducedMode();
 
         /** @return the token ranges that the reads report as not indexed */
@@ -85,6 +91,8 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         gauge("RefreshReadFailures", open, Shards::failedReads);
         gauge("FailedShards", open, Shards::failedShards);
         gauge("BuildFailures", open, Shards::failedBuilds);
+        gauge("RowsReadByBuilds", open, Shards::rowsReadByBuilds);
+        gauge("StartupRebuilds", open, Shards::startupRebuilds);
         gauge("ReadsInReducedMode", open, Shards::readsInReducedMode);
         gauge("UnindexedRanges", open, Shards::unindexedRanges);
     }

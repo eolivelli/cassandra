@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +53,10 @@ import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.builds.TableBuilds;
+import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.document.DedicatedPath;
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.SortPath;
@@ -82,7 +86,9 @@ import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableFlushes;
 import org.apache.cassandra.index.json.write.TableQueues;
+import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTableId;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
@@ -104,9 +110,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * The rows that the table holds before the queues open, and the writes whose indexer ran before, are left to the
  * {@linkplain #builds builds}, which the {@link IndexLifecycle} asks for. The {@link IndexJournal} names the shards,
  * says that the ring is pending and records the flushes (see {@link FlushRecords}), the other changes of the sstables
- * of the table and what the builds read (see {@link SSTableRecords}). Nothing reads it at a start yet: the next opening
- * deletes the files of the index, its journal included, and starts again from empty shards. A startup that opens the
- * shards a journal names must not delete them.
+ * of the table and what the builds read (see {@link SSTableRecords}), by which the next start of the node opens the
+ * shards with what they hold.
  * <p>
  * The sort keys of the path indexes added since are built in place, see {@link PathIndexes}.
  * <p>
@@ -145,6 +150,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private volatile DocumentSettings documents;
     private final NodeShards node;
     private final IndexWrites writes;
+    private final boolean isResumed;
+    /** What this opening found files of and yet left to a build of every row: 1 for the index, or some shards. */
+    private final int startupRebuilds;
     /**
      * Held by what empties, replaces or closes the shards, from its first step to its last: a truncate and the close
      * exclude each other. Never taken on an indexer, refresh or commit thread.
@@ -172,7 +180,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                        TableEngineSettings settings,
                        DocumentSettings documents,
                        NodeShards node,
-                       IndexWrites writes)
+                       IndexWrites writes,
+                       boolean isResumed,
+                       int startupRebuilds)
     {
         this.table = table;
         this.nonce = nonce;
@@ -193,17 +203,24 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         this.documents = documents;
         this.node = node;
         this.writes = writes;
+        this.isResumed = isResumed;
+        this.startupRebuilds = startupRebuilds;
     }
 
     /**
      * Creates the shards and the journal of the document index in the data directories of the table, opens the queues
      * of the shards and the writes of the index, and starts their refreshes and their flushes. No write is queued
-     * before the journal durably names the shards. Files of the index left by an earlier start are deleted first.
+     * before the journal durably names the shards.
      * <p>
-     * A failure leaves nothing open and deletes what was created.
+     * At a start of the node it opens the shards that the last one left instead, when their journal tells what they
+     * lack (see {@link StoredIndex} and {@link StartupShards}); {@link #buildPending} then asks for the builds of that.
+     * Otherwise the files left are deleted first, with a warning, and the whole table is to be built.
+     * <p>
+     * A failure leaves nothing open, and deletes what was created but not what an earlier start left.
      *
      * @param view of a document index, whose options can be read
      * @param writes of the index, which queue nothing yet
+     * @param isStart whether the node starts, and no write has reached the table yet
      * @param failed told once, with the reason, when a shard fails or a write is dropped without being indexed
      * @param buildEnded told when a build ends
      * @param pathBuildEnded told when a build of path indexes ends
@@ -213,6 +230,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     static LiveShards open(ColumnFamilyStore table,
                            IndexView view,
                            IndexWrites writes,
+                           boolean isStart,
                            Consumer<String> failed,
                            Runnable buildEnded,
                            Runnable pathBuildEnded,
@@ -233,10 +251,6 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             if (node.hasOpenShardIn(directory))
                 throw new IOException("A shard of an index of the table is still open in " + directory);
         }
-        // the journal that is left does not describe what the shards hold: see above
-        List<Path> indexDirectories = deleteFiles(table, nonce);
-        int perDirectory = ShardSlices.initialCountPerDirectory(pool.threads(), dataDirectories.size());
-        List<ShardSlices.Planned> planned = ShardSlices.plan(boundaries, partitioner, perDirectory);
 
         TableEngineSettings settings = new TableEngineSettings(name, node.settings(), node::openShards);
         ShardEngine.Factory factory = new LuceneShards(settings, pool, node.merges());
@@ -250,10 +264,42 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             declared.add(new DedicatedPath(path.path(), true, false));
         int maxPaths = options.number(IndexOptions.MAX_PATHS);
 
-        List<IndexShard> shards = new ArrayList<>(planned.size());
-        List<Path> shardDirectories = new ArrayList<>(planned.size());
-        List<ShardQueue> shardQueues = new ArrayList<>(planned.size());
-        List<Shard> recorded = new ArrayList<>(planned.size());
+        StoredIndex stored = StoredIndex.read(table, view, factory);
+        // every file stays as it is
+        if (stored.status() == StoredIndex.Status.UNSUPPORTED_FORMAT)
+            throw new IOException("A file of the index has a format that this release does not read: " +
+                                  stored.reason());
+        boolean isResumed = isStart && stored.status() == StoredIndex.Status.USABLE;
+        int rebuilt = 0;
+        List<Path> indexDirectories;
+        if (isResumed)
+        {
+            indexDirectories = indexDirectories(table, nonce);
+        }
+        else
+        {
+            if (stored.status() != StoredIndex.Status.NONE)
+            {
+                rebuilt = 1;
+                logger.warn("JSON index {} on {} is built again from the whole table: {}", view.metadata().name, name,
+                            stored.reason() == null ? "writes reached the table while it was not open"
+                                                    : stored.reason());
+            }
+            indexDirectories = deleteFiles(table, nonce);
+        }
+        int bootCounter = stored.nextBootCounter();
+
+        List<IndexShard> shards = new ArrayList<>();
+        List<Path> shardDirectories = new ArrayList<>();
+        List<ShardQueue> shardQueues = new ArrayList<>();
+        Consumer<OpenShard> opened = open -> {
+            shards.add(open.shard);
+            shardDirectories.add(open.directory);
+            shardQueues.add(new ShardQueue(pool, open.shard, documents, open.directory, open.dataDirectory,
+                                           view.limits(), sortPaths.size()));
+        };
+        ShardCreation creation = new ShardCreation(table, nonce, node, factory, declared, pathIndexesOfTable,
+                                                   partitioner, maxPaths, bootCounter);
         IndexJournal journal = null;
         TableQueues queues = null;
         RefreshScheduler.Refreshes refreshes = null;
@@ -263,45 +309,28 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         Unrecorded unrecorded = new Unrecorded(journalChanged);
         try
         {
-            for (int id = 0; id < planned.size(); id++)
+            if (isResumed)
             {
-                ShardSlices.Planned shard = planned.get(id);
-                Directories.DataDirectory dataDirectory = dataDirectories.get(shard.directory());
-                Path tableDirectory = ShardPaths.tableDirectory(table.getDirectories(), dataDirectory);
-                Path directory = ShardPaths.shardDirectory(tableDirectory, nonce, IndexJournal.FIRST_GENERATION, id);
-                int splitFactor = ThreadLocalRandom.current().nextInt(MIN_SPLIT_FACTOR, MAX_SPLIT_FACTOR + 1);
-                // the role sets how the shard merges and what its queue takes: as a shard that answers, which it does
-                // once the builds have read the table; the journal, which says what a restart has to build, has its
-                // generation as BUILDING
-                ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, IndexJournal.FIRST_GENERATION,
-                                                            pathIndexesOfTable, id, List.of(), ShardRole.SERVING,
-                                                            shard.slice(), splitFactor, declared,
-                                                            IndexJournal.FIRST_BOOT, 0);
-                Path data = dataDirectory.location.toPath();
-                // counted before it opens, so that its engine takes its share of the buffer space from the start
-                node.opened(directory, data);
-                IndexShard created;
-                try
-                {
-                    created = createShardUnderLock(factory,
-                                                   ShardPaths.indexDirectory(tableDirectory, nonce).getParent(),
-                                                   directory, first, partitioner, maxPaths);
-                }
-                catch (Throwable t)
-                {
-                    node.closed(directory);
-                    throw t;
-                }
-                shards.add(created);
-                shardDirectories.add(directory);
-                // as its commits say; one recorded as being built would be a target of its own in the pending set
-                recorded.add(new Shard(id, IndexJournal.FIRST_GENERATION, shard.slice(), data.toString(), splitFactor,
-                                       LuceneShards.version(), CodedValue.of(Shard.State.SERVING), List.of(), null,
-                                       false, 0));
-                shardQueues.add(new ShardQueue(pool, created, documents, directory, data, view.limits(),
-                                               sortPaths.size()));
+                // before the shards: a boot counter that is not durable could be used again
+                journal = IndexJournal.resume(table, view, dataDirectories, stored, journalChanged);
+                StartupShards startup = new StartupShards(table, stored, journal, creation, documents, opened);
+                rebuilt = startup.open();
             }
-            journal = IndexJournal.create(table, view, dataDirectories, recorded, journalChanged);
+            else
+            {
+                int perDirectory = ShardSlices.initialCountPerDirectory(pool.threads(), dataDirectories.size());
+                List<ShardSlices.Planned> planned = ShardSlices.plan(boundaries, partitioner, perDirectory);
+                List<Shard> recorded = new ArrayList<>(planned.size());
+                for (int id = 0; id < planned.size(); id++)
+                {
+                    ShardSlices.Planned shard = planned.get(id);
+                    OpenShard created = creation.create(id, shard.slice(), dataDirectories.get(shard.directory()));
+                    opened.accept(created);
+                    recorded.add(created.record());
+                }
+                journal = IndexJournal.create(table, view, dataDirectories, recorded, bootCounter,
+                                              stored.nextJournalFile(), journalChanged);
+            }
             queues = TableQueues.of(table, view, pool, journal.bootCounter(), writes.metrics());
             queues.open(shardQueues, partitioner);
             flushes = new TableFlushes(queues, NodeFlushes.node(), journal.bootCounter(), journal::durableSequence);
@@ -309,6 +338,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             // before the first write, which a shard may drop
             queues.listenToGaps(records);
             sstables = new SSTableRecords(table, journal.journal(), unrecorded);
+            if (sstables.hasRangesToCheck())
+                // every shard that may hold a document of them has just been replaced by an empty one
+                sstables.emptied(sstables.begin());
             writes.open(queues);
             refreshes = RefreshScheduler.node().register(queues, settings::maxBufferedBytes, failed,
                                                          reason -> IndexReads.unavailable(table.metadata(), reason));
@@ -332,17 +364,223 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             failure = closeShards(shards, shardDirectories, node, failure);
             if (journal != null)
                 journal.close(IndexJournal.MIN_CLOSE_NANOS, false);
-            failure = deleteFiles(indexDirectories, failure);
+            // those of an earlier start are for the next one
+            if (!isResumed)
+                failure = deleteFiles(indexDirectories, failure);
             Throwables.maybeFail(failure, IOException.class);
         }
-        logger.info("JSON index {} on {} opened {} shards in {}", view.metadata().name, name, shards.size(),
-                    indexDirectories);
+        logger.info("JSON index {} on {} opened {} shards in {}{}", view.metadata().name, name, shards.size(),
+                    indexDirectories, isResumed ? ", with what they held at the last stop" : "");
+        TableBuilds builds = new TableBuilds(table, queues, view.column(), buildEnded, flushes, sstables, false);
+        PathIndexes pathIndexes = new PathIndexes(table, queues, flushes, view.column(), pathIndexesOfTable,
+                                                  pathBuildEnded);
+        if (isStart)
+        {
+            builds.hold();
+            pathIndexes.hold();
+        }
         return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, journal, queues, refreshes,
-                              flushes, records, sstables, unrecorded,
-                              new TableBuilds(table, queues, view.column(), buildEnded, flushes, sstables, false),
-                              new PathIndexes(table, queues, flushes, view.column(), pathIndexesOfTable,
-                                              pathBuildEnded),
-                              settings, documents, node, writes);
+                              flushes, records, sstables, unrecorded, builds, pathIndexes, settings, documents, node,
+                              writes, isResumed, rebuilt);
+    }
+
+    /** Creates the shards of one opening. */
+    static final class ShardCreation
+    {
+        private final ColumnFamilyStore table;
+        private final String nonce;
+        final NodeShards node;
+        final ShardEngine.Factory factory;
+        private final List<DedicatedPath> declared;
+        private final Map<String, String> pathIndexes;
+        final IPartitioner partitioner;
+        final int maxPaths;
+        final int bootCounter;
+
+        ShardCreation(ColumnFamilyStore table,
+                      String nonce,
+                      NodeShards node,
+                      ShardEngine.Factory factory,
+                      List<DedicatedPath> declared,
+                      Map<String, String> pathIndexes,
+                      IPartitioner partitioner,
+                      int maxPaths,
+                      int bootCounter)
+        {
+            this.table = table;
+            this.nonce = nonce;
+            this.node = node;
+            this.factory = factory;
+            this.declared = declared;
+            this.pathIndexes = pathIndexes;
+            this.partitioner = partitioner;
+            this.maxPaths = maxPaths;
+            this.bootCounter = bootCounter;
+        }
+
+        /**
+         * @return an empty shard of the first generation, with its first commit, which names the path indexes of the
+         * schema: it has no document without their sort keys
+         */
+        OpenShard create(long id, Range<Token> slice, Directories.DataDirectory dataDirectory) throws IOException
+        {
+            Path tableDirectory = ShardPaths.tableDirectory(table.getDirectories(), dataDirectory);
+            Path directory = ShardPaths.shardDirectory(tableDirectory, nonce, IndexJournal.FIRST_GENERATION, id);
+            int splitFactor = ThreadLocalRandom.current().nextInt(MIN_SPLIT_FACTOR, MAX_SPLIT_FACTOR + 1);
+            // the role sets how the shard merges and what its queue takes: as a shard that answers, which it does
+            // once the builds have read the table; the journal, which says what a restart has to build, has its
+            // generation as BUILDING
+            ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, IndexJournal.FIRST_GENERATION,
+                                                        pathIndexes, id, List.of(), ShardRole.SERVING, slice,
+                                                        splitFactor, declared, bootCounter, 0);
+            Path data = dataDirectory.location.toPath();
+            // counted before it opens, so that its engine takes its share of the buffer space from the start
+            node.opened(directory, data);
+            try
+            {
+                return new OpenShard(createShardUnderLock(factory,
+                                                          ShardPaths.indexDirectory(tableDirectory, nonce).getParent(),
+                                                          directory, first, partitioner, maxPaths), directory, data);
+            }
+            catch (Throwable t)
+            {
+                node.closed(directory);
+                throw t;
+            }
+        }
+    }
+
+    /** A shard that an opening has opened, before its queue. */
+    static final class OpenShard
+    {
+        final IndexShard shard;
+        final Path directory;
+        final Path dataDirectory;
+
+        OpenShard(IndexShard shard, Path directory, Path dataDirectory)
+        {
+            this.shard = shard;
+            this.directory = directory;
+            this.dataDirectory = dataDirectory;
+        }
+
+        /** @return what the journal holds of a new shard */
+        Shard record()
+        {
+            ShardCommitData commit = shard.lastCommit();
+            // as its commits say; one recorded as being built would be a target of its own in the pending set
+            return new Shard(commit.shard(), commit.generation(), commit.slice(), dataDirectory.toString(),
+                             commit.splitFactor(), LuceneShards.version(), CodedValue.of(Shard.State.SERVING),
+                             List.of(), null, false, 0);
+        }
+    }
+
+    /** @return whether these are the shards that an earlier start left, which lack what is {@link #pending} only */
+    boolean isResumed()
+    {
+        return isResumed;
+    }
+
+    /** @return whether the builds asked for wait for {@link #startBuilds}: the node opened the shards as it started */
+    boolean areBuildsHeld()
+    {
+        return builds.isHeld();
+    }
+
+    void startBuilds()
+    {
+        builds.start();
+        pathIndexes.start();
+    }
+
+    /**
+     * Asks for the builds of what the shards that an earlier start left lack: the slices with a range pending, the
+     * sstables pending or not known, as an offline tool leaves, and the path indexes that a shard does not name. The
+     * queries that need those rows are refused, or answered as incomplete, as before the stop.
+     */
+    void buildPending(ColumnFamilyStore table)
+    {
+        Set<SSTableId> known = new HashSet<>();
+        for (KnownSSTable sstable : journal.journal().read(JournalState::checkpoint).known())
+            known.add(sstable.id());
+        List<SSTableReader> unknown = new ArrayList<>();
+        Map<SSTableId, SSTableReader> live = new HashMap<>();
+        for (SSTableReader sstable : table.getTracker().getView().select(SSTableSet.CANONICAL))
+        {
+            live.put(sstable.descriptor.id, sstable);
+            if (!known.contains(sstable.descriptor.id))
+                unknown.add(sstable);
+        }
+        if (!unknown.isEmpty())
+            logger.info("The JSON index of {} does not know {} sstables of the table, which it builds", this.table,
+                        unknown.size());
+        // also takes the references to those that are pending
+        sstables.added(unknown, false);
+        sstables.added(new ArrayList<>(live.values()), false);
+
+        Set<ShardQueue> slices = new HashSet<>();
+        Map<SSTableReader, List<PendingEntry>> left = new HashMap<>();
+        for (PendingEntry entry : pending())
+        {
+            if (entry.source() == null)
+            {
+                for (ShardQueue queue : queues.queues())
+                {
+                    if (queue.slice().intersects(entry.ranges()))
+                        slices.add(queue);
+                }
+            }
+            else if (live.containsKey(entry.source()))
+            {
+                left.computeIfAbsent(live.get(entry.source()), sstable -> new ArrayList<>()).add(entry);
+            }
+        }
+        if (!slices.isEmpty())
+            builds.buildSlices(slices);
+        for (Map.Entry<SSTableReader, List<PendingEntry>> sstable : left.entrySet())
+            buildLeft(sstable.getKey(), sstable.getValue());
+        pathIndexes.buildMissing();
+    }
+
+    /**
+     * @param entries of the sstable
+     */
+    private void buildLeft(SSTableReader sstable, List<PendingEntry> entries)
+    {
+        TableBuilds.Coverage coverage = TableBuilds.Coverage.IGNORED;
+        List<Range<Token>> ranges = new ArrayList<>();
+        for (PendingEntry entry : entries)
+        {
+            ranges.addAll(entry.ranges());
+            if (entry.cause().is(PendingEntry.Cause.OWNERSHIP_CHANGE))
+            {
+                if (coverage == TableBuilds.Coverage.IGNORED)
+                    coverage = TableBuilds.Coverage.BY_RANGE;
+            }
+            else if (!entry.report().is(PendingEntry.Report.INCOMPLETE))
+            {
+                coverage = TableBuilds.Coverage.AWAITED;
+            }
+        }
+        // before the build, whose end removes them
+        Map<Descriptor, TokenIntervals> tokens = Map.of(sstable.descriptor, UnbuiltRanges.tokensOf(ranges));
+        if (coverage == TableBuilds.Coverage.BY_RANGE)
+            builds.unbuilt().add(tokens);
+        else if (coverage == TableBuilds.Coverage.IGNORED)
+            builds.unbuilt().addIncomplete(tokens);
+        builds.buildSSTablesLeft(List.of(sstable), coverage);
+    }
+
+    @Override
+    public long startupRebuilds()
+    {
+        return startupRebuilds;
+    }
+
+    @Override
+    public long rowsReadByBuilds()
+    {
+        return builds.rowsRead();
     }
 
     /**
@@ -822,6 +1060,17 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             indexDirectories.add(ShardPaths.indexDirectory(tableDirectory, nonce));
         }
         return indexDirectories;
+    }
+
+    /** @return whether a data directory of the table has files of the index */
+    static boolean hasFiles(ColumnFamilyStore table, String nonce)
+    {
+        for (Path directory : indexDirectories(table, nonce))
+        {
+            if (Files.exists(directory))
+                return true;
+        }
+        return false;
     }
 
     private static Throwable deleteFiles(List<Path> indexDirectories, @Nullable Throwable failure)

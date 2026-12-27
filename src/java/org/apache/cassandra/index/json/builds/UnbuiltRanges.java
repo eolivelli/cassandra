@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -87,6 +88,22 @@ public final class UnbuiltRanges
             key = sstable.firstKeyBeyond(last.maxKeyBound());
         }
         return TokenIntervals.of(parts);
+    }
+
+    /**
+     * @return the tokens in these ranges
+     */
+    public static TokenIntervals tokensOf(Collection<Range<Token>> ranges)
+    {
+        List<TokenIntervals.Interval> parts = new ArrayList<>();
+        for (Range<Token> range : Range.normalize(ranges))
+        {
+            // a range excludes its left token, and the minimum one ends the ring
+            long first = range.left.isMinimum() ? Long.MIN_VALUE : range.left.getLongValue() + 1;
+            parts.add(new TokenIntervals.Interval(first, range.right.isMinimum() ? Long.MAX_VALUE
+                                                                                 : range.right.getLongValue()));
+        }
+        return parts.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(parts);
     }
 
     public synchronized void add(Map<Descriptor, TokenIntervals> sstables)

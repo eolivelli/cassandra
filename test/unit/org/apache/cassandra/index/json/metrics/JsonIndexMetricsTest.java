@@ -91,7 +91,9 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "RefreshLag",
                                                             "RefreshReadFailures",
                                                             "RejectedDocuments",
+                                                            "RowsReadByBuilds",
                                                             "ShardCommitTime",
+                                                            "StartupRebuilds",
                                                             "UnindexedRanges",
                                                             "WritesRefusedByCoordinator");
 
@@ -402,7 +404,9 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("FailedShards", 9L),
                                                      Map.entry("ReadsInReducedMode", 10L),
                                                      Map.entry("BuildFailures", 11L),
-                                                     Map.entry("UnindexedRanges", 12L));
+                                                     Map.entry("UnindexedRanges", 12L),
+                                                     Map.entry("RowsReadByBuilds", 13L),
+                                                     Map.entry("StartupRebuilds", 14L));
             for (String name : values.keySet())
                 assertThat(gauge(name, "values")).as(name).isZero();
             open.set(new FixedValues());
@@ -541,6 +545,18 @@ public class JsonIndexMetricsTest extends CQLTester
         public long failedBuilds()
         {
             return 11;
+        }
+
+        @Override
+        public long rowsReadByBuilds()
+        {
+            return 13;
+        }
+
+        @Override
+        public long startupRebuilds()
+        {
+            return 14;
         }
 
         @Override

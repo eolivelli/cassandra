@@ -232,7 +232,7 @@ public class FlushRecordsTest extends CQLTester
     public void testFlushEndsItsEpoch() throws Throwable
     {
         LiveShards shards = live(createJsonIndex());
-        assertThat(state(shards).lowWaterMark()).isEqualTo(MemtableEpochs.lastBefore(IndexJournal.FIRST_BOOT));
+        assertThat(state(shards).lowWaterMark()).isEqualTo(MemtableEpochs.lastBefore(1));
         for (int flush = 0; flush < 3; flush++)
         {
             insert(flush * 10, flush * 10 + 10);

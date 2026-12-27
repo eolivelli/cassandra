@@ -135,6 +135,7 @@ final class FlushRecords implements TableQueues.GapListener
             // the write that was dropped goes on
             failed("A gap", t);
             unrecorded.mark("A gap");
+            SSTableRecords.recordUnknown(journal, queue.slice().left.getPartitioner());
         }
     }
 

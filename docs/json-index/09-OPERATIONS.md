@@ -485,6 +485,8 @@ then `keyspace` and `table` for a table metric, then `name`.
 | `UnindexedPercent` | gauge | table, cause | share of the node's tokens not indexed, in all and by cause: bootstrap and first build, which count toward `max_unindexed_percent`; failed shard; gap; other | over 0 for 1 hour; at once when the node's indexes are not queryable |
 | `UnindexedRanges` | gauge, token ranges | table | ranges received from a node that leaves or moves whose rows are not built: the index reports them, and answers for the others ([section 9.1](05-BUILDS-LIFECYCLE.md)) | over 0 with no build running: `nodetool rebuild_index` |
 | `BuildFailures` | gauge, total | table | builds that failed since the index opened, each tried again after a back-off; the index refuses its queries meanwhile, or the ranges not built | growing |
+| `RowsReadByBuilds` | gauge, total | table | rows that builds have read since the index opened, without those of path indexes | about the size of the table soon after a restart: see `StartupRebuilds` |
+| `StartupRebuilds` | gauge | table | what the last start of the node built from nothing although it found files of the index: 1 for the whole index, else the number of shards. The log says why ([section 9.3](05-BUILDS-LIFECYCLE.md)) | over 0 |
 | `FailedShards` | gauge, shards | table | failed shards | over 0 for 30 minutes |
 | `ShardsNeedOperator`, `PausedShards` | gauge | table | shards that no longer retry; shards paused for space | over 0 at once |
 | `ShardLimitReached` | gauge | node | `max_shards_per_node` reached, or an effective backlog limit of 10 does not fit with the open shards: no split, no generation build, and in the second case no `CREATE INDEX` and no rebuild beside a serving shard | 1 at once |

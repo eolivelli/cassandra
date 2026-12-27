@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.lifecycle;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -86,6 +87,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.jboss.byteman.contrib.bmunit.BMRule;
@@ -1942,6 +1944,23 @@ public class LiveShardsFailureTest extends CQLTester
     }
 
     /**
+     * The files that an index finds when it comes to a table that is open are not those of the last stop: writes have
+     * reached the table without it, whatever its memtables hold now.
+     */
+    @Test
+    public void testIndexOfAnOpenTableIsNoStart() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndex("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        flush();
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        assertThat(StorageService.instance.isDaemonSetupCompleted()).isFalse();
+        assertThat(index.lifecycle().shards().indexDirectories()).allMatch(Files::isDirectory);
+        assertThat(index.lifecycle().isStart()).isFalse();
+    }
+
+    /**
      * The drop of an index that waits for a close ends its wait, which holds the initialization of other indexes.
      */
     @Test
@@ -1987,7 +2006,8 @@ public class LiveShardsFailureTest extends CQLTester
         JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
         assertThatThrownBy(() -> LiveShards.open(getCurrentColumnFamilyStore(), index.lifecycle().view(),
-                                                 index.writes(), reason -> {}, () -> {}, () -> {}, () -> {}))
+                                                 index.writes(), false, reason -> {}, () -> {}, () -> {},
+                                                 () -> {}))
         .isInstanceOf(IOException.class)
         .hasMessageContaining("is still open in");
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");

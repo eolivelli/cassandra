@@ -40,6 +40,7 @@ import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.io.sstable.SSTableMultiWriter;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
@@ -83,11 +84,13 @@ public class JsonIndexRestartTest extends TestBaseImpl
             ClusterUtils.stopUnchecked(node);
             node.startup();
             assertThat(firstAnswer(cluster)).isEqualTo(expected);
+            assertNothingWasBuilt(node);
             write(cluster, 1000, expected);
 
             ClusterUtils.stopAbrupt(cluster, node);
             node.startup();
             assertThat(firstAnswer(cluster)).isEqualTo(expected);
+            assertNothingWasBuilt(node);
 
             // the index goes on with the writes after the restart
             write(cluster, 2000, expected);
@@ -158,6 +161,17 @@ public class JsonIndexRestartTest extends TestBaseImpl
                 throw new IllegalStateException("disk full");
             return flush.call();
         }
+    }
+
+    /** The index has what it held at the stop, and the rows of the commit log. */
+    private static void assertNothingWasBuilt(IInvokableInstance node)
+    {
+        long[] built = node.callOnInstance(() -> {
+            LiveShards shards = ((JsonIndex) ColumnFamilyStore.getIfExists(KEYSPACE, "docs").indexManager
+                                                              .getIndexByName("docs_index")).lifecycle().shards();
+            return new long[]{ shards.startupRebuilds(), shards.rowsReadByBuilds() };
+        });
+        assertThat(built).containsExactly(0, 0);
     }
 
     /**

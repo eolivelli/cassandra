@@ -142,8 +142,14 @@ public final class TableBuilds implements AutoCloseable
     private final BuildRecords records;
     private final TableFlushes flushes;
     private final boolean rewrites;
+    /** The rows that the builds have queued. */
+    private final LongAdder rowsRead = new LongAdder();
+    /** Whether the builds wait for {@link #start}. Guarded by this. */
+    private boolean isHeld;
     /** Whether the whole table is to be built. Guarded by this. */
     private boolean whole;
+    /** The shards whose slice is to be built whole, when the table is not. Guarded by this. */
+    private Set<ShardQueue> slices = new HashSet<>();
     /** How many times the build of the whole table was asked for. Guarded by this. */
     private long asked;
     /** {@link #asked} when the last build of the whole table that did not fail started. Guarded by this. */
@@ -274,6 +280,45 @@ public final class TableBuilds implements AutoCloseable
     }
 
     /**
+     * Starts no build until {@link #start}, as while the commit log is replayed; what is asked for meanwhile counts for
+     * {@link #isDone} at once.
+     */
+    public synchronized void hold()
+    {
+        isHeld = true;
+    }
+
+    public synchronized boolean isHeld()
+    {
+        return isHeld;
+    }
+
+    /** Ends {@link #hold}. */
+    public synchronized void start()
+    {
+        isHeld = false;
+        startNext();
+    }
+
+    /**
+     * Builds every row that the table holds in the slices of these shards when the build starts.
+     */
+    public synchronized void buildSlices(Collection<ShardQueue> shards)
+    {
+        if (closed)
+            return;
+        slices.addAll(shards);
+        awaited = true;
+        startNext();
+    }
+
+    /** @return the rows that the builds have read so far */
+    public long rowsRead()
+    {
+        return rowsRead.sum();
+    }
+
+    /**
      * Builds every row that the table holds now, as asked by the user, also when a build was stopped or waits to be
      * tried again. {@link #isDone} waits for it only if the shards miss rows that it waits for already.
      *
@@ -355,6 +400,21 @@ public final class TableBuilds implements AutoCloseable
      */
     public synchronized void buildSSTables(Collection<SSTableReader> sstables, Coverage coverage)
     {
+        buildSSTables(sstables, coverage, maxReferencedBytes());
+    }
+
+    /**
+     * As {@link #buildSSTables}, for those that the last start of the node left to build: however large they are, the
+     * whole table is not read for them.
+     */
+    public synchronized void buildSSTablesLeft(Collection<SSTableReader> sstables, Coverage coverage)
+    {
+        buildSSTables(sstables, coverage, Long.MAX_VALUE);
+    }
+
+    /** Guarded by this. */
+    private void buildSSTables(Collection<SSTableReader> sstables, Coverage coverage, long maxReferencedBytes)
+    {
         if (closed)
             return;
         for (SSTableReader sstable : sstables)
@@ -367,7 +427,7 @@ public final class TableBuilds implements AutoCloseable
         Refs<SSTableReader> references = Refs.tryRef(sstables);
         if (references != null)
             added.add(references);
-        if (references == null || referencedBytes() > maxReferencedBytes())
+        if (references == null || referencedBytes() > maxReferencedBytes)
         {
             releaseAdded();
             whole = true;
@@ -404,15 +464,17 @@ public final class TableBuilds implements AutoCloseable
     /** Guarded by this. */
     private void startNext()
     {
-        if (closed || stopped || waitsToRetry || running != null || (!whole && added.isEmpty()))
+        if (closed || isHeld || stopped || waitsToRetry || running != null
+            || (!whole && slices.isEmpty() && added.isEmpty()))
             return;
         if (whole)
         {
             received.addAll(found);
             found = new HashSet<>();
         }
-        running = new Build(whole, asked, awaited, added, keysNotAwaited, received, forUser, rebuilds);
+        running = new Build(whole, asked, slices, awaited, added, keysNotAwaited, received, forUser, rebuilds);
         whole = false;
+        slices = new HashSet<>();
         forUser = false;
         awaited = false;
         added = new ArrayList<>();
@@ -470,6 +532,7 @@ public final class TableBuilds implements AutoCloseable
     private void forget()
     {
         whole = false;
+        slices.clear();
         forUser = false;
         awaited = false;
         releaseAdded();
@@ -526,6 +589,7 @@ public final class TableBuilds implements AutoCloseable
                 // what it did not build is asked for again, and awaited unless its tokens are refused: it may never be
                 // built
                 whole |= build.whole;
+                slices.addAll(build.slices);
                 forUser |= build.forUser;
                 received.addAll(build.received);
                 awaited |= build.lacksOtherRows();
@@ -643,6 +707,8 @@ public final class TableBuilds implements AutoCloseable
         private final boolean whole;
         /** {@link TableBuilds#asked} when it started. */
         private final long asked;
+        /** The shards whose slice is built whole, when the table is not. */
+        private final Set<ShardQueue> slices;
         private final boolean awaited;
         private final List<Refs<SSTableReader>> added;
         private final long keysNotAwaited;
@@ -668,6 +734,7 @@ public final class TableBuilds implements AutoCloseable
 
         Build(boolean whole,
               long asked,
+              Set<ShardQueue> slices,
               boolean awaited,
               List<Refs<SSTableReader>> added,
               long keysNotAwaited,
@@ -677,13 +744,14 @@ public final class TableBuilds implements AutoCloseable
         {
             this.whole = whole;
             this.asked = asked;
+            this.slices = slices;
             this.awaited = awaited;
             this.added = added;
             this.keysNotAwaited = keysNotAwaited;
             this.received = received;
             this.forUser = forUser;
             this.rebuilds = rebuilds;
-            source = rewrites ? "the whole table for its new sort paths" : source(whole, added);
+            source = rewrites ? "the whole table for its new sort paths" : source(whole, slices, added);
         }
 
         /**
@@ -694,14 +762,16 @@ public final class TableBuilds implements AutoCloseable
             return awaited || keysNotAwaited > 0 || !rebuilds.isEmpty();
         }
 
-        private static String source(boolean whole, List<Refs<SSTableReader>> added)
+        private static String source(boolean whole, Set<ShardQueue> slices, List<Refs<SSTableReader>> added)
         {
             if (whole)
                 return "the whole table";
             int sstables = 0;
             for (Refs<SSTableReader> references : added)
                 sstables += references.size();
-            return sstables + " sstables added";
+            if (slices.isEmpty())
+                return sstables + " sstables added";
+            return "the slices of " + slices.size() + " shards and " + sstables + " sstables";
         }
 
         void release()
@@ -724,10 +794,10 @@ public final class TableBuilds implements AutoCloseable
             }
             try
             {
-                if (whole && !cancelled)
+                if ((whole || !slices.isEmpty()) && !cancelled)
                     flush();
                 begun = records.begin();
-                if (whole && !cancelled)
+                if ((whole || !slices.isEmpty()) && !cancelled)
                     addPending();
             }
             catch (Throwable t)
@@ -794,9 +864,11 @@ public final class TableBuilds implements AutoCloseable
             Set<SSTableReader> sstables = new HashSet<>();
             for (Refs<SSTableReader> references : added)
                 sstables.addAll(references);
-            if (!whole)
+            if (!isWhole(shard))
             {
-                scanShard(shard, settings, sstables, truncates);
+                // the build is of the slices of others
+                if (!sstables.isEmpty())
+                    scanShard(shard, settings, sstables, truncates);
                 return;
             }
             // an sstable that is compacted meanwhile stays on disk until the end of the scan
@@ -808,6 +880,12 @@ public final class TableBuilds implements AutoCloseable
                 sstables.addAll(live.sstables);
                 scanShard(shard, settings, sstables, truncates);
             }
+        }
+
+        /** @return whether every row of the slice of the shard is read */
+        private boolean isWhole(ShardQueue shard)
+        {
+            return whole || slices.contains(shard);
         }
 
         /**
@@ -945,7 +1023,7 @@ public final class TableBuilds implements AutoCloseable
                 for (SSTableReader sstable : sstables)
                     read.add(sstable.descriptor.id);
                 // after the commit: a crash in between only costs building the rows again
-                records.built(shard.slice(), whole, read, begun);
+                records.built(shard.slice(), isWhole(shard), read, begun);
                 return true;
             }
 
@@ -1020,6 +1098,7 @@ public final class TableBuilds implements AutoCloseable
                         if (!queues.enqueueBuild(shard, entry, truncates, this::ends))
                             return false;
                         rows.increment();
+                        rowsRead.increment();
                     }
                 }
                 return true;

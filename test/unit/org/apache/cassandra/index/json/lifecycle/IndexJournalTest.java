@@ -134,7 +134,7 @@ public class IndexJournalTest extends CQLTester
             assertThat(recorded.splitFactor()).isEqualTo(open.lastCommit().splitFactor());
             assertThat(recorded.state().known()).isEqualTo(Shard.State.SERVING);
             assertThat(open.lastCommit().generation()).isEqualTo(generation.id());
-            assertThat(open.lastCommit().bootCounter()).isEqualTo(IndexJournal.FIRST_BOOT);
+            assertThat(open.lastCommit().bootCounter()).isEqualTo(1);
             assertThat(shards.indexDirectories().get(0).startsWith(recorded.dataDirectory())).isTrue();
         }
 
@@ -176,7 +176,7 @@ public class IndexJournalTest extends CQLTester
         }
         assertThat(result.status()).isIn(JournalFileReader.Status.COMPLETE, JournalFileReader.Status.TORN_TAIL);
         assertThat(result.isCheckpointDamaged()).isFalse();
-        assertThat(result.header().bootCounter()).isEqualTo(IndexJournal.FIRST_BOOT);
+        assertThat(result.header().bootCounter()).isEqualTo(1);
         Checkpoint.Assembler assembler = new Checkpoint.Assembler();
         for (JournalEntry entry : entries)
             assembler.add(entry.record());

@@ -27,13 +27,14 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.cassandra.io.util.FileSystems;
+import org.apache.cassandra.schema.TableId;
 
 import static java.nio.file.StandardOpenOption.READ;
 
 /**
  * Builds journal files in memory and reads them back.
  */
-final class JournalFiles
+public final class JournalFiles
 {
     static final long WALL_CLOCK = 1_700_000_000_000L;
     private static final FileSystem FILES = FileSystems.jimfs();
@@ -42,6 +43,13 @@ final class JournalFiles
 
     private JournalFiles()
     {
+    }
+
+    /** @return the header of a file that this release cannot read */
+    public static byte[] headerOfLaterFormat(TableId table, String nonce)
+    {
+        JournalHeader header = new JournalHeader(new FormatVersion(2, 0), table, nonce, "00".repeat(16), 100, 1, 1, 1);
+        return new JournalFormat(header).headerBytes().array();
     }
 
     /**

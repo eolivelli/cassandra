@@ -271,7 +271,8 @@ public final class IndexLifecycle
     }
 
     /**
-     * Checks the table and opens the shards of a document index, and reports the index as failed if either fails.
+     * Checks the table and opens the shards of a document index, and reports the index as failed if either fails. The
+     * shards that the last stop of the node left are opened by this call, on the thread that opens the table.
      *
      * @see Index#getInitializationTask()
      */
@@ -282,12 +283,16 @@ public final class IndexLifecycle
             return null;
         AsyncPromise<Void> done = new AsyncPromise<>();
         initialization = done;
+        boolean isStart = isStart();
+        // before the replay of the commit log, which goes on with the documents that the shards hold
+        Callable<Opening> open = isStart ? openedNow() : () -> openShards(false);
         return () -> {
             boolean checking;
             try
             {
                 checkTable();
-                checking = openShards(done);
+                Opening opening = open.call();
+                checking = opening != null && askForBuilds(opening, done);
             }
             catch (Throwable t)
             {
@@ -312,37 +317,52 @@ public final class IndexLifecycle
         return initialization;
     }
 
+    /** @return gives what this call opened, or fails as it did */
+    private Callable<Opening> openedNow()
+    {
+        try
+        {
+            Opening opening = openShards(true);
+            return () -> opening;
+        }
+        catch (Exception | Error e)
+        {
+            return () -> { throw e; };
+        }
+    }
+
     /**
      * Opens the shards of the document index, once, also while the table breaks a rule, which a change of the table
-     * may fix, and starts the check that decides whether they cover the table.
+     * may fix.
      *
-     * @param checked completed once the check of the writes that started before the shards opened decides
-     * @return whether the shards opened, and that check started
+     * @param isStart see {@link #isStart()}
+     * @return null when they do not open, as those of an index that is dropped
      */
-    private boolean openShards(AsyncPromise<Void> checked) throws IOException, InterruptedException
+    @Nullable
+    private Opening openShards(boolean isStart) throws IOException, InterruptedException
     {
         synchronized (shardsLock)
         {
             IndexView current = view;
             if (shardsClosed || shards != null)
-                return false;
+                return null;
             initializedWith(current.role());
             if (!current.handlesDocuments())
-                return false;
+                return null;
             LiveShards opened;
             long voids;
             try
             {
                 if (!NodeShutdown.opening(this) || !awaitEarlierCloses(current.nonce()))
-                    return false;
+                    return null;
                 // before the writes are queued: a truncate that comes before the shards are published finds none
                 voids = voids();
-                opened = LiveShards.open(table, current, writes.get(), this::shardsFailed, this::reportCoverage,
-                                         this::reportPathIndexes, this::journalChanged);
+                opened = LiveShards.open(table, current, writes.get(), isStart, this::shardsFailed,
+                                         this::reportCoverage, this::reportPathIndexes, this::journalChanged);
                 if (!publish(opened))
                 {
                     opened.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, false);
-                    return false;
+                    return null;
                 }
             }
             finally
@@ -350,6 +370,47 @@ public final class IndexLifecycle
                 if (shards == null)
                     NodeShutdown.closed(this);
             }
+            return new Opening(opened, voids);
+        }
+    }
+
+    /** Shards that opened, and the truncates seen before. */
+    private static final class Opening
+    {
+        private final LiveShards shards;
+        private final long voids;
+
+        private Opening(LiveShards shards, long voids)
+        {
+            this.shards = shards;
+            this.voids = voids;
+        }
+    }
+
+    /**
+     * Asks for the builds of what the shards lack.
+     *
+     * @param checked completed when the index is known to lack nothing else
+     * @return whether that check started: not when the shards closed meanwhile
+     */
+    private boolean askForBuilds(Opening opening, AsyncPromise<Void> checked)
+    {
+        synchronized (shardsLock)
+        {
+            LiveShards opened = opening.shards;
+            long voids = opening.voids;
+            if (shardsClosed || shards != opened)
+                return false;
+            if (opened.isResumed())
+            {
+                // no write came before the index listened to the table; it reads files, so without the lock
+                opened.buildPending(table);
+                resumed();
+                startBuilds(opened);
+                checked.trySuccess(null);
+                return true;
+            }
+            startBuilds(opened);
             opened.listening(table);
             if (voids == voids())
                 // at once: a row written after the opening is queued, but the look at the table takes it for missed
@@ -359,6 +420,42 @@ public final class IndexLifecycle
                 truncateOrVoid(opened, voidChecks(), checked);
             return true;
         }
+    }
+
+    /**
+     * @return whether the node starts with files of the index: its table is being opened, so no write has reached it.
+     * An index that comes to an open table while the node joins is not such a one.
+     */
+    @VisibleForTesting
+    boolean isStart()
+    {
+        return !StorageService.instance.isDaemonSetupCompleted()
+               && view.handlesDocuments()
+               && !table.keyspace.hasColumnFamilyStore(table.metadata().id)
+               && LiveShards.hasFiles(table, view.nonce());
+    }
+
+    /** The shards are those of the last start: they lack what their journal says, and no write is under way. */
+    private synchronized void resumed()
+    {
+        earlierWritesEnded = true;
+        checked = true;
+        reportCoverage();
+    }
+
+    /**
+     * Starts the builds asked for, once the node has replayed its commit log and joined: what they would read before is
+     * not whole. Until then the index refuses what waits for them.
+     */
+    private void startBuilds(LiveShards opened)
+    {
+        if (shards != opened)
+            return;
+        if (StorageService.instance.isDaemonSetupCompleted() || !opened.areBuildsHeld())
+            opened.startBuilds();
+        else
+            ScheduledExecutors.optionalTasks.schedule(() -> startBuilds(opened), WRITE_POLL_MILLIS,
+                                                      TimeUnit.MILLISECONDS);
     }
 
     /**

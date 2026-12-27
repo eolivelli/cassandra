@@ -69,7 +69,7 @@ public final class Journal implements AutoCloseable
     static final long MAX_RETRY_NANOS = TimeUnit.MINUTES.toNanos(1);
     /** A copy that fails again before it was written for this long waits longer for its next try. */
     static final long HEALTHY_NANOS = TimeUnit.MINUTES.toNanos(1);
-    private static final int COPIES = 2;
+    public static final int COPIES = 2;
     private static final long CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(JournalDisks.CHECK_PERIOD_MILLIS);
 
     /** What the caller of a record waits for. */

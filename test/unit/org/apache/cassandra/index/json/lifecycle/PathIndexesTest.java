@@ -80,6 +80,7 @@ import org.apache.cassandra.index.json.write.IndexerPool;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -1336,6 +1337,75 @@ public class PathIndexesTest extends CQLTester
             pathIndexes(shards, Map.of(), new AtomicBoolean()).close();
             awaitCommitted(Map.of());
         }
+    }
+
+    /**
+     * The next start of the node goes on with a path index that the last one did not build, once it has started, and
+     * does not build again one that every shard names, also when it replaces a shard.
+     */
+    @Test
+    public void testShardsOfTheLastStart() throws Throwable
+    {
+        LiveShards shards = docs.lifecycle().shards();
+        try (Fault build = FaultPoints.stop(REWRITTEN_ROW))
+        {
+            createPathIndex("by_a", "a");
+            build.awaitHit();
+            for (int k = 0; k < 40; k++)
+                write(k, k % 3);
+            flush();
+            shards.pathIndexes().close();
+        }
+        docs.lifecycle().closeShards(false);
+        String nonce = nonce("by_a");
+        SortPath path = new SortPath(nonce, "a");
+
+        AtomicBoolean ended = new AtomicBoolean();
+        LiveShards started = start(ended);
+        try
+        {
+            assertThat(started.pathIndexes().isBuilt(nonce)).isFalse();
+            // the document index lacks nothing
+            assertThat(started.builds().isDone()).isTrue();
+            assertThat(started.pathIndexes().builds().isHeld()).isTrue();
+            assertThat(ended).isFalse();
+            started.startBuilds();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).untilTrue(ended);
+            assertThat(started.pathIndexes().isBuilt(nonce)).isTrue();
+            assertThat(started.rowsReadByBuilds()).isZero();
+            assertDocumentsHaveSortKeys(started, path);
+        }
+        finally
+        {
+            started.close(1, TimeUnit.MINUTES, false);
+        }
+
+        PathUtils.deleteRecursive(started.queues().queues().get(0).shardDirectory());
+        try (Fault build = FaultPoints.stop(REWRITTEN_ROW).mayBeMissed())
+        {
+            started = start(new AtomicBoolean());
+            assertThat(started.startupRebuilds()).isEqualTo(1);
+            assertThat(started.pathIndexes().isBuilt(nonce)).isTrue();
+            started.startBuilds();
+            LiveShards replaced = started;
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> replaced.builds().isDone());
+            assertThat(build.hits()).isZero();
+            assertDocumentsHaveSortKeys(started, path);
+        }
+        finally
+        {
+            started.close(1, TimeUnit.MINUTES, true);
+        }
+    }
+
+    /** @return the shards that the last start left, as the next one opens them; the builds wait */
+    private LiveShards start(AtomicBoolean pathBuildEnded) throws Exception
+    {
+        LiveShards started = LiveShards.open(getCurrentColumnFamilyStore(), docs.lifecycle().view(), docs.writes(),
+                                             true, reason -> {}, () -> {}, () -> pathBuildEnded.set(true), () -> {});
+        assertThat(started.isResumed()).isTrue();
+        started.buildPending(getCurrentColumnFamilyStore());
+        return started;
     }
 
     private static void assertDocumentsHaveSortKeys(LiveShards shards, SortPath path) throws Exception
