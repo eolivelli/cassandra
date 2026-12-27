@@ -33,6 +33,7 @@ import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.NodeCrash;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -70,7 +71,10 @@ public class JsonIndexLostWritesTest extends JsonIndexCrashTester
             node.startup();
             rows.clear();
             rows.putAll(durable);
-            // the count reads no row: it is right once the documents of the lost writes are gone
+            assertThat(node.executeInternal("SELECT k FROM " + TABLE)).hasNumberOfRows(COUNT);
+            // the index has the lost writes, or placeholders for them
+            assertCount(cluster, 1, expected().size());
+            assertCount(cluster, 12345, 0);
             assertAnswers(cluster);
             assertNoRebuild(node);
         }
@@ -149,5 +153,12 @@ public class JsonIndexLostWritesTest extends JsonIndexCrashTester
             assertAnswers(cluster);
             assertNoRebuild(node);
         }
+    }
+
+    private static void assertCount(Cluster cluster, int value, long expected)
+    {
+        String query = "SELECT json_index_count(doc) FROM " + TABLE + " WHERE expr(docs_index, '{\"filter\": {\"a\": " +
+                       value + "}}')";
+        assertThat(awaitAnswer(() -> cluster.coordinator(1).execute(query, ONE))[0][0]).isEqualTo(expected);
     }
 }

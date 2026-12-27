@@ -340,7 +340,7 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
     }
 
     /**
-     * The count reads no row, so it has the documents that the index holds for rows that are deleted or expired. It is
+     * The count reads few rows, so it has the documents that the index holds for rows that are deleted or expired. It is
      * of what the index has made visible, some time after the writes.
      */
     private void assertCount(Cluster cluster, int coordinator)
