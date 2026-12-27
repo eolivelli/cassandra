@@ -18,6 +18,8 @@ package org.apache.cassandra.index.json.document;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -71,6 +73,8 @@ import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.model.EscapedPaths;
 import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.InvalidJsonException;
+import org.apache.cassandra.index.json.model.JsonValue;
+import org.apache.cassandra.index.json.model.JsonValue.NumberValue;
 import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.query.Filter;
@@ -78,6 +82,7 @@ import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.index.json.query.IdType;
 import org.apache.cassandra.index.json.query.InvalidExpressionException;
+import org.apache.cassandra.index.json.query.Operator;
 import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
 import org.apache.cassandra.index.json.query.ReplicaExpression;
@@ -205,7 +210,7 @@ public class RandomQueriesTest
                     QueryDescription forMatcher = prepared.bindForMatcher(shard.queryPaths);
                     for (Row row : shard.rows)
                     {
-                        check(seed, text, parsed, query, row, coverage);
+                        check(seed, text, parsed, query, row, index.valuePaths, coverage);
                         checkUndecided(seed, text, parsed, query, undecided, row, index.maxExactBytes,
                                        index.valuePaths, coverage);
                         assertThat(DescriptionMatcher.matches(forMatcher, row.document))
@@ -267,7 +272,18 @@ public class RandomQueriesTest
         assertThat(compared).as("filters compared with Lucene").isGreaterThan(LUCENE_SHARDS * FILTERS * 9 / 10);
     }
 
-    private static void check(int seed, String text, Parsed parsed, QueryDescription query, Row row, Coverage coverage)
+    /** Whether the filter is only a {@code $hasValue} with a number, at a value path. */
+    private static boolean hasNumberOfMember(Filter filter, List<String> valuePaths)
+    {
+        if (!(filter instanceof Filter.Condition))
+            return false;
+        Filter.Condition condition = (Filter.Condition) filter;
+        return condition.operator() == Operator.HAS_VALUE && valuePaths.contains(condition.path())
+               && condition.literals().get(0).kind() == JsonValue.Kind.NUMBER;
+    }
+
+    private static void check(int seed, String text, Parsed parsed, QueryDescription query, Row row,
+                              List<String> valuePaths, Coverage coverage)
     {
         boolean selected = DescriptionMatcher.matches(query, row.document);
         String description = "seed " + seed + ": " + text + " on " + row.description;
@@ -298,6 +314,8 @@ public class RandomQueriesTest
         if (accepted)
         {
             coverage.accepted++;
+            if (hasNumberOfMember(parsed.filter, valuePaths))
+                coverage.members++;
             assertThat(selected).as(description).isTrue();
         }
         else if (selected)
@@ -875,14 +893,43 @@ public class RandomQueriesTest
                 case 17:
                 case 18:
                 case 19:
-                    return quote(VALUE_PATHS[random.nextInt(VALUE_PATHS.length)]) + ":{\"$hasValue\":"
-                           + literal(random) + '}';
+                {
+                    boolean isDeclared = !valuePaths.isEmpty() && random.nextBoolean();
+                    String valuePath = isDeclared ? valuePaths.get(random.nextInt(valuePaths.size()))
+                                                  : VALUE_PATHS[random.nextInt(VALUE_PATHS.length)];
+                    String literal = isDeclared ? numberOfMember(random, valuePath) : null;
+                    return quote(valuePath) + ":{\"$hasValue\":" + (literal == null ? literal(random) : literal) + '}';
+                }
                 case 15:
                 case 16:
                     return path + ":{\"$wildcard\":" + quote(pattern(random)) + '}';
                 default:
                     return path + ':' + ordered(random);
             }
+        }
+
+        /**
+         * The number of a member of the object at the path in a document of a shard, with one more digit, or
+         * {@code null} when none has one.
+         */
+        @Nullable
+        private String numberOfMember(Random random, String path)
+        {
+            List<Row> rows = shards.get(random.nextInt(shards.size())).rows;
+            int first = random.nextInt(rows.size());
+            for (int i = 0; i < rows.size(); i++)
+            {
+                ObjectValue root = rows.get((first + i) % rows.size()).root;
+                JsonValue object = root == null ? null : FilterSemantics.resolve(root, EscapedPaths.split(path));
+                if (!(object instanceof ObjectValue) || object.size() == 0)
+                    continue;
+                JsonValue member = ((ObjectValue) object).value(random.nextInt(object.size()));
+                if (!(member instanceof NumberValue) || ((NumberValue) member).canonical() == null)
+                    continue;
+                BigDecimal number = new BigDecimal(((NumberValue) member).text());
+                return number.unscaledValue().multiply(BigInteger.TEN) + "e" + (-number.scale() - 1);
+            }
+            return null;
         }
 
         /**
@@ -1103,6 +1150,7 @@ public class RandomQueriesTest
         private int undecidedStrings;
         private int refused;
         private int projected;
+        private int members;
 
         private void check()
         {
@@ -1112,6 +1160,8 @@ public class RandomQueriesTest
             assertThat(cut).isGreaterThan(filters);
             assertThat(undecided).isGreaterThan(filters / 10);
             assertThat(undecidedStrings).isGreaterThan(filters / 50);
+            // few documents have a number in an object at a value path
+            assertThat(members).isGreaterThan(50);
         }
     }
 
