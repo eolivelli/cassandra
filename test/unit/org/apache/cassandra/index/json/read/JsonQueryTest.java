@@ -1109,7 +1109,7 @@ public class JsonQueryTest extends CQLTester
             String sorted = "SELECT k FROM %s WHERE expr(" + indexName + ", '{\"filter\": " + one +
                             ", \"sort\": {\"_id\": 1}}') LIMIT 10";
             assertTooManyStrings(sorted);
-            for (String query : List.of(select("json_index_count(doc)", one), sorted))
+            for (String query : List.of(select("json_index_count(doc)", one), sorted, select("k", infix)))
                 assertThatThrownBy(() -> QueryProcessor.process(formatQuery(query),
                                                                org.apache.cassandra.db.ConsistencyLevel.ONE))
                 .hasMessageContaining("json_index.max_pattern_terms");

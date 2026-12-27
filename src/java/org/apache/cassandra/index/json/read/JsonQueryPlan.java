@@ -29,9 +29,10 @@ import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.partitions.PartitionIterator;
-import org.apache.cassandra.db.partitions.PartitionIterators;
+import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexReadRequest;
@@ -257,12 +258,53 @@ final class JsonQueryPlan implements Index.QueryPlan
     }
 
     /**
-     * Once the rows are read, on the thread of the statement, warns the client if the index can lack some.
+     * On the thread of the statement: once the rows are read, warns the client if the index can lack some, and gives
+     * the failure of a pattern with too many terms the message that says what to do, as a replica sends only a reason.
      */
     @Override
     public Function<PartitionIterator, PartitionIterator> postProcessor(ReadCommand command)
     {
-        return partitions -> PartitionIterators.doOnClose(partitions, this::warnIfIncomplete);
+        return partitions -> new PartitionIterator()
+        {
+            @Override
+            public boolean hasNext()
+            {
+                try
+                {
+                    return partitions.hasNext();
+                }
+                catch (ReadFailureException e)
+                {
+                    throw TooManyTermsFailure.of(e);
+                }
+            }
+
+            @Override
+            public RowIterator next()
+            {
+                try
+                {
+                    return partitions.next();
+                }
+                catch (ReadFailureException e)
+                {
+                    throw TooManyTermsFailure.of(e);
+                }
+            }
+
+            @Override
+            public void close()
+            {
+                try
+                {
+                    partitions.close();
+                }
+                finally
+                {
+                    warnIfIncomplete();
+                }
+            }
+        };
     }
 
     private void warnIfIncomplete()

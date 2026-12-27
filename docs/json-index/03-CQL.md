@@ -1131,8 +1131,8 @@ simpler, for a later release where the rest of this section says more:
 - **A string longer than its term is decided** when the pattern ends with `*` and matches the first bytes already,
   such as `*son*`; with any other pattern that can match, the row decides.
 - **The estimate**: a filter with a pattern has none, on any path, so its read is one round.
-- **The message** that names `max_pattern_terms` and what to do reaches the client of a sort and of a count. For any
-  other read the client gets the reason 506 alone, and the replica logs the message. No path is in it.
+- **The message** that names `max_pattern_terms` and what to do is that of the error of every read, which cqlsh shows.
+  The Java driver has a text of its own for a read failure, with the reason 506. No path is in the message.
 - **What an operator sees** is the metric alone: the terms are not in the table of running queries, the trace or the log.
 
 **With a wildcard index on the path** (phase 3) an infix or suffix pattern reads a few terms in place of every string of
