@@ -530,16 +530,13 @@ public class LiveShardsFailureTest extends CQLTester
         String nonce = index.lifecycle().view().nonce();
         assertThat(NodeShards.node().openShards()).isPositive();
 
-        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
-        int delay = settings.refresh_wait_delay_ms;
-        int interval = settings.refresh_interval_ms;
-        int maxInterval = settings.refresh_max_interval_ms;
-        settings.refresh_interval_ms = settings.refresh_max_interval_ms = settings.refresh_wait_delay_ms = 600_000;
         try (Fault unload = FaultPoints.stop(UNLOAD_KEYSPACE);
              Fault close = FaultPoints.stop(CLOSE_DROPPED))
         {
             execute("INSERT INTO " + name + " (k, doc) VALUES (1, '{\"a\":1}')");
-            Future<?> read = shards.awaitVisible(shard -> true, nanoTime(), Long.MAX_VALUE);
+            // for the writes until a time to come, so that no refresh ends the wait
+            long future = nanoTime() + TimeUnit.HOURS.toNanos(1);
+            Future<?> read = shards.awaitVisible(shard -> true, future, Long.MAX_VALUE);
             assertThat(read).isNotNull();
             assertThat(read.isDone()).isFalse();
 
@@ -562,12 +559,6 @@ public class LiveShardsFailureTest extends CQLTester
             unload.close();
             drop.join(TimeUnit.MINUTES.toMillis(1));
             assertThat(drop.isAlive()).isFalse();
-        }
-        finally
-        {
-            settings.refresh_wait_delay_ms = delay;
-            settings.refresh_interval_ms = interval;
-            settings.refresh_max_interval_ms = maxInterval;
         }
         assertThat(QueueSpace.writes().used()).isEqualTo(writes);
         assertThat(QueueSpace.refreshes().used()).isEqualTo(refreshes);
