@@ -29,9 +29,13 @@ import org.junit.Test;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexExpressionUnavailableException;
+import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.store.Directory;
@@ -39,6 +43,7 @@ import org.apache.lucene.store.FSDirectory;
 import org.awaitility.Awaitility;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The drain of a node with JSON indexes. A class of its own, since nothing can be written afterwards.
@@ -64,7 +69,13 @@ public class JsonIndexDrainTest extends CQLTester
 
         assertThat(threads()).isEmpty();
         assertThat(index.lifecycle().shards()).isNull();
-        assertThat(table.indexManager.isIndexQueryable(index)).isFalse();
+        // the other nodes know that this one stops: its index is not being built, though it answers no read
+        assertThat(IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(), KEYSPACE,
+                                                              index.getIndexMetadata().name))
+        .isEqualTo(Index.Status.BUILD_SUCCEEDED);
+        assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE expr(" + index.getIndexMetadata().name + ", '{}')"))
+        .isInstanceOf(IndexExpressionUnavailableException.class)
+        .hasMessageContaining("has no shard open");
         // the flush of the drain committed the writes, before the shards were closed
         assertThat(committedDocuments()).isEqualTo(ROWS);
         assertThat(shards.flushes().expiredWaits()).isZero();

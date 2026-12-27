@@ -80,11 +80,13 @@ public class JsonIndexRestartTest extends TestBaseImpl
             write(cluster, 0, expected);
 
             IInvokableInstance node = cluster.get(1);
+            long mark = node.logs().mark();
             // it flushes the tables
             ClusterUtils.stopUnchecked(node);
             node.startup();
             assertThat(firstAnswer(cluster)).isEqualTo(expected);
             assertNothingWasBuilt(node);
+            assertThat(node.logs().grep(mark, "is building|became not-queryable").getResult()).isEmpty();
             write(cluster, 1000, expected);
 
             ClusterUtils.stopAbrupt(cluster, node);

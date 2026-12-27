@@ -153,6 +153,8 @@ public final class IndexLifecycle
     private volatile LiveShards shards;
     /** Set by the drop or the unload: nothing opens afterwards. */
     private volatile boolean shardsClosed;
+    /** Whether the node stops, and has closed the shards: the status stays the last one that the other nodes know. */
+    private volatile boolean unloaded;
     /**
      * Whether a check has found that the writes that started before the shards opened, which took no indexer, have
      * ended. Guarded by this.
@@ -1114,6 +1116,7 @@ public final class IndexLifecycle
      */
     void unload(long timeout, TimeUnit unit) throws IOException
     {
+        unloaded = true;
         closeUnpublished(unpublish(), view, false, unit.toMillis(timeout));
     }
 
@@ -1152,7 +1155,8 @@ public final class IndexLifecycle
         awaited.clear();
         voids++;
         shards = null;
-        reportCoverage();
+        covered = false;
+        reportStatus();
         return open;
     }
 
@@ -1331,10 +1335,13 @@ public final class IndexLifecycle
 
     /**
      * Reports failed with the reason, else built when the shards of the document index cover the table, else
-     * building. A path index is built when the shards of the document index have it. Guarded by this.
+     * building. A path index is built when the shards of the document index have it. Nothing is reported once the node
+     * has closed the shards to stop. Guarded by this.
      */
     private void reportStatus()
     {
+        if (unloaded)
+            return;
         IndexView current = view;
         if (current.handlesDocuments())
             reportPathIndexes();
@@ -1379,6 +1386,8 @@ public final class IndexLifecycle
      */
     private void reportPathIndexes()
     {
+        if (unloaded)
+            return;
         for (Index other : table.indexManager.listIndexes())
         {
             if (other instanceof JsonIndex && ((JsonIndex) other).lifecycle().view().addsSortPath())

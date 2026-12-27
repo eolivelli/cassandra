@@ -160,6 +160,8 @@ public class DataApiRollingRestartTest extends DataApiClusterTester
             ClusterUtils.stopUnchecked(instance);
             awaitSeen(cluster, node, "Down");
             phase = "node " + node + " is down";
+            // the last status that it told: it did not report a build as it stopped
+            awaitBuilt(clients.get(node % NODES), instance);
             awaitFinds();
             phase = "node " + node + " starts";
             instance.startup();
