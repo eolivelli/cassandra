@@ -95,6 +95,7 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
     static final String COMPACTION_COMMITTED = "commit of a compaction on node ";
     static final String RECORDS_CLOSED = "end of the records of the sstables on node ";
     static final String JOURNAL = "write to the journal on node ";
+    static final String PLACEHOLDERS_ROUND = "round of the placeholders on node ";
 
     private static WithProperties properties;
 
@@ -164,6 +165,9 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
                        .make()
                        .load(loader, ClassLoadingStrategy.Default.INJECTION);
     }
+        FaultPointInjector.of("org.apache.cassandra.index.json.write.PlaceholderRefresh$ShardRounds")
+                          .before("round", PLACEHOLDERS_ROUND + node)
+                          .install(loader);
 
     /** Lucene cannot map the files of the file system that crashes. */
     public static class CrashableDirectories
@@ -375,6 +379,26 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
     {
         return (JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager
                                    .getIndexByName("docs_index");
+    }
+
+    /** Makes the last commit of the shards have the acknowledged writes. */
+    static void commitShards(IInvokableInstance node)
+    {
+        refresh(node);
+        node.runOnInstance(() -> index().lifecycle().shards().flushes().requestCommits());
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> node.callOnInstance(() -> {
+            for (ShardQueue queue : index().lifecycle().shards().queues().queues())
+            {
+                if (queue.committedChanges() < queue.appliedChanges())
+                    return false;
+            }
+            return true;
+        }));
+    }
+
+    static long placeholders(IInvokableInstance node)
+    {
+        return node.callOnInstance(() -> index().lifecycle().shards().placeholders());
     }
 
     static void awaitBuilt(Cluster cluster)

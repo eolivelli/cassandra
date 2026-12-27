@@ -24,14 +24,17 @@ import org.junit.Test;
 
 import org.awaitility.Awaitility;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.index.json.fault.CrashKind;
+import org.apache.cassandra.index.json.fault.Fault;
+import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.NodeCrash;
-import org.apache.cassandra.index.json.write.ShardQueue;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Rows that the table no longer has after a crash, and that the last commit of the shards has.
@@ -107,17 +110,44 @@ public class JsonIndexLostWritesTest extends JsonIndexCrashTester
         }
     }
 
-    private static void commitShards(IInvokableInstance node)
+    /**
+     * Placeholders of rows that never reached the table, more than a sort may read: the sorts are refused until the
+     * node has looked for the rows, as it does after a start, and {@code rebuild_index} does at once.
+     */
+    @Test
+    public void testPlaceholdersOfRowsThatTheTableNeverHad() throws Throwable
     {
-        refresh(node);
-        node.runOnInstance(() -> index().lifecycle().shards().flushes().requestCommits());
-        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> node.callOnInstance(() -> {
-            for (ShardQueue queue : index().lifecycle().shards().queues().queues())
-            {
-                if (queue.committedChanges() < queue.appliedChanges())
-                    return false;
-            }
-            return true;
-        }));
+        try (Cluster cluster = start(1, 1);
+             Fault round = FaultPoints.fail(PLACEHOLDERS_ROUND + 1, () -> new IllegalStateException("broken disk")))
+        {
+            IInvokableInstance node = cluster.get(1);
+            cluster.schemaChange(CREATE_INDEX);
+            awaitBuilt(cluster);
+            insert(cluster, 0, COUNT);
+            node.flush(KEYSPACE);
+            NodeCrash.writeCommitLog(node, true);
+            Map<Integer, Integer> durable = new TreeMap<>(rows);
+            insert(cluster, COUNT, COUNT + 60);
+            commitShards(node);
+            NodeCrash.crash(cluster, node, disk, CrashKind.MACHINE);
+            node.startup();
+            rows.clear();
+            rows.putAll(durable);
+            node.runOnInstance(() -> DatabaseDescriptor.getRawConfig().json_index.max_recheck_rows = 1);
+            assertThatThrownBy(() -> sorted(cluster, "n"));
+            assertThat(node.logs().grep("more than max_recheck_rows").getResult()).isNotEmpty();
+
+            round.close();
+            node.nodetoolResult("rebuild_index", KEYSPACE, "docs", "docs_index").asserts().success();
+            assertThat(placeholders(node)).isZero();
+            assertThat(keys(sorted(cluster, "n"))).isEqualTo(expected());
+            assertAnswers(cluster);
+
+            node.shutdown().get();
+            node.startup();
+            node.runOnInstance(() -> DatabaseDescriptor.getRawConfig().json_index.max_recheck_rows = 1);
+            assertAnswers(cluster);
+            assertNoRebuild(node);
+        }
     }
 }

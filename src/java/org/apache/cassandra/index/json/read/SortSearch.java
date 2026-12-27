@@ -402,6 +402,12 @@ final class SortSearch extends ReplicaSearch
         QueryDescription others = QueryDescription.andNot(unsorted, PLACEHOLDERS);
         long placeholderCount = reader.count(placeholders, tokens, stopped);
         List<SortAnswer.Entry> found = new ArrayList<>();
+        if (placeholderCount > maxRows - rows)
+            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
+                             "Sorts on the JSON index of {} are refused for a part of its tokens: {} documents wait " +
+                             "for their rows to be read again, more than max_recheck_rows, {}. The node does it by " +
+                             "itself, and nodetool rebuild_index at once; see the metric Placeholders",
+                             table, placeholderCount, maxRows);
         // a row that waits to be indexed again can be indexed on another replica
         if (placeholderCount > maxRows - rows || readRows(reader, placeholders, tokens, found) > 0)
         {

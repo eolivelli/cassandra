@@ -579,6 +579,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         builds.buildSSTablesLeft(List.of(sstable), coverage);
     }
 
+    /** @return as {@link PlaceholderRefresh#refresh} */
+    Future<?> refreshPlaceholders()
+    {
+        return placeholders.refresh();
+    }
+
     @Override
     public long placeholders()
     {

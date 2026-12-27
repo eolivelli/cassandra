@@ -79,6 +79,7 @@ import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
 import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.FutureCombiner;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 
@@ -937,7 +938,8 @@ public final class IndexLifecycle
         open.pathIndexes().retry();
         Future<?> rebuild = open.builds().rebuild(missesRows);
         reportCoverage();
-        return rebuild;
+        // no build reads a row for the documents of the writes that the table has lost
+        return FutureCombiner.allOf(List.of(rebuild, open.refreshPlaceholders()));
     }
 
     private Future<?> rebuildPathIndexes()

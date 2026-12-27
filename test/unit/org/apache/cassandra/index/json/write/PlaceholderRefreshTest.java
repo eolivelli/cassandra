@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntPredicate;
 import javax.annotation.Nullable;
@@ -48,6 +49,7 @@ import org.apache.cassandra.index.json.engine.StoredDocument;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 
 import static org.apache.cassandra.index.json.write.PlaceholderRefresh.FIRST_WAIT_MILLIS;
@@ -291,6 +293,51 @@ public class PlaceholderRefreshTest
         assertThat(left()).isZero();
     }
 
+    /** What the user asks for does not wait for the next round, and reads what the last one could not. */
+    @Test
+    public void testRefreshAskedFor() throws Exception
+    {
+        addPlaceholders(3);
+        addRow(1);
+        fixture.rows.fail(decorated(0), new RuntimeException("broken row"));
+        Future<?> early = refresh.refresh();
+        assertThat(early.isDone()).isFalse();
+        refresh.start();
+        assertThat(early.isSuccess()).isTrue();
+        assertThat(left()).isEqualTo(1);
+
+        fixture.rows.heal(decorated(0));
+        assertThat(refresh.refresh().isSuccess()).isTrue();
+        assertThat(left()).isZero();
+        assertThat(stored(0)).isNull();
+        assertThat(stored(2)).isNull();
+        assertThat(stored(1).isPlaceholder()).isFalse();
+        refresh.close();
+        assertThat(refresh.refresh().isSuccess()).isTrue();
+    }
+
+    /** Asked for while a round runs: another one follows it at once. */
+    @Test
+    public void testRefreshAskedForDuringARound() throws Exception
+    {
+        addPlaceholders(1);
+        AtomicInteger rounds = new AtomicInteger();
+        create(TimeUnit.HOURS.toNanos(1), task -> {
+            rounds.incrementAndGet();
+            CompletableFuture.runAsync(task);
+        });
+        shard.queue.setPressureFloor(100);
+        refresh.start();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> left() == 1);
+        Future<?> asked = refresh.refresh();
+        assertThat(rounds.get()).isEqualTo(1);
+        assertThat(asked.isDone()).isFalse();
+        shard.queue.setPressureFloor(0);
+        asked.get(1, TimeUnit.MINUTES);
+        assertThat(rounds.get()).isEqualTo(2);
+        assertThat(left()).isZero();
+    }
+
     @Test
     public void testCloseEndsTheRound() throws Exception
     {
@@ -301,7 +348,9 @@ public class PlaceholderRefreshTest
         refresh.start();
         // the count of the first look
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> left() == 2);
+        Future<?> asked = refresh.refresh();
         refresh.close();
+        assertThat(asked.isSuccess()).isTrue();
         round.get().get(1, TimeUnit.MINUTES);
         assertThat(waits).isEmpty();
         assertThat(fixture.rows.reads()).isZero();

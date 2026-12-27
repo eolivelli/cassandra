@@ -21,7 +21,6 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
@@ -44,6 +43,9 @@ import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.concurrent.AsyncPromise;
+import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.FutureCombiner;
 
 import static org.apache.cassandra.concurrent.ExecutorFactory.Global.executorFactory;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -94,7 +96,7 @@ public final class PlaceholderRefresh implements AutoCloseable
     @VisibleForTesting
     interface Timer
     {
-        Future<?> schedule(Runnable task, long delayMillis);
+        java.util.concurrent.Future<?> schedule(Runnable task, long delayMillis);
     }
 
     /**
@@ -138,6 +140,31 @@ public final class PlaceholderRefresh implements AutoCloseable
     }
 
     /**
+     * Has the rows of the placeholders read again now, or once {@link #start} is called, also when a shard has much to
+     * do.
+     *
+     * @return completed when a round of each shard that starts from now on has ended, or with its failure
+     */
+    public synchronized Future<?> refresh()
+    {
+        List<AsyncPromise<Void>> rounds = new ArrayList<>();
+        for (ShardRounds shard : shards)
+        {
+            AsyncPromise<Void> round = new AsyncPromise<>();
+            rounds.add(round);
+            if (closed)
+            {
+                round.trySuccess(null);
+                continue;
+            }
+            shard.asked.add(round);
+            if (started)
+                submit(shard);
+        }
+        return FutureCombiner.allOf(rounds);
+    }
+
+    /**
      * Starts no round from now on, and ends those that run. Waits for nothing.
      */
     @Override
@@ -148,6 +175,8 @@ public final class PlaceholderRefresh implements AutoCloseable
         {
             if (shard.next != null)
                 shard.next.cancel(false);
+            // the one that runs has taken its own
+            end(shard.takeAsked(), null);
         }
     }
 
@@ -204,14 +233,33 @@ public final class PlaceholderRefresh implements AutoCloseable
             executorFactory().pooled("JsonIndexPlaceholders", DatabaseDescriptor.getAllDataFileLocations().length + 1);
     }
 
-    private void submit(ShardRounds shard)
+    private static void end(List<AsyncPromise<Void>> asked, @Nullable Throwable failure)
     {
+        for (AsyncPromise<Void> round : asked)
+        {
+            if (failure == null)
+                round.trySuccess(null);
+            else
+                round.tryFailure(failure);
+        }
+    }
+
+    /** Starts a round now, unless one runs, which starts the next one. */
+    private synchronized void submit(ShardRounds shard)
+    {
+        if (closed || shard.isRunning)
+            return;
+        if (shard.next != null)
+            shard.next.cancel(false);
+        shard.isRunning = true;
         try
         {
             executor.execute(shard);
         }
         catch (RejectedExecutionException e)
         {
+            shard.isRunning = false;
+            end(shard.takeAsked(), null);
             logger.debug("The placeholders of {} are not read again, the node stops", shard.queue, e);
         }
     }
@@ -226,7 +274,11 @@ public final class PlaceholderRefresh implements AutoCloseable
         private long waitMillis = FIRST_WAIT_MILLIS;
         /** Guarded by {@link PlaceholderRefresh}. */
         @Nullable
-        private Future<?> next;
+        private java.util.concurrent.Future<?> next;
+        /** Whether a round runs, or is given to the executor. Guarded by {@link PlaceholderRefresh}. */
+        private boolean isRunning;
+        /** Completed by the next round that starts. Guarded by {@link PlaceholderRefresh}. */
+        private List<AsyncPromise<Void>> asked = new ArrayList<>();
 
         private ShardRounds(ShardQueue queue)
         {
@@ -238,13 +290,25 @@ public final class PlaceholderRefresh implements AutoCloseable
             return closed || queue.hasFailed() || queue.isClosed();
         }
 
+        private List<AsyncPromise<Void>> takeAsked()
+        {
+            synchronized (PlaceholderRefresh.this)
+            {
+                List<AsyncPromise<Void>> taken = asked;
+                asked = new ArrayList<>();
+                return taken;
+            }
+        }
+
         @Override
         public void run()
         {
+            List<AsyncPromise<Void>> asked = takeAsked();
+            Throwable failure = null;
             try
             {
                 if (!ends())
-                    round();
+                    round(!asked.isEmpty());
             }
             catch (OperationStoppedException e)
             {
@@ -258,6 +322,7 @@ public final class PlaceholderRefresh implements AutoCloseable
             {
                 if (!ends())
                 {
+                    failure = t;
                     waitLonger();
                     noSpamLogger.warn("The placeholders of {} could not be read again", queue, t);
                 }
@@ -265,10 +330,14 @@ public final class PlaceholderRefresh implements AutoCloseable
             }
             synchronized (PlaceholderRefresh.this)
             {
+                isRunning = false;
+                if (!this.asked.isEmpty())
+                    submit(this);
                 // a failed shard stays so until it is opened again, by others
-                if (!ends())
+                else if (!ends())
                     next = timer.schedule(() -> submit(this), waitMillis);
             }
+            end(asked, failure);
         }
 
         private void waitLonger()
@@ -276,10 +345,11 @@ public final class PlaceholderRefresh implements AutoCloseable
             waitMillis = Math.min(2 * waitMillis, MAX_WAIT_MILLIS);
         }
 
-        private void round() throws IOException, InterruptedException
+        /** @param isAsked whether somebody waits for the round, which then waits for a shard with much to do */
+        private void round(boolean isAsked) throws IOException, InterruptedException
         {
             long found = look();
-            boolean readAll = found == 0 || readRows();
+            boolean readAll = found == 0 || readRows(isAsked);
             long remain = found == 0 ? 0 : look();
             if (found > 0)
                 logger.debug("{} had {} placeholders, and has {} now", queue, found, remain);
@@ -319,7 +389,7 @@ public final class PlaceholderRefresh implements AutoCloseable
          *
          * @return whether every row was read, or could not be; false when the shard has too much to do
          */
-        private boolean readRows() throws IOException, InterruptedException
+        private boolean readRows(boolean isAsked) throws IOException, InterruptedException
         {
             // before the documents are read: a truncate that starts later removes them
             long truncates = queue.startedTruncates();
@@ -332,7 +402,7 @@ public final class PlaceholderRefresh implements AutoCloseable
                     DecoratedKey key = partitioner.decorateKey(ByteBuffer.wrap(placeholders.key().array()));
                     long since = nanoTime();
                     queued = queues.enqueueBuild(queue, QueueEntry.refresh(key, 0), truncates,
-                                                 () -> ends() || nanoTime() - since > idleNanos);
+                                                 () -> ends() || !isAsked && nanoTime() - since > idleNanos);
                 }
             }
             ShardQueue.Barrier barrier = queue.barrier();
