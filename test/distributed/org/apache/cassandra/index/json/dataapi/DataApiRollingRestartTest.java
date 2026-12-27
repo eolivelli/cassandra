@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.dataapi;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -46,8 +47,8 @@ import org.apache.cassandra.distributed.shared.ClusterUtils;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Restarts of the three nodes, one after the other, each once the index of the one before is built again: the clients
- * of the other nodes get right answers all the time.
+ * Restarts of the three nodes, one after the other, each once the index of the one before is built again, as the nodes
+ * lose the journals of their indexes: the clients of the other nodes get right answers all the time.
  */
 public class DataApiRollingRestartTest extends DataApiClusterTester
 {
@@ -126,7 +127,7 @@ public class DataApiRollingRestartTest extends DataApiClusterTester
         }
     }
 
-    private void restart(Cluster cluster, int node)
+    private void restart(Cluster cluster, int node) throws IOException
     {
         IInvokableInstance instance = cluster.get(node);
         Client observer = clients.get(node % NODES);
@@ -142,7 +143,7 @@ public class DataApiRollingRestartTest extends DataApiClusterTester
             awaitSeen(cluster, node, "Down");
             phase = "node " + node + " starts";
             long starts = System.nanoTime();
-            instance.startup();
+            startWithoutJournal(instance);
             awaitSeen(cluster, node, "Up");
             clients.set(node - 1, new Client(cluster, node));
             phase = "node " + node + " builds";

@@ -16,8 +16,11 @@
 
 package org.apache.cassandra.index.json.dataapi;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -30,6 +33,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import org.awaitility.Awaitility;
 
@@ -56,6 +60,7 @@ import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusFormat;
 import org.apache.cassandra.index.IndexStatusManager;
+import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
@@ -204,6 +209,29 @@ public abstract class DataApiClusterTester extends TestBaseImpl
     static void slowBuilds(IInvokableInstance node)
     {
         node.config().set("compaction_throughput", "32KiB/s");
+    }
+
+    /**
+     * Starts a node that lost the journal of its index while it was down: only a build of the whole table then makes
+     * its index whole, as it does not know what its shards have.
+     */
+    static void startWithoutJournal(IInvokableInstance node) throws IOException
+    {
+        List<Path> journals = new ArrayList<>();
+        for (String data : (String[]) node.config().get("data_file_directories"))
+        {
+            try (Stream<Path> files = Files.walk(Path.of(data)))
+            {
+                files.filter(file -> file.getFileName().toString().equals("journal")
+                                     && file.getParent().getParent().getFileName().toString().equals("json_index"))
+                     .forEach(journals::add);
+            }
+        }
+        assertThat(journals).isNotEmpty();
+        for (Path journal : journals)
+            PathUtils.deleteRecursive(journal);
+        node.startup();
+        assertThat(node.logs().grep("WARN.*is built again from the whole table").getResult()).isNotEmpty();
     }
 
     static void endBuild(IInvokableInstance node)

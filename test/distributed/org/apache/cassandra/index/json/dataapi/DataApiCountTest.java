@@ -164,7 +164,7 @@ public class DataApiCountTest extends DataApiClusterTester
         assertCounts();
 
         // the others count for it until its index is built
-        cluster.get(3).startup();
+        startWithoutJournal(cluster.get(3));
         awaitSeen(cluster, 3, "Up");
         clients.add(2, new Client(cluster, 3));
         assertCounts();

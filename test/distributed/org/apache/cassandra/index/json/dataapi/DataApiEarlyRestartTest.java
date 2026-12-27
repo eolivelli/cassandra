@@ -31,8 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A second node restarts before the index of the first one is built again, which the operator must not do: the finds
- * that need two replicas are refused until one of the two indexes is built.
+ * Two nodes restart without the journal of their index, the second one before the index of the first is built again,
+ * which the operator must not do: the finds that need two replicas are refused until one of the two indexes is built.
  */
 public class DataApiEarlyRestartTest extends DataApiClusterTester
 {
@@ -58,7 +58,7 @@ public class DataApiEarlyRestartTest extends DataApiClusterTester
                 clients.remove(2).close();
                 ClusterUtils.stopUnchecked(cluster.get(3));
                 awaitSeen(cluster, 3, "Down");
-                cluster.get(3).startup();
+                startWithoutJournal(cluster.get(3));
                 awaitSeen(cluster, 3, "Up");
                 assertThat(indexStatus(cluster.get(3))).isEqualTo("FULL_REBUILD_STARTED");
                 clients.add(new Client(cluster, 3));
@@ -71,7 +71,7 @@ public class DataApiEarlyRestartTest extends DataApiClusterTester
                 for (Client client : clients)
                     assertRefuses(client);
 
-                cluster.get(2).startup();
+                startWithoutJournal(cluster.get(2));
                 awaitSeen(cluster, 2, "Up");
                 clients.add(new Client(cluster, 2));
                 for (Client client : clients)
