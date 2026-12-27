@@ -594,8 +594,13 @@ Two ways around the lag:
 - a query restricted to a partition key in CQL, or by a top-level `_id` equality, never uses Lucene;
 - `"refresh": "wait_for"`. The coordinator sends, with each replica request, **the time elapsed since the query
   started**; the replica computes `T = its own clock − elapsed`, so no clock is compared across nodes, and network
-  delay only makes `T` later, which is safe. Each shard publishes a watermark, "every entry enqueued before T is
+  delay only makes `T` later, which is safe. Each shard publishes a watermark, "every write enqueued before T is
   visible", which also advances on an idle shard.
+  - **Only writes hold the watermark**: the write entries, and the refresh entries that stand for a write. The entries
+    of a build, whatever it builds, do not, nor do the refresh entries without a write: until such a row is read, the
+    document stored hides no row. So a request never waits for a build, and a shard to which only a build has applied
+    something needs no refresh for it. A write whose row a build had applied before it changes nothing, but is waited
+    for as any other.
   - **The time that a replica uses.** A request that carries no elapsed time waits for `T` = the time at which the
     replica looks at it. This is later than the start of the query, so it is safe too, but each round and each page of
     a statement waits again when writes go on, about `refresh_wait_delay_ms` each time. The elapsed time comes with
@@ -607,8 +612,8 @@ Two ways around the lag:
     handler, the local read of the coordinator, and the search verb. The request is submitted again to the read stage
     when every shard it needs has passed `T`, with its tracing session, client warnings, sensors and original
     deadline.
-  - **A shard with nothing pending answers at once**: when it has applied no change since its last refresh and holds no
-    entry queued before `T`, its watermark passes `T` without a refresh.
+  - **A shard with nothing pending answers at once**: when it has applied no write since its last refresh and holds none
+    queued before `T`, its watermark passes `T` without a refresh.
   - **A parked request asks for a refresh**: `refresh_wait_delay_ms` (default 50) after the first request starts to
     wait, the scheduler refreshes the shards waited for whose entries are applied, whatever they have pending. All the
     requests that wait by then share that refresh. A request that arrives while a refresh runs waits for the next one,
@@ -623,6 +628,12 @@ Two ways around the lag:
     on at every tick, for what was written since. Each refresh also copies the live-document bitsets of the segments
     that lost a document since the last one, up to 125 MB on a dense node whose updates touch the whole key space
     ([section 18.1](08-SCALABILITY.md)): raise the delay there.
+  - **Known cost beside a build.** While client writes and a build reach a shard together, each refresh that shows the
+    writes also writes out what the build has applied since the last one. Measured on a loaded development machine, with
+    300,000 documents of 870 bytes, 2 shards, at most 200 writes per second and the build of a sort path: a refresh of
+    a shard takes 190 ms instead of 16 ms (medians), a request about 410 ms instead of 90 ms, and a read of 15 pages
+    5 s instead of 0.9 s. Requests without `wait_for`, and those with it when only the build writes, are not slower.
+    Row 8.3d of the plan lowers it.
   - **How it is pushed back.** A shard whose merge backlog is over the effective limit (section 6.3) is not refreshed
     after the delay: its requests wait for the ticks, one refresh per `refresh_interval_ms`, until the merges have
     caught up. The backlog closes admission only above 1.5 times the limit and makes the shard full above 3 times, so
