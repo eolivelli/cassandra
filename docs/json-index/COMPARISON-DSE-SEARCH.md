@@ -167,7 +167,7 @@ A sort needs a declared sort path; paths are declared in phase 3 and sorted on i
 | Paging without a sort | `"paging": "driver"` | the paging of the driver, in token order ([10.3](06-READ-PATH.md)) | done |
 | Paging of a sort | the same, with a `sort` | a sorted statement returns one page; the next one starts at `after`, the sort values and the key of the last row. Phase 4 ([10.4](06-READ-PATH.md)) | different on purpose |
 | Count | `SELECT count(*)` | `SELECT count(*)`, checked on the rows, up to `count_max_rows`, 1,000 ([5.2](03-CQL.md)) | done |
-| Count of any number of rows | the same | `SELECT json_index_count(doc)`, from the index, approximate ([11](06-READ-PATH.md)) | designed, phase 4 |
+| Count of any number of rows | the same | `SELECT json_index_count(doc)`, from the index, approximate ([11](06-READ-PATH.md)) | done |
 | Total number of matches beside the rows | `DSESearch.numFound` in the payload | a second statement with `json_index_count`. Needed: the total of the matches in the answer to a page | to be designed |
 | Stop at enough rows | `"terminateEarly": true` | always so for an unsorted filter: it stops when the page or the `LIMIT` is full ([10.3](06-READ-PATH.md)) | done |
 | Time limit of a query | `"timeAllowed": 500` | the timeout of the statement. A limit never gives a partial result: the query goes on or fails ([3.2](01-ARCHITECTURE.md)) | different on purpose |
@@ -358,7 +358,7 @@ from another choice, and "to be decided" where the design does not settle it.
 | Missing values in a sort | without a setting in the schema a missing number sorts as 0, a missing text first | first when ascending, last when descending, whatever the type ([10.4](06-READ-PATH.md)) | to be decided: a choice in the query |
 | Long strings in a sort | the whole string | the first 256 bytes, then token and key ([10.4](06-READ-PATH.md)) | a difference |
 | Empty strings | a value of an exact field; whether `c:*` finds it is open | `""` is a value: it exists, equals `""` and is not `null` ([5.3](03-CQL.md)) | to be compared once DSE Search is run |
-| Expired rows | out of the results; `count(*)` and facets can include them until the purge, every 300 s | out of the results and of `count(*)`; `json_index_count` and aggregations can include them ([11](06-READ-PATH.md)) | the same for what the index counts alone |
+| Expired rows | out of the results; `count(*)` and facets can include them until the purge, every 300 s | out of the results, of `count(*)` and of `json_index_count` ([11](06-READ-PATH.md)) | a difference |
 | Exact counts | exact on one replica per range, for any number of rows | `count(*)` is exact on the rows found, up to `count_max_rows`; `json_index_count` has no limit and is approximate ([5.2](03-CQL.md), [11](06-READ-PATH.md)) | a difference |
 | Stale entries | a row found by an old entry is returned with its new values, even if they do not match | the matcher checks the row that was read: a returned row satisfies the filter ([3.2](01-ARCHITECTURE.md)) | a difference on purpose |
 | Time zones | UTC values; `TZ` changes rounding and calendar gaps, daylight saving included | UTC, without date math or calendar buckets ([11](06-READ-PATH.md)) | to be decided with date math |
