@@ -27,6 +27,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.cassandra.distributed.Cluster;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -85,6 +86,21 @@ public class DataApiIndexingTest extends DataApiClusterTester
             .hasMessage("The expression of the JSON index " + INDEX + ": " + message);
     }
 
+    /** What the node has itself, of the rows that are not flushed and of the others. */
+    private static void assertFoundByNode(IInvokableInstance node)
+    {
+        assertThat(rows(node, "{'address': {'street': '3 kiwi street'}}")).isEqualTo(1);
+        assertThat(rows(node, "{'address': {}}")).isEqualTo(1);
+        assertThat(rows(node, STREET)).isEqualTo(2);
+        assertThat(rows(node, "{'address': {'street': '2 orange street'}}")).isEqualTo(1);
+    }
+
+    private static int rows(IInvokableInstance node, String filter)
+    {
+        return node.executeInternal("SELECT key FROM " + TABLE + " WHERE expr(\"" + INDEX + "\", '" + fresh(filter) +
+                                    "')").length;
+    }
+
     private void assertDenied()
     {
         // the object without its denied member, as the index has it
@@ -117,18 +133,26 @@ public class DataApiIndexingTest extends DataApiClusterTester
         String sorted = "{'refresh': 'wait_for', 'sort': {'name': -1}, 'filter': " + STREET + '}';
         assertThat(ids(client.execute(FIND + " LIMIT 10", sorted.replace('\'', '"')))).containsExactly("2", "1");
 
-        // the node builds its index again, from the whole table
-        cluster.get(1).flush(KEYSPACE);
+        // the node keeps its index, and writes again from the commit log the rows that were not flushed
+        IInvokableInstance node = cluster.get(3);
+        node.flush(KEYSPACE);
         assertThat(client.insert("5", "'name': 'e', 'address': {'city': [1], 'street': '3 kiwi street'}")).isTrue();
+        assertThat(client.update("4", "'name': 'd', 'address': {'city': 'y'}", client.version("4"))).isTrue();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).untilAsserted(() -> assertFoundByNode(node));
         clients.remove(2).close();
-        ClusterUtils.stopUnchecked(cluster.get(3));
+        long stop = node.logs().mark();
+        ClusterUtils.stopAbrupt(cluster, node);
         awaitSeen(cluster, 3, "Down");
-        cluster.get(3).startup();
+        node.startup();
         awaitSeen(cluster, 3, "Up");
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions().untilAsserted(() -> assertFoundByNode(node));
+        assertThat(node.logs().grep(stop, "with what they held at the last stop").getResult()).isNotEmpty();
+        assertThat(node.logs().grep(stop, "Building the JSON index|is built again from").getResult()).isEmpty();
         clients.add(new Client(cluster, 3));
         Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
                   .untilAsserted(() -> assertFound("{'address': {'street': '3 kiwi street'}}", "5"));
         assertThat(client.delete("5", client.version("5"))).isTrue();
+        assertThat(client.update("4", "'name': 'd'", client.version("4"))).isTrue();
         assertDenied();
         assertNoErrorLogged(cluster);
     }
