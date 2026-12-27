@@ -169,7 +169,8 @@ public class DataApiRollingRestartTest extends DataApiClusterTester
             assertThat(clients.get(node - 1).find(filter("{'group': 1}"))).hasSize(GROUP_SIZE);
             awaitBuilt(clients.get(node % NODES), instance);
             awaitBuilt(clients.get((node + 1) % NODES), instance);
-            assertThat(instance.logs().grep(mark, "is built again from|Built the JSON index of").getResult()).isEmpty();
+            String builds = "is built again from|Building the JSON index of|Built the JSON index of";
+            assertThat(instance.logs().grep(mark, builds).getResult()).isEmpty();
         }
         finally
         {
