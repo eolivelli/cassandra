@@ -80,6 +80,8 @@ final class SortRequest
      * clock is compared between nodes.
      */
     final long elapsedNanos;
+    /** Whether a count may wait until others of the node have ended, rather than be refused at once. */
+    final boolean mayWait;
 
     SortRequest(TimeUUID id,
                 TableId table,
@@ -94,7 +96,7 @@ final class SortRequest
                 long elapsedNanos)
     {
         this(id, table, Kind.SORT, expression, tokens, pageStart, continueAfter, maxEntries, maxBytes,
-             acceptIncomplete, nowInSec, elapsedNanos);
+             acceptIncomplete, nowInSec, elapsedNanos, true);
         Preconditions.checkArgument(maxEntries > 0, "A request for %s entries", maxEntries);
         Preconditions.checkArgument(maxBytes > 0, "A request for %s bytes", maxBytes);
     }
@@ -105,10 +107,11 @@ final class SortRequest
                              TokenIntervals tokens,
                              boolean acceptIncomplete,
                              long nowInSec,
-                             long elapsedNanos)
+                             long elapsedNanos,
+                             boolean mayWait)
     {
         return new SortRequest(id, table, Kind.COUNT, expression, tokens, null, null, 0, 0, acceptIncomplete, nowInSec,
-                               elapsedNanos);
+                               elapsedNanos, mayWait);
     }
 
     private SortRequest(TimeUUID id,
@@ -122,7 +125,8 @@ final class SortRequest
                         long maxBytes,
                         boolean acceptIncomplete,
                         long nowInSec,
-                        long elapsedNanos)
+                        long elapsedNanos,
+                        boolean mayWait)
     {
         Preconditions.checkArgument(elapsedNanos >= 0, "A request sent %s ns after its statement", elapsedNanos);
         this.id = id;
@@ -137,6 +141,7 @@ final class SortRequest
         this.acceptIncomplete = acceptIncomplete;
         this.nowInSec = nowInSec;
         this.elapsedNanos = elapsedNanos;
+        this.mayWait = mayWait;
     }
 
     static final class Serializer implements IVersionedSerializer<SortRequest>
@@ -163,6 +168,7 @@ final class SortRequest
             out.writeBoolean(request.acceptIncomplete);
             out.writeUnsignedVInt(request.nowInSec);
             out.writeUnsignedVInt(request.elapsedNanos);
+            out.writeBoolean(request.mayWait);
         }
 
         @Override
@@ -180,7 +186,8 @@ final class SortRequest
                                    in.readUnsignedVInt(),
                                    in.readBoolean(),
                                    in.readUnsignedVInt(),
-                                   in.readUnsignedVInt());
+                                   in.readUnsignedVInt(),
+                                   in.readBoolean());
         }
 
         @Override
@@ -198,7 +205,8 @@ final class SortRequest
                    + TypeSizes.sizeofUnsignedVInt(request.maxBytes)
                    + TypeSizes.BOOL_SIZE
                    + TypeSizes.sizeofUnsignedVInt(request.nowInSec)
-                   + TypeSizes.sizeofUnsignedVInt(request.elapsedNanos);
+                   + TypeSizes.sizeofUnsignedVInt(request.elapsedNanos)
+                   + TypeSizes.BOOL_SIZE;
         }
     }
 }

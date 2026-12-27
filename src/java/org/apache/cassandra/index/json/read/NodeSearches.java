@@ -416,9 +416,10 @@ public final class NodeSearches implements ReplicaRequests.Searches
          */
         private void awaitOtherCounts()
         {
-            if (!counts.enter(count))
-                throw new IndexOverloadedException("The node has json_index.aggregation_max_queued counts that wait " +
-                                                   "already");
+            if (!counts.enter(count, request.mayWait))
+                throw new IndexOverloadedException(request.mayWait
+                                                   ? "json_index.aggregation_max_queued counts wait already"
+                                                   : "The node has no room for the copy of a count that is slow");
             // what came before did not find it there
             if (isCancelled)
                 endWaiting();

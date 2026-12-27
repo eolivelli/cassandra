@@ -274,7 +274,7 @@ public class SortReplicasTest
     private Map<InetAddressAndPort, TokenIntervals> replace(SortReplicas.Request request, TokenIntervals tokens,
                                                             RequestFailureReason reason)
     {
-        List<SortReplicas.Request> requests = replacements.replace(request, tokens, reason);
+        List<SortReplicas.Request> requests = replacements.replace(request, tokens, reason, false, Set.of());
         if (requests == null)
             return null;
         Map<InetAddressAndPort, TokenIntervals> given = new HashMap<>();
@@ -313,9 +313,9 @@ public class SortReplicasTest
         // each for other tokens, and one that has just failed only when no other is left
         run(replicas(List.of(range(0, 9, 1, A, B, C), range(10, 19, 1, A, B)), request -> {
             replacements.failed(request, TIMEOUT);
-            List<SortReplicas.Request> given = replacements.replace(request, tokens, TIMEOUT);
+            List<SortReplicas.Request> given = replacements.replace(request, tokens, TIMEOUT, false, Set.of());
             replacements.failed(given.get(0), INDEX_NOT_AVAILABLE);
-            replacements.discard(given.get(0));
+            replacements.discard(given.get(0), TokenIntervals.NONE);
             assertThat(replace(request, request.tokens, TIMEOUT))
                 .isEqualTo(Map.of(C, tokens, B, TokenIntervals.of(10, 19)));
             return null;
@@ -332,10 +332,10 @@ public class SortReplicasTest
             asked.add(request);
             if (asked.size() == 2)
             {
-                List<SortReplicas.Request> given = replacements.replace(asked.get(0), tokens, TIMEOUT);
+                List<SortReplicas.Request> given = replacements.replace(asked.get(0), tokens, TIMEOUT, false, Set.of());
                 assertThat(given).extracting(substitute -> substitute.endpoint).containsExactly(C);
                 assertThat(replace(asked.get(1), tokens, TIMEOUT)).isNull();
-                replacements.discard(given.get(0));
+                replacements.discard(given.get(0), tokens);
                 assertThat(replace(asked.get(1), tokens, TIMEOUT)).isEqualTo(Map.of(C, tokens));
             }
             return null;
@@ -348,12 +348,57 @@ public class SortReplicasTest
     {
         run(replicas(List.of(range(0, 9, 1, A, B, C, D)), request -> {
             assertThat(replace(request, request.tokens, READ_TOO_MANY_TOMBSTONES)).isNull();
-            // decided when all that are asked at once have answered
-            assertThat(replace(request, request.tokens, INDEX_OVERLOADED)).isNull();
-            SortReplicas.Request second = replacements.replace(request, request.tokens, TIMEOUT).get(0);
-            SortReplicas.Request third = replacements.replace(second, second.tokens, INDEX_OVERLOADED).get(0);
+            // others that may refuse too are not asked
+            assertThat(replacements.replace(request, request.tokens, INDEX_OVERLOADED, false, Set.of(B, C, D)))
+            .isNull();
+            SortReplicas.Request second =
+                replacements.replace(request, request.tokens, TIMEOUT, false, Set.of()).get(0);
+            SortReplicas.Request third =
+                replacements.replace(second, second.tokens, INDEX_OVERLOADED, false, Set.of()).get(0);
             assertThat(replace(third, third.tokens, INDEX_OVERLOADED)).isNull();
             assertThat(replace(third, third.tokens, TIMEOUT)).isEqualTo(Map.of(D, request.tokens));
+            return null;
+        }));
+        // a copy is refused by a replica that is only busy
+        run(replicas(List.of(range(0, 9, 1, A, B, C, D)), request -> {
+            SortReplicas.Request copy =
+                replacements.replace(request, request.tokens, TIMEOUT, true, Set.of()).get(0);
+            assertThat(copy.isCopy).isTrue();
+            replacements.failed(copy, INDEX_OVERLOADED);
+            SortReplicas.Request next =
+                replacements.replace(copy, copy.tokens, INDEX_OVERLOADED, true, Set.of()).get(0);
+            assertThat(next.endpoint).isEqualTo(C);
+            assertThat(next.isAfterOverload).isFalse();
+            // once it is needed it can be asked again, as the last one
+            replacements.failed(next, INDEX_NOT_AVAILABLE);
+            assertThat(replace(next, next.tokens, INDEX_NOT_AVAILABLE)).isEqualTo(Map.of(D, copy.tokens));
+            assertThat(replace(next, next.tokens, INDEX_NOT_AVAILABLE)).isEqualTo(Map.of(B, copy.tokens));
+            return null;
+        }));
+    }
+
+    /** Only when no other replica has the tokens complete, and once. */
+    @Test
+    public void incompleteTokensOfSubstitutes()
+    {
+        TokenIntervals tokens = TokenIntervals.of(0, 9);
+        TokenIntervals lacking = TokenIntervals.of(3, 5);
+        SortAnswer incomplete = answer(List.of(), null, reports(lacking, SortAnswer.Reason.INCOMPLETE), List.of());
+        run(replicas(List.of(range(0, 9, 1, A, B)), request -> {
+            assertThat(replacements.replaceIncomplete(request, tokens, TIMEOUT, true))
+            .extracting(other -> other.acceptIncomplete).containsExactly(false);
+            replacements.answered(request, incomplete);
+            replacements.answered(request, incomplete);
+            assertThat(replacements.replace(request, lacking, INDEX_RANGE_INCOMPLETE, true, Set.of())).isNull();
+            List<SortReplicas.Request> again =
+                replacements.replaceIncomplete(request, lacking, INDEX_RANGE_INCOMPLETE, true);
+            assertThat(again).hasSize(1);
+            assertThat(again.get(0).endpoint).isEqualTo(A);
+            assertThat(again.get(0).tokens).isEqualTo(lacking);
+            assertThat(again.get(0).acceptIncomplete).isTrue();
+            assertThat(replacements.replaceIncomplete(request, lacking, INDEX_RANGE_INCOMPLETE, true)).isNull();
+            replacements.discard(again.get(0), lacking);
+            assertThat(replacements.replaceIncomplete(request, lacking, INDEX_RANGE_INCOMPLETE, true)).hasSize(1);
             return null;
         }));
     }
@@ -367,8 +412,10 @@ public class SortReplicasTest
         SortReplicas replicas = replicas(List.of(range(0, 99, 1, A, B, C, D)), request -> {
             if (request.endpoint.equals(D))
                 return null;
-            SortReplicas.Request second = replacements.replace(request, tokens, TIMEOUT).get(0);
-            SortReplicas.Request third = replacements.replace(second, lacking, INDEX_NOT_AVAILABLE).get(0);
+            SortReplicas.Request second =
+                replacements.replace(request, tokens, TIMEOUT, false, Set.of()).get(0);
+            SortReplicas.Request third =
+                replacements.replace(second, lacking, INDEX_NOT_AVAILABLE, false, Set.of()).get(0);
             assertThat(third.tokens).isEqualTo(lacking);
             SortReplicas.Substitute last = new SortReplicas.Substitute(third, failed(INDEX_BUILD_IN_PROGRESS));
             SortReplicas.Answer partial = new SortReplicas.Answer(indexed(lacking).answer, null, List.of(last));

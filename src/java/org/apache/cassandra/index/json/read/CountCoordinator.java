@@ -154,7 +154,7 @@ final class CountCoordinator implements SortReplicas.Transport
         long elapsedNanos = Math.max(0, preciseTime.now() - requestTime.startedAtNanos());
         return SortRequest.count(TimeUUID.Generator.nextTimeUUID(), range.metadata().id,
                                  expression.getValue().duplicate(), request.tokens, request.acceptIncomplete,
-                                 range.nowInSec(), elapsedNanos);
+                                 range.nowInSec(), elapsedNanos, !request.isCopy);
     }
 
     /** Says how the statement can have more time. */

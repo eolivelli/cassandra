@@ -293,9 +293,11 @@ no result, and the coordinator does not hand the plan the result of an answer th
   - The expected time comes from all the answers the statement has had, those to earlier requests included: their median
     time per part of the ring asked, times the part this attempt was asked for, whatever ended those answers. The time
     an answer reports as queued is left out.
-  - When the statement has had no answer, the limit is a third of its timeout. A statement with only one or two
-    attempts, as a search on few nodes, has nothing to compare with: when all its replicas are slow it is started a
-    second time at that point, which is accepted.
+  - When the statement has had no answer, the limit is a third of its timeout, or `search_move_after` if that is less
+    for the first replica of a range in a sort or a count (section 10.4). An answer that leaves out all its ranges
+    says nothing about the time of a search. A statement with only one or two attempts, as a search on few nodes, has
+    nothing to compare with: when all its replicas are slow it is started a second time at that point, which is
+    accepted.
   - A request with `"refresh": "wait_for"` gets `refresh_max_interval_ms` more.
   - A place is moved from the attempt opened last for it, so a slow substitute is moved too, while its range has a
     replica left: a read does not time out while a healthy replica was never asked and at most `search_max_moved`
@@ -491,15 +493,26 @@ such entry, and a count reads no row.
   request, which every replica would give for the documents that they all have. But a request of this verb concerns
   ranges, and the documents that one replica cannot sort differ after a crash or an import, so the coordinator of a sort
   has this rule of its own. When no replica is left the query fails with the reason of each, never with a short page.
-  The replicas that fail in one round are all known before their ranges move, and one that failed for other ranges is
-  asked last.
+  One that failed for other ranges is asked last. As soon as nobody is left for some ranges the query fails, also when
+  another replica is still silent; at the deadline the failure of a replica is reported before the silence of another.
 - **A replica that does not answer or fails**, as built for sorts and counts. When the failure detector marks it down,
-  or it fails, others get its ranges at once, while the rest of the statement goes on. When it is only slow, by the rule
-  of the table below, others get them too and **it goes on beside them**: what is used is its answer, or those of all
-  that took its place, whichever is complete first, and the others are cancelled. A replica that takes the place of another
-  is replaced by the same rules, while one is left that did not have the ranges. The ranges of overloaded replicas move
-  once all the replicas asked have answered, so that they do not go to one that refuses at the same time. The statement
-  holds its thread and its place in `search_max_statements` until its end.
+  or it fails, others get its ranges at once, while the rest of the statement goes on. When it is only slow, by the
+  rule of the table below, others get them too and **it goes on beside them**: what is used is its answer, or those of
+  all that took its place, whichever is complete first. The others are cancelled at once, and what they sent is not
+  kept. A replica that takes the place of another is replaced by the same rules, while one is left that did not have
+  the ranges. The statement holds its thread and its place in `search_max_statements` until its end.
+  - An answer of the slow replica that leaves out some ranges is kept aside while the others work. It is used, and only
+    what it leaves out is searched again, once they cannot complete theirs.
+  - When only replicas with incomplete ranges are left beside a silent one, one of them searches these ranges after the
+    time of another slow attempt, and the client is warned.
+  - The ranges of an overloaded replica go at once to one that owes no answer. The others can refuse too, so they get
+    them only after `search_queue_timeout`, if they have not answered by then.
+  - A request that is a copy, as the replica it helps may still answer, is refused by a node that has no place for
+    another count at that moment. So copies wait in no queue, and do not push the first requests out of it. The time
+    that a replica has a count in its queue is not known to the coordinator, and makes it slow. A replica that refused a
+    copy can be asked for the same ranges again when no other answer is to come.
+  - Each copy may send half as many bytes as the request it helps, so the answers held together stay within what is left
+    of `search_merge_space`.
 - **A ring that changes.** The page is read again when the ring that the coordinator knows changed meanwhile, whether the
   search succeeded or failed: a node that joined can have rows that the search did not see, and a replica that lost a
   range refuses it. When the coordinator learns of the change only after the failure, the query fails.
@@ -1197,8 +1210,8 @@ it, every valid document), an optional `token()` range. Rejected: other selected
   attempt that fails gives its **whole** set of ranges to other replicas, and its late answer is discarded.
 - An attempt is moved for slowness only under the rule of section 10.3 (at most `search_max_moved` replicas owe an
   answer, with `aggregation_timeout` as the timeout of the statement and `search_move_after` as long as none has
-  answered). The first complete side wins, as a whole, and the other is cancelled. When many nodes are
-  still working the coordinator waits: restarting them elsewhere would double the load.
+  answered). The first complete side wins, as a whole, and the other is cancelled. A copy never waits for a place.
+  When many nodes are still working the coordinator waits: restarting them elsewhere would double the load.
 - Ranges reported incomplete follow section 10.4: another replica, else a warning, or a failure with `"strict": true`.
 
 **Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match the

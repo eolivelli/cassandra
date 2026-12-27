@@ -329,10 +329,12 @@ public class DataApiSortedFindTest extends DataApiClusterTester
         SortsInProgress.assertNone(cluster);
         slow.off();
 
-        cluster.get(1).runOnInstance(() -> {
-            DatabaseDescriptor.setRangeRpcTimeout(120_000);
-            DatabaseDescriptor.getRawConfig().json_index.search_max_moved = 0;
-        });
+        cluster.get(1).runOnInstance(() -> DatabaseDescriptor.setRangeRpcTimeout(120_000));
+        // while so many owe an answer none is replaced as slow
+        cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_RSP.id).from(3, 4).messagesMatching((from, to, message) -> {
+            Uninterruptibles.sleepUninterruptibly(4, TimeUnit.SECONDS);
+            return false;
+        }).drop();
         CountDownLatch asked = new CountDownLatch(1);
         cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_REQ.id).to(2).messagesMatching((from, to, message) -> {
             asked.countDown();
@@ -345,7 +347,7 @@ public class DataApiSortedFindTest extends DataApiClusterTester
             assertThat(asked.await(1, TimeUnit.MINUTES)).isTrue();
             clients.remove(1).close();
             ClusterUtils.stopUnchecked(cluster.get(2));
-            assertThat(find.get(20, TimeUnit.SECONDS)).isEqualTo(expected);
+            assertThat(find.get(40, TimeUnit.SECONDS)).isEqualTo(expected);
         }
         finally
         {

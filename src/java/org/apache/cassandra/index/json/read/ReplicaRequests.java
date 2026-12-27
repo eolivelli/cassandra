@@ -180,6 +180,7 @@ final class ReplicaRequests
     private static final long LEAST_NANOS_FOR_A_MOVE = TimeUnit.MILLISECONDS.toNanos(100);
     /** A replica is slow after this many times the time expected. */
     private static final int SLOW_FACTOR = 3;
+    private static final SortReplicas.Answer NOT_WAITED_FOR = new SortReplicas.Answer(null, null);
     /** How often a search that lasts is checked against the state of its node. */
     private static final long LIVENESS_CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
@@ -311,7 +312,8 @@ final class ReplicaRequests
      * <p>
      * Other replicas take the tokens of one that fails or excludes them at once, while the rest goes on. Those of one
      * that is only slow are given to others too, and it goes on beside them: what is used is either its answer or those
-     * of all that took its place, whichever is complete first.
+     * of all that took its place, whichever is complete first. An answer that leaves out tokens is used when the others
+     * cannot complete theirs. The search fails as soon as nobody is left for some tokens.
      *
      * @param isEnough whether the search can end with these answers, each of other tokens; null when all are needed
      * @return null when it ended early
@@ -343,37 +345,50 @@ final class ReplicaRequests
         /** After how long the first replica of some tokens is slow, and one that took its place, without any answer. */
         private final long firstLimit;
         private final long nextLimit;
+        /** Until when a replica that others wait for is not asked for the tokens of one that refused: it may refuse. */
+        private final long refusalsUntil;
+        private List<Search> roots = List.of();
         private final List<Search> all = new ArrayList<>();
         /** Those that have ended. */
         private final BlockingQueue<Search> ended = BlockingQueues.newBlockingQueue();
+        /** When something is to be done though no search ends. */
+        private long wakeUpAt;
+        /** Why some tokens can have no answer; null while each may have one. */
+        @Nullable
+        private RequestFailureReason nobodyIsLeft;
 
         private Round(Messages messages, SortReplicas.Replacements replacements, long deadline)
         {
+            long now = preciseTime.now();
             this.messages = messages;
             this.replacements = replacements;
             this.deadline = deadline;
-            this.nextLimit = (deadline - preciseTime.now()) / 3;
+            this.nextLimit = (deadline - now) / 3;
             this.firstLimit = Math.min(nextLimit, settings.search_move_after.to(TimeUnit.NANOSECONDS));
+            this.refusalsUntil = now + settings.search_queue_timeout.to(TimeUnit.NANOSECONDS);
         }
 
         @Nullable
         private List<SortReplicas.Answer> run(List<SortReplicas.Request> requests,
                                               @Nullable Predicate<List<SortAnswer>> isEnough)
         {
-            List<Search> searches = start(requests, 1);
+            roots = start(requests, 1);
             while (true)
             {
                 noteEnded();
-                for (Search search : searches)
-                    advance(search, searches);
-                if (isEnough != null && isEnough.test(usable(searches)))
+                wakeUpAt = Math.min(deadline, preciseTime.now() + LIVENESS_CHECK_NANOS);
+                for (Search search : roots)
+                    advance(search, false);
+                if (isEnough != null && isEnough.test(usable(roots)))
                     return null;
-                if (areComplete(searches))
-                    return answers(searches);
+                if (nobodyIsLeft != null)
+                    throw replacements.failure(nobodyIsLeft);
+                if (areAnswered(roots))
+                    return answers(roots);
                 long now = preciseTime.now();
                 if (now >= deadline)
-                    throw new ReadTimeoutException(consistency, 0, searches.size(), false);
-                awaitEnd(Math.min(Math.min(deadline, now + LIVENESS_CHECK_NANOS), nextMove(now)) - now);
+                    throw timeout();
+                awaitEnd(wakeUpAt - now);
             }
         }
 
@@ -404,78 +419,157 @@ final class ReplicaRequests
             }
         }
 
-        /** All of them first, so that no token is given to a replica that has just failed. */
+        /** All of them first, so that no token is given to a replica that has just failed or left it out. */
         private void noteEnded()
         {
             for (Search search = ended.poll(); search != null; search = ended.poll())
+            {
+                if (!search.isPending())
+                    continue;
                 search.takeOutcome();
+                if (search.outcome.answer != null)
+                    replacements.answered(search.request, search.outcome.answer);
+                else
+                    replacements.failed(search.request, search.outcome.failure);
+            }
             for (Search search : all)
             {
-                if (search.outcome == null && !search.isDropped && !nodes.isAlive(search.endpoint()))
-                    search.giveUp();
-                if (search.outcome != null && search.outcome.failure != null && !search.isNoted && !search.isDropped)
+                if (search.isPending() && !nodes.isAlive(search.endpoint()))
                 {
-                    search.isNoted = true;
-                    replacements.failed(search.request, search.outcome.failure);
+                    search.giveUp(RequestFailureReason.TIMEOUT);
+                    replacements.failed(search.request, RequestFailureReason.TIMEOUT);
                 }
             }
         }
 
-        /** Gives the tokens that a replica does not answer for, or not soon, to others. */
-        private void advance(Search search, List<Search> roots)
+        /**
+         * Gives the tokens that a replica does not answer for, or not soon, to others.
+         *
+         * @param isCopy whether another replica may still answer for the tokens of the search
+         */
+        private void advance(Search search, boolean isCopy)
         {
-            if (search.outcome == null && search.substitutes == null)
+            if (search.isPending())
             {
-                long now = preciseTime.now();
-                if (now >= search.startedAt + limit(search) && deadline - now >= LEAST_NANOS_FOR_A_MOVE
-                    && owing(roots).size() <= settings.search_max_moved)
-                    replace(search, search.request.tokens, RequestFailureReason.TIMEOUT);
+                if (search.substitutes == null)
+                    replaceSlow(search);
             }
-            else if (search.outcome != null && !search.isReplaced)
+            else if (search.substitutes == null)
             {
-                search.isReplaced = true;
-                if (search.outcome.answer != null)
-                {
-                    drop(search.substitutes);
-                    search.substitutes = null;
-                    if (!search.excluded().intervals().isEmpty())
-                        replace(search, search.excluded(), RequestFailureReason.INDEX_NOT_AVAILABLE);
-                }
-                // else those that took its place already have its tokens
-                else if (search.substitutes == null)
-                {
-                    replace(search, search.request.tokens, search.outcome.failure);
-                }
+                replaceMissing(search, isCopy);
             }
+            else if (!search.isAside && !search.isSettled && search.outcome.answer != null)
+            {
+                // it was slow, and the others have not ended
+                if (search.missing().intervals().isEmpty())
+                    drop(search);
+                else
+                    search.isAside = true;
+            }
+            search.isSettled = search.outcome != null;
             if (search.substitutes == null)
                 return;
+            boolean mayAnswer = search.isPending() || search.isAside;
             for (Search substitute : search.substitutes)
-                advance(substitute, roots);
-            if (search.outcome == null && haveAnswers(search.substitutes))
-            {
-                search.isReplaced = true;
-                search.giveUp();
-            }
-        }
-
-        private void replace(Search search, TokenIntervals tokens, RequestFailureReason reason)
-        {
-            List<SortReplicas.Request> requests = replacements.replace(search.request, tokens, reason);
-            if (requests != null)
-                search.substitutes = start(requests, search.parts);
-        }
-
-        private void drop(@Nullable List<Search> substitutes)
-        {
-            if (substitutes == null)
+                advance(substitute, isCopy || mayAnswer);
+            if (!mayAnswer)
                 return;
-            for (Search substitute : substitutes)
+            if (areAnswered(search.substitutes))
             {
-                substitute.isDropped = true;
-                substitute.cancel();
-                replacements.discard(substitute.request);
-                drop(substitute.substitutes);
+                search.isAside = false;
+                search.giveUp(null);
+                replacements.failed(search.request, null);
             }
+            else if (search.isAside && isAnyExhausted(search.substitutes))
+            {
+                search.isAside = false;
+                drop(search);
+                replaceMissing(search, isCopy);
+            }
+        }
+
+        private void replaceSlow(Search search)
+        {
+            long now = preciseTime.now();
+            long limit = limit(search);
+            boolean isLate = now >= search.startedAt + 2 * limit;
+            if (now < search.startedAt + limit)
+                wakeUpAt(search.startedAt + limit);
+            else if (!isLate)
+                wakeUpAt(search.startedAt + 2 * limit);
+            if (now < search.startedAt + limit || deadline - now < LEAST_NANOS_FOR_A_MOVE
+                || owing(roots).size() > settings.search_max_moved)
+                return;
+            TokenIntervals tokens = search.request.tokens;
+            List<SortReplicas.Request> requests =
+                replacements.replace(search.request, tokens, RequestFailureReason.TIMEOUT, true, Set.of());
+            if (requests == null && isLate)
+                requests = replacements.replaceIncomplete(search.request, tokens, RequestFailureReason.TIMEOUT, true);
+            search.isExhausted = requests == null && isLate;
+            if (requests != null)
+                startSubstitutes(search, requests);
+        }
+
+        /** For what a search that has ended does not answer for. */
+        private void replaceMissing(Search search, boolean isCopy)
+        {
+            TokenIntervals missing = search.missing();
+            if (missing.intervals().isEmpty())
+                return;
+            RequestFailureReason reason = search.reasonOfMissing();
+            boolean isRefused = reason == RequestFailureReason.INDEX_OVERLOADED && !search.isRefusedCopy()
+                                && !search.request.isAfterOverload;
+            long now = preciseTime.now();
+            Set<InetAddressAndPort> avoided = isRefused && now < refusalsUntil ? owing(roots) : Set.of();
+            List<SortReplicas.Request> requests =
+                replacements.replace(search.request, missing, reason, isCopy, avoided);
+            if (requests == null && !avoided.isEmpty())
+            {
+                wakeUpAt(refusalsUntil);
+                return;
+            }
+            if (requests == null)
+            {
+                search.isExhausted = true;
+                // rows that lack nothing are worth the wait for the other replica, as long as it is not slow
+                long at = isCopy ? search.endedAt + limit(search) : now;
+                if (now < at)
+                {
+                    wakeUpAt(at);
+                    return;
+                }
+                requests = replacements.replaceIncomplete(search.request, missing, reason, isCopy);
+            }
+            if (requests != null)
+                startSubstitutes(search, requests);
+            else if (!isCopy)
+                nobodyIsLeft = reason;
+        }
+
+        /** While both can answer, what they send together stays below what the first one could. */
+        private void startSubstitutes(Search search, List<SortReplicas.Request> requests)
+        {
+            boolean holdsMemory = search.isPending() || search.outcome.answer != null;
+            search.isExhausted = false;
+            search.substitutes = start(requests, holdsMemory ? search.parts * 2 : search.parts);
+        }
+
+        private void wakeUpAt(long at)
+        {
+            wakeUpAt = Math.min(wakeUpAt, at);
+        }
+
+        /** Ends the searches that took the place of one whose answer is used. */
+        private void drop(Search search)
+        {
+            for (Search substitute : search.substitutes)
+            {
+                if (substitute.substitutes != null)
+                    drop(substitute);
+                replacements.discard(substitute.request, substitute.notRefused());
+                substitute.giveUp(null);
+            }
+            search.substitutes = null;
         }
 
         /**
@@ -496,19 +590,6 @@ final class ReplicaRequests
             return limit;
         }
 
-        /** @return when the next search is slow, after now */
-        private long nextMove(long now)
-        {
-            long next = Long.MAX_VALUE;
-            for (Search search : all)
-            {
-                long at = search.startedAt + limit(search);
-                if (search.isPending() && search.substitutes == null && at > now)
-                    next = Math.min(next, at);
-            }
-            return next;
-        }
-
         /** @return the replicas that the searches wait for */
         private Set<InetAddressAndPort> owing(List<Search> searches)
         {
@@ -523,29 +604,46 @@ final class ReplicaRequests
             return endpoints;
         }
 
-        /** Whether nothing is to come any more: what no replica answered for is a failure. */
-        private boolean areComplete(List<Search> searches)
+        /** Whether each token of the searches has an answer. */
+        private boolean areAnswered(List<Search> searches)
         {
             for (Search search : searches)
             {
-                if (search.outcome == null || search.substitutes != null && !areComplete(search.substitutes))
+                if (search.isPending() || search.isAside)
+                    return false;
+                if (search.substitutes != null ? !areAnswered(search.substitutes)
+                                               : !search.missing().intervals().isEmpty())
                     return false;
             }
             return true;
         }
 
-        /** Whether the searches have an answer for each of their tokens. */
-        private boolean haveAnswers(List<Search> searches)
+        /** Whether some token of the searches can have no answer, unless one that may lack rows. */
+        private boolean isAnyExhausted(List<Search> searches)
         {
             for (Search search : searches)
             {
-                if (search.outcome == null)
-                    return false;
-                boolean isWhole = search.outcome.answer != null && search.excluded().intervals().isEmpty();
-                if (!isWhole && (search.substitutes == null || !haveAnswers(search.substitutes)))
-                    return false;
+                if (search.isExhausted
+                    || search.substitutes != null && !search.isPending() && isAnyExhausted(search.substitutes))
+                    return true;
             }
-            return true;
+            return false;
+        }
+
+        /**
+         * A replica that failed says more than one that is silent.
+         */
+        private RuntimeException timeout()
+        {
+            RequestFailureReason last = RequestFailureReason.TIMEOUT;
+            for (Search search : all)
+            {
+                if (search.isPending())
+                    replacements.failed(search.request, RequestFailureReason.TIMEOUT);
+                else if (search.isExhausted && !search.isRefusedCopy())
+                    last = search.reasonOfMissing();
+            }
+            return replacements.failure(last);
         }
 
         /** @return the answers so far, none of which has a token of another one */
@@ -554,11 +652,9 @@ final class ReplicaRequests
             List<SortAnswer> answers = new ArrayList<>();
             for (Search search : searches)
             {
-                if (search.outcome == null)
-                    continue;
-                if (search.outcome.answer != null)
+                if (search.outcome != null && search.outcome.answer != null)
                     answers.add(search.outcome.answer);
-                if (search.substitutes != null)
+                if (search.substitutes != null && !search.isAside)
                     answers.addAll(usable(search.substitutes));
             }
             return answers;
@@ -597,25 +693,29 @@ final class ReplicaRequests
         final int parts;
         private final SortRequest message;
         private final BlockingQueue<Search> ended;
-        /** Set by the thread that receives it, once. */
+        /** Set by the thread that receives it, or by that of the statement when nobody waits for it any more. */
         private final AtomicReference<SortReplicas.Answer> received = new AtomicReference<>();
-        private long endedAt;
+        /** Written before it is in {@link #ended}. */
+        private long receivedAt;
 
         // used by the thread of the statement
         long startedAt;
+        long endedAt;
         /** Null while it is waited for. */
         @Nullable
         SortReplicas.Answer outcome;
+        /** Null until it is needed. */
+        @Nullable
+        private TokenIntervals missing;
         /** Those that have the tokens for which the replica has not answered. */
         @Nullable
         List<Search> substitutes;
-        /** Whether other replicas were looked for after its end. */
-        boolean isReplaced;
-        /** Whether its failure is known to {@link SortReplicas}. */
-        boolean isNoted;
-        /** Whether the replica whose place it took has answered. */
-        boolean isDropped;
-        private boolean isCancelled;
+        /** Whether what became of it was compared with the substitutes. */
+        boolean isSettled;
+        /** Whether its answer leaves out tokens, and the substitutes may still answer for all of them. */
+        boolean isAside;
+        /** Whether no replica is left that has the tokens complete. */
+        boolean isExhausted;
 
         Search(SortReplicas.Request request, int parts, Messages messages, BlockingQueue<Search> ended)
         {
@@ -638,40 +738,71 @@ final class ReplicaRequests
 
         boolean isPending()
         {
-            return outcome == null && !isDropped;
+            return outcome == null;
         }
 
-        /** Uses what came, unless the search was given up before. */
         void takeOutcome()
         {
-            if (!isPending())
-                return;
             outcome = received.get();
+            endedAt = receivedAt;
             if (outcome.answer == null)
                 return;
-            long nanos = Math.max(1, endedAt - startedAt - outcome.answer.counters.queuedNanos);
-            timesOfRing.add(nanos / SortReplicas.share(request.tokens));
+            double searched = SortReplicas.share(ReadRanges.difference(request.tokens, missing()));
+            // one that leaves out all its tokens does not say how long a search takes
+            if (searched > 0)
+                timesOfRing.add(Math.max(1, endedAt - startedAt - outcome.answer.counters.queuedNanos) / searched);
         }
 
-        /** It does not answer in time, or others have. */
-        void giveUp()
+        /**
+         * Cancels it unless it has ended. What it answered or will answer is not kept.
+         *
+         * @param reason null when others were faster
+         */
+        void giveUp(@Nullable RequestFailureReason reason)
         {
-            outcome = new SortReplicas.Answer(null, RequestFailureReason.TIMEOUT);
+            outcome = new SortReplicas.Answer(null, reason);
+            endedAt = preciseTime.now();
+            missing = null;
+            isExhausted = false;
             cancel();
         }
 
-        /** @return the tokens that its answer leaves out */
-        TokenIntervals excluded()
+        /** @return the tokens that it does not answer for, once it has ended */
+        TokenIntervals missing()
         {
-            return SortReplicas.excluded(request.tokens, outcome.answer);
+            if (missing == null)
+                missing = outcome.answer == null ? request.tokens
+                                                 : SortReplicas.excluded(request.tokens, outcome.answer);
+            return missing;
         }
 
+        RequestFailureReason reasonOfMissing()
+        {
+            if (outcome == null)
+                return RequestFailureReason.TIMEOUT;
+            return outcome.answer == null ? outcome.failure : SortReplicas.reasonOfExcluded(outcome.answer);
+        }
+
+        /** Whether the replica had no room for a request that others may answer. */
+        boolean isRefusedCopy()
+        {
+            return request.isCopy && outcome != null && outcome.failure == RequestFailureReason.INDEX_OVERLOADED;
+        }
+
+        /** @return the tokens that the replica has not said that it cannot search */
+        TokenIntervals notRefused()
+        {
+            if (outcome != null && outcome.failure != null)
+                return TokenIntervals.NONE;
+            return outcome == null || outcome.answer == null ? request.tokens
+                                                             : ReadRanges.difference(request.tokens, missing());
+        }
+
+        /** Sends nothing when it has ended. */
         void cancel()
         {
-            if (isCancelled || received.get() != null)
-                return;
-            isCancelled = true;
-            nodes.cancel(endpoint(), message.id);
+            if (received.getAndSet(NOT_WAITED_FOR) == null)
+                nodes.cancel(endpoint(), message.id);
         }
 
         private void end(SortReplicas.Answer outcome)
@@ -679,8 +810,7 @@ final class ReplicaRequests
             long now = preciseTime.now();
             if (!received.compareAndSet(null, outcome))
                 return;
-            endedAt = now;
-            // which makes the time visible too
+            receivedAt = now;
             ended.add(this);
         }
 

@@ -58,8 +58,11 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
+import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_BUILD_IN_PROGRESS;
 import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_NOT_AVAILABLE;
 import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_OVERLOADED;
+import static org.apache.cassandra.exceptions.RequestFailureReason.READ_TOO_MANY_TOMBSTONES;
+import static org.apache.cassandra.exceptions.RequestFailureReason.TIMEOUT;
 import static org.apache.cassandra.utils.MonotonicClock.Global.preciseTime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -81,9 +84,11 @@ public class ReplicaRequestsTest extends CQLTester
     private final Map<InetAddressAndPort, Node> nodes = new HashMap<>();
     private final List<SortReplicas.Request> sent = new CopyOnWriteArrayList<>();
     private final Set<InetAddressAndPort> cancelled = ConcurrentHashMap.newKeySet();
+    private final Map<InetAddressAndPort, Long> cancelledAt = new ConcurrentHashMap<>();
     private ScheduledExecutorService executor;
     private StorageCompatibilityMode mode;
     private boolean allowCreate;
+    private int maxMoved;
     private DurationSpec.LongMillisecondsBound moveAfter;
     private PartitionRangeReadCommand range;
     private JsonExpression expression;
@@ -108,6 +113,7 @@ public class ReplicaRequestsTest extends CQLTester
         allowCreate = settings().allow_create;
         settings().allow_create = true;
         moveAfter = settings().search_move_after;
+        maxMoved = settings().search_max_moved;
         settings().search_move_after = new DurationSpec.LongMillisecondsBound("150ms");
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         String name = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
@@ -129,6 +135,7 @@ public class ReplicaRequestsTest extends CQLTester
         executor.shutdownNow();
         assertThat(executor.awaitTermination(1, TimeUnit.MINUTES)).isTrue();
         settings().search_move_after = moveAfter;
+        settings().search_max_moved = maxMoved;
         settings().allow_create = allowCreate;
         DatabaseDescriptor.setStorageCompatibilityMode(mode);
     }
@@ -139,17 +146,23 @@ public class ReplicaRequestsTest extends CQLTester
         @Nullable
         RequestFailureReason failure;
         TokenIntervals lacking = TokenIntervals.NONE;
+        SortAnswer.Reason reason = SortAnswer.Reason.NOT_INDEXED;
+        boolean refusesCopies;
         volatile boolean isDown;
 
-        SortReplicas.Answer answer()
+        SortReplicas.Answer answer(SortReplicas.Request request)
         {
             if (failure != null)
                 return new SortReplicas.Answer(null, failure);
-            List<SortAnswer.Report> excluded = lacking.intervals().isEmpty()
-                                               ? List.of()
-                                               : List.of(new SortAnswer.Report(lacking, SortAnswer.Reason.NOT_INDEXED,
-                                                                               SortAnswer.Scope.ALL_QUERIES));
-            return new SortReplicas.Answer(SortReplicasTest.answer(List.of(), null, excluded, List.of()), null);
+            if (refusesCopies && request.isCopy)
+                return new SortReplicas.Answer(null, INDEX_OVERLOADED);
+            List<SortAnswer.Report> reports = lacking.intervals().isEmpty()
+                                              ? List.of()
+                                              : List.of(new SortAnswer.Report(lacking, reason,
+                                                                              SortAnswer.Scope.ALL_QUERIES));
+            boolean accepts = request.acceptIncomplete && reason == SortAnswer.Reason.INCOMPLETE;
+            return new SortReplicas.Answer(SortReplicasTest.answer(List.of(), null, accepts ? List.of() : reports,
+                                                                   accepts ? reports : List.of()), null);
         }
     }
 
@@ -163,6 +176,10 @@ public class ReplicaRequestsTest extends CQLTester
         final Map<SortAnswer, TokenIntervals> tokens = Collections.synchronizedMap(new HashMap<>());
         @Nullable
         Predicate<List<SortAnswer>> isEnough;
+        /** Of each request. */
+        final List<Integer> partsOfMemory = new ArrayList<>();
+        /** Whether the client is warned. */
+        boolean lacksRows;
 
         Statement(long millis)
         {
@@ -174,6 +191,7 @@ public class ReplicaRequestsTest extends CQLTester
             SortRequest message = new SortRequest(TimeUUID.Generator.nextTimeUUID(), range.metadata().id,
                                                   expression.getValue(), request.tokens, null, null, 1, 1, false, 1, 0);
             byId.put(message.id, request);
+            partsOfMemory.add(parts);
             return message;
         }
 
@@ -187,21 +205,24 @@ public class ReplicaRequestsTest extends CQLTester
         @Override
         public void search(InetAddressAndPort endpoint, SortRequest request, long deadline, NodeSearches.Reply reply)
         {
-            sent.add(byId.get(request.id));
+            SortReplicas.Request asked = byId.get(request.id);
+            sent.add(asked);
             Node node = nodes.get(endpoint);
             if (node.millis == NEVER)
                 return;
-            SortReplicas.Answer answer = node.answer();
+            SortReplicas.Answer answer = node.answer(asked);
             Runnable send = () -> {
                 if (answer.failure != null)
                 {
                     reply.failure(answer.failure);
                     return;
                 }
-                tokens.put(answer.answer, ReadRanges.difference(request.tokens, node.lacking));
+                tokens.put(answer.answer, answer.answer.excluded.isEmpty()
+                                          ? request.tokens
+                                          : ReadRanges.difference(request.tokens, node.lacking));
                 reply.answer(answer.answer);
             };
-            if (node.millis == 0)
+            if (node.millis == 0 || answer.failure == INDEX_OVERLOADED && node.refusesCopies)
                 send.run();
             else
                 executor.schedule(send, node.millis, TimeUnit.MILLISECONDS);
@@ -211,6 +232,7 @@ public class ReplicaRequestsTest extends CQLTester
         public void cancel(InetAddressAndPort endpoint, TimeUUID id)
         {
             cancelled.add(endpoint);
+            cancelledAt.putIfAbsent(endpoint, preciseTime.now());
         }
 
         @Override
@@ -243,6 +265,7 @@ public class ReplicaRequestsTest extends CQLTester
                 }
             }
             assertThat(answered).isEqualTo(TokenIntervals.ALL);
+            lacksRows = replicas.lacksReceivedRows();
         }
     }
 
@@ -271,9 +294,12 @@ public class ReplicaRequestsTest extends CQLTester
     public void replicaThatNeedsMostOfTheTime()
     {
         nodes.values().forEach(node -> node.millis = 1300);
-        long millis = millisOf(() -> new Statement(2000).run(range(TokenIntervals.ALL, A, B, C)));
+        Statement statement = new Statement(2000);
+        long millis = millisOf(() -> statement.run(range(TokenIntervals.ALL, A, B, C)));
         assertThat(millis).isBetween(1290L, 1900L);
         assertThat(asked()).startsWith(A, B);
+        // both answers can be held at once
+        assertThat(statement.partsOfMemory).startsWith(1, 2);
         assertThat(cancelled).contains(B).doesNotContain(A);
     }
 
@@ -315,32 +341,28 @@ public class ReplicaRequestsTest extends CQLTester
         search.run();
         assertThat(asked()).containsExactly(A, B, C);
 
-        int max = settings().search_max_moved;
         settings().search_max_moved = 3;
-        try
-        {
-            sent.clear();
-            search.run();
-            assertThat(asked()).hasSizeGreaterThan(3).contains(D);
-        }
-        finally
-        {
-            settings().search_max_moved = max;
-        }
+        sent.clear();
+        search.run();
+        assertThat(asked()).hasSizeGreaterThan(3).contains(D);
     }
 
     /** Its tokens are searched while the others go on, not after them. */
     @Test
     public void failureWhileAnotherReplicaIsSlow()
     {
-        nodes.get(A).failure = INDEX_NOT_AVAILABLE;
         nodes.get(B).lacking = TokenIntervals.of(5, 9);
         nodes.get(C).millis = 1200;
         nodes.get(D).millis = 1200;
-        // D has the tokens of A, and C those that B lacks
-        long millis = millisOf(() -> new Statement(2000).run(range(LOW, A, D), range(HIGH, B, C)));
-        assertThat(millis).isLessThan(1900);
-        assertThat(asked()).startsWith(A, B).contains(C, D);
+        for (RequestFailureReason reason : List.of(INDEX_NOT_AVAILABLE, INDEX_BUILD_IN_PROGRESS))
+        {
+            sent.clear();
+            nodes.get(A).failure = reason;
+            // D has the tokens of A, and C those that B lacks
+            long millis = millisOf(() -> new Statement(2000).run(range(LOW, A, D), range(HIGH, B, C)));
+            assertThat(millis).isLessThan(1900);
+            assertThat(asked()).startsWith(A, B).contains(C, D);
+        }
     }
 
     @Test
@@ -349,7 +371,9 @@ public class ReplicaRequestsTest extends CQLTester
         nodes.get(A).millis = NEVER;
         nodes.get(A).isDown = true;
         settings().search_move_after = new DurationSpec.LongMillisecondsBound("60s");
-        new Statement(60_000).run(range(TokenIntervals.ALL, A, B));
+        Statement statement = new Statement(60_000);
+        statement.run(range(TokenIntervals.ALL, A, B));
+        assertThat(statement.partsOfMemory).containsExactly(1, 1);
         assertThat(asked()).containsExactly(A, B);
     }
 
@@ -362,12 +386,158 @@ public class ReplicaRequestsTest extends CQLTester
         nodes.get(C).lacking = HIGH;
         new Statement(10_000).run(range(TokenIntervals.ALL, A, B, C));
         assertThat(asked()).containsExactly(A, B, C);
+        // more than that A is silent
         nodes.get(A).millis = NEVER;
+        assertThatThrownBy(() -> new Statement(1000).run(range(TokenIntervals.ALL, A, B, C)))
+        .isInstanceOfSatisfying(ReadFailureException.class, failure -> assertThat(failure.failureReasonByEndpoint)
+        .isEqualTo(Map.of(A, TIMEOUT, B, INDEX_NOT_AVAILABLE, C, INDEX_NOT_AVAILABLE)));
+        for (InetAddressAndPort endpoint : List.of(B, C))
+        {
+            nodes.get(endpoint).millis = NEVER;
+            nodes.get(endpoint).failure = null;
+        }
         assertThatThrownBy(() -> new Statement(1000).run(range(TokenIntervals.ALL, A, B, C)))
         .isInstanceOf(ReadTimeoutException.class);
     }
 
-    /** The refusals of several replicas at the same time are known before their tokens move. */
+    /** What it lacks is searched again only when the ones that took its place cannot answer for everything. */
+    @Test
+    public void slowReplicaThatLeavesOutTokens()
+    {
+        nodes.get(A).millis = 1000;
+        nodes.get(A).lacking = TokenIntervals.of(0, 100);
+        nodes.get(B).millis = 1200;
+        new Statement(2000).run(range(TokenIntervals.ALL, A, B));
+        assertThat(asked()).containsExactly(A, B);
+
+        sent.clear();
+        nodes.get(A).millis = 300;
+        nodes.get(B).millis = 600;
+        nodes.get(B).failure = INDEX_NOT_AVAILABLE;
+        new Statement(5000).run(range(TokenIntervals.ALL, A, B, C));
+        // C is asked for all that B had, or for the few tokens that A lacks once it was dropped
+        assertThat(asked()).containsExactly(A, B, C);
+
+        sent.clear();
+        nodes.get(C).failure = INDEX_NOT_AVAILABLE;
+        nodes.get(C).millis = 100;
+        new Statement(5000).run(range(TokenIntervals.ALL, A, B, C, D));
+        assertThat(asked()).startsWith(A, B, C).contains(D);
+    }
+
+    /** The answer lacks rows, and the client is warned: better than none. */
+    @Test
+    public void silentReplicaBesideIncompleteOnes()
+    {
+        nodes.get(A).millis = NEVER;
+        for (InetAddressAndPort endpoint : List.of(B, C))
+        {
+            nodes.get(endpoint).lacking = TokenIntervals.of(0, 100);
+            nodes.get(endpoint).reason = SortAnswer.Reason.INCOMPLETE;
+        }
+        for (SortReplicas.RingRange ring : List.of(range(TokenIntervals.ALL, A, B, C), range(TokenIntervals.ALL, B, A)))
+        {
+            sent.clear();
+            Statement statement = new Statement(30_000);
+            assertThat(millisOf(() -> statement.run(ring))).isLessThan(20_000);
+            assertThat(statement.lacksRows).isTrue();
+        }
+
+        // it is waited for when it is not slow
+        nodes.get(A).millis = 200;
+        nodes.get(B).millis = 100;
+        nodes.get(C).millis = 100;
+        Statement statement = new Statement(30_000);
+        statement.run(range(TokenIntervals.ALL, B, A, C));
+        assertThat(statement.lacksRows).isFalse();
+    }
+
+    /** It does not hide behind the silence of another replica. */
+    @Test
+    public void failureOfTheLastReplica()
+    {
+        nodes.get(B).millis = NEVER;
+        for (RequestFailureReason reason : List.of(READ_TOO_MANY_TOMBSTONES, INDEX_NOT_AVAILABLE, INDEX_OVERLOADED))
+        {
+            nodes.get(A).failure = reason;
+            SortReplicas.RingRange[] ring = reason == READ_TOO_MANY_TOMBSTONES
+                                            ? new SortReplicas.RingRange[]{ range(LOW, A, C), range(HIGH, B) }
+                                            : new SortReplicas.RingRange[]{ range(LOW, A), range(HIGH, B) };
+            assertThat(millisOf(() -> assertThatThrownBy(() -> new Statement(60_000).run(ring))
+                                      .isInstanceOfSatisfying(ReadFailureException.class,
+                                                              e -> assertThat(e.failureReasonByEndpoint)
+                                                                   .isEqualTo(Map.of(A, reason)))))
+            .isLessThan(10_000);
+        }
+    }
+
+    /** One that leaves out all its tokens at once does not say how long a search takes. */
+    @Test
+    public void answerWithoutTokensIsNoMeasure()
+    {
+        settings().search_move_after = new DurationSpec.LongMillisecondsBound("3s");
+        nodes.get(A).lacking = TokenIntervals.ALL;
+        nodes.get(B).millis = 700;
+        nodes.get(C).millis = 700;
+        new Statement(20_000).run(range(LOW, A, C), range(HIGH, B, D));
+        assertThat(asked()).containsExactly(A, B, C);
+    }
+
+    /** It has its place on the replica for as long as it is not cancelled. */
+    @Test
+    public void slowerSideIsCancelledAtOnce()
+    {
+        nodes.get(A).millis = NEVER;
+        nodes.get(C).millis = 1500;
+        for (InetAddressAndPort loser : List.of(A, B))
+        {
+            cancelledAt.clear();
+            sent.clear();
+            settings().search_max_moved = 3;
+            new Statement(60_000).run(range(LOW, A, B), range(HIGH, C));
+            assertThat(asked()).containsExactly(A, C, B);
+            assertThat(preciseTime.now() - cancelledAt.get(loser)).isGreaterThan(TimeUnit.MILLISECONDS.toNanos(500));
+            // the first one is faster in the second round
+            nodes.get(A).millis = 400;
+            nodes.get(B).millis = NEVER;
+        }
+    }
+
+    /** They run where there is room, and are asked again once they are needed. */
+    @Test
+    public void copiesThatAreRefused()
+    {
+        nodes.get(A).millis = 800;
+        nodes.get(B).refusesCopies = true;
+        nodes.get(C).refusesCopies = true;
+        new Statement(10_000).run(range(TokenIntervals.ALL, A, B, C));
+        assertThat(asked()).containsExactly(A, B, C);
+        assertThat(sent).extracting(request -> request.isCopy).containsExactly(false, true, true);
+
+        sent.clear();
+        nodes.get(A).failure = INDEX_NOT_AVAILABLE;
+        new Statement(10_000).run(range(TokenIntervals.ALL, A, B, C));
+        assertThat(asked()).containsExactly(A, B, C, B);
+        assertThat(sent.get(3).isCopy).isFalse();
+    }
+
+    /** Another one that may refuse too is not asked, unless it does not answer soon. */
+    @Test
+    public void overloadedReplicaBesideOthers()
+    {
+        nodes.get(A).failure = INDEX_OVERLOADED;
+        nodes.get(B).millis = 1200;
+        nodes.get(C).millis = 1200;
+        long millis = millisOf(() -> new Statement(2000).run(range(LOW, A, B, C), range(HIGH, B)));
+        assertThat(millis).isLessThan(1900);
+        assertThat(asked()).startsWith(A, B, C);
+
+        sent.clear();
+        nodes.get(B).millis = 600;
+        new Statement(10_000).run(range(LOW, A, B), range(HIGH, B));
+        assertThat(asked()).containsExactly(A, B, B);
+    }
+
     @Test
     public void overloadedReplicas()
     {
@@ -410,6 +580,8 @@ public class ReplicaRequestsTest extends CQLTester
                 node.lacking = random.nextInt(3) == 0
                                ? TokenIntervals.of(first, first + (Long.MAX_VALUE - Math.max(0, first)) / 2)
                                : TokenIntervals.NONE;
+                node.reason = random.nextBoolean() ? SortAnswer.Reason.NOT_INDEXED : SortAnswer.Reason.INCOMPLETE;
+                node.refusesCopies = random.nextInt(4) == 0;
             }
             SortReplicas.RingRange[] ring = new SortReplicas.RingRange[4];
             boolean[] canAnswer = new boolean[]{ true };
@@ -425,7 +597,9 @@ public class ReplicaRequestsTest extends CQLTester
                 {
                     Node node = nodes.get(candidate);
                     if (node.failure == null && node.millis != NEVER)
-                        left = ReadRanges.intersection(left, node.lacking);
+                        left = node.reason == SortAnswer.Reason.INCOMPLETE
+                               ? TokenIntervals.NONE
+                               : ReadRanges.intersection(left, node.lacking);
                 }
                 canAnswer[0] &= left.intervals().isEmpty();
             }

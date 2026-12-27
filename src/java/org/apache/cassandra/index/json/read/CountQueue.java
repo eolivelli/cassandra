@@ -49,15 +49,16 @@ final class CountQueue
      * Runs a count, now or when others have ended.
      *
      * @param count runs once at most, in this thread or in one that calls {@link #leave}. It is not in the queue yet
-     * @return false when too many wait: the count is not in the queue and does not run
+     * @param mayWait whether it runs later when it cannot run now
+     * @return false when it may not wait or too many do: the count is not in the queue and does not run
      */
-    boolean enter(Runnable count)
+    boolean enter(Runnable count, boolean mayWait)
     {
         synchronized (this)
         {
             if (running.size() >= maxRunning.getAsInt() || !waiting.isEmpty())
             {
-                if (waiting.size() >= maxWaiting.getAsInt())
+                if (!mayWait || waiting.size() >= maxWaiting.getAsInt())
                     return false;
                 waiting.add(count);
                 return true;

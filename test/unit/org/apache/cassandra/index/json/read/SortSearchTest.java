@@ -361,7 +361,14 @@ public class SortSearchTest extends CQLTester
                                 .customExpressionFor(currentTableMetadata(), ByteBufferUtil.bytes(expression))
                                 .getValue();
         return SortRequest.count(TimeUUID.Generator.nextTimeUUID(), currentTableMetadata().id, value, tokens,
-                                 acceptIncomplete, nowInSec, 0);
+                                 acceptIncomplete, nowInSec, 0, true);
+    }
+
+    private SortRequest copyOfCount()
+    {
+        SortRequest request = countRequest("{}");
+        return SortRequest.count(request.id, request.table, request.expression, request.tokens, false,
+                                 request.nowInSec, 0, false);
     }
 
     private SortRequest countRequest(String expression)
@@ -2155,6 +2162,22 @@ public class SortSearchTest extends CQLTester
         }
     }
 
+    /** It runs only in a place that is free, and takes none in the queue. */
+    @Test
+    public void countThatMayNotWait() throws Throwable
+    {
+        writeRows();
+        assertThat(answer(copyOfCount()).count).isEqualTo(ROWS);
+        Outcome running = start(countRequest("{}"));
+        started.poll().run();
+        Runnable preparation = started.poll();
+        assertThat(failure(copyOfCount())).isEqualTo(RequestFailureReason.INDEX_OVERLOADED);
+        preparation.run();
+        runAll();
+        assertThat(running.answer.count).isEqualTo(ROWS);
+        assertThat(answer(copyOfCount()).count).isEqualTo(ROWS);
+    }
+
     /** Its coordinator can be gone: it does not keep a place for ever. */
     @Test
     public void countThatWaitsEndsAtItsDeadline() throws Throwable
@@ -2206,7 +2229,7 @@ public class SortSearchTest extends CQLTester
                                                    new SortAnswer.Report(tokens, NOT_INDEXED, ALL_QUERIES));
         List<SortAnswer.Report> incomplete = List.of(new SortAnswer.Report(tokens, INCOMPLETE, SORTS_BY_PATH));
         SortRequest count = SortRequest.count(TimeUUID.Generator.nextTimeUUID(), TableId.generate(),
-                                              ByteBufferUtil.bytes("expression"), tokens, true, 77, 1_000_000);
+                                              ByteBufferUtil.bytes("expression"), tokens, true, 77, 1_000_000, false);
         read = (SortRequest) received(Message.out(Verb.JSON_INDEX_SEARCH_REQ, count)).payload;
         assertThat(read).usingRecursiveComparison().isEqualTo(count);
 
