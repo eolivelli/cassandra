@@ -18,11 +18,9 @@ package org.apache.cassandra.index.json.dataapi;
 
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
 import java.util.Queue;
-import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -43,7 +41,6 @@ import org.junit.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.config.DataRateSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
@@ -53,6 +50,8 @@ import org.apache.cassandra.distributed.api.TokenSupplier;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.lifecycle.LiveShards;
+import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
@@ -78,6 +77,8 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
     private static final String FIRST_SORTED = FIND + " LIMIT " + ROWS;
     /** Of the nodes that the clients use. */
     private static final int STAYING = 3;
+    /** To end while a node lacks rows, before the builds go on. */
+    private static final int FINDS_DURING_BUILDS = 30;
 
     private final List<Client> clients = new ArrayList<>();
 
@@ -105,12 +106,15 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
         testNodeThatLeaves(true);
     }
 
+    /** The new node refuses every search until it has indexed the rows that it received. */
     private void testNodeThatJoins(boolean isQuorum) throws Throwable
     {
         try (Cluster cluster = startCluster(STAYING, 4, TokenSupplier.evenlyDistributedTokens(4, 8)))
         {
-            test(cluster, isQuorum, () -> join(cluster),
-                 () -> nodesInRing(cluster) == 4 && !indexStatus(cluster.get(4)).equals("BUILD_SUCCEEDED"));
+            start(cluster, isQuorum);
+            test(cluster, isQuorum, () -> joinWithoutBuilding(cluster),
+                 () -> nodesInRing(cluster) == 4 && !indexStatus(cluster.get(4)).equals("BUILD_SUCCEEDED"),
+                 () -> holdBuilds(cluster.get(4), false));
         }
     }
 
@@ -119,10 +123,13 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
     {
         try (Cluster cluster = startCluster(4, 4, TokenSupplier.evenlyDistributedTokens(4, 8)))
         {
-            int finds = test(cluster, isQuorum, () -> cluster.get(4).nodetoolResult("decommission").asserts().success(),
-                             () -> nodesInRing(cluster) == STAYING
-                                   && cluster.stream().limit(STAYING).anyMatch(DataApiSortedTopologyTest::lacksRows));
-            assertThat(finds).as("finds during the builds").isPositive();
+            start(cluster, isQuorum);
+            List<IInvokableInstance> staying = List.of(cluster.get(1), cluster.get(2), cluster.get(3));
+            staying.forEach(node -> holdBuilds(node, true));
+            test(cluster, isQuorum, () -> cluster.get(4).nodetoolResult("decommission").asserts().success(),
+                 () -> nodesInRing(cluster) == STAYING
+                       && staying.stream().anyMatch(DataApiSortedTopologyTest::lacksRows),
+                 () -> staying.forEach(node -> holdBuilds(node, false)));
         }
     }
 
@@ -134,33 +141,62 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
 
     private static boolean lacksRows(IInvokableInstance node)
     {
-        return node.callOnInstance(() -> {
-            JsonIndex index = (JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("Coll").indexManager
-                                                  .getIndexByName(INDEX);
-            return !index.lifecycle().shards().notIndexed().intervals().isEmpty();
+        return node.callOnInstance(() -> !shards().notIndexed().intervals().isEmpty());
+    }
+
+    private static LiveShards shards()
+    {
+        return ((JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("Coll").indexManager.getIndexByName(INDEX))
+               .lifecycle().shards();
+    }
+
+    /** Builds wait while the pressure is as high as this, and writes go on. */
+    private static void holdBuilds(IInvokableInstance node, boolean hold)
+    {
+        node.runOnInstance(() -> {
+            Collection<ShardQueue> queues = shards().queues().queues();
+            assertThat(queues).isNotEmpty();
+            for (ShardQueue queue : queues)
+                queue.setPressureFloor(hold ? 50 : 0);
         });
     }
 
-    private static void join(Cluster cluster)
+    private static IInvokableInstance add(Cluster cluster)
     {
-        ClusterUtils.addInstance(cluster, "datacenter0", "rack0", config -> config.set("auto_bootstrap", true)
-                                                                                         .set("compaction_throughput",
-                                                                                              "256KiB/s"))
-                    .startup();
+        return ClusterUtils.addInstance(cluster, "datacenter0", "rack0", config -> config.set("auto_bootstrap", true));
+    }
+
+    /**
+     * Its builds are held from before it receives rows. A low {@code compaction_throughput} would not slow them down:
+     * it does not apply to a node that bootstraps.
+     */
+    private static void joinWithoutBuilding(Cluster cluster) throws Exception
+    {
+        IInvokableInstance joining = add(cluster);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try
+        {
+            // the node has the schema, and waits for the others to know its tokens before it asks for rows
+            Future<?> held = executor.submit(() -> {
+                Awaitility.await().atMost(2, TimeUnit.MINUTES).ignoreExceptions()
+                          .until(() -> !joining.logs().grep("Starting to bootstrap").getResult().isEmpty());
+                Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
+                          .untilAsserted(() -> holdBuilds(joining, true));
+            });
+            joining.startup();
+            held.get();
+        }
+        finally
+        {
+            executor.shutdown();
+        }
     }
 
     /** Documents whose order is that of their numbers. */
     private static void write(Client client, int first, int last)
     {
-        Random random = new Random(first);
         for (int n = first; n <= last; n++)
-        {
-            // the builds are slowed down by the bytes on disk
-            byte[] pad = new byte[9000];
-            random.nextBytes(pad);
-            String members = "'n': " + n + ", 'pad': '" + Base64.getEncoder().encodeToString(pad) + '\'';
-            client.execute(INSERT_ANY, client.key("d" + n), document("d" + n, members));
-        }
+            client.execute(INSERT_ANY, client.key("d" + n), document("d" + n, "'n': " + n));
     }
 
     private static List<String> written(int first, int last)
@@ -171,8 +207,10 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
         return ids;
     }
 
-    private void start(Cluster cluster)
+    private void start(Cluster cluster, boolean isQuorum)
     {
+        cluster.forEach(node -> node.runOnInstance(
+            () -> DatabaseDescriptor.getRawConfig().json_index.sort_searches_quorum = isQuorum));
         for (int node = 1; node <= STAYING; node++)
             clients.add(new Client(cluster, node));
         clients.get(0).session.execute(CREATE_TABLE);
@@ -191,21 +229,17 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
     }
 
     /**
+     * @param change made while the clients write and search
      * @param isBuilding whether a node that has got ranges has not indexed their rows
-     * @return how many finds ended meanwhile
+     * @param build lets it index them
      */
-    private int test(Cluster cluster, boolean isQuorum, Change change, BooleanSupplier isBuilding) throws Throwable
+    private void test(Cluster cluster, boolean isQuorum, Change change, BooleanSupplier isBuilding, Runnable build)
+    throws Throwable
     {
         ExecutorService executor = Executors.newFixedThreadPool(STAYING + 1);
         AtomicBoolean stop = new AtomicBoolean();
         try
         {
-            cluster.forEach(node -> node.runOnInstance(
-                () -> DatabaseDescriptor.getRawConfig().json_index.sort_searches_quorum = isQuorum));
-            start(cluster);
-            cluster.forEach(node -> node.runOnInstance(
-                () -> DatabaseDescriptor.getRawConfig().compaction_throughput =
-                      new DataRateSpec.LongBytesPerSecondBound("64KiB/s")));
             List<String> before = written(1, ROWS);
             Queue<String> wrong = new ConcurrentLinkedQueue<>();
             Collection<String> refused = new ConcurrentSkipListSet<>();
@@ -225,12 +259,15 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
                 change.run();
                 return null;
             });
-            int atStart = right.get();
-            int counted = atStart;
+            int counted = right.get();
             int whileBuilding = 0;
             boolean wasBuilding = false;
-            while (!changed.isDone() || wasBuilding)
+            long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(4);
+            while (whileBuilding < FINDS_DURING_BUILDS && System.nanoTime() < deadline && refused.isEmpty()
+                   && wrong.isEmpty())
             {
+                if (changed.isDone())
+                    changed.get();
                 Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
                 boolean building = isBuilding.getAsBoolean();
                 int now = right.get();
@@ -239,9 +276,14 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
                 counted = now;
                 wasBuilding = building;
             }
-            changed.get();
-            logger.info("Finds, with several replicas {}: {} during the change, {} of them during the builds; " +
-                        "refused: {}, wrong: {}", isQuorum, counted - atStart, whileBuilding, refused, wrong);
+            logger.info("With several replicas {}: {} finds during the builds; refused: {}, wrong: {}", isQuorum,
+                        whileBuilding, refused, wrong);
+            assertThat(wrong).isEmpty();
+            assertThat(refused).isEmpty();
+            assertThat(whileBuilding).isGreaterThanOrEqualTo(FINDS_DURING_BUILDS);
+            changed.get(2, TimeUnit.MINUTES);
+            build.run();
+            Awaitility.await().atMost(2, TimeUnit.MINUTES).until(() -> !isBuilding.getAsBoolean());
             int built = right.get();
             Awaitility.await().atMost(2, TimeUnit.MINUTES).until(() -> right.get() > built + 20);
             stop.set(true);
@@ -252,7 +294,6 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
             assertThat(refused).isEmpty();
             awaitSorted(written(1, last.get()));
             assertNoErrorLogged(cluster);
-            return whileBuilding;
         }
         finally
         {
@@ -309,8 +350,8 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
             // the coordinator has to ask the two others for the ranges between nodes 3 and 1
             cluster.schemaChange("ALTER KEYSPACE " + KEYSPACE + " WITH replication = " +
                                  "{'class': 'NetworkTopologyStrategy', 'datacenter0': 2}");
-            start(cluster);
-            join(cluster);
+            start(cluster, false);
+            add(cluster).startup();
             clients.forEach(client -> awaitBuilt(client, cluster.get(4)));
             write(clients.get(1), ROWS + 1, 2 * ROWS);
             awaitSorted(written(1, 2 * ROWS));
