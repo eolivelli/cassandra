@@ -79,11 +79,12 @@ class InMemoryShardReader implements ShardReader
     }
 
     @Override
-    public long findBest(QueryDescription query, QueryDescription unsorted, TokenIntervals intervals, BestEntries best,
+    public long findBest(QueryDescription query, QueryDescription sortable, TokenIntervals intervals, BestEntries best,
                          BooleanSupplier stopped)
     {
-        QueryDescription sorted = QueryDescription.andNot(query, unsorted);
-        Cursor cursor = new Cursor(SearchRequest.builder(sorted, intervals, 1).stopped(stopped).build());
+        if (count(QueryDescription.andNot(query, sortable), intervals, stopped) > 0)
+            throw new IllegalArgumentException("The query matches a document that is not sortable");
+        Cursor cursor = new Cursor(SearchRequest.builder(query, intervals, 1).stopped(stopped).build());
         while (cursor.next())
         {
             List<Bytes> sortKeys = new ArrayList<>();

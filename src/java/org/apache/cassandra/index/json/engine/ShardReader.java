@@ -67,15 +67,17 @@ public interface ShardReader extends AutoCloseable
      * Beside the bytes of a search it holds at most {@link BestEntries#maxBytes} more, for the entries of one segment,
      * and some tens of KiB.
      *
-     * @param unsorted the documents whose sort keys say nothing about their row, or that have none: they are left out,
-     * and the caller has to look at them apart
+     * @param query must match documents of {@code sortable} only: the caller looks at the others apart. This is not
+     * checked, and a document that breaks it can be left out unseen
+     * @param sortable the documents that should have the sort keys of the order, whatever the filter. What is found of
+     * it is kept for the next sorts, so there must be few different ones
      * @param stopped as {@link SearchRequest#stopped}
      * @return how many documents were examined
      * @throws OperationStoppedException when {@code stopped} answers true
-     * @throws MissingSortKeyException when a document that matches, and is not one of {@code unsorted}, has no value
-     * for a field of the order, wherever the entries end
+     * @throws MissingSortKeyException when a document that matches has no value for a field of the order, wherever the
+     * entries end
      */
-    long findBest(QueryDescription query, QueryDescription unsorted, TokenIntervals intervals, BestEntries best,
+    long findBest(QueryDescription query, QueryDescription sortable, TokenIntervals intervals, BestEntries best,
                   BooleanSupplier stopped) throws IOException;
 
     /**

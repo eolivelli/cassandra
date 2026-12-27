@@ -1040,9 +1040,11 @@ public abstract class ShardEngineTester
         return new BestEntries(order, maxEntries, Long.MAX_VALUE, after);
     }
 
+    private static final QueryDescription SORTABLE = andNot(everyDocument(), marked(RECHECK));
+
     private static long findBest(ShardReader reader, TokenIntervals intervals, BestEntries best) throws IOException
     {
-        return reader.findBest(everyDocument(), marked(RECHECK), intervals, best, () -> false);
+        return reader.findBest(SORTABLE, SORTABLE, intervals, best, () -> false);
     }
 
     /**
@@ -1105,7 +1107,7 @@ public abstract class ShardEngineTester
             assertThat(names(reader, ascending, 9, SortPosition.beforeToken(List.of(bytes("zz")), 0))).isEmpty();
 
             BestEntries filtered = best(both, 4, null);
-            reader.findBest(term(OTHER_SORT_KEY, bytes("2")), marked(RECHECK), TokenIntervals.of(3, 4), filtered,
+            reader.findBest(term(OTHER_SORT_KEY, bytes("2")), SORTABLE, TokenIntervals.of(3, 4), filtered,
                             () -> false);
             assertThat(names(filtered)).isEqualTo("c d");
             assertThat(filtered.isExhausted()).isTrue();
@@ -1118,7 +1120,7 @@ public abstract class ShardEngineTester
             assertThat(exact.isExhausted()).isFalse();
             assertThat(exact.bound()).isEqualTo(new SortPosition(List.of(bytes("z")), 2, bytes("b")));
 
-            assertThatThrownBy(() -> reader.findBest(everyDocument(), marked(RECHECK), TokenIntervals.ALL,
+            assertThatThrownBy(() -> reader.findBest(SORTABLE, SORTABLE, TokenIntervals.ALL,
                                                      best(ascending, 1, null), () -> true))
             .isInstanceOf(OperationStoppedException.class);
         }
@@ -1142,7 +1144,7 @@ public abstract class ShardEngineTester
         {
             for (long token : new long[]{ 3, 5 })
             {
-                assertThatThrownBy(() -> reader.findBest(everyDocument(), noDocument(), TokenIntervals.of(token, token),
+                assertThatThrownBy(() -> reader.findBest(everyDocument(), everyDocument(), TokenIntervals.of(token, token),
                                                          best(order(false), 10, null), () -> false))
                 .isInstanceOf(MissingSortKeyException.class).hasMessageContaining(SORT_KEY.toString());
             }
@@ -1151,14 +1153,14 @@ public abstract class ShardEngineTester
             {
                 for (SortPosition after : new SortPosition[]{ null, SortPosition.beforeToken(List.of(bytes("n")), 0) })
                 {
-                    assertThatThrownBy(() -> reader.findBest(everyDocument(), noDocument(), TokenIntervals.ALL,
+                    assertThatThrownBy(() -> reader.findBest(everyDocument(), everyDocument(), TokenIntervals.ALL,
                                                              best(order(isDescending), 1, after), () -> false))
                     .isInstanceOf(MissingSortKeyException.class);
                 }
             }
             // a document that does not match needs none
             BestEntries best = best(order(false), 10, null);
-            reader.findBest(term(SORT_KEY, bytes("m")), noDocument(), TokenIntervals.ALL, best, () -> false);
+            reader.findBest(term(SORT_KEY, bytes("m")), everyDocument(), TokenIntervals.ALL, best, () -> false);
             assertThat(names(best)).isEqualTo("a");
         }
     }

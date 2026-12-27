@@ -1081,7 +1081,9 @@ and no switch:
 3. At the end of the scan, once its entries are applied and visible, the shard is searched for the documents that still
    lack the sort key, and the row of each is read again. The scan has not met them: their row is not in the table any
    more, as after a compaction that purged a deletion before the index read it (section 9.1). A document without a row
-   is removed, one with a row is made again. These entries wait for room and pressure as those of the scan do.
+   is removed, one with a row is made again. These entries wait for room and pressure as those of the scan do. They are
+   found in windows of about 1000 documents, with one reader open meanwhile. The step is not resumed: after a stop or a
+   failure in it, the next build scans the table again from the start.
 4. Once these are applied and visible too, the shard takes the name and the nonce of the index in the
    `path_indexes` of its commit data, once every shard is done. The index is then queryable on this node. The commit
    follows and is not waited for: it has the documents that it speaks for, and after a crash before it, or before that
@@ -1112,7 +1114,9 @@ and no switch:
   `nodetool rebuild_index`, with the name of the path index or of the document index, or for the next `CREATE INDEX` of
   a sort path on the table, which asks for its build and so for this one. The stop or the failure of the build of an
   index that is dropped holds no other. `rebuild_index` of a path index
-  that is built writes the documents again.
+  that is built writes the documents again. When it fails it is tried again too. The drop of the last path index
+  of the table ends a rebuild of the path indexes, running or waiting to be tried again, since nothing is left to build;
+  it never ends one of the document index.
 - **Cost.** All nodes build at once: every replica of a range is slower at the same time. What bounds it is
   `build_threads`, the compaction throughput and the pressure of the queues, which holds a build before it makes a
   client write refused. Groups of nodes, as below, can come later. The replaced documents take disk until merges drop

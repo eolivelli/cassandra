@@ -739,9 +739,13 @@ The documents without a usable sort key are given to the engine as a query of th
 that matches and has no sort key is then an error of the index, never a row left out: the engine looks at the documents
 of each segment without the key before any other, wherever the entries end. The sort then fails on this replica with
 `INDEX_NOT_AVAILABLE`, the coordinator asks another one, and `nodetool rebuild_index` of the path index repairs it.
-These documents are found once for a segment, by one pass over it, and there is normally none. Expired documents are
-left out by a condition on `_ldt` in the filter. The entries kept have a limit of their number and one of their bytes;
-when the bytes end the answer, no entry at or after the first one left out is returned, so the next page has it.
+These documents are found once for a segment, by one pass over it, and at each refresh that changes the segment those
+replaced or removed since are left out of them, so a sort looks at the live ones only, of which there is normally none.
+The build of a sort path does leave replaced ones until a merge drops them. Documents that no filter matches, as those
+of a text that is not valid JSON, are not among them. What is kept takes at most one bit for each document and sort key,
+only in the segments where some lack it. Expired documents are left out by a condition on `_ldt` in the filter. The
+entries kept have a limit of their number and one of their bytes; when the bytes end the answer, no entry at or after
+the first one left out is returned, so the next page has it.
 
 With `n` entries wanted and a filter that matches a part `d` of the `N` documents of the segment, the walk examines
 about `n / d` documents and the sort at most `d × N`, where `d` comes from the cost of the leading clause. Finding a

@@ -235,9 +235,14 @@ public class PathIndexesTest extends CQLTester
 
     private List<Integer> sorted(String path, int limit)
     {
+        return find("{}", "{\"" + path + "\": 1}", limit);
+    }
+
+    private List<Integer> find(String filter, String sort, int limit)
+    {
         List<Integer> keys = new ArrayList<>();
-        for (Row row : executeNet("SELECT k FROM %s WHERE expr(docs, '{\"sort\": {\"" + path + "\": 1}}') LIMIT " +
-                                  limit))
+        for (Row row : executeNet("SELECT k FROM %s WHERE expr(docs, '{\"filter\": " + filter + ", \"sort\": " + sort +
+                                  "}') LIMIT " + limit))
             keys.add(row.getInt("k"));
         return keys;
     }
@@ -272,7 +277,12 @@ public class PathIndexesTest extends CQLTester
 
     private void assertRefused(String path, int limit, RequestFailureReason reason)
     {
-        assertThatThrownBy(() -> sorted(path, limit))
+        assertRefused("{}", "{\"" + path + "\": 1}", limit, reason);
+    }
+
+    private void assertRefused(String filter, String sort, int limit, RequestFailureReason reason)
+    {
+        assertThatThrownBy(() -> find(filter, sort, limit))
         .isInstanceOfSatisfying(ReadFailureException.class,
                                 e -> assertThat(e.getFailuresMap().values())
                                      .containsOnly(reason.codeForNativeProtocol()));
@@ -869,6 +879,201 @@ public class PathIndexesTest extends CQLTester
         index("by_a").rebuild().get(1, TimeUnit.MINUTES);
         assertThat(sorted("a", 1)).containsExactly(7);
         assertSorted();
+    }
+
+    /**
+     * The documents that no sort has to give cause no refusal when they lack the key: those of deleted, expired and
+     * invalid rows, and those that do not match the filter. The sorts on other paths need no key of this one.
+     */
+    @Test
+    public void testDocumentsWithoutTheKeyThatNoSortGives() throws Throwable
+    {
+        List<DocumentSettings> before = new ArrayList<>();
+        for (ShardQueue queue : docs.lifecycle().shards().queues().queues())
+            before.add(queue.settings());
+        createPathIndex("by_a", "a");
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        List<ShardQueue> queues = docs.lifecycle().shards().queues().queues();
+        for (int i = 0; i < queues.size(); i++)
+            queues.get(i).changeSortPaths(before.get(i), 1);
+
+        execute("INSERT INTO %s (k, doc) VALUES (5001, ?) USING TTL 1", document(5001, 1));
+        execute("INSERT INTO %s (k, doc) VALUES (5003, ?)", document(5003, 1));
+        write(7, 1);
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        boolean skipValidation = settings.skip_validation;
+        settings.skip_validation = true;
+        try
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (5002, 'not json')");
+        }
+        finally
+        {
+            settings.skip_validation = skipValidation;
+        }
+        // first in documents that the deletions below replace
+        awaitVisible();
+        execute("DELETE FROM %s WHERE k IN (7, 5003)");
+        rows.remove(7);
+        long written = FBUtilities.nowInSeconds();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> FBUtilities.nowInSeconds() > written + 1);
+        awaitVisible();
+
+        Comparator<Integer> byA = Comparator.comparing(rows::get);
+        Comparator<Integer> byB = Comparator.reverseOrder();
+        for (int limit : new int[]{ 5, 1000 })
+        {
+            assertThat(find("{}", "{\"a\": 1}", limit)).isEqualTo(expected(byA, limit));
+            assertThat(find("{}", "{\"a\": -1, \"b\": 1}", limit))
+            .isEqualTo(expected(byA.reversed().thenComparing(byB), limit));
+            assertThat(find("{}", "{\"b\": 1, \"a\": 1}", limit)).isEqualTo(expected(byB, limit));
+        }
+
+        // one live document without the key
+        write(9, 9);
+        awaitVisible();
+        for (String sort : List.of("{\"a\": 1}", "{\"a\": -1, \"b\": 1}", "{\"b\": 1, \"a\": 1}"))
+        {
+            for (int limit : new int[]{ 5, 1000 })
+            {
+                assertRefused("{}", sort, limit, RequestFailureReason.INDEX_NOT_AVAILABLE);
+                assertRefused("{\"b\": -9}", sort, limit, RequestFailureReason.INDEX_NOT_AVAILABLE);
+                assertThat(find("{\"b\": -8}", sort, limit)).containsExactly(8);
+                assertThat(find("{\"c.d\": 77}", sort, limit)).isEmpty();
+            }
+        }
+        for (int limit : new int[]{ 5, 1000 })
+        {
+            assertThat(find("{}", "{\"b\": 1}", limit)).isEqualTo(expected(byB, limit));
+            assertThat(find("{}", "{\"_id\": 1}", limit)).isEqualTo(expected(Comparator.naturalOrder(), limit));
+        }
+    }
+
+    private List<Integer> expected(Comparator<Integer> order, int limit)
+    {
+        List<Integer> keys = new ArrayList<>(rows.keySet());
+        keys.sort(order.thenComparing(PathIndexesTest::token));
+        return keys.subList(0, Math.min(limit, keys.size()));
+    }
+
+    /**
+     * The rebuild that a user asked for is tried again after a failure, whatever other index is dropped before and
+     * during the next try. Only the drop of the last path index ends it.
+     */
+    @Test
+    public void testDropsBesideAFailedRebuild() throws Throwable
+    {
+        List<DocumentSettings> before = new ArrayList<>();
+        for (ShardQueue queue : docs.lifecycle().shards().queues().queues())
+            before.add(queue.settings());
+        createPathIndex("by_a", "a");
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        createPathIndex("by_d", "c.d");
+        createPathIndex("by_c", "c");
+        awaitStatus("by_d", Index.Status.BUILD_SUCCEEDED);
+        awaitStatus("by_c", Index.Status.BUILD_SUCCEEDED);
+        List<ShardQueue> queues = docs.lifecycle().shards().queues().queues();
+        List<DocumentSettings> settings = new ArrayList<>();
+        for (int i = 0; i < queues.size(); i++)
+        {
+            settings.add(queues.get(i).settings());
+            queues.get(i).changeSortPaths(before.get(i), 1);
+        }
+        write(7, -1);
+        awaitVisible();
+        assertRefused("a", RequestFailureReason.INDEX_NOT_AVAILABLE);
+        for (int i = 0; i < queues.size(); i++)
+            queues.get(i).changeSortPaths(settings.get(i), 4);
+
+        JsonIndexOptions options = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound backoff = options.shard_rebuild_backoff;
+        options.shard_rebuild_backoff = new DurationSpec.LongMillisecondsBound("3s");
+        try
+        {
+            failRebuild();
+            try (Fault retry = FaultPoints.stop(REWRITTEN_ROW))
+            {
+                execute("DROP INDEX " + KEYSPACE + ".by_d");
+                retry.awaitHit();
+                execute("DROP INDEX " + KEYSPACE + ".by_c");
+            }
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions().until(() -> {
+                awaitVisible();
+                return sorted("a", 1).equals(List.of(7));
+            });
+            assertSorted();
+
+            options.shard_rebuild_backoff = new DurationSpec.LongMillisecondsBound("1h");
+            failRebuild();
+            TableBuilds builds = docs.lifecycle().shards().pathIndexes().builds();
+            assertThat(builds.waitsToRetry()).isTrue();
+            execute("DROP INDEX " + KEYSPACE + ".by_a");
+            assertThat(builds.waitsToRetry()).isFalse();
+        }
+        finally
+        {
+            options.shard_rebuild_backoff = backoff;
+        }
+    }
+
+    /** The drop of the last path index ends no rebuild of the document index. */
+    @Test
+    public void testDropOfTheLastPathIndexBesideARebuild() throws Throwable
+    {
+        createPathIndex("by_a", "a");
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        LiveShards shards = docs.lifecycle().shards();
+        Future<?> rebuild;
+        try (Fault build = FaultPoints.stop(BUILD_ROW))
+        {
+            rebuild = docs.rebuild();
+            build.awaitHit();
+            execute("DROP INDEX " + KEYSPACE + ".by_a");
+            assertThat(rebuild.isDone()).isFalse();
+        }
+        rebuild.get(1, TimeUnit.MINUTES);
+        assertServes(shards);
+
+        // one that failed and waits for its next try
+        createPathIndex("by_a", "a");
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        JsonIndexOptions options = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound backoff = options.shard_rebuild_backoff;
+        options.shard_rebuild_backoff = new DurationSpec.LongMillisecondsBound("1h");
+        try
+        {
+            try (Fault build = FaultPoints.fail(BUILD_ROW, () -> new IllegalStateException("bad row")))
+            {
+                Future<?> failed = docs.rebuild();
+                assertThatThrownBy(() -> failed.get(1, TimeUnit.MINUTES)).hasMessageContaining("bad row");
+            }
+            execute("DROP INDEX " + KEYSPACE + ".by_a");
+            assertThat(shards.builds().waitsToRetry()).isTrue();
+        }
+        finally
+        {
+            options.shard_rebuild_backoff = backoff;
+        }
+        docs.rebuild().get(1, TimeUnit.MINUTES);
+        assertServes(shards);
+    }
+
+    private void assertServes(LiveShards shards) throws Exception
+    {
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        assertThat(docs.lifecycle().shards()).isSameAs(shards);
+        awaitVisible();
+        assertThat(matches()).isEqualTo(ROWS);
+        assertThat(sorted("b")).hasSize(ROWS);
+    }
+
+    private void failRebuild() throws Exception
+    {
+        try (Fault build = FaultPoints.fail(REWRITTEN_ROW, () -> new IllegalStateException("bad row")))
+        {
+            Future<?> rebuild = index("by_a").rebuild();
+            assertThatThrownBy(() -> rebuild.get(1, TimeUnit.MINUTES)).hasMessageContaining("bad row");
+        }
     }
 
     /** The stop of the build of one index holds neither those created after its drop nor those created beside it. */

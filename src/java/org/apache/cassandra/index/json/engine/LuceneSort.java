@@ -132,6 +132,8 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
     }
 
     private final BestEntries best;
+    /** The documents that should have the sort keys. */
+    private final QueryDescription sortable;
     private final LuceneSearch.Memory memory;
     private final List<SortOrder.Field> fields;
     private final boolean[] descending;
@@ -156,16 +158,18 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
     private final int[] current;
 
     /**
+     * @param sortable see {@link ShardReader#findBest}
      * @param memory with the stop signal of the read. The entries are not charged to it: they have their own limit
      */
-    LuceneSort(BestEntries best, LuceneSearch.Memory memory)
+    LuceneSort(BestEntries best, QueryDescription sortable, LuceneSearch.Memory memory)
     {
-        this(best, memory, Way.CHEAPEST);
+        this(best, sortable, memory, Way.CHEAPEST);
     }
 
-    LuceneSort(BestEntries best, LuceneSearch.Memory memory, Way way)
+    LuceneSort(BestEntries best, QueryDescription sortable, LuceneSearch.Memory memory, Way way)
     {
         this.way = way;
+        this.sortable = sortable;
         this.best = best;
         this.memory = memory;
         this.fields = best.order().fields();
@@ -241,7 +245,7 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
     {
         for (SortOrder.Field field : fields)
         {
-            DocIdSetIterator documents = segment.withoutSortKey(field.field().name());
+            DocIdSetIterator documents = segment.withoutSortKey(field.field().name(), sortable);
             if (documents == null)
                 continue;
             SegmentMatcher matcher = null;

@@ -76,12 +76,26 @@ public final class DocumentSort
      */
     public QueryDescription unsortedDocuments()
     {
+        return isByPath() ? QueryBuilder.UNSORTED_DOCUMENTS : QueryBuilder.DOCUMENTS_WITHOUT_ID;
+    }
+
+    /**
+     * @return the documents that have the sort keys of their rows: whatever a filter matches is one of these or of
+     * {@link #unsortedDocuments}
+     */
+    public QueryDescription sortableDocuments()
+    {
+        return isByPath() ? QueryBuilder.SORTABLE_DOCUMENTS : QueryBuilder.DOCUMENTS_WITH_ID;
+    }
+
+    private boolean isByPath()
+    {
         for (SortPath path : paths)
         {
             if (path != null)
-                return QueryBuilder.UNSORTED_DOCUMENTS;
+                return true;
         }
-        return QueryBuilder.DOCUMENTS_WITHOUT_ID;
+        return false;
     }
 
     /**

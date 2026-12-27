@@ -218,12 +218,12 @@ final class LuceneShardReader implements ShardReader
     }
 
     @Override
-    public long findBest(QueryDescription query, QueryDescription unsorted, TokenIntervals intervals, BestEntries best,
+    public long findBest(QueryDescription query, QueryDescription sortable, TokenIntervals intervals, BestEntries best,
                          BooleanSupplier stopped) throws IOException
     {
-        QueryDescription sorted = QueryDescription.andNot(query, unsorted);
-        return read(sorted, stopped,
-                    memory -> LuceneSearch.visit(this, sorted, intervals, memory, new LuceneSort(best, memory)));
+        return read(query, stopped,
+                    memory -> LuceneSearch.visit(this, query, intervals, memory,
+                                                 new LuceneSort(best, sortable, memory)));
     }
 
     private interface Read

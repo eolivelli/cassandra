@@ -738,9 +738,24 @@ public final class IndexReads
                                 IndexShard shard,
                                 ShardCommitData commit)
     {
-        if (!commit.nonce().equals(expression.documentIndexNonce())
-            || !shard.pathIndexes().values().containsAll(expression.pathIndexNonces()))
-            throw unavailable(table, "the expression uses another definition of the index " +
+        RuntimeException failure = definitionFailure(table, expression, shard, commit);
+        if (failure != null)
+            throw failure;
+    }
+
+    /**
+     * @return what {@link #checkDefinition} throws, null for nothing
+     */
+    @Nullable
+    static RuntimeException definitionFailure(TableMetadata table,
+                                              JsonExpression expression,
+                                              IndexShard shard,
+                                              ShardCommitData commit)
+    {
+        if (commit.nonce().equals(expression.documentIndexNonce())
+            && shard.pathIndexes().values().containsAll(expression.pathIndexNonces()))
+            return null;
+        return unavailable(table, "the expression uses another definition of the index " +
                                      expression.getTargetIndex().name + " than the shard " + shard);
     }
 

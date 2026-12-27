@@ -22,13 +22,12 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
-import org.apache.lucene.search.DocIdSetIterator;
 import org.junit.Test;
 
 import static org.apache.cassandra.index.json.engine.QueryDescription.and;
+import static org.apache.cassandra.index.json.engine.QueryDescription.andNot;
 import static org.apache.cassandra.index.json.engine.QueryDescription.everyDocument;
 import static org.apache.cassandra.index.json.engine.QueryDescription.marked;
-import static org.apache.cassandra.index.json.engine.QueryDescription.noDocument;
 import static org.apache.cassandra.index.json.engine.QueryDescription.pointRange;
 import static org.apache.cassandra.index.json.engine.QueryDescription.term;
 import static org.apache.cassandra.index.json.engine.QueryDescription.termRange;
@@ -93,7 +92,7 @@ public class LuceneSortTest extends LuceneSearchTester
         BestEntries best = new BestEntries(order, 5, Long.MAX_VALUE,
                                            after == null ? null
                                                          : SortPosition.beforeToken(List.of(bytes(after)), 0));
-        return reader.findBest(everyDocument(), noDocument(), TokenIntervals.ALL, best, () -> false);
+        return reader.findBest(everyDocument(), everyDocument(), TokenIntervals.ALL, best, () -> false);
     }
 
     private static final FieldDescription THIRD_SORT_KEY = FieldDescription.of("o:1f:r", FieldType.SORT_KEY);
@@ -160,40 +159,69 @@ public class LuceneSortTest extends LuceneSearchTester
     }
 
     /**
-     * The documents without a sort key are found once for a segment, and make no difference to those that are examined:
-     * tombstones are not among them, and one that is not to be sorted is examined for each search.
+     * The documents that lack a sort key are found once for a segment, and once more for each view of it those that a
+     * sort has to look at: neither tombstones, nor documents that are not to be sorted, nor replaced ones.
      */
     @Test
     public void testDocumentsWithoutSortKeyAreKept() throws Exception
     {
-        ShardEngine engine = sorted(DocumentUpdate.replace(DocumentDescription.tombstone(ShardEngineTester.key(1, "t"),
-                                                                                         List.of())),
-                                    replace(-5, FieldValue.mark(RECHECK)));
-        BestEntries best = new BestEntries(SortOrder.of(List.of(UNIQUE)), 20, Long.MAX_VALUE, null);
-        try (LuceneShardReader reader = (LuceneShardReader) engine.acquireReader())
+        int others = 1000;
+        List<DocumentUpdate> withoutSortKey = new ArrayList<>();
+        withoutSortKey.add(DocumentUpdate.replace(DocumentDescription.tombstone(ShardEngineTester.key(1, "t"),
+                                                                                List.of())));
+        for (int i = 1; i <= others; i++)
+            withoutSortKey.add(replace(-i, FieldValue.mark(RECHECK)));
+        ShardEngine engine = sorted(withoutSortKey.toArray(new DocumentUpdate[0]));
+        QueryDescription sortable = andNot(everyDocument(), marked(RECHECK));
+        try (LuceneShardReader old = (LuceneShardReader) engine.acquireReader())
         {
-            assertThat(reader.leaves()).hasSize(1);
-            assertThat(reader.withoutSortKey().segments()).isZero();
+            assertThat(old.leaves()).hasSize(1);
+            assertThat(old.withoutSortKey().segments()).isZero();
             for (int i = 0; i < 2; i++)
             {
-                assertThat(reader.findBest(everyDocument(), marked(RECHECK), TokenIntervals.ALL, best, () -> false))
-                .isLessThan(100);
-                assertThat(reader.withoutSortKey().segments()).isEqualTo(1);
+                assertThat(examinedOf(old, sortable, sortable)).isLessThan(100);
+                assertThat(old.withoutSortKey().segments()).isEqualTo(1);
+                assertThat(old.withoutSortKey().views()).isEqualTo(1);
             }
-            DocIdSetIterator documents = reader.withoutSortKey().of(reader.leaves().get(0).reader(),
-                                                                   UNIQUE.field().name(),
-                                                                   new LuceneSearch.Memory(1L << 20));
-            assertThat(documents.nextDoc()).isNotEqualTo(DocIdSetIterator.NO_MORE_DOCS);
-            assertThat(documents.nextDoc()).isEqualTo(DocIdSetIterator.NO_MORE_DOCS);
+            assertThatThrownBy(() -> examinedOf(old, everyDocument(), everyDocument()))
+            .isInstanceOf(MissingSortKeyException.class);
+            // one that does not match is examined
+            QueryDescription odd = term(STRING, bytes("odd"));
+            assertThat(examinedOf(old, odd, everyDocument()) - examinedOf(old, odd, sortable)).isEqualTo(others);
 
+            // the segment stays, with all of these replaced in the next view
+            withoutSortKey.clear();
+            for (int i = 1; i <= others; i++)
+                withoutSortKey.add(replace(-i, FieldValue.ofBytes(OTHER_SORT_KEY, bytes("9" + i))));
+            engine.apply(withoutSortKey);
+            engine.refresh();
+            try (LuceneShardReader reader = (LuceneShardReader) engine.acquireReader())
+            {
+                assertThat(reader.leaves()).hasSize(2);
+                assertThat(examinedOf(reader, everyDocument(), everyDocument())).isLessThan(200);
+                assertThat(reader.withoutSortKey().segments()).isEqualTo(1);
+                assertThat(reader.withoutSortKey().views()).isEqualTo(2);
+            }
+            // which are in the earlier one still
+            assertThatThrownBy(() -> examinedOf(old, everyDocument(), everyDocument()))
+            .isInstanceOf(MissingSortKeyException.class);
             engine.deleteAll();
             engine.refresh();
-            assertThat(reader.withoutSortKey().segments()).isEqualTo(1);
         }
         try (LuceneShardReader reader = (LuceneShardReader) engine.acquireReader())
         {
             assertThat(reader.withoutSortKey().segments()).isZero();
+            assertThat(reader.withoutSortKey().views()).isZero();
         }
+    }
+
+    private static long examinedOf(LuceneShardReader reader, QueryDescription query, QueryDescription sortable)
+    throws IOException
+    {
+        BestEntries best = new BestEntries(SortOrder.of(List.of(UNIQUE)), 20, Long.MAX_VALUE, null);
+        long examined = reader.findBest(query, sortable, TokenIntervals.ALL, best, () -> false);
+        assertThat(best.entries()).hasSize(20);
+        return examined;
     }
 
     private static long examined(LuceneShardReader reader, QueryDescription query, SortOrder.Field... fields)
@@ -207,7 +235,7 @@ public class LuceneSortTest extends LuceneSearchTester
     {
         SortOrder order = SortOrder.of(List.of(fields));
         BestEntries best = new BestEntries(order, maxEntries, Long.MAX_VALUE, null);
-        long examined = reader.findBest(query, noDocument(), tokens, best, signal);
+        long examined = reader.findBest(query, everyDocument(), tokens, best, signal);
         assertThat(best.entries()).hasSize(maxEntries).isEqualTo(scanned(reader, query, tokens, order, maxEntries));
         return examined;
     }
@@ -217,7 +245,7 @@ public class LuceneSortTest extends LuceneSearchTester
     {
         BestEntries scanned = new BestEntries(order, maxEntries, Long.MAX_VALUE, null);
         LuceneSearch.Memory memory = new LuceneSearch.Memory(BUDGET);
-        LuceneSearch.visit(reader, query, tokens, memory, new LuceneSort(scanned, memory, LuceneSort.Way.SCAN));
+        LuceneSearch.visit(reader, query, tokens, memory, new LuceneSort(scanned, everyDocument(), memory, LuceneSort.Way.SCAN));
         return scanned.entries();
     }
 
@@ -249,7 +277,7 @@ public class LuceneSortTest extends LuceneSearchTester
                             {
                                 BestEntries best = new BestEntries(order, maxEntries, Long.MAX_VALUE,
                                                                    from == 0 ? null : all.get(from - 1));
-                                reader.findBest(query, noDocument(), TokenIntervals.ALL, best, () -> false);
+                                reader.findBest(query, everyDocument(), TokenIntervals.ALL, best, () -> false);
                                 assertThat(best.entries())
                                 .as("%d of %s by %s from %d", maxEntries, query, order, from)
                                 .isEqualTo(all.subList(from, Math.min(all.size(), from + maxEntries)));
@@ -324,7 +352,7 @@ public class LuceneSortTest extends LuceneSearchTester
             LuceneSearch.Memory memory = new LuceneSearch.Memory(BUDGET);
             BestEntries best = new BestEntries(order, 500, Long.MAX_VALUE, null);
             assertThat(LuceneSearch.visit(reader, query, TokenIntervals.ALL, memory,
-                                          new LuceneSort(best, memory, LuceneSort.Way.WALK)))
+                                          new LuceneSort(best, everyDocument(), memory, LuceneSort.Way.WALK)))
             .isGreaterThan(4500);
         }
     }
@@ -374,7 +402,7 @@ public class LuceneSortTest extends LuceneSearchTester
             LuceneSearch.Memory memory = new LuceneSearch.Memory(1, signal);
             BestEntries best = new BestEntries(order, 1000, Long.MAX_VALUE, null);
             long examined = LuceneSearch.visit(reader, strings, TokenIntervals.ALL, memory,
-                                               new LuceneSort(best, memory));
+                                               new LuceneSort(best, everyDocument(), memory));
             assertThat(best.entries()).isEqualTo(scanned(reader, strings, TokenIntervals.ALL, order, 1000));
             // two batches and the scan
             assertThat(examined).isBetween(SIZE / 2L, SIZE / 2L + 32 + 64);
@@ -408,7 +436,7 @@ public class LuceneSortTest extends LuceneSearchTester
                     return false;
                 };
                 LuceneSearch.Memory memory = new LuceneSearch.Memory(BUDGET, signal);
-                LuceneSort sort = new LuceneSort(best, memory, way);
+                LuceneSort sort = new LuceneSort(best, everyDocument(), memory, way);
                 List<Boolean> lastIsWanted = new ArrayList<>();
                 long examined = LuceneSearch.visit(reader, everyDocument(), TokenIntervals.ALL, memory, segment -> {
                     sort.visit(segment);
@@ -438,7 +466,7 @@ public class LuceneSortTest extends LuceneSearchTester
             assertThat(reader.leaves()).hasSize(1);
             SortPosition after = SortPosition.beforeToken(List.of(bytes(String.valueOf(SIZE - 11))), 0);
             BestEntries best = new BestEntries(SortOrder.of(List.of(UNIQUE)), 20, Long.MAX_VALUE, after);
-            assertThat(reader.findBest(everyDocument(), noDocument(), TokenIntervals.ALL, best, () -> false))
+            assertThat(reader.findBest(everyDocument(), everyDocument(), TokenIntervals.ALL, best, () -> false))
             .isEqualTo(11);
             assertThat(best.entries()).hasSize(11);
             assertThat(best.isExhausted()).isTrue();
@@ -470,14 +498,14 @@ public class LuceneSortTest extends LuceneSearchTester
             BestEntries best = new BestEntries(SortOrder.of(List.of(SortOrder.Field.ascending(SORT_KEY))), 300,
                                                2L << 20, null);
             LuceneSearch.visit((LuceneShardReader) reader, query, TokenIntervals.ALL, memory,
-                               new LuceneSort(best, memory));
+                               new LuceneSort(best, everyDocument(), memory));
             assertThat(best.entries()).hasSize((int) ((2L << 20) / best.entries().get(0).bytes()));
             assertThat(memory.closings()).isZero();
             assertThat(memory.mostBytes()).isLessThan(memory.budget());
 
             // the stop signal is asked among the candidates too
             AtomicInteger questions = new AtomicInteger();
-            assertThatThrownBy(() -> reader.findBest(query, noDocument(), TokenIntervals.ALL, best,
+            assertThatThrownBy(() -> reader.findBest(query, everyDocument(), TokenIntervals.ALL, best,
                                                      () -> questions.incrementAndGet() > 8))
             .isInstanceOf(OperationStoppedException.class);
         }

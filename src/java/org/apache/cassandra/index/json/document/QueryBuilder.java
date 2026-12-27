@@ -82,11 +82,17 @@ public final class QueryBuilder
     public static final QueryDescription DOCUMENTS_WITHOUT_ID =
     QueryDescription.andNot(RECHECKED_DOCUMENTS, VALID_DOCUMENTS);
 
+    /** The documents that a filter can match and that are none of {@link #UNSORTED_DOCUMENTS}. */
+    static final QueryDescription SORTABLE_DOCUMENTS;
+    /** Those that a filter can match and that are none of {@link #DOCUMENTS_WITHOUT_ID}. */
+    static final QueryDescription DOCUMENTS_WITH_ID = VALID_DOCUMENTS;
+
     static
     {
         Bytes atRoot = Bytes.wrap(Encodings.cutTerm(Cut.AT_ROOT));
-        UNSORTED_DOCUMENTS = QueryDescription.or(List.of(QueryDescription.term(Fields.CUTS, atRoot),
-                                                         DOCUMENTS_WITHOUT_ID));
+        QueryDescription notParsed = QueryDescription.term(Fields.CUTS, atRoot);
+        UNSORTED_DOCUMENTS = QueryDescription.or(List.of(notParsed, DOCUMENTS_WITHOUT_ID));
+        SORTABLE_DOCUMENTS = QueryDescription.andNot(VALID_DOCUMENTS, notParsed);
     }
 
     /** The ways a shard can hold the values of a path, as indexes of {@link PathNode#queries}. */

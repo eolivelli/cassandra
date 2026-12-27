@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -160,6 +161,8 @@ public final class TableBuilds implements AutoCloseable
     private Set<Descriptor> found = new HashSet<>();
     /** Those from before the last truncate, until a look at the table tells whether it has rows. Guarded by this. */
     private Set<Descriptor> receivedBeforeTruncate = new HashSet<>();
+    /** Whether the next build is one that the user asked for, or its retry. Guarded by this. */
+    private boolean forUser;
     /** The requests of a rebuild that no build has taken. Guarded by this. */
     private List<AsyncPromise<Void>> rebuilds = new ArrayList<>();
     /** The last build started, until it ends. Guarded by this. */
@@ -285,6 +288,7 @@ public final class TableBuilds implements AutoCloseable
                                                                      " is closed"));
         AsyncPromise<Void> rebuild = new AsyncPromise<>();
         rebuilds.add(rebuild);
+        forUser = true;
         this.awaited |= awaited;
         stopped = false;
         cancelRetry();
@@ -407,8 +411,9 @@ public final class TableBuilds implements AutoCloseable
             received.addAll(found);
             found = new HashSet<>();
         }
-        running = new Build(whole, asked, awaited, added, keysNotAwaited, received, rebuilds);
+        running = new Build(whole, asked, awaited, added, keysNotAwaited, received, forUser, rebuilds);
         whole = false;
+        forUser = false;
         awaited = false;
         added = new ArrayList<>();
         keysNotAwaited = 0;
@@ -418,8 +423,9 @@ public final class TableBuilds implements AutoCloseable
     }
 
     /**
-     * For a truncate, once the truncated sstables have left the table and before its shards are emptied: ends the build
-     * that runs and forgets what was asked for. Waits for nothing: the shards refuse what a scan still reads.
+     * For a truncate, once the truncated sstables have left the table and before its shards are emptied, and when no
+     * index needs the builds any more: ends the build that runs and forgets what was asked for, by the user too. Waits
+     * for nothing: the shards refuse what a scan still reads after a truncate.
      */
     public synchronized void truncate()
     {
@@ -443,15 +449,16 @@ public final class TableBuilds implements AutoCloseable
 
     /**
      * Forgets the requests of {@link #buildTable} before one, with the stop or the failure of their build, and ends the
-     * build that runs for no other. A {@link #rebuild} asked by the user goes on. Waits for nothing.
+     * build that runs for no other. A {@link #rebuild} asked by the user goes on, and is tried again if it failed.
+     * Waits for nothing.
      *
      * @param oldest the first request that is needed, {@link Long#MAX_VALUE} for none
      */
     public synchronized void forgetBefore(long oldest)
     {
-        if (running != null && running.asked < oldest && running.rebuilds.isEmpty())
+        if (running != null && running.asked < oldest && !running.forUser)
             running.cancelled = true;
-        if (asked >= oldest || !rebuilds.isEmpty())
+        if (asked >= oldest || forUser)
             return;
         whole = false;
         stopped = false;
@@ -463,10 +470,11 @@ public final class TableBuilds implements AutoCloseable
     private void forget()
     {
         whole = false;
+        forUser = false;
         awaited = false;
         releaseAdded();
         keysNotAwaited = 0;
-        end(rebuilds, new IllegalStateException("A truncate or the close of the index ended the rebuild"));
+        end(rebuilds, new IllegalStateException("A truncate, a drop or the close of the index ended the rebuild"));
         rebuilds = new ArrayList<>();
         cancelRetry();
         failuresInARow = 0;
@@ -496,7 +504,7 @@ public final class TableBuilds implements AutoCloseable
             if (build.cancelled)
             {
                 build.release();
-                outcome = new IllegalStateException("A truncate or the close of the index ended the rebuild");
+                outcome = new IllegalStateException("A truncate, a drop or the close of the index ended the rebuild");
             }
             else if (build.stopped)
             {
@@ -507,6 +515,7 @@ public final class TableBuilds implements AutoCloseable
                 build.release();
                 releaseAdded();
                 stopped = true;
+                forUser = false;
                 received.addAll(build.received);
                 awaited |= build.lacksOtherRows() || keysNotAwaited > 0;
                 asked = withThoseThatWait(asked);
@@ -517,6 +526,7 @@ public final class TableBuilds implements AutoCloseable
                 // what it did not build is asked for again, and awaited unless its tokens are refused: it may never be
                 // built
                 whole |= build.whole;
+                forUser |= build.forUser;
                 received.addAll(build.received);
                 awaited |= build.lacksOtherRows();
                 added.addAll(build.added);
@@ -579,6 +589,12 @@ public final class TableBuilds implements AutoCloseable
         startNext();
     }
 
+    @VisibleForTesting
+    public synchronized boolean waitsToRetry()
+    {
+        return waitsToRetry;
+    }
+
     /** Guarded by this. */
     private void cancelRetry()
     {
@@ -631,6 +647,8 @@ public final class TableBuilds implements AutoCloseable
         private final List<Refs<SSTableReader>> added;
         private final long keysNotAwaited;
         private final Set<Descriptor> received;
+        /** Whether the user asked for it, or for the one that failed before it. */
+        private final boolean forUser;
         private final List<AsyncPromise<Void>> rebuilds;
         private final long started = nanoTime();
         /** The rows queued by the scans. */
@@ -654,6 +672,7 @@ public final class TableBuilds implements AutoCloseable
               List<Refs<SSTableReader>> added,
               long keysNotAwaited,
               Set<Descriptor> received,
+              boolean forUser,
               List<AsyncPromise<Void>> rebuilds)
         {
             this.whole = whole;
@@ -662,6 +681,7 @@ public final class TableBuilds implements AutoCloseable
             this.added = added;
             this.keysNotAwaited = keysNotAwaited;
             this.received = received;
+            this.forUser = forUser;
             this.rebuilds = rebuilds;
             source = rewrites ? "the whole table for its new sort paths" : source(whole, added);
         }

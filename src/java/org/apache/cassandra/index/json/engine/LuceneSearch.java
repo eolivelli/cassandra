@@ -968,9 +968,9 @@ final class LuceneSearch implements SearchCursor
 
         /** @see DocumentsWithoutSortKey#of */
         @Nullable
-        DocIdSetIterator withoutSortKey(String field) throws IOException
+        DocIdSetIterator withoutSortKey(String field, QueryDescription sortable) throws IOException
         {
-            return withoutSortKey.of(reader, field, memory);
+            return withoutSortKey.of(reader, stoppable, field, sortable, memory);
         }
 
         /**

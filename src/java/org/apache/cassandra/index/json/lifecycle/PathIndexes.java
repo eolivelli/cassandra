@@ -118,7 +118,10 @@ final class PathIndexes
         this.declared = Map.copyOf(declared);
         missing.keySet().retainAll(declared.values());
         // the build of a dropped index ends, and its stop or its failure holds no other
-        builds.forgetBefore(firstRequest());
+        if (declared.isEmpty())
+            builds.truncate();
+        else
+            builds.forgetBefore(firstRequest());
         boolean isAdded = false;
         for (String nonce : declared.values())
         {

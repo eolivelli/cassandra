@@ -411,18 +411,19 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
         private List<SortPosition> best(ShardReader reader, QueryDescription query, TokenIntervals intervals,
                                         BestEntries best) throws IOException
         {
+            QueryDescription sorted = andNot(query, marked(UNSORTED));
+            QueryDescription sortable = andNot(everyDocument(), marked(UNSORTED));
             if (reader instanceof LuceneShardReader)
             {
                 LuceneSearch.Memory memory = new LuceneSearch.Memory(budget);
-                QueryDescription sorted = andNot(query, marked(UNSORTED));
                 LuceneSearch.visit((LuceneShardReader) reader, sorted, intervals, memory,
-                                   new LuceneSort(best, memory, pick(List.of(LuceneSort.Way.values()))));
+                                   new LuceneSort(best, sortable, memory, pick(List.of(LuceneSort.Way.values()))));
                 assertThat(memory.bytes()).isZero();
                 assertWithinBudget(reader, sorted, memory);
             }
             else
             {
-                reader.findBest(query, marked(UNSORTED), intervals, best, () -> false);
+                reader.findBest(sorted, sortable, intervals, best, () -> false);
             }
             return best.entries();
         }

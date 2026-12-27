@@ -217,6 +217,16 @@ public class RandomQueriesTest
     {
         boolean selected = DescriptionMatcher.matches(query, row.document);
         String description = "seed " + seed + ": " + text + " on " + row.description;
+        if (selected)
+        {
+            // a sort looks at each match in one way or the other
+            assertThat(DescriptionMatcher.matches(QueryBuilder.UNSORTED_DOCUMENTS, row.document)
+                       != DescriptionMatcher.matches(QueryBuilder.SORTABLE_DOCUMENTS, row.document))
+            .as(description).isTrue();
+            assertThat(DescriptionMatcher.matches(QueryBuilder.DOCUMENTS_WITHOUT_ID, row.document)
+                       != DescriptionMatcher.matches(QueryBuilder.DOCUMENTS_WITH_ID, row.document))
+            .as(description).isTrue();
+        }
         switch (row.kind)
         {
             case TOMBSTONE:

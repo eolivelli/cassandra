@@ -350,11 +350,7 @@ final class SortSearch implements AutoCloseable
         catch (MissingSortKeyException e)
         {
             // an answer without the document would be wrong: another replica may have its key
-            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES,
-                             "The shard {} of the JSON index of {} cannot sort, nodetool rebuild_index of the index " +
-                             "of the path repairs it: {}", part.shard, table, e.getMessage());
-            fail(part, IndexReads.unavailable(table, "a document of its JSON index cannot be sorted: " +
-                                                     e.getMessage()));
+            fail(part, missingSortKey(part, e));
         }
         catch (IOException e)
         {
@@ -366,6 +362,18 @@ final class SortSearch implements AutoCloseable
         {
             fail(part, t);
         }
+    }
+
+    private RuntimeException missingSortKey(Part part, MissingSortKeyException e)
+    {
+        // a path index dropped since the search was prepared: documents are made without its sort key
+        RuntimeException dropped = IndexReads.definitionFailure(table, expression, part.shard, part.shard.lastCommit());
+        if (dropped != null)
+            return dropped;
+        NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES,
+                         "The shard {} of the JSON index of {} cannot sort, nodetool rebuild_index of the index of the " +
+                         "path repairs it: {}", part.shard, table, e.getMessage());
+        return IndexReads.unavailable(table, "a document of its JSON index cannot be sorted: " + e.getMessage());
     }
 
     /**
@@ -409,7 +417,8 @@ final class SortSearch implements AutoCloseable
     private void findBest(PartRead read) throws IOException
     {
         segments.add(read.part.shard.engine().statistics().segments());
-        visited(read.reader.findBest(read.matches, sort.unsortedDocuments(), read.part.tokens, best, stopped));
+        QueryDescription sorted = QueryDescription.andNot(read.matches, sort.unsortedDocuments());
+        visited(read.reader.findBest(sorted, sort.sortableDocuments(), read.part.tokens, best, stopped));
         read.close();
         shardIsSearched();
     }

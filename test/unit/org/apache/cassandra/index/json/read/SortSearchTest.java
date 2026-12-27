@@ -41,6 +41,9 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.awaitility.Awaitility;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMRules;
@@ -50,6 +53,7 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -1334,6 +1338,41 @@ public class SortSearchTest extends CQLTester
         runAll();
         assertThat(outcome.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
         assertThat(outcome.calls).isEqualTo(1);
+    }
+
+    /**
+     * A path index is dropped before the shards are searched, which then get documents without its sort key: there is
+     * nothing to repair.
+     */
+    @Test
+    public void searchByAPathWhoseIndexIsDropped() throws Throwable
+    {
+        writeRows();
+        String path = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex' " +
+                                       "WITH OPTIONS = {'path': 'city', 'sortable': 'true'}");
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> {
+            refresh();
+            return getCurrentColumnFamilyStore().indexManager.isIndexQueryable(path);
+        });
+        Outcome outcome = start(request("{\"sort\": {\"city\": 1}}", null, null, 10, MIB));
+        started.poll().run();
+        assertThat(started).isNotEmpty();
+        execute("DROP INDEX " + KEYSPACE + '.' + path);
+        writeRows();
+        Logger logger = (Logger) LoggerFactory.getLogger(SortSearch.class);
+        ListAppender<ILoggingEvent> log = new ListAppender<>();
+        log.start();
+        logger.addAppender(log);
+        try
+        {
+            runAll();
+        }
+        finally
+        {
+            logger.detachAppender(log);
+        }
+        assertThat(outcome.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertThat(log.list).isEmpty();
     }
 
     /** One that runs, one that waits for a slot and one that is not prepared. */
