@@ -165,7 +165,18 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
             SortReplicas replicas = new SortReplicas(ranges(), sort.order(), consistency,
                                                      FBUtilities.getBroadcastAddressAndPort(),
                                                      endpoint -> InOurDc.endpoints().test(endpoint), this);
-            SortMerge.Page<FilteredPartition> page = page(replicas, pageStart, skip, wanted);
+            SortMerge.Page<FilteredPartition> page;
+            try
+            {
+                page = page(replicas, pageStart, skip, wanted);
+            }
+            catch (ReadFailureException e)
+            {
+                // the replicas asked may not be those of the rows any more
+                if (ring.getRingVersion() == version || preciseTime.now() >= deadline())
+                    throw e;
+                continue;
+            }
             // else a node that joined meanwhile can have rows that the search did not see
             if (ring.getRingVersion() == version)
             {

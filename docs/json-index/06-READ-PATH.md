@@ -501,6 +501,9 @@ such entry, and a count reads no row.
   again on another one and fails, though the first would have answered in time. The statement holds its thread and its
   place in `search_max_statements` until its end. Row 9.6b of the plan brings the rule of slow attempts of the table
   below, which acts much earlier and leaves the slow attempt open.
+- **A ring that changes.** The page is read again when the ring that the coordinator knows changed meanwhile, whether the
+  search succeeded or failed: a node that joined can have rows that the search did not see, and a replica that lost a
+  range refuses it. When the coordinator learns of the change only after the failure, the query fails.
 - **What a page can miss.** Every row returned matches and is what a read at the level gives.
   - *One replica of each range*, the default: a page has the rows that the index of the replica searched shows. An
     acknowledged write can be missing at any level, `ALL` included, until that replica has it refreshed; when it did not

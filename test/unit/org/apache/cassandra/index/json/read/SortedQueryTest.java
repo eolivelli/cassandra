@@ -590,6 +590,33 @@ public class SortedQueryTest extends CQLTester
         assertThat(searches.requests).hasSize(2);
     }
 
+    /** So is one that failed, since the replica asked may have given its tokens to the node that joined. */
+    @Test
+    public void testRingThatChangesDuringAPageThatFails() throws Exception
+    {
+        InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.9");
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        Consumer<NodeSearches.Reply> changed = reply -> {
+            ring.updateNormalToken(new Murmur3Partitioner.LongToken(77), other);
+            ring.removeEndpoint(other);
+            SortAnswer.Report report = new SortAnswer.Report(TokenIntervals.of(1, 5), SortAnswer.Reason.NOT_OWNED,
+                                                             SortAnswer.Scope.ALL_QUERIES);
+            reply.answer(SortReplicasTest.answer(List.of(), null, List.of(report), List.of()));
+        };
+        FakeSearches searches = new FakeSearches();
+        searches.answers.add(changed);
+        searches.answer(null);
+        searches.execute();
+        assertThat(searches.requests).hasSize(2);
+
+        // the ring does not change during the second one
+        FakeSearches failing = new FakeSearches();
+        failing.answers.add(changed);
+        failing.answers.add(reply -> reply.failure(RequestFailureReason.INDEX_NOT_AVAILABLE));
+        failing.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertThat(failing.requests).hasSize(2);
+    }
+
     /** Nobody else has the tokens: the replica is asked for them again, and the client is told. */
     @Test
     public void testIncompleteRanges()
