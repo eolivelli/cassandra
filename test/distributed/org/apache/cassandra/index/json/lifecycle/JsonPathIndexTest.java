@@ -16,16 +16,23 @@
 
 package org.apache.cassandra.index.json.lifecycle;
 
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.function.BiConsumer;
 
 import com.google.common.base.Throwables;
-import org.junit.Test;
-
+import net.bytebuddy.ByteBuddy;
+import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
+import net.bytebuddy.implementation.MethodDelegation;
+import net.bytebuddy.implementation.bind.annotation.SuperCall;
 import org.awaitility.Awaitility;
+import org.junit.Test;
 
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.dht.Murmur3Partitioner;
@@ -35,10 +42,15 @@ import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
+import static net.bytebuddy.matcher.ElementMatchers.named;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SUPERUSER_SETUP_DELAY_MS;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
@@ -65,8 +77,14 @@ public class JsonPathIndexTest extends TestBaseImpl
 
     private static Cluster cluster() throws Exception
     {
+        return cluster((classLoader, node) -> {});
+    }
+
+    private static Cluster cluster(BiConsumer<ClassLoader, Integer> initializer) throws Exception
+    {
         Cluster cluster =
             init(Cluster.build(3)
+                        .withInstanceInitializer(initializer)
                         .withConfig(config -> config.with(NETWORK, GOSSIP)
                                                     .set("storage_compatibility_mode", "NONE")
                                                     .set("json_index", Map.of("allow_create", true)))
@@ -122,6 +140,31 @@ public class JsonPathIndexTest extends TestBaseImpl
         Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> isQueryable(node, index));
     }
 
+    /**
+     * Waits until every node knows that the others build the path index: one of unknown status counts as queryable, and
+     * is asked.
+     */
+    private static void awaitKnownBuilds(Cluster cluster)
+    {
+        for (IInvokableInstance node : cluster)
+        {
+            for (IInvokableInstance other : cluster)
+            {
+                InetSocketAddress address = other.config().broadcastAddress();
+                Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                          .until(() -> node.callOnInstance(() -> status(address))
+                                           .equals(Index.Status.FULL_REBUILD_STARTED.name()));
+            }
+        }
+    }
+
+    /** @return what the node that this runs on knows of another one */
+    private static String status(InetSocketAddress node)
+    {
+        return IndexStatusManager.instance.getIndexStatus(InetAddressAndPort.getByAddress(node), KEYSPACE, "by_a")
+                                          .name();
+    }
+
     /** The builds of a node wait while its shards are under pressure. */
     private static void holdBuilds(IInvokableInstance node, boolean hold)
     {
@@ -152,6 +195,7 @@ public class JsonPathIndexTest extends TestBaseImpl
             for (IInvokableInstance node : cluster)
                 holdBuilds(node, true);
             cluster.schemaChange(CREATE);
+            awaitKnownBuilds(cluster);
             assertRefused(cluster);
             for (int coordinator = 1; coordinator <= 3; coordinator++)
             {
@@ -180,6 +224,91 @@ public class JsonPathIndexTest extends TestBaseImpl
                 holdBuilds(node, false);
             for (IInvokableInstance node : cluster)
                 awaitQueryable(node, "by_a");
+        }
+    }
+
+    /**
+     * The coordinator has not heard that a replica builds the path, so it can ask that one to sort: the replica refuses
+     * by itself, and another one gives the answer.
+     */
+    @Test
+    public void testCoordinatorThatDoesNotKnowOfABuild() throws Throwable
+    {
+        try (Cluster cluster = cluster(HeldStatuses::install))
+        {
+            IInvokableInstance coordinator = cluster.get(1);
+            AtomicIntegerArray requests = new AtomicIntegerArray(4);
+            cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_REQ.id).from(1).messagesMatching((from, to, message) -> {
+                requests.incrementAndGet(to);
+                return false;
+            }).drop();
+            coordinator.runOnInstance(() -> HeldStatuses.areHeld = true);
+            int refusing = 0;
+            // each of the two others is the one that builds, since the coordinator can prefer either
+            for (int building : new int[]{ 2, 3 })
+            {
+                int built = 5 - building;
+                for (IInvokableInstance node : cluster)
+                    holdBuilds(node, true);
+                cluster.schemaChange(CREATE);
+                for (int node : new int[]{ building, built })
+                {
+                    InetSocketAddress address = cluster.get(node).config().broadcastAddress();
+                    assertThat(coordinator.callOnInstance(() -> status(address))).isEqualTo("UNKNOWN");
+                }
+
+                // the reasons are those of the replicas asked
+                clear(requests);
+                assertThatThrownBy(() -> keys(cluster, 1, sorted("a"), QUORUM))
+                .satisfies(e -> assertThat(Throwables.getStackTraceAsString(e)).contains("INDEX_BUILD_IN_PROGRESS"));
+                assertThat(requests.get(building)).isPositive();
+                assertThat(requests.get(built)).isPositive();
+
+                holdBuilds(cluster.get(built), false);
+                awaitQueryable(cluster.get(built), "by_a");
+                clear(requests);
+                for (int i = 0; i < 10; i++)
+                    assertThat(keys(cluster, 1, sorted("a"), QUORUM)).isEqualTo(expected(ROWS));
+                assertThat(isQueryable(cluster.get(building), "by_a")).isFalse();
+                refusing += requests.get(building);
+
+                for (IInvokableInstance node : cluster)
+                    holdBuilds(node, false);
+                for (IInvokableInstance node : cluster)
+                    awaitQueryable(node, "by_a");
+                cluster.schemaChange("DROP INDEX " + KEYSPACE + ".by_a");
+            }
+            assertThat(refusing).isPositive();
+        }
+    }
+
+    private static void clear(AtomicIntegerArray counts)
+    {
+        for (int i = 0; i < counts.length(); i++)
+            counts.set(i, 0);
+    }
+
+    /** Lets the first node lose what the others tell of their indexes, as when it has not heard of it yet. */
+    public static class HeldStatuses
+    {
+        private static volatile boolean areHeld;
+
+        private static void install(ClassLoader classLoader, int node)
+        {
+            if (node != 1)
+                return;
+            new ByteBuddy().rebase(IndexStatusManager.class)
+                           .method(named("receivePeerIndexStatus"))
+                           .intercept(MethodDelegation.to(HeldStatuses.class))
+                           .make()
+                           .load(classLoader, ClassLoadingStrategy.Default.INJECTION);
+        }
+
+        @SuppressWarnings("unused")
+        public static void receivePeerIndexStatus(@SuperCall Callable<Void> receive) throws Exception
+        {
+            if (!areHeld)
+                receive.call();
         }
     }
 
