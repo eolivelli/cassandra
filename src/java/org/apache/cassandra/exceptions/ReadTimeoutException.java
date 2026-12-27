@@ -29,6 +29,13 @@ public class ReadTimeoutException extends RequestTimeoutException
         this.dataPresent = dataPresent;
     }
 
+    protected ReadTimeoutException(String msg, ConsistencyLevel consistency, int received, int blockFor,
+                                   boolean dataPresent)
+    {
+        super(ExceptionCode.READ_TIMEOUT, consistency, received, blockFor, msg);
+        this.dataPresent = dataPresent;
+    }
+
     public ReadTimeoutException(ConsistencyLevel consistency)
     {
         super(ExceptionCode.READ_TIMEOUT, consistency);
