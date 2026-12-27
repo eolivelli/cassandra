@@ -55,6 +55,7 @@ public class JsonIndexReplicaCrashTest extends JsonIndexCrashTester
             cluster.schemaChange(CREATE_INDEX);
             awaitBuilt(cluster);
             insert(cluster, 0, ROWS);
+            writeKinds(cluster, 1000);
             IInvokableInstance node = cluster.get(2);
             try (Fault build = FaultPoints.stop(BUILD_ROW + 2))
             {
@@ -73,17 +74,10 @@ public class JsonIndexReplicaCrashTest extends JsonIndexCrashTester
                 boolean isBuilt = node.callOnInstance(() -> index().lifecycle().shards().builds().isDone());
                 assertThat(isBuilt).isTrue();
                 for (int coordinator = 1; coordinator <= 2; coordinator++)
-                {
-                    int from = coordinator;
-                    assertThat(keys(awaitAnswer(() -> cluster.coordinator(from).execute(FILTERED, ONE))))
-                    .containsExactlyInAnyOrderElementsOf(expected());
-                    assertThat(keys(awaitAnswer(() -> sorted(cluster, from, "n", ALL)))).isEqualTo(expected());
-                }
+                    assertAnswers(cluster, coordinator, ONE);
             }
             Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> unindexedRanges(node) == 0);
-            assertThat(keys(cluster.coordinator(2).execute(FILTERED, ALL)))
-            .containsExactlyInAnyOrderElementsOf(expected());
-            assertThat(keys(sorted(cluster, 2, "n", ALL))).isEqualTo(expected());
+            assertAnswers(cluster, 2, ALL);
             assertNoRebuild(node);
         }
     }
@@ -106,8 +100,10 @@ public class JsonIndexReplicaCrashTest extends JsonIndexCrashTester
             cluster.schemaChange(CREATE_INDEX);
             awaitBuilt(cluster);
             insert(cluster, 0, ROWS);
+            writeKinds(cluster, 1000);
             node.flush(KEYSPACE);
             insert(cluster, ROWS, ROWS + 50);
+            writeKinds(cluster, 2000);
             try (Fault build = FaultPoints.stop(BUILD_ROW + 2))
             {
                 cluster.schemaChange("CREATE CUSTOM INDEX by_m ON " + TABLE + " (doc) USING 'JsonIndex' " +
@@ -145,6 +141,7 @@ public class JsonIndexReplicaCrashTest extends JsonIndexCrashTester
                 .hasStackTraceContaining("INDEX_BUILD_IN_PROGRESS");
             }
             assertThat(keys(awaitAnswer(() -> sorted(cluster, 2, "m", ALL)))).isEqualTo(ascending);
+            assertAnswers(cluster, 2, ALL);
             assertNoRebuild(node);
             assertThat(rowsRead(node)).isZero();
         }

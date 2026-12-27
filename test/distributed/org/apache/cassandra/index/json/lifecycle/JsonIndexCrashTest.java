@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.lifecycle;
 
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -65,12 +66,14 @@ public class JsonIndexCrashTest extends JsonIndexCrashTester
             cluster.schemaChange(CREATE_INDEX);
             awaitBuilt(cluster);
             insert(cluster, 0, ROWS);
+            writeKinds(cluster, 1000);
             node.flush(KEYSPACE);
             for (int key = 0; key < ROWS; key += 3)
                 write(cluster, key, 1 - key % 2);
             for (int key = 0; key < ROWS; key += 7)
                 delete(cluster, key);
             insert(cluster, ROWS, ROWS + 50);
+            writeKinds(cluster, 1000 + KINDS / 2);
             // the shards commit documents whose rows are in no sstable, which the restart cannot trust
             refresh(node);
             node.runOnInstance(() -> index().lifecycle().shards().flushes().requestCommits());
@@ -84,6 +87,7 @@ public class JsonIndexCrashTest extends JsonIndexCrashTester
             }));
             for (int key = 1; key < ROWS; key += 11)
                 delete(cluster, key);
+            writeKinds(cluster, 2000);
             NodeCrash.writeCommitLog(node, true);
 
             NodeCrash.crash(cluster, node, disk, kind);
@@ -96,6 +100,7 @@ public class JsonIndexCrashTest extends JsonIndexCrashTester
             insert(cluster, ROWS + 50, ROWS + 100);
             Awaitility.await().atMost(1, TimeUnit.MINUTES)
                       .untilAsserted(() -> assertThat(keys(sorted(cluster, "n"))).isEqualTo(expected()));
+            assertAnswers(cluster);
         }
     }
 
@@ -107,8 +112,10 @@ public class JsonIndexCrashTest extends JsonIndexCrashTester
         {
             IInvokableInstance node = cluster.get(1);
             insert(cluster, 0, ROWS);
+            writeKinds(cluster, 1000);
             node.flush(KEYSPACE);
             insert(cluster, ROWS, ROWS + 50);
+            writeKinds(cluster, 2000);
             NodeCrash.writeCommitLog(node, true);
             try (Fault build = FaultPoints.stop(BUILD_ROW + 1))
             {
@@ -120,7 +127,7 @@ public class JsonIndexCrashTest extends JsonIndexCrashTester
             node.startup();
             assertAnswers(cluster);
             assertNoRebuild(node);
-            assertThat(rowsRead(node)).isBetween(1L, ROWS + 50L);
+            assertThat(rowsRead(node)).isBetween(1L, ROWS + 50L + 2 * KINDS);
         }
     }
 
@@ -135,8 +142,10 @@ public class JsonIndexCrashTest extends JsonIndexCrashTester
             cluster.schemaChange(CREATE_INDEX);
             awaitBuilt(cluster);
             insert(cluster, 0, ROWS / 2);
+            writeKinds(cluster, 1000);
             node.flush(KEYSPACE);
             insert(cluster, ROWS / 2, ROWS);
+            writeKinds(cluster, 1000 + KINDS / 2);
             for (int key = 0; key < ROWS; key += 9)
                 delete(cluster, key);
             try (Fault flush = FaultPoints.fail(FLUSH + 1, () -> new IllegalStateException("disk full")))
@@ -144,6 +153,7 @@ public class JsonIndexCrashTest extends JsonIndexCrashTester
                 assertThatThrownBy(() -> node.flush(KEYSPACE)).hasStackTraceContaining("disk full");
             }
             insert(cluster, ROWS, ROWS + 50);
+            writeKinds(cluster, 2000);
             NodeCrash.writeCommitLog(node, true);
             NodeCrash.crash(cluster, node, disk, CrashKind.PROCESS);
             node.startup();
@@ -166,6 +176,7 @@ public class JsonIndexCrashTest extends JsonIndexCrashTester
             cluster.schemaChange(CREATE_INDEX);
             awaitBuilt(cluster);
             insert(cluster, 0, ROWS);
+            writeKinds(cluster, 1000);
             node.flush(KEYSPACE);
             int shards = node.callOnInstance(() -> index().lifecycle().shards().shards().size());
             try (Fault truncate = FaultPoints.stop(TRUNCATE + 1))
@@ -179,13 +190,16 @@ public class JsonIndexCrashTest extends JsonIndexCrashTester
             }
             node.startup();
             // whatever the commit log gives back
-            rows.keySet().retainAll(keys(node.executeInternal("SELECT k FROM " + TABLE)));
+            List<Integer> left = keys(node.executeInternal("SELECT k FROM " + TABLE));
+            rows.keySet().retainAll(left);
+            withoutDocument.retainAll(left);
             assertAnswers(cluster);
             assertThat(rebuilds(node)).isEqualTo(shards);
             assertThat(node.logs().grep("is built again from the table").getResult()).hasSize(shards);
             insert(cluster, 0, ROWS / 3);
             Awaitility.await().atMost(1, TimeUnit.MINUTES)
                       .untilAsserted(() -> assertThat(keys(sorted(cluster, "n"))).isEqualTo(expected()));
+            assertAnswers(cluster);
         }
     }
 }

@@ -1043,6 +1043,9 @@ answers as soon as nothing is pending that it waits for.
 - *Which queries are refused.* As before the stop, but for `nodetool rebuild`: its cause is that of the operations
   reported by range, so what it left to build is refused by range after a restart.
 - *A change of the table without its record* leaves the whole ring to check: the next start empties every shard.
+- *A stop during a compaction* costs no build: its record is durable before it commits, and the live sstables tell
+  whether it did. Without the record, as when the disk of the journal does not answer in time or the compaction commits
+  after the index has closed, its inputs are gone unexplained: the shards that they meet are emptied.
 - *Directories.* The files of a shard emptied are deleted. Those of a shard that cannot be read, or that the journal does
   not name, go to `orphaned/`, where nothing deletes them yet.
 - *Documents of an open epoch whose write the commit log has lost* stay placeholders until the next write of their key.
