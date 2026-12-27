@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.read;
 
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -27,6 +28,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 import org.junit.Test;
@@ -83,13 +85,16 @@ public class SortReplicasTest
 
     /** The requests of each call. */
     private final List<List<SortReplicas.Request>> sent = new ArrayList<>();
+    /** Of the last call. */
+    private SortReplicas.Replacements replacements;
 
     /** The replicas answer with this, without any entry when it gives null. */
     private SortReplicas replicas(List<SortReplicas.RingRange> ranges,
                                   Function<SortReplicas.Request, SortReplicas.Answer> answers)
     {
-        return new SortReplicas(ranges, ORDER, ConsistencyLevel.QUORUM, A, endpoint -> true, requests -> {
+        return new SortReplicas(ranges, ORDER, ConsistencyLevel.QUORUM, A, endpoint -> true, (requests, slow) -> {
             sent.add(requests);
+            replacements = slow;
             List<SortReplicas.Answer> result = new ArrayList<>();
             for (SortReplicas.Request request : requests)
             {
@@ -270,13 +275,13 @@ public class SortReplicasTest
     @Test
     public void slowReplicaIsReplacedOnce()
     {
-        Map<InetAddressAndPort, Boolean> canMove = new HashMap<>();
-        Function<SortReplicas.Request, SortReplicas.Answer> firstIsSlow = request -> {
-            canMove.put(request.endpoint, request.canMove());
+        run(replicas(List.of(range(0, 9, 1, A, B, C), range(10, 19, 1, D)), request -> {
+            if (sent.size() == 1)
+                assertThat(replacements.canReplace(Arrays.asList(null, null))).containsExactly(true, false);
+            else
+                assertThat(replacements.canReplace(Arrays.asList((SortReplicas.Answer) null))).containsExactly(false);
             return request.endpoint.equals(A) ? failed(TIMEOUT) : null;
-        };
-        run(replicas(List.of(range(0, 9, 1, A, B, C), range(10, 19, 1, D)), firstIsSlow));
-        assertThat(canMove).isEqualTo(Map.of(A, true, B, false, D, false));
+        }));
         assertThat(sent(1)).isEqualTo(Map.of(B, TokenIntervals.of(0, 9)));
 
         // the last reason counts
@@ -286,6 +291,27 @@ public class SortReplicasTest
         assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 1, A, B)), request ->
             failed(request.endpoint.equals(A) ? INDEX_NOT_AVAILABLE : TIMEOUT))))
         .isInstanceOf(ReadTimeoutException.class);
+    }
+
+    /** The third replica can take the place of one of the two others only. */
+    @Test
+    public void slowReplicasWithOneReplacement()
+    {
+        TokenIntervals half = TokenIntervals.of(0, 4);
+        run(replicas(List.of(range(0, 9, 2, A, B, C)), request -> {
+            assertThat(replacements.canReplace(Arrays.asList(null, null))).containsExactly(true, false);
+            // the tokens that an answer leaves to others count first
+            assertThat(replacements.canReplace(Arrays.asList(null, indexed(half)))).containsExactly(false, false);
+            assertThat(replacements.canReplace(Arrays.asList(failed(TIMEOUT), null))).containsExactly(false, false);
+            assertThat(replacements.canReplace(Arrays.asList(null, indexed(TokenIntervals.NONE))))
+                .containsExactly(true, false);
+            return null;
+        }));
+        // each for other tokens
+        run(replicas(List.of(range(0, 9, 1, A, C), range(10, 19, 1, B, C)), request -> {
+            assertThat(replacements.canReplace(Arrays.asList(null, null))).containsExactly(true, true);
+            return null;
+        }));
     }
 
     /** As many copies in each datacenter as the level reads there, whichever replica is near, also after a failure. */
@@ -301,6 +327,20 @@ public class SortReplicasTest
         run(replicas(ranges, request -> request.endpoint.equals(D) ? failed(INDEX_NOT_AVAILABLE) : null));
         assertThat(sent(0)).isEqualTo(Map.of(A, tokens, B, tokens, D, tokens, E, tokens));
         assertThat(sent(1)).isEqualTo(Map.of(f, tokens));
+
+        // 3, 2 and 1 replicas: the only one of a datacenter has no replacement in the others
+        Function<InetAddressAndPort, String> datacenterOf =
+            endpoint -> List.of(A, B, C).contains(endpoint) ? "three" : endpoint.equals(f) ? "one" : "two";
+        Supplier<List<SortReplicas.RingRange>> uneven = () ->
+            SortReplicas.RingRange.ofDatacenters(tokens, candidates, List.of(A, B, D, E, f), datacenterOf);
+        sent.clear();
+        run(replicas(uneven.get(), request -> request.endpoint.equals(A) ? failed(INDEX_NOT_AVAILABLE) : null));
+        assertThat(sent(0)).isEqualTo(Map.of(A, tokens, B, tokens, D, tokens, E, tokens, f, tokens));
+        assertThat(sent(1)).isEqualTo(Map.of(C, tokens));
+        assertThatThrownBy(() -> run(replicas(uneven.get(), request -> request.endpoint.equals(f)
+                                                                       ? failed(INDEX_NOT_AVAILABLE)
+                                                                       : null)))
+        .isInstanceOf(ReadFailureException.class);
     }
 
     /**
@@ -658,7 +698,8 @@ public class SortReplicasTest
             SortPosition start = pageStart;
             int[] requests = new int[1];
             nodes.values().forEach(node -> node.reported = TokenIntervals.NONE);
-            SortReplicas replicas = new SortReplicas(ranges, ORDER, ConsistencyLevel.QUORUM, self, e -> true, asked -> {
+            SortReplicas replicas = new SortReplicas(ranges, ORDER, ConsistencyLevel.QUORUM, self, e -> true,
+                                                     (asked, slow) -> {
                 List<SortReplicas.Answer> answers = new ArrayList<>();
                 for (SortReplicas.Request request : asked)
                 {

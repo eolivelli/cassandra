@@ -36,9 +36,10 @@ import org.apache.cassandra.index.json.engine.SortPosition;
 
 /**
  * Finds the rows of one page of a sorted query. The replicas give the positions that their indexes have: each of them
- * those of its part of the ring, and the parts can overlap. An entry is used once no replica can have one before it that
- * it has not sent. The row of each entry is then read: it takes the position that its document has now, or none when it
- * does not match any more. The page is complete when no entry that is left, sent or not, can precede its last row.
+ * those of its part of the ring, and the parts can overlap. An entry is used once no replica can have one before it
+ * that it has not sent. The row of each entry is then read: it takes the position that its document has now, or none
+ * when it does not match any more. The page is complete when no entry that is left, sent or not, can precede its last
+ * row.
  * <p>
  * An entry is only a reason to read a row, and the row of a key is read once. So those that a replica sent are used
  * also when others take its place, which start again from the start of the page.

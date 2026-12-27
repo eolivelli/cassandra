@@ -278,8 +278,8 @@ commit by the build and no resume where it ended.
   - **At `ONE` and `LOCAL_ONE`** a query can miss, until the end of the build, rows that a base read on this replica
     finds, up to all those of the repair.
   - Nothing reports either case yet: row 5.18 of the plan gives the client a warning, at every level.
-  - Top-K reads skip that completion, so the exception has to be looked at again before sorts are served
-    ([section 10.4](06-READ-PATH.md)).
+  - A sort has no such completion: until the end of the build it can miss the rows of the repair on the replicas that
+    it searches, as before the repair ([section 10.4](06-READ-PATH.md)). Nothing reports it.
 
 ### 9.2 Streaming, repair, import
 

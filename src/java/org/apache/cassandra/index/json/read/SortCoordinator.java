@@ -87,9 +87,9 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.preciseTime;
  * and this class asks it. The thread of the request waits for the answers, and stops the searches that it does not
  * need any more.
  * <p>
- * The rows are read by key at the consistency level of the statement and matched here, so a page has no row that a
- * read at that level would not give. The keys are those that the index of one replica of each range has: the page
- * lacks, without a sign, a row that this replica did not receive or has not shown yet. With {@code sort_searches_quorum} as
+ * The rows are read by key at the consistency level of the statement and matched here, so a page has no row that a read
+ * at that level would not give. The keys are those that the index of one replica of each range has: the page lacks,
+ * without a sign, a row that this replica did not receive or has not shown yet. With {@code sort_searches_quorum} as
  * many replicas are searched as the level reads, so each row written at a level that overlaps it is on one of them.
  */
 final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<FilteredPartition>
@@ -204,8 +204,8 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
             ClientWarn.instance.warn("The JSON index " + index + " may lack a few rows of some token ranges on all " +
                                      "their replicas: the sorted query can lack them too");
         if (replicas.leftOut() > 0)
-            ClientWarn.instance.warn("The sorted query leaves out up to " + replicas.leftOut() + " documents that the " +
-                                     "JSON index " + index + " cannot sort");
+            ClientWarn.instance.warn("The sorted query leaves out up to " + replicas.leftOut() + " documents that " +
+                                     "the JSON index " + index + " cannot sort");
     }
 
     /** The read failure of a sort that is too large, whose message says why. */
@@ -286,7 +286,8 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     }
 
     @Override
-    public List<SortReplicas.Answer> search(List<SortReplicas.Request> requests)
+    public List<SortReplicas.Answer> search(List<SortReplicas.Request> requests,
+                                            SortReplicas.Replacements replacements)
     {
         long deadline = deadline();
         long elapsedNanos = Math.max(0, preciseTime.now() - requestTime.startedAtNanos());
@@ -309,23 +310,56 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
             // the other half is for the replicas that take the place of slow ones
             long now = preciseTime.now();
             long moveAt = now + (deadline - now) / 2;
-            for (int i = 0; i < started.size(); i++)
-            {
-                Search search = started.get(i);
-                if (search.awaitEnd(moveAt)
-                    || !requests.get(i).canMove() && search.awaitEnd(deadline))
-                    answers.add(new SortReplicas.Answer(search.answer, search.failure));
-                else if (preciseTime.now() < deadline)
-                    answers.add(new SortReplicas.Answer(null, RequestFailureReason.TIMEOUT));
-                else
-                    throw new ReadTimeoutException(consistency, answers.size(), started.size(), false);
-            }
+            for (Search search : started)
+                answers.add(search.awaitEnd(moveAt) ? search.result() : null);
+            if (answers.contains(null))
+                awaitThoseWithoutReplacement(started, answers, replacements, deadline);
             return answers;
         }
         finally
         {
             for (Search search : started)
                 search.cancelIfRunning();
+        }
+    }
+
+    /**
+     * Waits for the slow replicas that no other one can replace. The others go on meanwhile, and are given up if they
+     * have not ended then.
+     *
+     * @param answers null for each search that has not ended, which is set here
+     */
+    private void awaitThoseWithoutReplacement(List<Search> started,
+                                              List<SortReplicas.Answer> answers,
+                                              SortReplicas.Replacements replacements,
+                                              long deadline)
+    {
+        int awaited = 0;
+        while (awaited >= 0)
+        {
+            for (int i = 0; i < started.size(); i++)
+            {
+                if (answers.get(i) == null && started.get(i).ended.isSignalled())
+                    answers.set(i, started.get(i).result());
+            }
+            boolean[] canReplace = replacements.canReplace(answers);
+            awaited = -1;
+            for (int i = 0; i < started.size() && awaited < 0; i++)
+            {
+                if (answers.get(i) == null && !canReplace[i])
+                    awaited = i;
+            }
+            if (awaited < 0)
+                continue;
+            Search search = started.get(awaited);
+            if (!search.awaitEnd(deadline) && preciseTime.now() >= deadline)
+                throw new ReadTimeoutException(consistency, 0, started.size(), false);
+            answers.set(awaited, search.result());
+        }
+        for (int i = 0; i < started.size(); i++)
+        {
+            if (answers.get(i) == null)
+                answers.set(i, started.get(i).result());
         }
     }
 
@@ -441,6 +475,13 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
                 if (now >= until || !FailureDetector.instance.isAlive(endpoint))
                     return false;
             }
+        }
+
+        /** @return its answer or failure, a timeout when it has not ended */
+        SortReplicas.Answer result()
+        {
+            return ended.isSignalled() ? new SortReplicas.Answer(answer, failure)
+                                       : new SortReplicas.Answer(null, RequestFailureReason.TIMEOUT);
         }
 
         void cancelIfRunning()

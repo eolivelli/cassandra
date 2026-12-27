@@ -24,12 +24,18 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.datastax.driver.core.ProtocolVersion;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.TypeCodec;
 import com.datastax.driver.core.utils.Bytes;
+import com.google.common.util.concurrent.Uninterruptibles;
 import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.Before;
@@ -38,7 +44,9 @@ import org.junit.Test;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.api.IMessageFilters;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
+import org.apache.cassandra.index.json.read.SortsInProgress;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
@@ -298,18 +306,54 @@ public class DataApiSortedFindTest extends DataApiClusterTester
         }
     }
 
-    /** Its ranges are searched on the others once half of the time is over. */
+    /** Its ranges are searched on the others: once half of the time is over, or as soon as it is known to be down. */
     @Test
-    public void testReplicaThatDoesNotAnswer()
+    public void testReplicaThatDoesNotAnswer() throws Exception
     {
         awaitShown();
-        cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_REQ.id).to(2).drop().on();
-        for (boolean isQuorum : new boolean[]{ false, true })
+        List<String> expected = sorted(clients.get(0), 1).subList(0, 25);
+        IMessageFilters.Filter lost = cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_REQ.id).to(2).drop();
+        assertThat(first25()).isEqualTo(expected);
+        lost.off();
+
+        searchQuorum(true);
+        AtomicInteger late = new AtomicInteger();
+        IMessageFilters.Filter slow = cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_RSP.id).from(2)
+                                             .messagesMatching((from, to, message) -> {
+                                                 late.incrementAndGet();
+                                                 Uninterruptibles.sleepUninterruptibly(7, TimeUnit.SECONDS);
+                                                 return false;
+                                             }).drop();
+        assertThat(first25()).isEqualTo(expected);
+        assertThat(late.get()).isPositive();
+        SortsInProgress.assertNone(cluster);
+        slow.off();
+
+        cluster.get(1).runOnInstance(() -> DatabaseDescriptor.setRangeRpcTimeout(120_000));
+        CountDownLatch asked = new CountDownLatch(1);
+        cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_REQ.id).to(2).messagesMatching((from, to, message) -> {
+            asked.countDown();
+            return true;
+        }).drop();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try
         {
-            searchQuorum(isQuorum);
-            assertThat(ids(clients.get(0).execute(FIND + " LIMIT 25", sort(1))))
-                .isEqualTo(sorted(clients.get(0), 1).subList(0, 25));
+            Future<List<String>> find = executor.submit(this::first25);
+            assertThat(asked.await(1, TimeUnit.MINUTES)).isTrue();
+            clients.remove(1).close();
+            ClusterUtils.stopUnchecked(cluster.get(2));
+            assertThat(find.get(20, TimeUnit.SECONDS)).isEqualTo(expected);
         }
+        finally
+        {
+            executor.shutdown();
+        }
+        SortsInProgress.assertNone(cluster);
+    }
+
+    private List<String> first25()
+    {
+        return ids(clients.get(0).execute(FIND + " LIMIT 25", sort(1)));
     }
 
     /**

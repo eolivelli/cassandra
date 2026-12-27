@@ -25,7 +25,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
@@ -60,10 +59,23 @@ final class SortReplicas implements SortMerge.Replicas
         /**
          * Sends every request and waits for the answers.
          *
+         * @param replacements tells which of the slow replicas need not be waited for
          * @return the answer of each request, in the same order
          * @throws ReadTimeoutException if the time of the query is over
          */
-        List<Answer> search(List<Request> requests);
+        List<Answer> search(List<Request> requests, Replacements replacements);
+    }
+
+    /** The replicas that are left for the requests of a call. */
+    interface Replacements
+    {
+        /**
+         * @param answers those of the requests, in the same order, null for one that has not come
+         * @return for each request without an answer, whether other replicas can search all its tokens: besides those
+         * that the answers leave to them, and those of the requests before it for which it is so. One that took the
+         * place of a slow replica is not replaced when it is slow too
+         */
+        boolean[] canReplace(List<Answer> answers);
     }
 
     static final class Request
@@ -75,24 +87,14 @@ final class SortReplicas implements SortMerge.Replicas
         final int maxEntries;
         /** Whether the tokens whose index may lack a few rows are searched, as no other replica has them complete. */
         final boolean acceptIncomplete;
-        private final BooleanSupplier canMove;
 
-        private Request(Attempt attempt, @Nullable SortPosition continueAfter, int maxEntries, BooleanSupplier canMove)
+        private Request(Attempt attempt, @Nullable SortPosition continueAfter, int maxEntries)
         {
             this.endpoint = attempt.endpoint;
             this.tokens = attempt.tokens;
             this.continueAfter = continueAfter;
             this.maxEntries = maxEntries;
             this.acceptIncomplete = attempt.acceptIncomplete;
-            this.canMove = canMove;
-        }
-
-        /**
-         * @return whether other replicas can search the tokens when this one is slow, which is done once for each
-         */
-        boolean canMove()
-        {
-            return canMove.getAsBoolean();
         }
     }
 
@@ -284,8 +286,8 @@ final class SortReplicas implements SortMerge.Replicas
     }
 
     /**
-     * This node, then the near ones that search already, so that there are few requests. Those that failed are last: for
-     * some tokens there may be no other.
+     * This node, then the near ones that search already, so that there are few requests. Those that failed are last:
+     * for some tokens there may be no other.
      */
     private List<InetAddressAndPort> byPreference(List<InetAddressAndPort> candidates)
     {
@@ -343,9 +345,9 @@ final class SortReplicas implements SortMerge.Replicas
         for (SortMerge.Request request : asked)
         {
             Attempt attempt = attempts.get(request.replica);
-            requests.add(new Request(attempt, request.continueAfter, request.maxEntries, () -> canMove(attempt)));
+            requests.add(new Request(attempt, request.continueAfter, request.maxEntries));
         }
-        List<Answer> received = transport.search(requests);
+        List<Answer> received = transport.search(requests, answers -> canReplace(asked, answers));
         // all of them first, so that no token is given to a replica that has just failed or left it out
         List<RequestFailureReason> reasons = new ArrayList<>(asked.size());
         for (int i = 0; i < asked.size(); i++)
@@ -416,17 +418,24 @@ final class SortReplicas implements SortMerge.Replicas
     {
         if (answer.excluded.isEmpty())
             return List.of();
-        TokenIntervals excluded = TokenIntervals.NONE;
+        TokenIntervals excluded = excluded(attempt, answer);
         RequestFailureReason reason = null;
         for (SortAnswer.Report report : answer.excluded)
         {
-            excluded = union(excluded, ReadRanges.intersection(attempt.tokens, report.tokens));
             reason = report.reason == SortAnswer.Reason.INCOMPLETE ? RequestFailureReason.INDEX_RANGE_INCOMPLETE
                                                                   : RequestFailureReason.INDEX_NOT_AVAILABLE;
             failures.put(attempt.endpoint, reason);
         }
         attempt.tokens = ReadRanges.difference(attempt.tokens, excluded);
         return replace(attempt, excluded, reason);
+    }
+
+    private static TokenIntervals excluded(Attempt attempt, SortAnswer answer)
+    {
+        TokenIntervals excluded = TokenIntervals.NONE;
+        for (SortAnswer.Report report : answer.excluded)
+            excluded = union(excluded, ReadRanges.intersection(attempt.tokens, report.tokens));
+        return excluded;
     }
 
     /**
@@ -480,19 +489,61 @@ final class SortReplicas implements SortMerge.Replicas
         return of;
     }
 
-    private boolean canMove(Attempt attempt)
+    /** @see Replacements#canReplace */
+    private boolean[] canReplace(List<SortMerge.Request> asked, List<Answer> answers)
     {
-        if (attempt.isAfterTimeout)
-            return false;
+        // by range, the tokens of each replica that are not to be given to it any more
+        Map<RingRange, Map<InetAddressAndPort, TokenIntervals>> given = new HashMap<>();
+        for (RingRange range : ranges)
+            given.put(range, new HashMap<>(range.given));
+        for (int i = 0; i < asked.size(); i++)
+        {
+            Answer answer = answers.get(i);
+            if (answer == null)
+                continue;
+            Attempt attempt = attempts.get(asked.get(i).replica);
+            reserve(attempt, answer.answer == null ? attempt.tokens : excluded(attempt, answer.answer), given, false);
+        }
+        boolean[] canReplace = new boolean[asked.size()];
+        for (int i = 0; i < asked.size(); i++)
+        {
+            Attempt attempt = attempts.get(asked.get(i).replica);
+            canReplace[i] = answers.get(i) == null
+                            && !attempt.isAfterTimeout
+                            && reserve(attempt, attempt.tokens, given, true);
+        }
+        return canReplace;
+    }
+
+    /**
+     * Counts tokens of a replica as given to others.
+     *
+     * @param allOrNothing whether nothing is given when no replica is left for some of them
+     * @return whether there is another replica for all of them
+     */
+    private boolean reserve(Attempt attempt,
+                            TokenIntervals tokens,
+                            Map<RingRange, Map<InetAddressAndPort, TokenIntervals>> given,
+                            boolean allOrNothing)
+    {
+        boolean isComplete = true;
+        Map<RingRange, Map<InetAddressAndPort, TokenIntervals>> changed = new HashMap<>();
         for (RingRange range : rangesOf(attempt))
         {
-            TokenIntervals left = ReadRanges.intersection(range.tokens, attempt.tokens);
+            TokenIntervals left = ReadRanges.intersection(range.tokens, tokens);
+            Map<InetAddressAndPort, TokenIntervals> ofRange = new HashMap<>(given.get(range));
             for (InetAddressAndPort candidate : range.candidates)
-                left = ReadRanges.intersection(left, range.given.getOrDefault(candidate, TokenIntervals.NONE));
-            if (!left.intervals().isEmpty())
-                return false;
+            {
+                TokenIntervals before = ofRange.getOrDefault(candidate, TokenIntervals.NONE);
+                ofRange.put(candidate, union(before, left));
+                left = ReadRanges.intersection(left, before);
+            }
+            isComplete &= left.intervals().isEmpty();
+            changed.put(range, ofRange);
         }
-        return true;
+        if (isComplete || !allOrNothing)
+            given.putAll(changed);
+        return isComplete;
     }
 
     /** Gives tokens of a replica to others. */

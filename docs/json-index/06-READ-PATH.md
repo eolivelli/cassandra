@@ -495,10 +495,12 @@ such entry, and a count reads no row.
   The replicas that fail in one round are all known before their ranges move, and one that failed for other ranges is
   asked last.
 - **A replica that does not answer**, as built: when the failure detector marks it down, or after half of the time that
-  the statement has left, its search is cancelled and its ranges move, once if it is only slow. When no other replica has
-  the ranges the coordinator waits for it until the deadline. Meanwhile the statement holds its thread and its place in
-  `search_max_statements`. Row 9.6b of the plan brings the rule of slow attempts of the table below, which acts much
-  earlier and leaves the slow attempt open.
+  the statement has left, its search is cancelled and its ranges move, once if it is only slow. At most as many are
+  given up as there are replicas left for their ranges: the coordinator waits for the others until the deadline, and
+  gives up none before they have ended. A sort that needs more than half of the time on every replica therefore starts
+  again on another one and fails, though the first would have answered in time. The statement holds its thread and its
+  place in `search_max_statements` until its end. Row 9.6b of the plan brings the rule of slow attempts of the table
+  below, which acts much earlier and leaves the slow attempt open.
 - **What a page can miss.** Every row returned matches and is what a read at the level gives.
   - *One replica of each range*, the default: a page has the rows that the index of the replica searched shows. An
     acknowledged write can be missing at any level, `ALL` included, until that replica has it refreshed; when it did not
@@ -633,10 +635,12 @@ coordinator gives an excluded range to another replica:
   fails with `INDEX_RANGE_INCOMPLETE` instead;
 - a range that no replica has indexed fails the query with `INDEX_NOT_AVAILABLE`.
 
-The replica checks that its index is queryable, as for a read, once it knows which ranges it replicates, and else fails
-with `INDEX_BUILD_IN_PROGRESS` or `INDEX_NOT_AVAILABLE`. The coordinator does not know yet of a build that has just
-started. A node that takes the ranges of a leaving one replicates them before it has built their rows, and without the
-check it would answer as if it had them all.
+The replica reads, in this order, which ranges it replicates, whether its index is queryable, which ranges are not
+built, and then the shards. It can get a range before it has built its rows: read the other way round, a range that it
+got in between would be missing from both reports. A continuation does the same. An index that is not queryable, of
+which the coordinator may not know yet, fails the search with `INDEX_BUILD_IN_PROGRESS` or `INDEX_NOT_AVAILABLE`, as for
+a read. The ranges that a leaving or moving node gave to this one are reported as not indexed until they are built
+([section 9.1](05-BUILDS-LIFECYCLE.md)). A range is reported once: as not replicated when it is both.
 
 **Fetch.** Point reads by key at the consistency level of the statement, with everything a point read has:
 freshness, read repair, speculative retry. The reads carry no row filter: the matcher runs on the coordinator
