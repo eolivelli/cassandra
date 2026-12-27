@@ -592,13 +592,15 @@ public class QueryExpressionParserTest
         for (String filter : List.of("{\"a.b\": 1}", "{\"a.b.x\": 1}", "{\"c\": {\"$exists\": true}}",
                                      "{\"c\": {\"$size\": 0}}", "{\"c\": {\"$in\": []}}", "{\"$or\": [{}, {\"c\": 1}]}",
                                      "{\"$not\": {\"c\": 1}}",
-                                     "{\"a.0.b\": 1}", "{\"c.0\": 1}"))
+                                     "{\"a.0.b\": 1}", "{\"c.0\": 1}", "{\"c\": {\"$wildcard\": \"*x\"}}",
+                                     "{\"$not\": {\"a.b\": {\"$wildcard\": \"x\"}}}", "{\"a.b\": {\"$hasValue\": 1}}"))
         {
             assertThatThrownBy(() -> parse(filter, others)).as(filter).isInstanceOf(InvalidExpressionException.class)
                                                            .hasMessageStartingWith("Path that is not indexed, at ");
         }
         for (String filter : List.of("{\"a\": {\"x\": 1}}", "{\"a\": {}}", "{\"a\": {\"$in\": [{\"x\": {\"b\": 1}}]}}",
-                                     "{\"_id\": 1}", "{\"a.x\": {\"b\": 1}}", "{\"x\": {\"c\": 1}}"))
+                                     "{\"_id\": 1}", "{\"a.x\": {\"b\": 1}}", "{\"x\": {\"c\": 1}}",
+                                     "{\"a\": {\"$hasValue\": 1}}", "{\"a.x\": {\"$wildcard\": \"*x\"}}"))
             assertThat(parse(filter, others).indexedPaths()).isSameAs(others);
         assertThatThrownBy(() -> parse("{\"a\": {\"$in\": [1, {\"x\": 1, \"b\": 2}]}}", others))
         .hasMessage("Member that is not indexed, at path 'filter.a.$in.1.b'");
@@ -610,7 +612,7 @@ public class QueryExpressionParserTest
         IndexedPaths some = IndexedPaths.only(List.of("a.b"));
         assertThat(parse("{\"a.b\": {\"x\": 1}}", some)).isNotNull();
         for (String filter : List.of("{\"a\": {\"b\": 1}}", "{\"a\": {\"$exists\": true}}", "{\"x\": 1}",
-                                     "{\"a.0.b\": 1}"))
+                                     "{\"a.0.b\": 1}", "{\"a\": {\"$hasValue\": 1}}"))
             assertThatThrownBy(() -> parse(filter, some)).as(filter).hasMessageStartingWith("Path that is not indexed");
 
         ByteBuffer sort = utf8("{\"sort\": {\"x\": 1}}");

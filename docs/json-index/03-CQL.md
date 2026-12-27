@@ -167,8 +167,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
     extended values and unrepresentable numbers. Those of the text as a whole do: `max_document_bytes`,
     `max_parsed_values`, which bounds the memory of the parser, valid JSON of at most 1,000 nested levels, no duplicate
     member and no lone surrogate.
-  - A path of `sort_paths` or `dedicated_paths`, and the `path` of a path index with `sortable` or `dimension`, must be
-    indexed: `CREATE INDEX` refuses it otherwise.
+  - A path of `sort_paths`, `dedicated_paths` or `value_paths`, and the `path` of a path index with `sortable` or
+    `dimension`, must be indexed: `CREATE INDEX` refuses it otherwise.
 - `CREATE INDEX` of a path index that needs a generation gives a client warning when the cluster has several
   datacenters and `system_distributed` does not use `NetworkTopologyStrategy` ([section 9.4](05-BUILDS-LIFECYCLE.md)).
 
@@ -179,9 +179,10 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   comma, `&*` a literal `*`, `& ` (ampersand, space) a space at the start or the end of a name;
 - a segment `*` is allowed only in the `path` of an index with an analyzer (section 5.5); a `*` inside a longer
   segment must be written `&*`, unescaped it is an error;
-- `sort_paths`, `dedicated_paths` and `value_paths` accept no all-digit segment, no `_id`, and no segment starting with
-  `$`; `path` accepts `$lexical` (analyzer) and `$vector` (vector index) besides. The `path` of a wildcard index, or of
-  an index with `values`, follows the rule of `dedicated_paths`. A path of `value_paths` may be in any other list too;
+- `sort_paths`, `dedicated_paths` and `value_paths` accept no all-digit segment, no `_id`, and no segment starting
+  with `$`; `path` accepts `$lexical` (analyzer) and `$vector` (vector index) besides. The `path` of a wildcard index,
+  or of an index with `values`, follows the rule of `dedicated_paths`. A path of `value_paths` may be in any other
+  list but `excluded_paths`;
 - `indexed_paths` and `excluded_paths` accept all-digit segments, `_id`, and `$vector`, `$vectorize` and `$lexical`
   alone in their entry; no other entry may start with `$`. They also accept a path that no valid document has, which
   changes nothing: below `_id`, with a later segment that starts with `$`, or over `max_depth` or `max_path_length`. `*`

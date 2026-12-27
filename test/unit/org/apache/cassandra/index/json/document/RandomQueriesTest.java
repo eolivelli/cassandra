@@ -176,6 +176,7 @@ public class RandomQueriesTest
         assertThat(coverage.accepted).isGreaterThan(coverage.filters);
         assertThat(coverage.candidates).isGreaterThan(coverage.filters / 10);
         assertThat(coverage.projected).isGreaterThan(INDEXES_WITH_LISTS);
+        assertThat(coverage.members).isGreaterThan(20);
     }
 
     private static void checkRandomQueries(int indexes, boolean hasLists, Coverage coverage)

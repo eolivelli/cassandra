@@ -363,6 +363,9 @@ public class DocumentWalkTest
         assertThat(walk(text, IndexedPaths.EVERYTHING)).isNotEmpty();
         assertThat(walk(text, IndexedPaths.allBut(List.of("a.x", "c")))).isEmpty();
         assertThat(visitor.visited).containsExactly("a", "a.b");
+        valuePaths = List.of("a");
+        assertThat(walk(text, IndexedPaths.allBut(List.of("a.x", "c")))).isEmpty();
+        assertThat(visitor.membersOfValuePaths).containsExactly("a NUMBER");
     }
 
     private Set<Cut> walk(String text) throws InvalidJsonException

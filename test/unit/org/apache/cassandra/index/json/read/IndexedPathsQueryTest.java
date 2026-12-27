@@ -159,6 +159,30 @@ public class IndexedPathsQueryTest extends CQLTester
         .isInstanceOf(InvalidQueryException.class).hasMessageContaining("Array of 1501 elements, more than 1000");
     }
 
+    /** By the terms of the members, by the rows at a path without them and by the matcher of a point read. */
+    @Test
+    public void testWildcardsAndMembers() throws Throwable
+    {
+        createDocumentIndex("'excluded_paths': 'm.secret, o.secret, s.t', 'value_paths': 'm'");
+        write(1, "{\"m\": {\"a\": 1, \"secret\": 2}, \"o\": {\"a\": 1, \"secret\": 2}, \"s\": \"xay\"}");
+        write(2, "{\"m\": {\"a\": 2}, \"o\": {\"a\": 2}, \"s\": {\"t\": \"xay\"}}");
+        for (int flushed = 0; flushed < 2; flushed++)
+        {
+            assertThat(filter("{`m`: {`$hasValue`: 2}}")).containsExactly(2);
+            assertThat(count("{`m`: {`$hasValue`: 2}}")).isEqualTo(1);
+            assertThat(count("{`$not`: {`m`: {`$hasValue`: 2}}}")).isEqualTo(1);
+            assertThat(filter("{`o`: {`$hasValue`: 2}}")).containsExactly(2);
+            assertThat(filter("{`_id`: 1, `m`: {`$hasValue`: 2}}")).isEmpty();
+            assertThat(filter("{`_id`: 1, `m`: {`$hasValue`: 1}}")).containsExactly(1);
+            assertThat(filter("{`s`: {`$wildcard`: `*ay`}}")).containsExactly(1);
+            assertThat(count("{`s`: {`$wildcard`: `*ay`}}")).isEqualTo(1);
+            flush();
+        }
+        assertRefused("`filter`: {`s.t`: {`$wildcard`: `x*`}}", "Path that is not indexed, at path 'filter.s&.t'");
+        assertRefused("`filter`: {`m.secret`: {`$hasValue`: 2}}",
+                      "Path that is not indexed, at path 'filter.m&.secret'");
+    }
+
     /** The index cannot decide on a document over its limits, so a count and a find compare the row. */
     @Test
     public void testDocumentsThatTheIndexCannotDecide() throws Throwable

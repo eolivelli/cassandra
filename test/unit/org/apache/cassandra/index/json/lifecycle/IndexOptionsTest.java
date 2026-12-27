@@ -397,6 +397,14 @@ public class IndexOptionsTest
         assertRefused(options("indexed_paths", "a.b", "dedicated_paths", "a"),
                       "The option dedicated_paths has the path 'a', which the option indexed_paths leaves out of the " +
                       "index");
+        assertRefused(options("excluded_paths", "a", "value_paths", "b, a.c"),
+                      "The option value_paths has the path 'a.c', which the option excluded_paths leaves out of the " +
+                      "index");
+        assertRefused(options("indexed_paths", "a.b", "value_paths", "a"),
+                      "The option value_paths has the path 'a', which the option indexed_paths leaves out of the " +
+                      "index");
+        complete(options("excluded_paths", "a.b", "value_paths", "a, c"), DEFAULTS);
+        complete(options("indexed_paths", "a", "value_paths", "a.b"), DEFAULTS);
         assertRefused(options("path", "a", "sortable", "true", "excluded_paths", "b"),
                       "The option excluded_paths is an option of the document index, not of a path index");
     }
