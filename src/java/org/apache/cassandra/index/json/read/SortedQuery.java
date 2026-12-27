@@ -68,7 +68,7 @@ final class SortedQuery implements ReadQuery
     private final PartitionRangeReadQuery range;
     private final JsonExpression expression;
     private final Supplier<DocumentSettings> documents;
-    private final Supplier<? extends SortCoordinator.Searches> searches;
+    private final Supplier<? extends ReplicaRequests.Searches> searches;
 
     /**
      * @param range the read of the rows that match, in any order
@@ -83,7 +83,7 @@ final class SortedQuery implements ReadQuery
 
     @VisibleForTesting
     SortedQuery(PartitionRangeReadQuery range, JsonExpression expression, Supplier<DocumentSettings> documents,
-                Supplier<? extends SortCoordinator.Searches> searches)
+                Supplier<? extends ReplicaRequests.Searches> searches)
     {
         this.range = range;
         this.expression = expression;

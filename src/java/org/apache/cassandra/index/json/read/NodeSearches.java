@@ -66,7 +66,7 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
  * message only hands the search over. A search of a query that waits for a refresh holds no thread and no slot
  * meanwhile.
  */
-public final class NodeSearches implements SortCoordinator.Searches
+public final class NodeSearches implements ReplicaRequests.Searches
 {
     private static final Logger logger = LoggerFactory.getLogger(NodeSearches.class);
 

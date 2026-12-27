@@ -27,9 +27,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
@@ -53,7 +50,6 @@ import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.document.Fields;
-import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.BestEntries;
 import org.apache.cassandra.index.json.engine.MissingSortKeyException;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
@@ -65,19 +61,12 @@ import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.read.SortAnswer.Reason;
 import org.apache.cassandra.index.json.read.SortAnswer.Scope;
-import org.apache.cassandra.index.json.shard.IndexShard;
-import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.io.util.FileUtils;
-import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.NoSpamLogger;
-import org.apache.cassandra.utils.Throwables;
-
-import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
- * The search of one {@link SortRequest} on this replica: a {@link #tasks task} for each shard, which can run at the
- * same time, then the {@link #answer}. The creator closes it.
+ * The search of a sort on this replica.
  * <p>
  * The entries are those of the index at its last refresh: whether a row still matches at its position is for the
  * coordinator, which reads it. Only the rows of the documents that the index cannot sort are read here, and those of
@@ -87,7 +76,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * runs, which it reserves in the {@link SearchSpace} of the node, the positions of the rows read here, which it does
  * not reserve, and one of these rows.
  */
-final class SortSearch implements AutoCloseable
+final class SortSearch extends ReplicaSearch
 {
     private static final Logger logger = LoggerFactory.getLogger(SortSearch.class);
 
@@ -108,14 +97,7 @@ final class SortSearch implements AutoCloseable
     private static final int UNSORTED_WINDOW_MATCHES = 128;
 
     private final ColumnFamilyStore store;
-    private final TableMetadata table;
-    private final SortRequest request;
-    private final JsonExpression expression;
-    private final RunningQueries.Query registered;
-    private final BooleanSupplier stopped;
     private final DocumentSort sort;
-    private final QueryBuilder.PreparedQuery query;
-    private final QueryDescription notExpired;
     /** The entries of the index and the documents that it cannot sort are given after it, null for all. */
     @Nullable
     private final SortPosition start;
@@ -125,12 +107,8 @@ final class SortSearch implements AutoCloseable
     private long reserved;
     /** Set by the first task, before it is used. */
     private volatile BestEntries best;
-    private final List<Part> parts = new ArrayList<>();
-    private final double shareOfNode;
     /** Those that are not closed. */
     private final Set<PartRead> reads = ConcurrentHashMap.newKeySet();
-    /** The parts whose shard is not searched to its end. */
-    private final AtomicInteger unfinished;
     /** Set by the last task: the best documents, at the positions that their rows have. */
     private List<SortAnswer.Entry> bestEntries = List.of();
     /** Set by the last task. */
@@ -138,13 +116,6 @@ final class SortSearch implements AutoCloseable
     private SortPosition bound;
     private final int maxRows;
     private final long maxRowBytes;
-
-    /** Why the search has no answer. */
-    @Nullable
-    private volatile Throwable failure;
-    /** Where that was. */
-    @Nullable
-    private Part failedPart;
 
     /**
      * The shards that wait for the thread that reads the rows of the documents that the index cannot sort: only one
@@ -156,25 +127,17 @@ final class SortSearch implements AutoCloseable
 
     // used by that thread, once the tasks have started
     private final List<SortAnswer.Entry> outOfPlace = new ArrayList<>();
-    private final List<SortAnswer.Report> excluded = new ArrayList<>();
-    private final List<SortAnswer.Report> incomplete = new ArrayList<>();
-    /** The tokens to search although their index may lack a few rows, since the request accepts it. */
-    private TokenIntervals lackingRows = TokenIntervals.NONE;
     /** The documents that the index cannot sort whose rows were not read. */
     private long leftOut;
     private int rows;
     private long rowBytes;
 
-    // for the counters
-    private final LongAdder segments = new LongAdder();
-    private final LongAdder visited = new LongAdder();
     /** Set by the last task: the rows read of those written since the last refresh. */
     private int superseded;
-    /** When the first task started. */
-    private final AtomicLong startedNanos = new AtomicLong();
 
     /**
-     * @param replicated the tokens that this node replicates: it searches no other, whose rows can be old
+     * @param sort of the expression
+     * @param replicated the tokens that this node replicates
      * @param space for the memory of the entries
      * @param maxTasks how many of the {@link #tasks} run at once at most
      * @param stopped whether nobody waits for the answer any more
@@ -182,6 +145,7 @@ final class SortSearch implements AutoCloseable
     SortSearch(ColumnFamilyStore store,
                SortRequest request,
                JsonExpression expression,
+               DocumentSort sort,
                ReadShards shards,
                TokenIntervals replicated,
                RunningQueries queries,
@@ -189,27 +153,15 @@ final class SortSearch implements AutoCloseable
                int maxTasks,
                BooleanSupplier stopped)
     {
+        super(store.metadata(), request, expression, shards, replicated, queries, KIND, stopped);
         this.store = store;
-        this.table = store.metadata();
-        this.request = request;
-        this.expression = expression;
-        this.sort = new DocumentSort(shards.documentSettings(), expression.sort());
-        this.query = new QueryBuilder(shards.documentSettings()).prepare(expression.ids().expression().filter(),
-                                                                         expression.ids());
-        this.notExpired = QueryDescription.longRange(Fields.LOCAL_DELETION_TIME, request.nowInSec + 1, Long.MAX_VALUE);
+        this.sort = sort;
         this.start = searchStart();
         this.space = space;
         this.maxTasks = maxTasks;
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
         this.maxRows = settings.max_recheck_rows;
         this.maxRowBytes = settings.max_recheck_bytes.toBytes();
-        exclude(ReadRanges.difference(request.tokens, replicated), Reason.NOT_OWNED, Scope.ALL_QUERIES);
-        exclude(addParts(shards, ReadRanges.intersection(request.tokens, replicated)), Reason.NOT_INDEXED,
-                Scope.ALL_QUERIES);
-        this.shareOfNode = shareOf(replicated);
-        this.unfinished = new AtomicInteger(parts.size());
-        this.registered = queries.register(table, KIND, expression.text());
-        this.stopped = () -> stopped.getAsBoolean() || registered.endedBecause() != null || failure != null;
     }
 
     /**
@@ -235,133 +187,13 @@ final class SortSearch implements AutoCloseable
         return sort.order().compare(pageStart, continueAfter) > 0 ? pageStart : continueAfter;
     }
 
-    /**
-     * Gives each token to one shard at most, since the slices of two shards can overlap. The incomplete tokens are
-     * reported, and searched only if the request accepts them.
-     *
-     * @return the tokens that are not indexed: no shard has them, or their rows are not built yet
-     */
-    private TokenIntervals addParts(ReadShards shards, TokenIntervals tokensToSearch)
-    {
-        // before any reader is acquired: a build removes its tokens once new readers show its rows
-        TokenIntervals unbuilt = ReadRanges.intersection(tokensToSearch, shards.notIndexed());
-        TokenIntervals left = ReadRanges.difference(tokensToSearch, unbuilt);
-        TokenIntervals lacking = ReadRanges.intersection(left, shards.incomplete());
-        if (request.acceptIncomplete)
-        {
-            lackingRows = lacking;
-        }
-        else
-        {
-            exclude(lacking, Reason.INCOMPLETE, Scope.ALL_QUERIES);
-            left = ReadRanges.difference(left, lacking);
-        }
-        for (IndexShard shard : shards.shards())
-        {
-            ShardCommitData commit = shard.lastCommit();
-            List<TokenIntervals.Interval> intervals = new ArrayList<>();
-            for (TokenIntervals slice : ReadRanges.sliceParts(commit.slice()))
-                intervals.addAll(ReadRanges.intersection(slice, left).intervals());
-            if (intervals.isEmpty())
-                continue;
-            IndexReads.checkDefinition(table, expression, shard, commit);
-            TokenIntervals tokens = TokenIntervals.of(intervals);
-            parts.add(new Part(shard, shards.writtenSinceRefresh(shard), tokens));
-            left = ReadRanges.difference(left, tokens);
-        }
-        List<TokenIntervals.Interval> notIndexed = new ArrayList<>(left.intervals());
-        notIndexed.addAll(unbuilt.intervals());
-        return notIndexed.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(notIndexed);
-    }
-
-    /**
-     * The tokens that are searched in one shard.
-     */
-    private static final class Part
-    {
-        final IndexShard shard;
-        final ReadShards.WrittenKeys written;
-        final TokenIntervals tokens;
-
-        Part(IndexShard shard, ReadShards.WrittenKeys written, TokenIntervals tokens)
-        {
-            this.shard = shard;
-            this.written = written;
-            this.tokens = tokens;
-        }
-    }
-
-    /**
-     * @param more adds a task to these, for one that runs
-     * @return one for each shard to search; they throw nothing
-     */
+    @Override
     List<Runnable> tasks(Consumer<Runnable> more)
     {
         List<Runnable> tasks = new ArrayList<>(parts.size());
         for (Part part : parts)
             tasks.add(() -> run(part, () -> search(part, more)));
         return tasks;
-    }
-
-    private double shareOf(TokenIntervals replicated)
-    {
-        double searched = 0;
-        for (Part part : parts)
-            searched += tokensIn(part.tokens);
-        return searched == 0 ? 0 : searched / tokensIn(replicated);
-    }
-
-    /**
-     * @return the part that the request searches of the tokens that this node replicates, between 0 and 1
-     */
-    double shareOfNode()
-    {
-        return shareOfNode;
-    }
-
-    private static double tokensIn(TokenIntervals intervals)
-    {
-        double tokens = 0;
-        for (TokenIntervals.Interval interval : intervals.intervals())
-            tokens += (double) interval.last() - interval.first() + 1;
-        return tokens;
-    }
-
-    private interface Step
-    {
-        void run() throws IOException;
-    }
-
-    /**
-     * Runs a step of the search of a part, unless the search is stopped. A failure ends the search.
-     */
-    private void run(Part part, Step step)
-    {
-        if (stopped.getAsBoolean())
-            return;
-        try
-        {
-            step.run();
-        }
-        catch (OperationStoppedException e)
-        {
-            // the answer says why, when somebody waits for it
-        }
-        catch (MissingSortKeyException e)
-        {
-            // an answer without the document would be wrong: another replica may have its key
-            fail(part, missingSortKey(part, e));
-        }
-        catch (IOException e)
-        {
-            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
-                             "A shard of the JSON index of {} cannot be read: {}", table, e.toString());
-            fail(part, IndexReads.unavailable(table, "a shard of its JSON index cannot be read: " + e.getMessage()));
-        }
-        catch (Throwable t)
-        {
-            fail(part, t);
-        }
     }
 
     private RuntimeException missingSortKey(Part part, MissingSortKeyException e)
@@ -381,7 +213,7 @@ final class SortSearch implements AutoCloseable
      */
     private void search(Part part, Consumer<Runnable> more) throws IOException
     {
-        startedNanos.compareAndSet(0, nanoTime());
+        isStarting();
         reserveSpace();
         PartRead read = new PartRead(part);
         if (read.unsortedCount == 0)
@@ -416,9 +248,17 @@ final class SortSearch implements AutoCloseable
 
     private void findBest(PartRead read) throws IOException
     {
-        segments.add(read.part.shard.engine().statistics().segments());
+        searchesSegments(read.part);
         QueryDescription sorted = QueryDescription.andNot(read.matches, sort.unsortedDocuments());
-        visited(read.reader.findBest(sorted, sort.sortableDocuments(), read.part.tokens, best, stopped));
+        try
+        {
+            visited(read.reader.findBest(sorted, sort.sortableDocuments(), read.part.tokens, best, stopped));
+        }
+        catch (MissingSortKeyException e)
+        {
+            // an answer without the document would be wrong: another replica may have its key
+            throw missingSortKey(read.part, e);
+        }
         read.close();
         shardIsSearched();
     }
@@ -441,8 +281,7 @@ final class SortSearch implements AutoCloseable
             this.part = part;
             this.reader = acquireReader(part.shard);
             reads.add(this);
-            // the paths are read after the reader, so that they cover every document it sees
-            this.matches = QueryDescription.and(List.of(query.bind(part.shard.dedicatedPaths()), notExpired));
+            this.matches = matches(part);
             this.unsorted = QueryDescription.and(List.of(matches, sort.unsortedDocuments()));
             this.unsortedCount = reader.count(unsorted, part.tokens, stopped);
         }
@@ -481,12 +320,9 @@ final class SortSearch implements AutoCloseable
         }
     }
 
-    /**
-     * The answer needs every shard: one whose search ends otherwise does not count.
-     */
     private void shardIsSearched()
     {
-        if (unfinished.decrementAndGet() == 0)
+        if (partIsSearched())
             readSuperseded();
     }
 
@@ -509,12 +345,6 @@ final class SortSearch implements AutoCloseable
             throw new IndexOverloadedException("A sorted query found no room in " + space.name() + " for the entries " +
                                                "of its search");
         best = new BestEntries(sort.order(), request.maxEntries, reserved / shares, start);
-    }
-
-    private void visited(long documents)
-    {
-        registered.visited(documents);
-        visited.add(documents);
     }
 
     /**
@@ -565,52 +395,6 @@ final class SortSearch implements AutoCloseable
                 return part.written.contains(position.key(), position.token());
         }
         return false;
-    }
-
-    private ShardReader acquireReader(IndexShard shard) throws IOException
-    {
-        try
-        {
-            return shard.engine().acquireReader();
-        }
-        catch (IllegalStateException e)
-        {
-            throw IndexReads.unavailable(table, "the shard " + shard + " is closed");
-        }
-    }
-
-    private synchronized void fail(Part part, Throwable t)
-    {
-        if (failure == null)
-        {
-            failedPart = part;
-            failure = t;
-        }
-    }
-
-    /**
-     * @return where the search failed, for the log
-     */
-    synchronized String place()
-    {
-        return failedPart == null ? table.toString() : table + ", shard " + failedPart.shard;
-    }
-
-    /**
-     * @return the failure of a search that was ended with the queries of its table
-     */
-    RuntimeException ended()
-    {
-        return IndexReads.unavailable(table, "the queries of its JSON index were ended on this node: " +
-                                             registered.endedBecause());
-    }
-
-    /**
-     * @param action runs when the queries of the table are ended on this node
-     */
-    void onEnd(Runnable action)
-    {
-        registered.onEnd(action);
     }
 
     /**
@@ -737,48 +521,19 @@ final class SortSearch implements AutoCloseable
         }
     }
 
-    /**
-     * To be called once the {@link #tasks} have ended, with those added.
-     *
-     * @param submittedNanos when the search began to wait for a thread and a slot
-     * @throws OperationStoppedException when the search was stopped because nobody waits for the answer
-     */
+    @Override
     SortAnswer answer(long submittedNanos)
     {
-        if (registered.endedBecause() != null)
-            throw ended();
-        if (failure != null)
-            throw Throwables.throwAsUncheckedException(failure);
-        if (stopped.getAsBoolean())
-            throw new OperationStoppedException();
-        // an answer without a shard would lose its rows silently
-        if (unfinished.get() != 0)
-            throw new IllegalStateException(unfinished.get() + " shards were not searched");
-
+        checkSearched();
         List<SortAnswer.Entry> entries = new ArrayList<>(bestEntries);
         entries.addAll(outOfPlace);
         entries.sort((a, b) -> sort.order().compare(a.position, b.position));
         Map<SortAnswer.Note, Long> notes = leftOut == 0
                                            ? Map.of()
                                            : Map.of(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, leftOut);
-        // the search of a shard can have left out some of them
-        TokenIntervals lacking = lackingRows;
-        for (SortAnswer.Report report : excluded)
-            lacking = ReadRanges.difference(lacking, report.tokens);
-        if (!lacking.intervals().isEmpty())
-            incomplete.add(new SortAnswer.Report(lacking, Reason.INCOMPLETE, Scope.ALL_QUERIES));
-        // no task has started when no shard has the tokens
-        long started = startedNanos.get() == 0 ? nanoTime() : startedNanos.get();
-        SortAnswer.Counters counters = new SortAnswer.Counters(segments.intValue(), visited.sum(), rows + superseded,
-                                                               Math.max(0, started - submittedNanos),
-                                                               Math.max(0, nanoTime() - started));
-        return new SortAnswer(entries, bound, excluded, incomplete, notes, counters);
-    }
-
-    private void exclude(TokenIntervals tokens, Reason reason, Scope scope)
-    {
-        if (!tokens.intervals().isEmpty())
-            excluded.add(new SortAnswer.Report(tokens, reason, scope));
+        reportLackingRows();
+        return new SortAnswer(entries, bound, excluded, incomplete, notes,
+                              counters(submittedNanos, rows + superseded));
     }
 
     /**
@@ -787,7 +542,7 @@ final class SortSearch implements AutoCloseable
     @Override
     public synchronized void close()
     {
-        registered.close();
+        super.close();
         for (PartRead read : reads)
             FileUtils.closeQuietly(read);
         space.release(reserved);

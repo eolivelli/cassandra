@@ -1,0 +1,379 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.read;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import javax.annotation.Nullable;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.index.json.document.Fields;
+import org.apache.cassandra.index.json.document.QueryBuilder;
+import org.apache.cassandra.index.json.engine.OperationStoppedException;
+import org.apache.cassandra.index.json.engine.QueryDescription;
+import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.read.SortAnswer.Reason;
+import org.apache.cassandra.index.json.read.SortAnswer.Scope;
+import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.shard.ShardCommitData;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.Throwables;
+
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+
+/**
+ * The search of one {@link SortRequest} on this replica: a {@link #tasks task} for each shard, which can run at the
+ * same time, then the {@link #answer}. The creator closes it. It searches the tokens of the request that this node has
+ * indexed, and reports the others.
+ */
+abstract class ReplicaSearch implements AutoCloseable
+{
+    private static final Logger logger = LoggerFactory.getLogger(ReplicaSearch.class);
+
+    final TableMetadata table;
+    final SortRequest request;
+    final JsonExpression expression;
+    final RunningQueries.Query registered;
+    final BooleanSupplier stopped;
+    private final QueryBuilder.PreparedQuery query;
+    private final QueryDescription notExpired;
+    final List<Part> parts = new ArrayList<>();
+    private final double shareOfNode;
+    /** The parts whose shard is not searched to its end. */
+    private final AtomicInteger unfinished;
+
+    /** Why the search has no answer. */
+    @Nullable
+    private volatile Throwable failure;
+    /** Where that was. */
+    @Nullable
+    private Part failedPart;
+
+    /** Once the tasks have started, changed by one of them at a time. */
+    final List<SortAnswer.Report> excluded = new ArrayList<>();
+    /** As {@link #excluded}. */
+    final List<SortAnswer.Report> incomplete = new ArrayList<>();
+    /** The tokens to search although their index may lack a few rows, since the request accepts it. */
+    private TokenIntervals lackingRows = TokenIntervals.NONE;
+
+    // for the counters
+    private final LongAdder segments = new LongAdder();
+    private final LongAdder visited = new LongAdder();
+    /** When the first task started. */
+    private final AtomicLong startedNanos = new AtomicLong();
+
+    /**
+     * @param replicated the tokens that this node replicates: it searches no other, whose rows can be old
+     * @param kind of the query in the registry
+     * @param stopped whether nobody waits for the answer any more
+     */
+    ReplicaSearch(TableMetadata table,
+                  SortRequest request,
+                  JsonExpression expression,
+                  ReadShards shards,
+                  TokenIntervals replicated,
+                  RunningQueries queries,
+                  String kind,
+                  BooleanSupplier stopped)
+    {
+        this.table = table;
+        this.request = request;
+        this.expression = expression;
+        this.query = new QueryBuilder(shards.documentSettings()).prepare(expression.ids().expression().filter(),
+                                                                         expression.ids());
+        this.notExpired = QueryDescription.longRange(Fields.LOCAL_DELETION_TIME, request.nowInSec + 1, Long.MAX_VALUE);
+        exclude(ReadRanges.difference(request.tokens, replicated), Reason.NOT_OWNED, Scope.ALL_QUERIES);
+        exclude(addParts(shards, ReadRanges.intersection(request.tokens, replicated)), Reason.NOT_INDEXED,
+                Scope.ALL_QUERIES);
+        this.shareOfNode = shareOf(replicated);
+        this.unfinished = new AtomicInteger(parts.size());
+        this.registered = queries.register(table, kind, expression.text());
+        this.stopped = () -> stopped.getAsBoolean() || registered.endedBecause() != null || failure != null;
+    }
+
+    /**
+     * Gives each token to one shard at most, since the slices of two shards can overlap. The incomplete tokens are
+     * reported, and searched only if the request accepts them.
+     *
+     * @return the tokens that are not indexed: no shard has them, or their rows are not built yet
+     */
+    private TokenIntervals addParts(ReadShards shards, TokenIntervals tokensToSearch)
+    {
+        // before any reader is acquired: a build removes its tokens once new readers show its rows
+        TokenIntervals unbuilt = ReadRanges.intersection(tokensToSearch, shards.notIndexed());
+        TokenIntervals left = ReadRanges.difference(tokensToSearch, unbuilt);
+        TokenIntervals lacking = ReadRanges.intersection(left, shards.incomplete());
+        if (request.acceptIncomplete)
+        {
+            lackingRows = lacking;
+        }
+        else
+        {
+            exclude(lacking, Reason.INCOMPLETE, Scope.ALL_QUERIES);
+            left = ReadRanges.difference(left, lacking);
+        }
+        for (IndexShard shard : shards.shards())
+        {
+            ShardCommitData commit = shard.lastCommit();
+            List<TokenIntervals.Interval> intervals = new ArrayList<>();
+            for (TokenIntervals slice : ReadRanges.sliceParts(commit.slice()))
+                intervals.addAll(ReadRanges.intersection(slice, left).intervals());
+            if (intervals.isEmpty())
+                continue;
+            IndexReads.checkDefinition(table, expression, shard, commit);
+            TokenIntervals tokens = TokenIntervals.of(intervals);
+            parts.add(new Part(shard, shards.writtenSinceRefresh(shard), tokens));
+            left = ReadRanges.difference(left, tokens);
+        }
+        List<TokenIntervals.Interval> notIndexed = new ArrayList<>(left.intervals());
+        notIndexed.addAll(unbuilt.intervals());
+        return notIndexed.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(notIndexed);
+    }
+
+    /**
+     * The tokens that are searched in one shard.
+     */
+    static final class Part
+    {
+        final IndexShard shard;
+        final ReadShards.WrittenKeys written;
+        final TokenIntervals tokens;
+
+        Part(IndexShard shard, ReadShards.WrittenKeys written, TokenIntervals tokens)
+        {
+            this.shard = shard;
+            this.written = written;
+            this.tokens = tokens;
+        }
+    }
+
+    /**
+     * @param more adds a task to these, for one that runs
+     * @return one for each shard to search; they throw nothing
+     */
+    abstract List<Runnable> tasks(Consumer<Runnable> more);
+
+    /**
+     * To be called once the {@link #tasks} have ended, with those added.
+     *
+     * @param submittedNanos when the search began to wait for a thread and a slot
+     * @throws OperationStoppedException when the search was stopped because nobody waits for the answer
+     */
+    abstract SortAnswer answer(long submittedNanos);
+
+    private double shareOf(TokenIntervals replicated)
+    {
+        double searched = 0;
+        for (Part part : parts)
+            searched += tokensIn(part.tokens);
+        return searched == 0 ? 0 : searched / tokensIn(replicated);
+    }
+
+    /**
+     * @return the part that the request searches of the tokens that this node replicates, between 0 and 1
+     */
+    double shareOfNode()
+    {
+        return shareOfNode;
+    }
+
+    private static double tokensIn(TokenIntervals intervals)
+    {
+        double tokens = 0;
+        for (TokenIntervals.Interval interval : intervals.intervals())
+            tokens += (double) interval.last() - interval.first() + 1;
+        return tokens;
+    }
+
+    interface Step
+    {
+        void run() throws IOException;
+    }
+
+    /**
+     * Runs a step of the search of a part, unless the search is stopped. A failure ends the search.
+     */
+    final void run(Part part, Step step)
+    {
+        if (stopped.getAsBoolean())
+            return;
+        try
+        {
+            step.run();
+        }
+        catch (OperationStoppedException e)
+        {
+            // the answer says why, when somebody waits for it
+        }
+        catch (IOException e)
+        {
+            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
+                             "A shard of the JSON index of {} cannot be read: {}", table, e.toString());
+            fail(part, IndexReads.unavailable(table, "a shard of its JSON index cannot be read: " + e.getMessage()));
+        }
+        catch (Throwable t)
+        {
+            fail(part, t);
+        }
+    }
+
+    /** To be called by each task when it starts. */
+    final void isStarting()
+    {
+        startedNanos.compareAndSet(0, nanoTime());
+    }
+
+    /**
+     * To be called once the reader of the shard was acquired, so that the dedicated paths cover every document it sees.
+     *
+     * @return the documents that match and are not expired
+     */
+    final QueryDescription matches(Part part)
+    {
+        return QueryDescription.and(List.of(query.bind(part.shard.dedicatedPaths()), notExpired));
+    }
+
+    final void searchesSegments(Part part)
+    {
+        segments.add(part.shard.engine().statistics().segments());
+    }
+
+    final void visited(long documents)
+    {
+        registered.visited(documents);
+        visited.add(documents);
+    }
+
+    /**
+     * The answer needs every shard: one whose search ends otherwise does not count.
+     *
+     * @return whether it was the last one
+     */
+    final boolean partIsSearched()
+    {
+        return unfinished.decrementAndGet() == 0;
+    }
+
+    final ShardReader acquireReader(IndexShard shard) throws IOException
+    {
+        try
+        {
+            return shard.engine().acquireReader();
+        }
+        catch (IllegalStateException e)
+        {
+            throw IndexReads.unavailable(table, "the shard " + shard + " is closed");
+        }
+    }
+
+    private synchronized void fail(Part part, Throwable t)
+    {
+        if (failure == null)
+        {
+            failedPart = part;
+            failure = t;
+        }
+    }
+
+    /**
+     * @return where the search failed, for the log
+     */
+    synchronized String place()
+    {
+        return failedPart == null ? table.toString() : table + ", shard " + failedPart.shard;
+    }
+
+    /**
+     * @return the failure of a search that was ended with the queries of its table
+     */
+    RuntimeException ended()
+    {
+        return IndexReads.unavailable(table, "the queries of its JSON index were ended on this node: " +
+                                             registered.endedBecause());
+    }
+
+    /**
+     * @param action runs when the queries of the table are ended on this node
+     */
+    void onEnd(Runnable action)
+    {
+        registered.onEnd(action);
+    }
+
+    /**
+     * Throws when the search has no answer.
+     */
+    final void checkSearched()
+    {
+        if (registered.endedBecause() != null)
+            throw ended();
+        if (failure != null)
+            throw Throwables.throwAsUncheckedException(failure);
+        if (stopped.getAsBoolean())
+            throw new OperationStoppedException();
+        // an answer without a shard would lose its rows silently
+        if (unfinished.get() != 0)
+            throw new IllegalStateException(unfinished.get() + " shards were not searched");
+    }
+
+    /**
+     * Adds to {@link #incomplete} the tokens searched whose index may lack rows. The search of a shard can have left
+     * out some of them.
+     */
+    final void reportLackingRows()
+    {
+        TokenIntervals lacking = lackingRows;
+        for (SortAnswer.Report report : excluded)
+            lacking = ReadRanges.difference(lacking, report.tokens);
+        if (!lacking.intervals().isEmpty())
+            incomplete.add(new SortAnswer.Report(lacking, Reason.INCOMPLETE, Scope.ALL_QUERIES));
+    }
+
+    final SortAnswer.Counters counters(long submittedNanos, long rowsRead)
+    {
+        // no task has started when no shard has the tokens
+        long started = startedNanos.get() == 0 ? nanoTime() : startedNanos.get();
+        return new SortAnswer.Counters(segments.intValue(), visited.sum(), rowsRead,
+                                       Math.max(0, started - submittedNanos), Math.max(0, nanoTime() - started));
+    }
+
+    final void exclude(TokenIntervals tokens, Reason reason, Scope scope)
+    {
+        if (!tokens.intervals().isEmpty())
+            excluded.add(new SortAnswer.Report(tokens, reason, scope));
+    }
+
+    /**
+     * Once no task runs.
+     */
+    @Override
+    public void close()
+    {
+        registered.close();
+    }
+}

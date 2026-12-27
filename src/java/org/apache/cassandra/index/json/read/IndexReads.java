@@ -59,6 +59,7 @@ import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexReadRequest;
+import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
@@ -694,8 +695,9 @@ public final class IndexReads
         // what the index lacks is looked at after the tokens, and before the readers: a node can get some tokens before
         // it has indexed their rows
         checkQueryability(table, expression);
-        return new SortSearch(table, request, expression, openShards(metadata), tokens, queries, space, maxTasks,
-                              stopped);
+        ReadShards open = openShards(metadata);
+        DocumentSort sort = new DocumentSort(open.documentSettings(), expression.sort());
+        return new SortSearch(table, request, expression, sort, open, tokens, queries, space, maxTasks, stopped);
     }
 
     /**

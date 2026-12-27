@@ -471,7 +471,7 @@ public class SortedQueryTest extends CQLTester
     }
 
     /** What the searches of a statement answer, in place of the shards; nothing after the last one. */
-    private final class FakeSearches implements SortCoordinator.Searches
+    private final class FakeSearches implements ReplicaRequests.Searches
     {
         final List<Consumer<NodeSearches.Reply>> answers = new ArrayList<>();
         final List<SortRequest> requests = new ArrayList<>();
@@ -615,6 +615,37 @@ public class SortedQueryTest extends CQLTester
         failing.answers.add(reply -> reply.failure(RequestFailureReason.INDEX_NOT_AVAILABLE));
         failing.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
         assertThat(failing.requests).hasSize(2);
+    }
+
+    private static void setReplicationFactor(int factor)
+    {
+        schemaChange(String.format("ALTER KEYSPACE %s WITH replication = "
+                                   + "{'class': 'SimpleStrategy', 'replication_factor': %d}", KEYSPACE, factor));
+    }
+
+    /** One replica of two, once a node has joined, may not have every row. */
+    @Test
+    public void testLevelRefusedAfterARingChange() throws Exception
+    {
+        InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.9");
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        setReplicationFactor(3);
+        try
+        {
+            FakeSearches searches = new FakeSearches();
+            searches.answers.add(reply -> {
+                ring.updateNormalToken(new Murmur3Partitioner.LongToken(77), other);
+                reply.answer(SortReplicasTest.answer(List.of(), null, List.of(), List.of()));
+            });
+            assertThatThrownBy(searches::execute).isInstanceOf(InvalidRequestException.class)
+                                                 .hasMessageContaining("have several replicas, not at ONE");
+            assertThat(searches.requests).hasSize(1);
+        }
+        finally
+        {
+            ring.removeEndpoint(other);
+            setReplicationFactor(1);
+        }
     }
 
     /** Nobody else has the tokens: the replica is asked for them again, and the client is told. */

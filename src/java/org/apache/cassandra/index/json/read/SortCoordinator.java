@@ -24,7 +24,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
@@ -47,44 +46,25 @@ import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
-import org.apache.cassandra.exceptions.RequestExecutionException;
-import org.apache.cassandra.exceptions.RequestFailureReason;
-import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.engine.SortPosition;
-import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.locator.AbstractReplicationStrategy;
-import org.apache.cassandra.locator.IEndpointSnitch;
-import org.apache.cassandra.locator.InOurDc;
-import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.locator.NetworkTopologyStrategy;
-import org.apache.cassandra.locator.Replica;
-import org.apache.cassandra.locator.ReplicaPlan;
-import org.apache.cassandra.locator.ReplicaPlans;
-import org.apache.cassandra.locator.TokenMetadata;
-import org.apache.cassandra.net.JsonIndexVerbs;
-import org.apache.cassandra.net.Message;
-import org.apache.cassandra.net.MessageFlag;
-import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.net.RequestCallback;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.transport.Dispatcher.RequestTime;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
-import org.apache.cassandra.utils.concurrent.Condition;
 
 import static org.apache.cassandra.utils.MonotonicClock.Global.preciseTime;
 
 /**
  * Reads one page of a sorted query: {@link SortMerge} decides what to ask, {@link SortReplicas} which replica to ask,
- * and this class asks it. The thread of the request waits for the answers, and stops the searches that it does not
- * need any more.
+ * and {@link ReplicaRequests} asks it.
  * <p>
  * The rows are read by key at the consistency level of the statement and matched here, so a page has no row that a read
  * at that level would not give. The keys are those that the index of one replica of each range has: the page lacks,
@@ -99,19 +79,7 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
                                                                        ConsistencyLevel.EACH_QUORUM,
                                                                        ConsistencyLevel.ALL);
 
-    /** Where the searches of this node run. */
-    interface Searches
-    {
-        /** @see NodeSearches#search */
-        void search(SortRequest request, long deadline, NodeSearches.Reply reply);
-
-        /** @see NodeSearches#cancel */
-        void cancel(TimeUUID id);
-    }
-
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
-    /** How often a search that lasts is checked against the state of its node. */
-    private static final long LIVENESS_CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
     private final TableMetadata table;
     private final PartitionRangeReadQuery range;
@@ -121,7 +89,7 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     private final ClientState state;
     private final RequestTime requestTime;
     private final JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
-    private final Searches searches;
+    private final ReplicaRequests requests;
     private long largestRow;
     /** Of the page being read. */
     private SortMemory memory;
@@ -137,7 +105,7 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
                     ConsistencyLevel consistency,
                     ClientState state,
                     RequestTime requestTime,
-                    Searches searches)
+                    ReplicaRequests.Searches searches)
     {
         this.table = range.metadata();
         this.range = range;
@@ -146,7 +114,7 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
         this.consistency = consistency;
         this.state = state;
         this.requestTime = requestTime;
-        this.searches = searches;
+        this.requests = new ReplicaRequests(range, expression, consistency, searches);
     }
 
     /**
@@ -157,37 +125,32 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     SortMerge.Page<FilteredPartition> page(@Nullable SortPosition pageStart, long skip, int wanted)
     {
         this.pageStart = pageStart;
-        TokenMetadata ring = Keyspace.open(table.keyspace).getReplicationStrategy().getTokenMetadata();
-        while (true)
+        return requests.search(sort.order(), settings.sort_searches_quorum, this, deadline(),
+                               replicas -> page(replicas, pageStart, skip, wanted));
+    }
+
+    /**
+     * @throws InvalidRequestException if a range has several replicas and the level does not read most of them
+     */
+    private void refuseOneOfSeveralReplicas()
+    {
+        if (MAJORITIES.contains(consistency))
+            return;
+        AbstractReplicationStrategy strategy = Keyspace.open(table.keyspace).getReplicationStrategy();
+        for (Range<Token> part : requests.ringParts())
         {
-            long version = ring.getRingVersion();
-            SortReplicas replicas = new SortReplicas(ranges(), sort.order(), consistency,
-                                                     FBUtilities.getBroadcastAddressAndPort(),
-                                                     endpoint -> InOurDc.endpoints().test(endpoint), this);
-            SortMerge.Page<FilteredPartition> page;
-            try
-            {
-                page = page(replicas, pageStart, skip, wanted);
-            }
-            catch (ReadFailureException e)
-            {
-                // the replicas asked may not be those of the rows any more
-                if (ring.getRingVersion() == version || preciseTime.now() >= deadline())
-                    throw e;
-                continue;
-            }
-            // else a node that joined meanwhile can have rows that the search did not see
-            if (ring.getRingVersion() == version)
-            {
-                expression.warnIncomplete(replicas.lacksReceivedRows(), replicas.leftOut());
-                return page;
-            }
+            // the replicas that are down count: one of them may have rows that the others do not
+            if (strategy.getNaturalReplicas(part.right).size() > 1)
+                throw SortedQuery.refused(expression, "this release supports it only at QUORUM, LOCAL_QUORUM, " +
+                                                      "EACH_QUORUM and ALL when the rows of the keyspace " +
+                                                      table.keyspace + " have several replicas, not at " + consistency);
         }
     }
 
     private SortMerge.Page<FilteredPartition> page(SortReplicas replicas, @Nullable SortPosition pageStart, long skip,
                                                    int wanted)
     {
+        refuseOneOfSeveralReplicas();
         try (SortMemory memory = new SortMemory(SearchSpace.node()))
         {
             this.memory = memory;
@@ -217,148 +180,28 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
         }
     }
 
-    /**
-     * @return the ranges between the nodes, with the replicas that can search each
-     * @throws InvalidRequestException if a range has several replicas and the level does not read most of them
-     * @throws RequestExecutionException if too few replicas are up, or have the index, for the level
-     */
-    private List<SortReplicas.RingRange> ranges()
-    {
-        Keyspace keyspace = Keyspace.open(table.keyspace);
-        AbstractReplicationStrategy strategy = keyspace.getReplicationStrategy();
-        IEndpointSnitch snitch = DatabaseDescriptor.getEndpointSnitch();
-        Map<InetAddressAndPort, Boolean> knownVerbs = new HashMap<>();
-        List<SortReplicas.RingRange> ranges = new ArrayList<>();
-        for (Range<Token> part : ringParts(strategy.getTokenMetadata().sortedTokens()))
-        {
-            // the replicas that are down count: one of them may have rows that the others do not
-            if (!MAJORITIES.contains(consistency) && strategy.getNaturalReplicas(part.right).size() > 1)
-                throw SortedQuery.refused(expression, "this release supports it only at QUORUM, LOCAL_QUORUM, " +
-                                                      "EACH_QUORUM and ALL when the rows of the keyspace " +
-                                                      table.keyspace + " have several replicas, not at " + consistency);
-            ReplicaPlan.ForRangeRead plan = ReplicaPlans.forRangeRead(keyspace, range.indexQueryPlan(), consistency,
-                                                                      Range.makeRowRange(part), 1);
-            List<InetAddressAndPort> candidates = new ArrayList<>();
-            for (Replica replica : plan.readCandidates())
-            {
-                // a node that does not know the verb would close the connection
-                if (knownVerbs.computeIfAbsent(replica.endpoint(), JsonIndexVerbs::isKnownBy))
-                    candidates.add(replica.endpoint());
-            }
-            boolean isQuorum = settings.sort_searches_quorum;
-            for (TokenIntervals tokens : ReadRanges.sliceParts(part))
-            {
-                if (isQuorum && consistency == ConsistencyLevel.EACH_QUORUM
-                    && strategy instanceof NetworkTopologyStrategy)
-                    ranges.addAll(SortReplicas.RingRange.ofDatacenters(tokens, candidates, plan.contacts().endpoints(),
-                                                                       snitch::getDatacenter));
-                else
-                    ranges.add(new SortReplicas.RingRange(tokens, candidates, isQuorum ? plan.contacts().size() : 1));
-            }
-        }
-        return ranges;
-    }
-
-    /**
-     * @param ring the tokens of the nodes, in ascending order
-     * @return the ranges between them, none of which wraps around
-     */
-    private List<Range<Token>> ringParts(List<Token> ring)
-    {
-        List<Range<Token>> parts = new ArrayList<>(ring.size() + 1);
-        Token left = table.partitioner.getMinimumToken();
-        for (Token right : ring)
-        {
-            if (right.isMinimum())
-                continue;
-            parts.add(new Range<>(left, right));
-            left = right;
-        }
-        parts.add(new Range<>(left, table.partitioner.getMinimumToken()));
-        return parts;
-    }
-
     private long deadline()
     {
         return requestTime.computeDeadline(Verb.JSON_INDEX_SEARCH_REQ.expiresAfterNanos());
     }
 
     @Override
-    public List<SortReplicas.Answer> search(List<SortReplicas.Request> requests,
+    public List<SortReplicas.Answer> search(List<SortReplicas.Request> asked,
                                             SortReplicas.Replacements replacements)
     {
         long deadline = deadline();
         long elapsedNanos = Math.max(0, preciseTime.now() - requestTime.startedAtNanos());
-        List<Search> started = new ArrayList<>(requests.size());
-        List<SortReplicas.Answer> answers = new ArrayList<>(requests.size());
-        try
+        List<SortRequest> messages = new ArrayList<>(asked.size());
+        for (SortReplicas.Request request : asked)
         {
-            for (SortReplicas.Request request : requests)
-            {
-                // half of what is left, for the rows of the entries
-                long maxBytes = Math.max(1, memory.free() / 2 / requests.size());
-                SortRequest message = new SortRequest(TimeUUID.Generator.nextTimeUUID(), table.id,
-                                                      expression.getValue().duplicate(), request.tokens, pageStart,
-                                                      request.continueAfter, request.maxEntries, maxBytes,
-                                                      request.acceptIncomplete, range.nowInSec(), elapsedNanos);
-                Search search = new Search(request.endpoint, message);
-                started.add(search);
-                search.start(deadline);
-            }
-            // the other half is for the replicas that take the place of slow ones
-            long now = preciseTime.now();
-            long moveAt = now + (deadline - now) / 2;
-            for (Search search : started)
-                answers.add(search.awaitEnd(moveAt) ? search.result() : null);
-            if (answers.contains(null))
-                awaitThoseWithoutReplacement(started, answers, replacements, deadline);
-            return answers;
+            // half of what is left, for the rows of the entries
+            long maxBytes = Math.max(1, memory.free() / 2 / asked.size());
+            messages.add(new SortRequest(TimeUUID.Generator.nextTimeUUID(), table.id,
+                                         expression.getValue().duplicate(), request.tokens, pageStart,
+                                         request.continueAfter, request.maxEntries, maxBytes,
+                                         request.acceptIncomplete, range.nowInSec(), elapsedNanos));
         }
-        finally
-        {
-            for (Search search : started)
-                search.cancelIfRunning();
-        }
-    }
-
-    /**
-     * Waits for the slow replicas that no other one can replace. The others go on meanwhile, and are given up if they
-     * have not ended then.
-     *
-     * @param answers null for each search that has not ended, which is set here
-     */
-    private void awaitThoseWithoutReplacement(List<Search> started,
-                                              List<SortReplicas.Answer> answers,
-                                              SortReplicas.Replacements replacements,
-                                              long deadline)
-    {
-        int awaited = 0;
-        while (awaited >= 0)
-        {
-            for (int i = 0; i < started.size(); i++)
-            {
-                if (answers.get(i) == null && started.get(i).ended.isSignalled())
-                    answers.set(i, started.get(i).result());
-            }
-            boolean[] canReplace = replacements.canReplace(answers);
-            awaited = -1;
-            for (int i = 0; i < started.size() && awaited < 0; i++)
-            {
-                if (answers.get(i) == null && !canReplace[i])
-                    awaited = i;
-            }
-            if (awaited < 0)
-                continue;
-            Search search = started.get(awaited);
-            if (!search.awaitEnd(deadline) && preciseTime.now() >= deadline)
-                throw new ReadTimeoutException(consistency, 0, started.size(), false);
-            answers.set(awaited, search.result());
-        }
-        for (int i = 0; i < started.size(); i++)
-        {
-            if (answers.get(i) == null)
-                answers.set(i, started.get(i).result());
-        }
+        return requests.send(asked, messages, replacements, deadline, Integer.MAX_VALUE);
     }
 
     /**
@@ -424,104 +267,5 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
         if (document == null || !expression.matches(key, document, NEVER_STOPPED))
             return null;
         return expression.position(sort, key, document);
-    }
-
-    /** A request to one replica, which can be this node. */
-    private final class Search implements RequestCallback<SortAnswer>, NodeSearches.Reply
-    {
-        private final InetAddressAndPort endpoint;
-        private final SortRequest request;
-        final Condition ended = Condition.newOneTimeCondition();
-        @Nullable
-        private volatile SortAnswer answer;
-        @Nullable
-        private volatile RequestFailureReason failure;
-
-        Search(InetAddressAndPort endpoint, SortRequest request)
-        {
-            this.endpoint = endpoint;
-            this.request = request;
-        }
-
-        private boolean isLocal()
-        {
-            return endpoint.equals(FBUtilities.getBroadcastAddressAndPort());
-        }
-
-        void start(long deadline)
-        {
-            if (isLocal())
-            {
-                searches.search(request, deadline, this);
-                return;
-            }
-            Message<SortRequest> message = Message.out(Verb.JSON_INDEX_SEARCH_REQ, request, deadline)
-                                                  .withFlag(MessageFlag.CALL_BACK_ON_FAILURE);
-            MessagingService.instance().sendWithCallback(message, endpoint, this);
-        }
-
-        /**
-         * @return false when the search has not ended by then, or cannot, since its node is down
-         */
-        boolean awaitEnd(long until)
-        {
-            while (true)
-            {
-                long now = preciseTime.now();
-                if (ended.awaitUntilThrowUncheckedOnInterrupt(Math.min(until, now + LIVENESS_CHECK_NANOS)))
-                    return true;
-                if (now >= until || !FailureDetector.instance.isAlive(endpoint))
-                    return false;
-            }
-        }
-
-        /** @return its answer or failure, a timeout when it has not ended */
-        SortReplicas.Answer result()
-        {
-            return ended.isSignalled() ? new SortReplicas.Answer(answer, failure)
-                                       : new SortReplicas.Answer(null, RequestFailureReason.TIMEOUT);
-        }
-
-        void cancelIfRunning()
-        {
-            if (ended.isSignalled())
-                return;
-            if (isLocal())
-                searches.cancel(request.id);
-            else
-                MessagingService.instance().send(Message.out(Verb.JSON_INDEX_CANCEL_REQ, request.id), endpoint);
-        }
-
-        @Override
-        public void answer(SortAnswer answer)
-        {
-            this.answer = answer;
-            ended.signalAll();
-        }
-
-        @Override
-        public void failure(RequestFailureReason reason)
-        {
-            this.failure = reason;
-            ended.signalAll();
-        }
-
-        @Override
-        public void onResponse(Message<SortAnswer> message)
-        {
-            answer(message.payload);
-        }
-
-        @Override
-        public void onFailure(InetAddressAndPort from, RequestFailureReason reason)
-        {
-            failure(reason);
-        }
-
-        @Override
-        public boolean invokeOnFailure()
-        {
-            return true;
-        }
     }
 }
