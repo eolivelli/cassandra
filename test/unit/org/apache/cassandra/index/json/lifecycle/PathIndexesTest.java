@@ -822,7 +822,8 @@ public class PathIndexesTest extends CQLTester
         try (Fault build = FaultPoints.stop(BUILD_ROW))
         {
             Future<?> rebuild = docs.rebuild();
-            build.awaitHit();
+            // each shard chooses its sstables when its scan starts
+            build.awaitHits(docs.lifecycle().shards().shards().size());
             table.addSSTables(deletions, OperationType.UNKNOWN);
             // the history of the compactions has the columns of the mode that the node started with
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
