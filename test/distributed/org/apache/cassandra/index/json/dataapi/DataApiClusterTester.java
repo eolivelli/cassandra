@@ -92,8 +92,13 @@ public abstract class DataApiClusterTester extends TestBaseImpl
 
     static Cluster startCluster(Cluster.Builder builder, Consumer<IInstanceConfig> settings) throws Throwable
     {
-        Cluster cluster = init(builder.withDynamicPortAllocation(true)
-                                      .withConfig(config -> {
+        return startWithPorts(builder.withDynamicPortAllocation(true), settings);
+    }
+
+    /** Starts a cluster on the ports of the builder. */
+    static Cluster startWithPorts(Cluster.Builder builder, Consumer<IInstanceConfig> settings) throws Throwable
+    {
+        Cluster cluster = init(builder.withConfig(config -> {
                                           config.with(NETWORK, GOSSIP, NATIVE_PROTOCOL)
                                                 .set("storage_compatibility_mode", "NONE")
                                                 .set("json_index", Map.of("allow_create", true));

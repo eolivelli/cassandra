@@ -31,6 +31,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.awaitility.Awaitility;
@@ -42,14 +44,19 @@ import org.slf4j.LoggerFactory;
 import com.datastax.driver.core.ConsistencyLevel;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.exceptions.ReadFailureException;
+import com.datastax.driver.core.exceptions.ReadTimeoutException;
+import com.datastax.driver.core.exceptions.WriteTimeoutException;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.TokenSupplier;
 import org.apache.cassandra.distributed.shared.NetworkTopology;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.gms.FailureDetector;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static com.datastax.driver.core.ConsistencyLevel.ALL;
@@ -83,21 +90,34 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
     }
 
     /** A request that was sent, and its end: null when it was right. */
-    private static final class Outcome
+    static final class Outcome
     {
         final String phase;
         final String request;
         final long start;
         final long end;
         final String failure;
+        /** Whether the replicas did not answer in time: a write may have been applied or not. */
+        final boolean isTimeout;
 
-        Outcome(String phase, String request, long start, long end, String failure)
+        Outcome(String phase, String request, long start, long end, String failure, boolean isTimeout)
         {
             this.phase = phase;
             this.request = request;
             this.start = start;
             this.end = end;
             this.failure = failure;
+            this.isTimeout = isTimeout;
+        }
+
+        boolean isWrite()
+        {
+            return !request.startsWith("find");
+        }
+
+        boolean isDuring(String phase)
+        {
+            return List.of(this.phase.split(" to ")).contains(phase);
         }
     }
 
@@ -105,8 +125,10 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
 
     private final Queue<Outcome> outcomes = new ConcurrentLinkedQueue<>();
     private final List<Client> clients = new ArrayList<>();
+    private final AtomicInteger statesLogged = new AtomicInteger();
+    private Cluster cluster;
     private volatile String phase = "before";
-    private IndexType type;
+    IndexType type;
 
     @BeforeClass
     public static void shortenRingDelay()
@@ -123,14 +145,21 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
     /** @param allNodes how many nodes the cluster will have had */
     static Cluster startCluster(int nodes, int allNodes, TokenSupplier tokens) throws Throwable
     {
+        return startWithPorts(nodes, allNodes, tokens, builder -> builder.withDynamicPortAllocation(true));
+    }
+
+    static Cluster startWithPorts(int nodes, int allNodes, TokenSupplier tokens, Consumer<Cluster.Builder> ports)
+    throws Throwable
+    {
         Map<Integer, NetworkTopology.DcAndRack> topology =
             NetworkTopology.singleDcNetworkTopology(allNodes, "datacenter0", "rack0");
-        return startCluster(Cluster.build(nodes)
-                                   .withTokenCount(8)
-                                   .withTokenSupplier(tokens)
-                                   .withNodeIdTopology(topology),
-                            // a node that receives a quarter of the table indexes it in some seconds
-                            config -> config.set("compaction_throughput", "128KiB/s"));
+        Cluster.Builder builder = Cluster.build(nodes)
+                                         .withTokenCount(8)
+                                         .withTokenSupplier(tokens)
+                                         .withNodeIdTopology(topology);
+        ports.accept(builder);
+        // a node that receives a quarter of the table indexes it in some seconds
+        return startWithPorts(builder, config -> config.set("compaction_throughput", "128KiB/s"));
     }
 
     /**
@@ -140,7 +169,17 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
     void test(Cluster cluster, IndexType index, int staying, Change change,
               Function<Cluster, List<IInvokableInstance>> receiversOf) throws Throwable
     {
+        test(cluster, index, staying, () -> {}, change, receiversOf);
+    }
+
+    /**
+     * @param before done once the table is loaded, before the clients write and search
+     */
+    void test(Cluster cluster, IndexType index, int staying, Change before, Change change,
+              Function<Cluster, List<IInvokableInstance>> receiversOf) throws Throwable
+    {
         type = index;
+        this.cluster = cluster;
         ExecutorService executor = Executors.newFixedThreadPool(4);
         AtomicBoolean stop = new AtomicBoolean();
         try
@@ -151,6 +190,7 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
             clients.get(0).session.execute(type == IndexType.JSON ? CREATE_INDEX : CREATE_SAI);
             awaitServing();
             load(cluster, clients.get(0), GROUPS, GROUP_SIZE, 2400);
+            before.run();
 
             List<Future<?>> work = new ArrayList<>();
             for (int i = 0; i < 4; i++)
@@ -201,24 +241,50 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
         }
     }
 
+    /**
+     * @return whether the test accepts that this request timed out. Whether such a write was applied is not known: its
+     * document is left as it is, and the end of the test compares the indexes with the table
+     */
+    boolean mayTimeOut(Outcome outcome)
+    {
+        return false;
+    }
+
     private void assertOutcomes()
     {
+        int writes = 0;
+        int unknown = 0;
         for (Outcome outcome : outcomes)
-            assertThat(outcome.failure).as(outcome.phase + ": " + outcome.request).isNull();
+        {
+            boolean isWriteOfTheChange = outcome.isWrite() && outcome.isDuring("change");
+            if (isWriteOfTheChange)
+                writes++;
+            if (isWriteOfTheChange && outcome.isTimeout)
+                unknown++;
+            if (!outcome.isTimeout || !mayTimeOut(outcome))
+                assertThat(outcome.failure).as(outcome.phase + ": " + outcome.request).isNull();
+        }
+        logger.info("{}: {} of the {} writes of the change timed out", type, unknown, writes);
+        if (type == IndexType.JSON)
+            assertThat(unknown).as("writes that timed out, of %s", writes).isLessThanOrEqualTo(writes / 4);
     }
 
     /** @return whether the index of the node answers for all that the node holds */
-    private boolean answers(IInvokableInstance node)
+    boolean answers(IInvokableInstance node)
     {
-        try
-        {
-            node.executeInternal(localSearch());
-            return true;
-        }
-        catch (RuntimeException e)
-        {
-            return false;
-        }
+        String search = localSearch();
+        return node.callOnInstance(() -> {
+            // caught on the node, which would log it as an error
+            try
+            {
+                QueryProcessor.executeInternal(search);
+                return true;
+            }
+            catch (RuntimeException e)
+            {
+                return false;
+            }
+        });
     }
 
     private String localSearch()
@@ -311,16 +377,14 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
         boolean delete = round % 2 == 0;
         if (!expect(round, "insert", true, client -> client.insert(id, members(before))))
             return;
-        expect(round + 1, "find an insert at LOCAL_QUORUM", List.of(id),
-               client -> find(client, LOCAL_QUORUM, before, true));
+        expectFind(round + 1, "find an insert", LOCAL_QUORUM, before, true, List.of(id), ids -> ids);
         if (!expect(round + 1, "update", true, client -> client.update(id, members(after), client.version(id))))
             return;
-        expect(round + 2, "find an old value at LOCAL_QUORUM", List.of(),
-               client -> find(client, LOCAL_QUORUM, before, true));
-        expect(round, "find an update at LOCAL_QUORUM", List.of(id), client -> find(client, LOCAL_QUORUM, after, true));
+        expectFind(round + 2, "find an old value", LOCAL_QUORUM, before, true, List.of(), ids -> ids);
+        expectFind(round, "find an update", LOCAL_QUORUM, after, true, List.of(id), ids -> ids);
         if (!delete || !expect(round + 2, "delete", true, client -> client.delete(id, client.version(id))))
             return;
-        expect(round, "find a delete at LOCAL_QUORUM", List.of(), client -> find(client, LOCAL_QUORUM, after, true));
+        expectFind(round, "find a delete", LOCAL_QUORUM, after, true, List.of(), ids -> ids);
     }
 
     private static String members(String value)
@@ -330,10 +394,53 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
 
     private void findGroup(ConsistencyLevel level, int round)
     {
-        expect(round, "find a group at " + level, GROUP_SIZE, client -> {
-            List<String> ids = find(client, level, "group" + round % GROUPS, round % 2 == 0);
-            return ids.stream().distinct().count() == ids.size() ? ids.size() : -ids.size();
-        });
+        expectFind(round, "find a group", level, "group" + round % GROUPS, round % 2 == 0, GROUP_SIZE,
+                   ids -> ids.stream().distinct().count() == ids.size() ? ids.size() : -ids.size());
+    }
+
+    private <T> void expectFind(int node, String what, ConsistencyLevel level, String word, boolean fresh, T expected,
+                                Function<List<String>, T> result)
+    {
+        String during = phase;
+        if (expect(node, what + " at " + level, expected, client -> result.apply(find(client, level, word, fresh))))
+            return;
+        logger.warn("{}: failed to {}: {} with '{}' at {} through node {}, sent in the phase {}, ended in the phase {}",
+                    type, what, type == IndexType.JSON ? FIND : FIND_SAI, word, level,
+                    clients.get(node % clients.size()).node, during, phase);
+        logStates();
+    }
+
+    /** Logs how each node sees the others, for some of the failures. */
+    private void logStates()
+    {
+        if (statesLogged.incrementAndGet() > 5)
+            return;
+        for (IInvokableInstance node : cluster)
+        {
+            try
+            {
+                if (node.isShutdown())
+                    logger.warn("Node {} is stopped", node.config().num());
+                else
+                    logger.warn("Node {} sees {}", node.config().num(), node.callOnInstance(() -> {
+                        StorageService service = StorageService.instance;
+                        return "live " + service.getLiveNodesWithPort() +
+                               ", unreachable " + service.getUnreachableNodesWithPort() +
+                               ", joining " + service.getJoiningNodesWithPort() +
+                               ", leaving " + service.getLeavingNodesWithPort() +
+                               ", moving " + service.getMovingNodesWithPort() +
+                               ", pending " + service.getPendingRangeToEndpointWithPortMap(KEYSPACE) +
+                               ", ring " + service.getTokenToEndpointWithPortMap() +
+                               ", gossip " +
+                               ((FailureDetector) FailureDetector.instance).getAllEndpointStatesWithPort();
+                    }));
+            }
+            catch (RuntimeException e)
+            {
+                // it may stop or start meanwhile
+                logger.warn("Node {} does not tell what it sees", node.config().num(), e);
+            }
+        }
     }
 
     /** @return whether the request gave the result expected */
@@ -342,6 +449,7 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
         Client client = clients.get(node % clients.size());
         String during = phase;
         String failure = null;
+        boolean isTimeout = false;
         long start = System.nanoTime();
         try
         {
@@ -357,13 +465,18 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
             boolean refused = Set.of("INDEX_BUILD_IN_PROGRESS", "INDEX_NOT_AVAILABLE").containsAll(reasons);
             failure = (refused && !reasons.isEmpty() ? "refused " : "failed ") + reasons;
         }
+        catch (ReadTimeoutException | WriteTimeoutException e)
+        {
+            failure = "failed: " + e;
+            isTimeout = true;
+        }
         catch (RuntimeException e)
         {
             failure = "failed: " + e;
         }
         // a request that a phase ended under belongs to neither
         String phases = during.equals(phase) ? during : during + " to " + phase;
-        outcomes.add(new Outcome(phases, what, start, System.nanoTime(), failure));
+        outcomes.add(new Outcome(phases, what, start, System.nanoTime(), failure, isTimeout));
         return failure == null;
     }
 
@@ -372,9 +485,9 @@ public abstract class DataApiTopologyTester extends DataApiClusterTester
         TreeMap<String, List<Outcome>> grouped = new TreeMap<>();
         for (Outcome outcome : outcomes)
         {
-            String kind = outcome.request.startsWith("find")
-                          ? "finds at " + outcome.request.substring(outcome.request.lastIndexOf(' ') + 1)
-                          : "writes";
+            String kind = outcome.isWrite()
+                          ? "writes"
+                          : "finds at " + outcome.request.substring(outcome.request.lastIndexOf(' ') + 1);
             grouped.computeIfAbsent(kind + ", " + outcome.phase, k -> new ArrayList<>()).add(outcome);
             grouped.computeIfAbsent(kind + ", in all", k -> new ArrayList<>()).add(outcome);
         }

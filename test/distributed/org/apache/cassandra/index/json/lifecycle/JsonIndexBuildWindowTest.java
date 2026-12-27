@@ -55,6 +55,14 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
     private static final String QUERY = "SELECT k FROM " + TABLE +
                                         " WHERE expr(docs_index, '{\"filter\": {\"a\": 1}}')";
 
+    private static final String COUNT = QUERY.replace("SELECT k", "SELECT count(*)");
+
+    private static String lookup(int key, int value)
+    {
+        return "SELECT k FROM " + TABLE + " WHERE k = " + key + " AND expr(docs_index, '{\"filter\": {\"a\": " + value +
+               "}}')";
+    }
+
     private static Cluster cluster(int nodes, int replicas) throws Exception
     {
         Cluster cluster =
@@ -213,6 +221,16 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
                            .forEachRemaining(row -> paged.add((Integer) row[0]));
                     assertThat(paged).as("coordinator %s, %s", coordinator, level).hasSameSizeAs(expected);
                     assertThat(new TreeSet<>(paged)).as("coordinator %s, %s", coordinator, level).isEqualTo(expected);
+                    assertThat(cluster.coordinator(coordinator).execute(COUNT, level)[0][0])
+                    .as("coordinator %s, %s", coordinator, level).isEqualTo((long) expected.size());
+                    for (int key = 0; key < 310; key++)
+                    {
+                        // reads the row without the index
+                        assertThat(keys(cluster.coordinator(coordinator).execute(lookup(key, 1), level)))
+                        .as("coordinator %s, %s", coordinator, level)
+                        .isEqualTo(expected.contains(key) ? Set.of(key) : Set.of());
+                    }
+                    assertThat(cluster.coordinator(coordinator).execute(lookup(0, 2), level)).isEmpty();
                 }
                 int from = coordinator;
                 assertThatThrownBy(() -> cluster.coordinator(from).execute(QUERY, ALL))
