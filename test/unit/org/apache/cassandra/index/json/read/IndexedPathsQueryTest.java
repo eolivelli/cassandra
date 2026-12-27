@@ -191,6 +191,37 @@ public class IndexedPathsQueryTest extends CQLTester
         assertRefused("`filter`: {`other`: 1}", "Path that is not indexed, at path 'filter.other'");
     }
 
+    @Test
+    public void testOnlySomePositions() throws Throwable
+    {
+        createDocumentIndex("'indexed_paths': 'tags.0, deep.1.a'");
+        write(1, "{\"tags\": [\"x\", \"y\"], \"deep\": [0, {\"a\": {\"$date\": 5}, \"b\": 1}]}");
+        write(2, "{\"tags\": {\"0\": \"x\", \"1\": \"y\"}, \"deep\": {\"1\": {\"a\": 1}}}");
+        write(3, "{\"tags\": [{\"a\": 1, \"b\": [2]}, \"x\"], \"deep\": [{\"a\": 1}]}");
+        write(4, "{\"tags\": [{\"$date\": 5}]}");
+        write(5, "{\"tags\": \"x\"}");
+        // the finds, the counts and the point reads
+        for (int flushed = 0; flushed < 2; flushed++)
+        {
+            assertThat(filter("{`tags.0`: `x`}")).containsExactlyInAnyOrder(1, 2);
+            assertThat(count("{`tags.0`: `x`}")).isEqualTo(2);
+            assertThat(filter("{`_id`: 1, `tags.0`: `x`}")).containsExactly(1);
+            assertThat(filter("{`tags.0`: {`$ne`: `x`}}")).containsExactlyInAnyOrder(3, 4, 5);
+            assertThat(filter("{`tags.0`: {`$exists`: false}}")).containsExactly(5);
+            assertThat(filter("{`tags.0`: {`a`: 1, `b`: [2]}}")).containsExactly(3);
+            assertThat(filter("{`tags.0.a`: 1}")).containsExactly(3);
+            assertThat(filter("{`tags.0.b`: {`$size`: 1}}")).containsExactly(3);
+            assertThat(filter("{`tags.0`: {`$date`: 5}}")).containsExactly(4);
+            assertThat(filter("{`deep.1.a`: {`$date`: 5}}")).containsExactly(1);
+            assertThat(filter("{`deep.1.a`: {`$exists`: true}}")).containsExactlyInAnyOrder(1, 2);
+            flush();
+        }
+        assertRefused("`filter`: {`tags`: [`x`, `y`]}", "Path that is not indexed, at path 'filter.tags'");
+        assertRefused("`filter`: {`tags.1`: `y`}", "Path that is not indexed, at path 'filter.tags&.1'");
+        assertRefused("`filter`: {`deep.1.b`: 1}", "Path that is not indexed, at path 'filter.deep&.1&.b'");
+        assertRefused("`filter`: {`deep.0.a`: 1}", "Path that is not indexed, at path 'filter.deep&.0&.a'");
+    }
+
     /** Created on rows that the table has, on a path with an excluded member. */
     @Test
     public void testPathIndex() throws Throwable

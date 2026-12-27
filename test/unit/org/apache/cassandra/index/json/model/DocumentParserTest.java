@@ -418,6 +418,12 @@ public class DocumentParserTest
         assertProjected(some, "{\"a\":5}", "{}");
         assertProjected(some, "{\"a\":{\"$date\":5}}", "{\"a\":{}}");
         assertProjected(some, "{\"a\":{\"b\":1},\"a\":5}", "{}");
+        // an array with an indexed position is kept as it is
+        IndexedPaths position = IndexedPaths.only(List.of("a.1", "b.0.c"));
+        assertProjected(position, "{\"a\":[5,{\"$date\":5},[{\"d\":1}]],\"b\":[{\"c\":1,\"d\":2}]}",
+                        "{\"a\":[5,{\"$date\":5},[{\"d\":1}]],\"b\":[{\"c\":1,\"d\":2}]}");
+        assertProjected(position, "{\"a\":{\"1\":5,\"2\":6},\"b\":{\"0\":{\"c\":1,\"d\":2}}}",
+                        "{\"a\":{\"1\":5},\"b\":{\"0\":{\"c\":1}}}");
         assertProjected(IndexedPaths.only(List.of()), "{\"a\":{\"b\":1},\"$lexical\":\"x\"}", "{\"$lexical\":\"x\"}");
 
         // whether an object is an extended value does not depend on the paths

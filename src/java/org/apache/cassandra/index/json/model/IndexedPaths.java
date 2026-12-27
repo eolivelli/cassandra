@@ -48,7 +48,7 @@ public final class IndexedPaths
 
     /**
      * @param escapedPaths paths in the form of {@link EscapedPaths}; one of the others covers those below it. A segment
-     * of only digits is the name of a member
+     * of only digits is the name of a member or a position
      */
     public static IndexedPaths only(Collection<String> escapedPaths)
     {
@@ -104,6 +104,22 @@ public final class IndexedPaths
     }
 
     /**
+     * @return what is indexed of an array that is here. One with an indexed position is indexed as a whole: a filter on
+     * the position compares all that is there
+     */
+    IndexedPaths ofArray()
+    {
+        if (isIndexed)
+            return this;
+        for (String name : members.keySet())
+        {
+            if (EscapedPaths.arrayPosition(name) >= 0)
+                return EVERYTHING;
+        }
+        return NOTHING;
+    }
+
+    /**
      * @return whether a value here is indexed; members of it can still be excluded. When it is not, an object can have
      * indexed members
      */
@@ -115,7 +131,7 @@ public final class IndexedPaths
     /**
      * Finds what a query can address with a path. A position in an array and the name of a member are written alike, so
      * a path that is excluded in one of its readings is refused: the query would miss what it asks for. In a list of
-     * indexed paths a segment of only digits is always the name of a member.
+     * indexed paths a position must be in the list as it is in the query.
      *
      * @param segments of a path of a query, without escapes
      * @return what is indexed there, in each reading of the path, or none if the path is not indexed

@@ -144,8 +144,9 @@ What is parsed is checked as a whole: JSON syntax, duplicate members, lone surro
 - An excluded member of an object is not in it, also when the object is in an array. The elements of an array keep their
   positions.
 - With `indexed_paths`, an object on the way to an indexed path is in the tree with the members that lead there, and has
-  no term and no dedicated field, since no query can name it; it counts for the limits. A scalar or an array on the way
-  is not in the tree.
+  no term and no dedicated field, since no query can name it; it counts for the limits. A scalar on the way is not in
+  the tree. Neither is an array, unless an entry goes on with a position, `tags.0` or `tags.0.name`: then the array at
+  `tags` is in it as a whole, so that a filter on the position compares all that is there.
 - Whether an object is an extended value is decided on the object as it is written, with its excluded members.
 
 **Model.** Arrays are **not** traversed implicitly: an object inside an array has the path `a.0.b`, never `a.b`.

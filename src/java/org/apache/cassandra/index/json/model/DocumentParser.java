@@ -131,8 +131,8 @@ public final class DocumentParser
 
     /**
      * Parses a stored document. A top-level {@code _id} is checked like the rest of the text, but it is not in the
-     * tree: nothing below it is ever indexed or compared. Neither is a value that the index does not have; an array or
-     * a scalar at a path that only leads to indexed ones is such a value.
+     * tree: nothing below it is ever indexed or compared. Neither is a value that the index does not have; at
+     * a path that only leads to indexed ones a scalar is such a value, and so is an array with no indexed position.
      * <p>
      * The size of the text is not tested here: see {@link DocumentValidator#validate} and {@link DocumentWalk#walk}.
      *
@@ -304,11 +304,8 @@ public final class DocumentParser
                     open = new OpenContainer(open, true, pathsOfNext(open));
                     continue;
                 case START_ARRAY:
-                {
-                    IndexedPaths paths = pathsOfNext(open);
-                    open = new OpenContainer(open, false, paths.isIndexed() ? paths : IndexedPaths.NOTHING);
+                    open = new OpenContainer(open, false, pathsOfNext(open).ofArray());
                     continue;
-                }
                 case END_OBJECT:
                     // the root is never an extended value
                     if (open.parent == null)

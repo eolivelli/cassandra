@@ -157,10 +157,12 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
     also in an `$in`, `$nin` or `$all`: no document would be equal to it.
   - With `indexed_paths`, a path **above** an entry is not indexed: with `address.city`, a filter on `address` is an
     error. With `excluded_paths` it is, without the members that are excluded.
-  - **All-digit segments** are names of members in these lists. With `excluded_paths`, a path of a query is an error when
-    one of its readings, position or name, is excluded: with `address.geo`, `address.0.geo` is. With `indexed_paths` it
-    must be in the list as it is written: with `address.city`, neither `address.0.city` nor any other path through an
-    array at `address` is indexed.
+  - **An all-digit segment** is a position or the name of a member, as in a query. With `excluded_paths`, a path of a
+    query is an error when one of its readings, position or name, is excluded: with `address.geo`, `address.0.geo` is.
+    With `indexed_paths` it must be in the list as it is written: with `address.city`, neither `address.0.city` nor any
+    other path through an array at `address` is indexed; with `tags.0`, a filter on `tags.0` or below it finds arrays
+    and objects, and one on `tags` or `tags.1` is an error. An array of which a position is in the list is indexed as a
+    whole, so the limits bind on all of it.
   - **The limits of [section 4.5](02-DOCUMENT-MODEL.md) do not bind on excluded values**, nor do the rules on `$` names,
     extended values and unrepresentable numbers. Those of the text as a whole do: `max_document_bytes`,
     `max_parsed_values`, which bounds the memory of the parser, valid JSON, no duplicate member and no lone surrogate.
@@ -1845,12 +1847,14 @@ Differences from the Data API:
   - a text with more tokens than `max_analyzed_tokens` is accepted (section 5.5).
 - **`indexing` allow and deny** are the options `indexed_paths` and `excluded_paths` (section 5.1), with the same
   answers: equality and `$in` on a sub-document compare its indexed members, and an array of any length is accepted where
-  it is not indexed. Three differences are left, in what is refused:
+  it is not indexed. Four differences are left:
   - a path with a position is refused when it leads to a denied value, `a.0.b` with `a.b` denied; super shredding accepts
     the filter and finds nothing;
   - the Data API counts the depth, the length of the paths and the names that start with `$` in the whole document, the
     index only where it is indexed. The Data API checks a document first, so its clients see no difference;
-  - with `a.b` allowed, the Data API bounds the length of an array at `a`, of which the index has nothing.
+  - with `a.b` allowed, the Data API bounds the length of an array at `a`, of which the index has nothing;
+  - with `a.0` allowed, the Data API accepts a filter on `a.0.b`, but removes the members of the objects in an array
+    at `a` before it indexes them, dates included, so that `{"a": [{"b": 1}]}` is not found. The index finds it.
 
 ### 15.1 How the Data API uses the index
 

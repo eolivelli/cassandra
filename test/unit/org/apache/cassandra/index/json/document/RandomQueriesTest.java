@@ -529,6 +529,7 @@ public class RandomQueriesTest
             DocumentSettings built = settings.build();
 
             Index index = new Index(new QueryBuilder(built), projection, keyType, maxExactBytes);
+            projection.checkPaths();
             for (int i = 0; i < SHARDS; i++)
                 index.shards.add(index.shard(random, built, declared, isSmall));
             return index;
@@ -900,8 +901,10 @@ public class RandomQueriesTest
     }
 
     /**
-     * The lists of the Data API, as it applies them to a document before it indexes it: written on another tree than
-     * that of the index. An entry covers what is below it, and the elements of an array are at the path of the array.
+     * What the lists mean, written without the tree of the index. An entry covers what is below it, so what a query can
+     * name with a list of indexed paths is whole, and the answers are those of the document as it is written. With
+     * excluded paths they are those of the document that the Data API indexes: it removes each member at a listed path,
+     * the elements of an array being at the path of the array.
      */
     private static final class Projection
     {
@@ -948,6 +951,22 @@ public class RandomQueriesTest
             return isListed(EscapedPaths.split(escaped)) == isAllow;
         }
 
+        /**
+         * A query can name the paths that the list leaves in, but for one with a position whose other reading is
+         * excluded.
+         */
+        private void checkPaths()
+        {
+            for (String path : PATHS)
+            {
+                List<String> segments = EscapedPaths.split(path);
+                boolean isFound = !indexedPaths().find(segments).isEmpty();
+                boolean hasPosition = segments.stream().skip(1).anyMatch(name -> EscapedPaths.arrayPosition(name) >= 0);
+                if (isFound != hasPath(path))
+                    assertThat(!isFound && !isAllow && hasPosition).as("%s of %s", path, paths).isTrue();
+            }
+        }
+
         private boolean hasPathsOf(Filter filter)
         {
             if (filter.kind() == Filter.Kind.CONDITION)
@@ -964,7 +983,8 @@ public class RandomQueriesTest
             try
             {
                 JsonNode root = MAPPER.readTree(json);
-                project(root, List.of());
+                if (!isAllow)
+                    exclude(root, List.of());
                 return MAPPER.writeValueAsString(root);
             }
             catch (IOException e)
@@ -973,10 +993,10 @@ public class RandomQueriesTest
             }
         }
 
-        private void project(JsonNode node, List<String> path)
+        private void exclude(JsonNode node, List<String> path)
         {
             if (node.isArray())
-                node.forEach(element -> project(element, path));
+                node.forEach(element -> exclude(element, path));
             if (!node.isObject())
                 return;
             for (Iterator<Map.Entry<String, JsonNode>> members = node.fields(); members.hasNext();)
@@ -984,14 +1004,10 @@ public class RandomQueriesTest
                 Map.Entry<String, JsonNode> member = members.next();
                 List<String> memberPath = new ArrayList<>(path);
                 memberPath.add(member.getKey());
-                boolean isListed = isListed(memberPath);
-                boolean isOnTheWay = entries.stream().anyMatch(entry -> entry.size() > memberPath.size()
-                                                                        && entry.subList(0, memberPath.size())
-                                                                                .equals(memberPath));
-                if (isAllow ? !isListed && !(isOnTheWay && member.getValue().isObject()) : isListed)
+                if (isListed(memberPath))
                     members.remove();
-                else if (!isListed)
-                    project(member.getValue(), memberPath);
+                else
+                    exclude(member.getValue(), memberPath);
             }
         }
     }
