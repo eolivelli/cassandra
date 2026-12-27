@@ -93,6 +93,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = "AT INVOKE publish" + FaultPointRule.COMPILE,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     StartupLossTest.PUBLISH + "\")"),
+                   @BMRule(name = "the end of a flush of a table of the test",
+                           targetClass = "org.apache.cassandra.db.lifecycle.Tracker",
+                           targetMethod = "replaceFlushed",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "$0.cfstore.keyspace.getName().startsWith(\"cql_test_keyspace\")",
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    StartupLossTest.END_FLUSH + "\")"),
                    @BMRule(name = "the close of shards on a thread of its own",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.IndexLifecycle",
                            targetMethod = "closeUnpublished",
@@ -110,6 +117,7 @@ public class StartupLossTest extends CQLTester
     static final String WRITE_JOURNAL = "file of a journal";
     static final String SYNC_JOURNAL = "sync of a journal";
     static final String PUBLISH = "publication of the shards";
+    static final String END_FLUSH = "end of a flush";
     static final String CLOSE_FILES = "close of shards";
     static final String LOSE_ROLE = "loss of the documents";
     private static final int ROWS = 1000;
@@ -404,6 +412,41 @@ public class StartupLossTest extends CQLTester
         awaitInitialized(name(true));
         insert(0, 20);
         assertBuiltOnceItHasTheDocuments();
+    }
+
+    /**
+     * A flush that ends while the index opens, of rows that it did not see: its sstable is known, so that a start
+     * builds nothing once it was compacted.
+     */
+    @Test
+    public void testFlushThatEndsDuringTheOpening() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        table.disableAutoCompaction();
+        insert(0, 10);
+        try (Fault publish = FaultPoints.stop(PUBLISH))
+        {
+            // the change of the schema asks for the flush
+            try (Fault flush = FaultPoints.stop(END_FLUSH))
+            {
+                injectIndex(name(false));
+                flush.awaitHit();
+                publish.awaitHit();
+                assertThat(table.getLiveSSTables()).isEmpty();
+            }
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> table.getLiveSSTables().size() == 1);
+        }
+        index = awaitInitialized(name(false));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> table.indexManager.isIndexQueryable(index));
+        add(10, 20);
+        // the system tables of the test are those of its own mode
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        compact();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        assertThat(index.lifecycle().shards().sstableRecords().hasRangesToCheck()).isFalse();
+        assertThat(index.lifecycle().shards().pending()).isEmpty();
+        assertBuiltAndStartedAgain();
     }
 
     /** A truncate builds nothing in the index that lost the documents. */

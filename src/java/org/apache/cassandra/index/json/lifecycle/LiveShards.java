@@ -756,8 +756,6 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private void recordMissedFlushes(ColumnFamilyStore table)
     {
         List<Long> missed = queues.epochs().openAndUnlisted();
-        if (missed.isEmpty())
-            return;
         Set<SSTableId> known = new HashSet<>();
         for (KnownSSTable sstable : journal.journal().read(JournalState::checkpoint).known())
             known.add(sstable.id());
@@ -765,7 +763,11 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                  table.selectAndReference(View.select(SSTableSet.CANONICAL,
                                                       sstable -> !known.contains(sstable.descriptor.id))))
         {
-            records.listening(missed, live.sstables);
+            // those of memtables without a write for the index: the build that is asked for next reads them
+            if (missed.isEmpty())
+                sstables.added(new ArrayList<>(live.sstables), false);
+            else
+                records.listening(missed, live.sstables);
         }
     }
 
