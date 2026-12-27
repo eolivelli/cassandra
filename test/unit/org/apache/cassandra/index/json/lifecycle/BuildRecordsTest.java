@@ -250,7 +250,8 @@ public class BuildRecordsTest extends CQLTester
             commit.awaitHit();
             assertThat(stored(shards)).hasSize(1);
         }
-        awaitBuilt();
+        // the build was not asked for through the index, which goes on reporting itself built
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().isDone());
         assertThat(stored(shards)).isEmpty();
         assertThat(records.referenced()).isEmpty();
     }
