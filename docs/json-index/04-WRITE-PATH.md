@@ -843,8 +843,8 @@ parked write does not end the wait of a flush.
 - **If the `flush` record cannot be written** on any copy, or no copy has synced it in that time, the journal is
   unavailable and the table's JSON indexes are not queryable until it works again
   ([section 9.3](05-BUILDS-LIFECYCLE.md)). E is not confirmed before that. After a crash in this state the documents
-  of E become placeholders, and its sstable is unknown to the journal, so it is built, and its ranges are reported by
-  its size ([section 9.2](05-BUILDS-LIFECYCLE.md)).
+  of E become placeholders, and its sstable is unknown to the journal, so it is built, and the node refuses the
+  index queries until then ([section 9.2](05-BUILDS-LIFECYCLE.md)).
 
 **Startup.** The index registers synchronously when the table is opened, before commit log replay; the sstables are
 already loaded. A failure there marks the index failed and returns; it never stops the node. **Outside the daemon**
@@ -898,8 +898,17 @@ it is durable.
 
 - The cost of startup step 4 is linear in the placeholders: about the writes of one or two memtables. A shard with
   more than `max_startup_placeholders` (default 5 million, about a minute of work) is failed and rebuilt instead.
-- A background task goes through the placeholders of each shard, at start and whenever some exist (section 6.3 creates
-  them too), and enqueues refresh entries at the pace of the indexer.
+- **A background task has their rows read again** (section 6.3 creates some too): it goes through the placeholders of
+  each shard once the commit log has been replayed, then a minute after the end of each round, and enqueues refresh
+  entries at the pace of the indexer. When a round has read every row and leaves more than half of the placeholders, the
+  wait doubles, up to an hour. A shard with too much to do ends the round; the next one, after a minute, goes on from
+  there. So does a shard that applies nothing, as on a stuck disk, with a wait that doubles.
+- **How long a placeholder lives**: until the next write of its key, the replay of its write, the emptying of its shard,
+  or its background read, whichever is first. `nodetool rebuild_index` starts that read at once in every shard, whatever
+  it has to do, and ends after it, or fails when a shard takes or applies nothing for minutes. A shard that is not
+  overloaded has each row read once within the first round. After it stay only the placeholders whose read keeps failing, tried again at least once an hour, and those of a
+  deletion that the table may purge (rule 7 of section 6.2), until a compaction has purged it. Meanwhile, filters and
+  sorts check the row; a count that reads no row counts the placeholder.
 - **They do not count toward `max_rejected_candidates`; they have a bound per request.** Each shard keeps their counts
   in memory for 256 equal token slices. When the ranges of a request hold more than `max_recheck_rows` (default 1,000;
   what else a sort counts in it is in [section 10.4](06-READ-PATH.md)), the replica reports the slices with the
@@ -926,7 +935,7 @@ it is durable.
 | Between the steps of opening a closed shard | *opening* was in memory only | the records written meanwhile list the shard; the epochs without a record are replayed |
 | Between the steps of `enable` | the journal still says disabled | the node starts disabled, and every flush record lists every range. `enable` is given again |
 | `enable` while a flush is between its index task and its hook, then a crash | the `flush` record lists every shard, not open or marked | pending for all shards |
-| The journal was unavailable during a flush, or no copy had synced the `flush` record, still queued, when the flush went on | the sstable is live and unknown, the epoch open | documents of the epoch become placeholders; the sstable is pending, reported by its size |
+| The journal was unavailable during a flush, or no copy had synced the `flush` record, still queued, when the flush went on | the sstable is live and unknown, the epoch open | documents of the epoch become placeholders; the sstable is pending, and the node refuses the index queries until it is built |
 | A shard being built beside a serving one had a gap | the record names the shard being built as the target | pending for that shard only; the serving range is not affected |
 | A shard with a gap was split or merged | the ranges of the gap are in the record; before that, both halves, or the merged shard, inherit the marks | pending for the same tokens |
 | A flush failed while a shard had a gap for its epoch | the epoch is open, the gap was in memory | the gap is gone, replay delivers the epoch |
@@ -1275,7 +1284,7 @@ What happens in the base table without telling the index:
 
 | Table | Key | Columns |
 | :--- | :--- | :--- |
-| `json_index_status` | …, `index_name` | the readiness view of [section 5.1](03-CQL.md): `state`, `reason` (that of a definition conflict or of a table that breaks a rule included), `queryable`, `generation`, `format`, `progress`, `estimated_end`, `usable_at_local_quorum` (the datacenters where it is) |
+| `json_index_status` | …, `index_name` | the readiness view of [section 5.1](03-CQL.md): `state`, `reason` (that of a definition conflict or of a table that breaks a rule included), `queryable`, `progress`, and `kind`, `path`, `options`, `pending_ranges`, `placeholders`, `nodes` (the state on each node). Later: `generation`, `format`, `estimated_end`, `usable_at_local_quorum` (the datacenters where it is) |
 | `json_index_tables` | … | switches: `disabled`, `reads_disabled`, `paused`, `purge_suspended`, `overrides` (a map); journal: `journal_state`, `journal_copies`, `format_written`, `orphaned_directories`; content: `unindexed_percent`, `covered_sstables`, `pending_sstables`, `open_epochs`, `oldest_gap`, `gaps_need_restart`, `checked_builds`; documents: `recheck`, `truncated`, `placeholders`, `late`, `rejected` |
 | `json_index_generations` | …, `generation` | `state`, `format`, `path_indexes`, `shards`, `progress` |
 | `json_index_shards` | …, `generation`, `shard` | `start_token`, `end_token`, `directory`, `state` (building, serving, opening, failed, paused), `failure_reason`, `attempts`, `documents`, `pending_documents`, `segments`, `size`, `queue_delay_ms`, `pressure`, `refresh_lag_ms`, `has_gap`, `build_progress` |

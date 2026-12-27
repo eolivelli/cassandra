@@ -191,9 +191,8 @@ the shares only guarantee a minimum to each side.
 
 For a slice that is not indexed the guaranteed share of indexer time is 50% ([section 6.3](04-WRITE-PATH.md)), not 20%.
 
-**Until the startup reads the journal**, the shards of a table start empty at each start of the node, and the index
-refuses its queries until a build has read every row. That build waits for the writes that found no open queue, flushes the table,
-then scans its live sstables once per shard, merged, on the pool of `build_threads` (`JsonIndexBuild`), and queues the
+**Builds without windows.** A new index refuses its queries until a build has read every row. That build waits for the
+writes that found no open queue, flushes the table, then scans its live sstables once per shard, merged, on the pool of `build_threads` (`JsonIndexBuild`), and queues the
 rows in the build lane: it waits while the shard is full or under pressure, so alone it makes no client write refused.
 The sstables that a stream or an import adds are scanned the same way, each under a reference from the moment it enters
 the table; when the references pass `build_threads` × `build_window_bytes` they are given back and the whole table is
@@ -215,8 +214,8 @@ has nothing to read: its range build is recorded at once.
 the queries, ends those that run, empties the shards and builds the whole table: the range build then also ends the
 checked entries of before. A truncate empties the shards too. The same rebuild is needed after a change of the table
 went on without its record (an error, not a slow journal): the pending set may then lack what the shards lack, so the
-index answers no query until it. A stream or an import whose hook failed is recorded once the table has its sstables,
-and needs none.
+index answers no query until it, or until a restart, which does the same. A stream or an import whose hook failed is
+recorded once the table has its sstables, and needs none.
 
 - **Cost.** A scan selects the sstables that meet the slice of its shard and references them until it ends, so those
   compacted meanwhile stay on disk. It takes the bytes it reads from the limit of the compactions
@@ -239,7 +238,7 @@ and needs none.
 | `removenode` | the same | the same |
 | `move` | the same | the same |
 | `sstableloader`, or an import on each replica | every replica of the rows | **fail at every level** |
-| restart | the restarted node | fail at `LOCAL_QUORUM` when a second replica restarts before the first one is built |
+| restart | the restarted node while it was refusing before the stop, or when the startup builds a shard or the index again ([section 9.3](#93-journal-and-pending-set)) | fail at `LOCAL_QUORUM` when a second replica refuses too |
 | a large repair | every replica that it writes that many rows to | fail when too few of the others are left |
 
   So restart one node at a time, and wait until every JSON index of the cluster is built before the next restart or
@@ -259,7 +258,7 @@ and needs none.
 | `decommission`, `removenode`, `move` | by range, in memory | by range |
 | `sstableloader`, import | by node | up to `large_import_percent`: the index answers, and reports the ranges incomplete; above: by range |
 | repair | by size, on the whole table; nothing is reported below the limit | by size in each range: incomplete below `large_repair_percent`, by range above |
-| restart | by node | by node, until the startup reads the journal |
+| restart | as before the stop; what `nodetool rebuild` left to build by range | the same |
 
   An import goes on refusing, whatever its size, until the reads take the ranges from the journal: every replica can
   lack the same rows, which a query then misses at every level, `ALL` included. The reads need three things of the
@@ -996,7 +995,8 @@ so it always covers them, with no separate record. Nothing about vector ids or s
 | :--- | :--- |
 | A pending source that is live | its build resumes on the ranges left |
 | A pending source that is gone | a checked range entry for the ranges left, with the same cause and report |
-| A live sstable the journal does not know (restored, copied in, written by an offline tool) | an entry with its ranges, reported by size (section 9.2) |
+| A live sstable the journal does not know (restored, copied in, written by an offline tool) | an entry with its ranges, reported not indexed whatever its size: nothing says that another replica has its rows |
+| A live sstable with the id of a known one and another length or check value | both rows above: the known one is gone, the live one is not known |
 | A known sstable that is gone, with no `replace`, `drop` or truncate marker that names it | a checked range entry from its first to its last token, incomplete |
 
 10. If a truncate marker exists, finish it or clear it (section 12).
@@ -1029,14 +1029,48 @@ If no shard can be read, the index is discarded and built.
 record explains: the ranges are not indexed until a build of about the whole node ends. The online
 `nodetool upgradesstables` and `scrub` are recorded as any rewrite.
 
-**Before the startup is built.** The creation of an index writes its journal, whose first checkpoint names its shards,
-of generation 1, that generation as *building* and the whole ring as pending; it then records the flushes and the other
-changes of the sstables and the builds. Until the startup reads it, opening the index deletes the
-`json_index/<nonce>/` left by an earlier start, its journal included, and creates empty shards. The startup removes
-that deletion: a shard directory that no journal record names is deleted, never adopted. Whether the index is queryable
-does not depend on the state of the generation in the journal: the index of an empty table is, once its shards are open
-and the writes that started before have ended. While the journal is unavailable the index is reported as failed, and it
-is built again once a copy is written.
+**What the startup does until the checked build and the rebuild of a lost journal exist.** The shards open on the thread
+that opens the table, before the commit log replay, and the builds asked for wait until the node has started. The index
+answers as soon as nothing is pending that it waits for.
+
+- *Ranges to check.* No build removes a document, so a shard whose slice meets a checked range entry is replaced by an
+  empty one with a plain range entry, and built. So is one that meets the entry of a truncate, which may have stopped
+  before the shard was emptied. The entries of an sstable go from its first to its last token: **one sstable that covers
+  the whole ring means every shard**, as in a table that a compaction has just rewritten.
+- *A lost or stale journal.* The files of the index are deleted, and the whole table is built.
+- *What it says.* Each shard replaced, and an index built again, is a warning in the log with its reason, and counts in
+  `StartupRebuilds`; `RowsReadByBuilds` tells how much the builds have read. A restart that resumes a first build, or the
+  build of an sstable received, is neither.
+- *Which queries are refused.* As before the stop, but for `nodetool rebuild`: its cause is that of the operations
+  reported by range, so what it left to build is refused by range after a restart. Only the small sstables of a repair
+  are answered without: an import, however small, and an sstable the journal does not know are refused by node.
+- *A change of the table without its record* leaves the whole ring to check: the next start empties every shard. That
+  entry is waited for as a note. While the journal is unavailable it stays in memory, and the first files written again
+  have it. A crash before that loses it: the start then judges by the sstables that came and went, which shows a rewrite,
+  a drop, a stream and an import, and by the epochs that no record ended.
+- *An index that stops being the document index* takes no write from then on: its shards close and their files are
+  deleted, and it is built from the table if it becomes the document index again. The same entry is in the journal before
+  the first write it does not take, for a node that stops before the files are deleted. No build ends that entry.
+- *Shards emptied without a record.* `nodetool rebuild_index` fails, and empties nothing, while the journal cannot record
+  it. A truncate empties the shards all the same, and their commits, that one and the later ones, name the sequence of
+  its record: a journal that lacks it is older than the shards, so the whole table is built.
+- *Several directories of one shard*, as a data directory copied to another one leaves: the one with the highest pair
+  (boot counter, journal sequence) in its commit is opened.
+- *A stop during a compaction* costs no build: its record is durable before it commits, and the live sstables tell
+  whether it did. Without the record, as when the disk of the journal does not answer in time or the compaction commits
+  after the index has closed, its inputs are gone unexplained: the shards that they meet are emptied.
+- *A stop during a stream or an import* costs no build either, but between its record and its commit: the sstables of the
+  stream are gone at the start, and nothing says that no build has read them, so the shards that they meet are emptied.
+  Those of an import that were moved are live, and are built.
+- *Directories.* The files of a shard emptied are deleted. Those of a shard that cannot be read, that the journal does
+  not name, or that is an older copy, go to `orphaned/`, where nothing deletes them yet.
+- *Documents of an open epoch whose write the commit log has lost* are placeholders until the background task of
+  [section 6.5](04-WRITE-PATH.md), which starts after the replay, or `nodetool rebuild_index` has read their rows again.
+- *An index opened on a node that has started* begins from empty files: writes have reached the table without it.
+
+Whether the index is queryable does not depend on the state of the generation in the journal. While the journal is
+unavailable the index is reported as failed. If the journal of a start cannot be written, the index stays failed until
+the next one, which finds the files as they were.
 
 ### 9.4 Path indexes and generations
 
