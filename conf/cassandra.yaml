@@ -1948,6 +1948,8 @@ transparent_data_encryption_options:
   # count_max_rows: 1000
   ## A slow replica is replaced for its ranges only while at most this many replicas owe an answer.
   # search_max_moved: 2
+  ## After how long a sorted query or a count replaces a slow replica when none has answered it yet.
+  # search_move_after: 3s
   ## Largest number of keys read in one batch of completion reads.
   # fetch_window: 128
   ## Memory of all the requests this node coordinates, and of the entries of the sorted searches it runs for any

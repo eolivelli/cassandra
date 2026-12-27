@@ -70,7 +70,10 @@ final class SortMerge<R>
         /**
          * Searches several replicas and waits for all. The tokens that one of them does not answer for are given to
          * others, which are numbered after those there.
+         *
+         * @return null when the search can end without the answers, never for a page
          */
+        @Nullable
         Answers search(List<Request> requests);
     }
 
@@ -119,6 +122,14 @@ final class SortMerge<R>
             this.replica = replica;
             this.continueAfter = continueAfter;
             this.maxEntries = maxEntries;
+        }
+
+        /**
+         * @return a request that one answer ends
+         */
+        static Request whole(int replica)
+        {
+            return new Request(replica, null, 0);
         }
     }
 

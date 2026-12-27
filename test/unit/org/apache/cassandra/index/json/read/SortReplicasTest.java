@@ -66,7 +66,7 @@ public class SortReplicasTest
     private static final InetAddressAndPort D = endpoint(4);
     private static final InetAddressAndPort E = endpoint(5);
 
-    private static InetAddressAndPort endpoint(int number)
+    static InetAddressAndPort endpoint(int number)
     {
         try
         {
@@ -271,47 +271,124 @@ public class SortReplicasTest
         assertThat(sent(1)).isEqualTo(Map.of(B, TokenIntervals.of(0, 9), C, TokenIntervals.of(10, 19)));
     }
 
-    /** The coordinator gives up a slow one early only when another can take its place, and once. */
-    @Test
-    public void slowReplicaIsReplacedOnce()
+    private Map<InetAddressAndPort, TokenIntervals> replace(SortReplicas.Request request, TokenIntervals tokens,
+                                                            RequestFailureReason reason)
     {
-        run(replicas(List.of(range(0, 9, 1, A, B, C), range(10, 19, 1, D)), request -> {
-            if (sent.size() == 1)
-                assertThat(replacements.canReplace(Arrays.asList(null, null))).containsExactly(true, false);
-            else
-                assertThat(replacements.canReplace(Arrays.asList((SortReplicas.Answer) null))).containsExactly(false);
-            return request.endpoint.equals(A) ? failed(TIMEOUT) : null;
-        }));
-        assertThat(sent(1)).isEqualTo(Map.of(B, TokenIntervals.of(0, 9)));
+        List<SortReplicas.Request> requests = replacements.replace(request, tokens, reason);
+        if (requests == null)
+            return null;
+        Map<InetAddressAndPort, TokenIntervals> given = new HashMap<>();
+        for (SortReplicas.Request substitute : requests)
+        {
+            assertThat(substitute.isSubstitute).isTrue();
+            assertThat(substitute.continueAfter).isNull();
+            assertThat(substitute.maxEntries).isEqualTo(request.maxEntries);
+            given.put(substitute.endpoint, substitute.tokens);
+        }
+        return given;
+    }
 
-        // the last reason counts
+    /** Others, each once, as long as one is left for all the tokens. */
+    @Test
+    public void slowReplicaIsReplaced()
+    {
+        TokenIntervals tokens = TokenIntervals.of(0, 9);
+        run(replicas(List.of(range(0, 9, 1, A, B, C), range(10, 19, 1, D)), request -> {
+            if (request.endpoint.equals(D))
+            {
+                assertThat(replace(request, request.tokens, TIMEOUT)).isNull();
+                return null;
+            }
+            assertThat(replace(request, tokens, TIMEOUT)).isEqualTo(Map.of(B, tokens));
+            assertThat(replace(request, tokens, TIMEOUT)).isEqualTo(Map.of(C, tokens));
+            assertThat(replace(request, tokens, TIMEOUT)).isNull();
+            return null;
+        }));
+        // nobody has the last tokens: nothing is given
+        run(replicas(List.of(range(0, 9, 1, A, B), range(10, 19, 1, A)), request -> {
+            assertThat(replace(request, request.tokens, TIMEOUT)).isNull();
+            assertThat(replace(request, tokens, TIMEOUT)).isEqualTo(Map.of(B, tokens));
+            return null;
+        }));
+        // each for other tokens, and one that has just failed only when no other is left
+        run(replicas(List.of(range(0, 9, 1, A, B, C), range(10, 19, 1, A, B)), request -> {
+            replacements.failed(request, TIMEOUT);
+            List<SortReplicas.Request> given = replacements.replace(request, tokens, TIMEOUT);
+            replacements.failed(given.get(0), INDEX_NOT_AVAILABLE);
+            replacements.discard(given.get(0));
+            assertThat(replace(request, request.tokens, TIMEOUT))
+                .isEqualTo(Map.of(C, tokens, B, TokenIntervals.of(10, 19)));
+            return null;
+        }));
+    }
+
+    /** The third replica can take the place of one of the two others only, until it is not needed there. */
+    @Test
+    public void slowReplicasWithOneReplacement()
+    {
+        TokenIntervals tokens = TokenIntervals.of(0, 9);
+        List<SortReplicas.Request> asked = new ArrayList<>();
+        run(replicas(List.of(range(0, 9, 2, A, B, C)), request -> {
+            asked.add(request);
+            if (asked.size() == 2)
+            {
+                List<SortReplicas.Request> given = replacements.replace(asked.get(0), tokens, TIMEOUT);
+                assertThat(given).extracting(substitute -> substitute.endpoint).containsExactly(C);
+                assertThat(replace(asked.get(1), tokens, TIMEOUT)).isNull();
+                replacements.discard(given.get(0));
+                assertThat(replace(asked.get(1), tokens, TIMEOUT)).isEqualTo(Map.of(C, tokens));
+            }
+            return null;
+        }));
+    }
+
+    /** Which failures of a request, or of one that took its place, another replica may not have. */
+    @Test
+    public void failuresWithoutAReplacement()
+    {
+        run(replicas(List.of(range(0, 9, 1, A, B, C, D)), request -> {
+            assertThat(replace(request, request.tokens, READ_TOO_MANY_TOMBSTONES)).isNull();
+            // decided when all that are asked at once have answered
+            assertThat(replace(request, request.tokens, INDEX_OVERLOADED)).isNull();
+            SortReplicas.Request second = replacements.replace(request, request.tokens, TIMEOUT).get(0);
+            SortReplicas.Request third = replacements.replace(second, second.tokens, INDEX_OVERLOADED).get(0);
+            assertThat(replace(third, third.tokens, INDEX_OVERLOADED)).isNull();
+            assertThat(replace(third, third.tokens, TIMEOUT)).isEqualTo(Map.of(D, request.tokens));
+            return null;
+        }));
+    }
+
+    /** Their answers are used as if they had been asked now, what they leave out included. */
+    @Test
+    public void answersOfSubstitutes()
+    {
+        TokenIntervals tokens = TokenIntervals.of(0, 99);
+        TokenIntervals lacking = TokenIntervals.of(20, 49);
+        SortReplicas replicas = replicas(List.of(range(0, 99, 1, A, B, C, D)), request -> {
+            if (request.endpoint.equals(D))
+                return null;
+            SortReplicas.Request second = replacements.replace(request, tokens, TIMEOUT).get(0);
+            SortReplicas.Request third = replacements.replace(second, lacking, INDEX_NOT_AVAILABLE).get(0);
+            assertThat(third.tokens).isEqualTo(lacking);
+            SortReplicas.Substitute last = new SortReplicas.Substitute(third, failed(INDEX_BUILD_IN_PROGRESS));
+            SortReplicas.Answer partial = new SortReplicas.Answer(indexed(lacking).answer, null, List.of(last));
+            return new SortReplicas.Answer(null, TIMEOUT, List.of(new SortReplicas.Substitute(second, partial)));
+        });
+        run(replicas);
+        assertThat(sent).hasSize(2);
+        assertThat(sent(1)).isEqualTo(Map.of(D, lacking));
+    }
+
+    /** The last reason counts. */
+    @Test
+    public void reasonOfTheLastReplica()
+    {
         assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 1, A, B)), request ->
             failed(request.endpoint.equals(A) ? TIMEOUT : INDEX_NOT_AVAILABLE))))
         .isInstanceOf(ReadFailureException.class);
         assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 1, A, B)), request ->
             failed(request.endpoint.equals(A) ? INDEX_NOT_AVAILABLE : TIMEOUT))))
         .isInstanceOf(ReadTimeoutException.class);
-    }
-
-    /** The third replica can take the place of one of the two others only. */
-    @Test
-    public void slowReplicasWithOneReplacement()
-    {
-        TokenIntervals half = TokenIntervals.of(0, 4);
-        run(replicas(List.of(range(0, 9, 2, A, B, C)), request -> {
-            assertThat(replacements.canReplace(Arrays.asList(null, null))).containsExactly(true, false);
-            // the tokens that an answer leaves to others count first
-            assertThat(replacements.canReplace(Arrays.asList(null, indexed(half)))).containsExactly(false, false);
-            assertThat(replacements.canReplace(Arrays.asList(failed(TIMEOUT), null))).containsExactly(false, false);
-            assertThat(replacements.canReplace(Arrays.asList(null, indexed(TokenIntervals.NONE))))
-                .containsExactly(true, false);
-            return null;
-        }));
-        // each for other tokens
-        run(replicas(List.of(range(0, 9, 1, A, C), range(10, 19, 1, B, C)), request -> {
-            assertThat(replacements.canReplace(Arrays.asList(null, null))).containsExactly(true, true);
-            return null;
-        }));
     }
 
     /** As many copies in each datacenter as the level reads there, whichever replica is near, also after a failure. */

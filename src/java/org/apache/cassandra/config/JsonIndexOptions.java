@@ -273,6 +273,12 @@ public class JsonIndexOptions
     /** Replicas that owe an answer to a query, up to which the ranges of a slow one are moved to others. */
     public volatile int search_max_moved = 2;
 
+    /**
+     * After how long a replica that was asked for some ranges first is slow while none has answered the statement: at
+     * most a third of its timeout.
+     */
+    public volatile DurationSpec.LongMillisecondsBound search_move_after = new DurationSpec.LongMillisecondsBound("3s");
+
     /** Largest number of keys read in one batch of completion reads. */
     public volatile int fetch_window = 128;
 
@@ -468,6 +474,7 @@ public class JsonIndexOptions
         checkPositive("max_recheck_bytes", max_recheck_bytes);
         checkRange("count_max_rows", count_max_rows, 1, Integer.MAX_VALUE);
         checkRange("search_max_moved", search_max_moved, 0, Integer.MAX_VALUE);
+        checkPositive("search_move_after", search_move_after);
         checkRange("fetch_window", fetch_window, 1, Integer.MAX_VALUE);
         // the least that a read reserves
         if (search_space.toBytes() < 64 * 1024)

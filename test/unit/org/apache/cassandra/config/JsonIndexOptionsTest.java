@@ -58,8 +58,9 @@ public class JsonIndexOptionsTest
 
     /** Documented settings that this release does not have. */
     private static final Pattern NOT_IN_THIS_RELEASE =
-        Pattern.compile("generation_build_.*|search_(?!space$|merge_space$|max_moved$|queue_timeout$|threads$|" +
-                        "max_concurrent$|max_limit$|max_statements$).*|fetch_margin|fetch_min_time|aggregation_.*|verify_max_rows|" +
+        Pattern.compile("generation_build_.*|search_(?!space$|merge_space$|max_moved$|move_after$|queue_timeout$|" +
+                        "threads$|max_concurrent$|max_limit$|max_statements$).*|fetch_margin|fetch_min_time|" +
+                        "aggregation_.*|verify_max_rows|" +
                         "vector_.*|" +
                         // patterns: the parser refuses them until their settings exist
                         "max_pattern_bytes|max_filter_patterns|max_pattern_terms");
@@ -330,6 +331,7 @@ public class JsonIndexOptionsTest
         assertInvalid("refresh_interval_ms", 5001, "json_index.refresh_max_interval_ms must be at least refresh_interval_ms (5001), but was 5000");
         assertInvalid("refresh_wait_delay_ms", 1001, "json_index.refresh_wait_delay_ms must be between 0 and 1000, but was 1001");
         assertInvalid("max_recheck_bytes", "0MiB", "json_index.max_recheck_bytes must be positive, but was 0MiB");
+        assertInvalid("search_move_after", "0s", "json_index.search_move_after must be at least 1ms, but was 0s");
         assertInvalid("search_threads", 0, "json_index.search_threads must be at least 1, but was 0");
         assertInvalid("search_max_concurrent", 0, "json_index.search_max_concurrent must be at least 1, but was 0");
         assertInvalid("search_max_limit", 0, "json_index.search_max_limit must be at least 1, but was 0");

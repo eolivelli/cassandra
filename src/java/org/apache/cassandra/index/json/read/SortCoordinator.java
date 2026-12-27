@@ -189,19 +189,17 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     public List<SortReplicas.Answer> search(List<SortReplicas.Request> asked,
                                             SortReplicas.Replacements replacements)
     {
-        long deadline = deadline();
+        return requests.send(asked, this::message, replacements, deadline(), null);
+    }
+
+    private SortRequest message(SortReplicas.Request request, int parts)
+    {
+        // half of what is left, for the rows of the entries
+        long maxBytes = Math.max(1, memory.free() / 2 / parts);
         long elapsedNanos = Math.max(0, preciseTime.now() - requestTime.startedAtNanos());
-        List<SortRequest> messages = new ArrayList<>(asked.size());
-        for (SortReplicas.Request request : asked)
-        {
-            // half of what is left, for the rows of the entries
-            long maxBytes = Math.max(1, memory.free() / 2 / asked.size());
-            messages.add(new SortRequest(TimeUUID.Generator.nextTimeUUID(), table.id,
-                                         expression.getValue().duplicate(), request.tokens, pageStart,
-                                         request.continueAfter, request.maxEntries, maxBytes,
-                                         request.acceptIncomplete, range.nowInSec(), elapsedNanos));
-        }
-        return requests.send(asked, messages, replacements, deadline, Integer.MAX_VALUE);
+        return new SortRequest(TimeUUID.Generator.nextTimeUUID(), table.id, expression.getValue().duplicate(),
+                               request.tokens, pageStart, request.continueAfter, request.maxEntries, maxBytes,
+                               request.acceptIncomplete, range.nowInSec(), elapsedNanos);
     }
 
     /**

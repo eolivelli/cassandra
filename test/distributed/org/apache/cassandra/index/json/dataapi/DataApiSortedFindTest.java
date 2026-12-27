@@ -306,7 +306,7 @@ public class DataApiSortedFindTest extends DataApiClusterTester
         }
     }
 
-    /** Its ranges are searched on the others: once half of the time is over, or as soon as it is known to be down. */
+    /** Its ranges are searched on the others: soon after they have answered, or as soon as it is known to be down. */
     @Test
     public void testReplicaThatDoesNotAnswer() throws Exception
     {
@@ -329,7 +329,10 @@ public class DataApiSortedFindTest extends DataApiClusterTester
         SortsInProgress.assertNone(cluster);
         slow.off();
 
-        cluster.get(1).runOnInstance(() -> DatabaseDescriptor.setRangeRpcTimeout(120_000));
+        cluster.get(1).runOnInstance(() -> {
+            DatabaseDescriptor.setRangeRpcTimeout(120_000);
+            DatabaseDescriptor.getRawConfig().json_index.search_max_moved = 0;
+        });
         CountDownLatch asked = new CountDownLatch(1);
         cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_REQ.id).to(2).messagesMatching((from, to, message) -> {
             asked.countDown();
@@ -348,6 +351,23 @@ public class DataApiSortedFindTest extends DataApiClusterTester
         {
             executor.shutdown();
         }
+        SortsInProgress.assertNone(cluster);
+    }
+
+    /** Those asked in their place are as slow: the first ones have the time that they need. */
+    @Test
+    public void testReplicasThatNeedMostOfTheTime()
+    {
+        awaitShown();
+        searchQuorum(false);
+        List<String> expected = sorted(clients.get(0), 1).subList(0, 25);
+        IMessageFilters.Filter slow = cluster.filters().verbs(Verb.JSON_INDEX_SEARCH_RSP.id).from(2, 3, 4)
+                                             .messagesMatching((from, to, message) -> {
+                                                 Uninterruptibles.sleepUninterruptibly(6, TimeUnit.SECONDS);
+                                                 return false;
+                                             }).drop();
+        assertThat(first25()).isEqualTo(expected);
+        slow.off();
         SortsInProgress.assertNone(cluster);
     }
 

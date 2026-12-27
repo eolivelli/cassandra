@@ -21,6 +21,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,23 +60,36 @@ final class SortReplicas implements SortMerge.Replicas
         /**
          * Sends every request and waits for the answers.
          *
-         * @param replacements tells which of the slow replicas need not be waited for
-         * @return the answer of each request, in the same order
+         * @param replacements gives the requests to send in place of those that are slow or fail
+         * @return the answer of each request, in the same order; null when the search can end without them
          * @throws ReadTimeoutException if the time of the query is over
          */
+        @Nullable
         List<Answer> search(List<Request> requests, Replacements replacements);
     }
 
-    /** The replicas that are left for the requests of a call. */
+    /** The replicas that are left while a {@link Transport} waits. Used by the thread that waits. */
     interface Replacements
     {
         /**
-         * @param answers those of the requests, in the same order, null for one that has not come
-         * @return for each request without an answer, whether other replicas can search all its tokens: besides those
-         * that the answers leave to them, and those of the requests before it for which it is so. One that took the
-         * place of a slow replica is not replaced when it is slow too
+         * The replica is the last choice for other tokens from now on.
          */
-        boolean[] canReplace(List<Answer> answers);
+        void failed(Request request, RequestFailureReason reason);
+
+        /**
+         * Gives tokens of a request to replicas that did not have them.
+         *
+         * @param reason why others are to search them, a timeout for a request that is only slow
+         * @return requests that have all the tokens, null when no replica is left for some of them or when no other one
+         * is to be asked after such a failure: what the request answers is then its {@link Answer}
+         */
+        @Nullable
+        List<Request> replace(Request request, TokenIntervals tokens, RequestFailureReason reason);
+
+        /**
+         * Takes the tokens back that {@link #replace} gave to a request, whose answer is not used.
+         */
+        void discard(Request request);
     }
 
     static final class Request
@@ -87,6 +101,9 @@ final class SortReplicas implements SortMerge.Replicas
         final int maxEntries;
         /** Whether the tokens whose index may lack a few rows are searched, as no other replica has them complete. */
         final boolean acceptIncomplete;
+        /** Whether it takes the place of another one that a {@link Transport} waited for. */
+        final boolean isSubstitute;
+        private final boolean isAfterOverload;
 
         private Request(Attempt attempt, @Nullable SortPosition continueAfter, int maxEntries)
         {
@@ -95,6 +112,20 @@ final class SortReplicas implements SortMerge.Replicas
             this.continueAfter = continueAfter;
             this.maxEntries = maxEntries;
             this.acceptIncomplete = attempt.acceptIncomplete;
+            this.isSubstitute = false;
+            this.isAfterOverload = attempt.isAfterOverload;
+        }
+
+        /** From the start, as what the other replica has sent means nothing on this one. */
+        private Request(InetAddressAndPort endpoint, TokenIntervals tokens, int maxEntries, boolean isAfterOverload)
+        {
+            this.endpoint = endpoint;
+            this.tokens = tokens;
+            this.continueAfter = null;
+            this.maxEntries = maxEntries;
+            this.acceptIncomplete = false;
+            this.isSubstitute = true;
+            this.isAfterOverload = isAfterOverload;
         }
     }
 
@@ -105,11 +136,37 @@ final class SortReplicas implements SortMerge.Replicas
         final SortAnswer answer;
         @Nullable
         final RequestFailureReason failure;
+        /**
+         * Those that {@link Replacements#replace} gave for the tokens that the replica does not answer for: all of
+         * them after a failure, else those that the answer excludes. Null when others are still to be found.
+         */
+        @Nullable
+        final List<Substitute> substitutes;
 
         Answer(@Nullable SortAnswer answer, @Nullable RequestFailureReason failure)
         {
+            this(answer, failure, null);
+        }
+
+        Answer(@Nullable SortAnswer answer, @Nullable RequestFailureReason failure,
+               @Nullable List<Substitute> substitutes)
+        {
             this.answer = answer;
             this.failure = failure;
+            this.substitutes = substitutes;
+        }
+    }
+
+    /** A request that took the place of another one, and its answer. */
+    static final class Substitute
+    {
+        final Request request;
+        final Answer answer;
+
+        Substitute(Request request, Answer answer)
+        {
+            this.request = request;
+            this.answer = answer;
         }
     }
 
@@ -172,19 +229,18 @@ final class SortReplicas implements SortMerge.Replicas
         TokenIntervals tokens;
         /** Whether it took the place of a replica that had no room. */
         final boolean isAfterOverload;
-        /** Whether it took the place of a replica that did not answer in time. */
-        final boolean isAfterTimeout;
         final boolean acceptIncomplete;
         /** The documents that it could not sort: each answer counts them again. */
         long leftOut;
+        /** The answer to its first request, when it came before {@link SortMerge} knew of the replica. */
+        @Nullable
+        Answer first;
 
-        Attempt(InetAddressAndPort endpoint, TokenIntervals tokens, boolean isAfterOverload, boolean isAfterTimeout,
-                boolean acceptIncomplete)
+        Attempt(InetAddressAndPort endpoint, TokenIntervals tokens, boolean isAfterOverload, boolean acceptIncomplete)
         {
             this.endpoint = endpoint;
             this.tokens = tokens;
             this.isAfterOverload = isAfterOverload;
-            this.isAfterTimeout = isAfterTimeout;
             this.acceptIncomplete = acceptIncomplete;
         }
     }
@@ -238,7 +294,7 @@ final class SortReplicas implements SortMerge.Replicas
             for (int copy = 0; copy < range.copies; copy++)
                 assign(range, range.tokens, assignment, null);
         }
-        return add(assignment, false, false);
+        return add(assignment, false);
     }
 
     /** The tokens given to each replica at once. */
@@ -258,19 +314,8 @@ final class SortReplicas implements SortMerge.Replicas
     private void assign(RingRange range, TokenIntervals tokens, Assignment assignment,
                         @Nullable RequestFailureReason reason)
     {
-        TokenIntervals left = tokens;
         List<InetAddressAndPort> candidates = byPreference(range.candidates);
-        for (InetAddressAndPort candidate : candidates)
-        {
-            TokenIntervals before = range.given.getOrDefault(candidate, TokenIntervals.NONE);
-            TokenIntervals taken = ReadRanges.difference(left, before);
-            if (taken.intervals().isEmpty())
-                continue;
-            range.given.put(candidate, union(before, taken));
-            used.putIfAbsent(candidate, used.size());
-            assignment.complete.computeIfAbsent(candidate, c -> new ArrayList<>()).addAll(taken.intervals());
-            left = ReadRanges.intersection(left, before);
-        }
+        TokenIntervals left = assignComplete(range, tokens, candidates, assignment);
         for (InetAddressAndPort candidate : candidates)
         {
             TokenIntervals incomplete = range.incomplete.getOrDefault(candidate, TokenIntervals.NONE);
@@ -283,6 +328,27 @@ final class SortReplicas implements SortMerge.Replicas
         }
         if (!left.intervals().isEmpty())
             throw failure(reason);
+    }
+
+    /**
+     * @return the tokens that every candidate had
+     */
+    private TokenIntervals assignComplete(RingRange range, TokenIntervals tokens, List<InetAddressAndPort> candidates,
+                                          Assignment assignment)
+    {
+        TokenIntervals left = tokens;
+        for (InetAddressAndPort candidate : candidates)
+        {
+            TokenIntervals before = range.given.getOrDefault(candidate, TokenIntervals.NONE);
+            TokenIntervals taken = ReadRanges.difference(left, before);
+            if (taken.intervals().isEmpty())
+                continue;
+            range.given.put(candidate, union(before, taken));
+            used.putIfAbsent(candidate, used.size());
+            assignment.complete.computeIfAbsent(candidate, c -> new ArrayList<>()).addAll(taken.intervals());
+            left = ReadRanges.intersection(left, before);
+        }
+        return left;
     }
 
     /**
@@ -311,23 +377,49 @@ final class SortReplicas implements SortMerge.Replicas
         return TokenIntervals.of(all);
     }
 
-    private List<Double> add(Assignment assignment, boolean isAfterOverload, boolean isAfterTimeout)
+    private List<Double> add(Assignment assignment, boolean isAfterOverload)
     {
         List<Double> shares = new ArrayList<>();
-        add(assignment.complete, isAfterOverload, isAfterTimeout, false, shares);
-        add(assignment.incomplete, isAfterOverload, isAfterTimeout, true, shares);
+        add(assignment.complete, isAfterOverload, false, shares);
+        add(assignment.incomplete, isAfterOverload, true, shares);
         return shares;
     }
 
     private void add(Map<InetAddressAndPort, List<TokenIntervals.Interval>> assigned, boolean isAfterOverload,
-                     boolean isAfterTimeout, boolean acceptIncomplete, List<Double> shares)
+                     boolean acceptIncomplete, List<Double> shares)
     {
         for (Map.Entry<InetAddressAndPort, List<TokenIntervals.Interval>> replica : assigned.entrySet())
         {
             TokenIntervals tokens = TokenIntervals.of(replica.getValue());
-            attempts.add(new Attempt(replica.getKey(), tokens, isAfterOverload, isAfterTimeout, acceptIncomplete));
-            shares.add(size(tokens) / RING);
+            attempts.add(new Attempt(replica.getKey(), tokens, isAfterOverload, acceptIncomplete));
+            shares.add(share(tokens));
         }
+    }
+
+    /**
+     * The requests of the substitutes are among those of {@link SortMerge} from now on, their answers known.
+     *
+     * @return the part of the ring of each
+     */
+    private List<Double> adopt(List<Substitute> substitutes)
+    {
+        List<Double> shares = new ArrayList<>(substitutes.size());
+        for (Substitute substitute : substitutes)
+        {
+            Request request = substitute.request;
+            Attempt attempt = new Attempt(request.endpoint, request.tokens, request.isAfterOverload,
+                                          request.acceptIncomplete);
+            attempt.first = substitute.answer;
+            attempts.add(attempt);
+            shares.add(share(request.tokens));
+        }
+        return shares;
+    }
+
+    /** @return the part of the ring that the tokens are */
+    static double share(TokenIntervals tokens)
+    {
+        return size(tokens) / RING;
     }
 
     private static double size(TokenIntervals tokens)
@@ -339,6 +431,7 @@ final class SortReplicas implements SortMerge.Replicas
     }
 
     @Override
+    @Nullable
     public SortMerge.Answers search(List<SortMerge.Request> asked)
     {
         List<Request> requests = new ArrayList<>(asked.size());
@@ -347,7 +440,9 @@ final class SortReplicas implements SortMerge.Replicas
             Attempt attempt = attempts.get(request.replica);
             requests.add(new Request(attempt, request.continueAfter, request.maxEntries));
         }
-        List<Answer> received = transport.search(requests, answers -> canReplace(asked, answers));
+        List<Answer> received = send(asked, requests);
+        if (received == null)
+            return null;
         // all of them first, so that no token is given to a replica that has just failed or left it out
         List<RequestFailureReason> reasons = new ArrayList<>(asked.size());
         for (int i = 0; i < asked.size(); i++)
@@ -356,7 +451,7 @@ final class SortReplicas implements SortMerge.Replicas
             RequestFailureReason reason = received.get(i).failure;
             if (reason == null && !isAdvancing(requests.get(i), received.get(i).answer))
             {
-                logger.warn("The JSON index of {} answered a sorted search without a step after its start",
+                logger.warn("The JSON index of {} answered a search without a step after its start",
                             attempt.endpoint);
                 reason = RequestFailureReason.INDEX_NOT_AVAILABLE;
             }
@@ -381,7 +476,8 @@ final class SortReplicas implements SortMerge.Replicas
                 boolean isOverloaded = reason == RequestFailureReason.INDEX_OVERLOADED;
                 if (!isServedByOthers(reason) || isOverloaded && attempt.isAfterOverload)
                     throw failure(reason);
-                added.addAll(replace(attempt, attempt.tokens, reason));
+                List<Substitute> substitutes = received.get(i).failure == null ? null : received.get(i).substitutes;
+                added.addAll(substitutes != null ? adopt(substitutes) : replace(attempt, attempt.tokens, reason));
                 answers.add(null);
                 continue;
             }
@@ -389,10 +485,40 @@ final class SortReplicas implements SortMerge.Replicas
                 lacksReceivedRows |= report.scope == SortAnswer.Scope.ALL_QUERIES;
             attempt.leftOut = Math.max(attempt.leftOut,
                                        answer.notes.getOrDefault(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, 0L));
-            added.addAll(replaceExcluded(attempt, answer));
+            added.addAll(replaceExcluded(attempt, answer, received.get(i).substitutes));
             answers.add(attempt.tokens.intervals().isEmpty() ? null : answer);
         }
         return new SortMerge.Answers(answers, added);
+    }
+
+    /**
+     * @return the answers of the requests, in the same order, those that are known already included
+     */
+    @Nullable
+    private List<Answer> send(List<SortMerge.Request> asked, List<Request> requests)
+    {
+        List<Answer> answers = new ArrayList<>(requests.size());
+        List<Request> unknown = new ArrayList<>(requests.size());
+        for (int i = 0; i < requests.size(); i++)
+        {
+            Attempt attempt = attempts.get(asked.get(i).replica);
+            answers.add(attempt.first);
+            if (attempt.first == null)
+                unknown.add(requests.get(i));
+            attempt.first = null;
+        }
+        if (unknown.isEmpty())
+            return answers;
+        List<Answer> received = transport.search(unknown, new RangeReplacements());
+        if (received == null)
+            return null;
+        Iterator<Answer> next = received.iterator();
+        for (int i = 0; i < answers.size(); i++)
+        {
+            if (answers.get(i) == null)
+                answers.set(i, next.next());
+        }
+        return answers;
     }
 
     private void rememberIncomplete(Attempt attempt, SortAnswer answer)
@@ -404,7 +530,7 @@ final class SortReplicas implements SortMerge.Replicas
         {
             if (report.reason != SortAnswer.Reason.INCOMPLETE)
                 continue;
-            for (RingRange range : rangesOf(attempt))
+            for (RingRange range : rangesOf(attempt.endpoint))
             {
                 TokenIntervals part = ReadRanges.intersection(ReadRanges.intersection(range.tokens, report.tokens),
                                                               attempt.tokens);
@@ -414,12 +540,12 @@ final class SortReplicas implements SortMerge.Replicas
         }
     }
 
-    /** Gives the tokens that a replica left out to others. */
-    private List<Double> replaceExcluded(Attempt attempt, SortAnswer answer)
+    /** Gives the tokens that a replica left out to others, unless substitutes have them. */
+    private List<Double> replaceExcluded(Attempt attempt, SortAnswer answer, @Nullable List<Substitute> substitutes)
     {
         if (answer.excluded.isEmpty())
             return List.of();
-        TokenIntervals excluded = excluded(attempt, answer);
+        TokenIntervals excluded = excluded(attempt.tokens, answer);
         RequestFailureReason reason = null;
         for (SortAnswer.Report report : answer.excluded)
         {
@@ -428,14 +554,15 @@ final class SortReplicas implements SortMerge.Replicas
             failures.put(attempt.endpoint, reason);
         }
         attempt.tokens = ReadRanges.difference(attempt.tokens, excluded);
-        return replace(attempt, excluded, reason);
+        return substitutes != null ? adopt(substitutes) : replace(attempt, excluded, reason);
     }
 
-    private static TokenIntervals excluded(Attempt attempt, SortAnswer answer)
+    /** @return those of the tokens that the answer leaves out */
+    static TokenIntervals excluded(TokenIntervals tokens, SortAnswer answer)
     {
         TokenIntervals excluded = TokenIntervals.NONE;
         for (SortAnswer.Report report : answer.excluded)
-            excluded = union(excluded, ReadRanges.intersection(attempt.tokens, report.tokens));
+            excluded = union(excluded, ReadRanges.intersection(tokens, report.tokens));
         return excluded;
     }
 
@@ -480,86 +607,78 @@ final class SortReplicas implements SortMerge.Replicas
     }
 
     /** Two ranges can have the same tokens, one for each datacenter: a replica is a candidate of one of them. */
-    private List<RingRange> rangesOf(Attempt attempt)
+    private List<RingRange> rangesOf(InetAddressAndPort endpoint)
     {
         List<RingRange> of = new ArrayList<>();
         for (RingRange range : ranges)
         {
-            if (range.candidates.contains(attempt.endpoint))
+            if (range.candidates.contains(endpoint))
                 of.add(range);
         }
         return of;
     }
 
-    /** @see Replacements#canReplace */
-    private boolean[] canReplace(List<SortMerge.Request> asked, List<Answer> answers)
+    private final class RangeReplacements implements Replacements
     {
-        // by range, the tokens of each replica that are not to be given to it any more
-        Map<RingRange, Map<InetAddressAndPort, TokenIntervals>> given = new HashMap<>();
-        for (RingRange range : ranges)
-            given.put(range, new HashMap<>(range.given));
-        for (int i = 0; i < asked.size(); i++)
+        @Override
+        public void failed(Request request, RequestFailureReason reason)
         {
-            Answer answer = answers.get(i);
-            if (answer == null)
-                continue;
-            Attempt attempt = attempts.get(asked.get(i).replica);
-            reserve(attempt, answer.answer == null ? attempt.tokens : excluded(attempt, answer.answer), given, false);
+            failures.put(request.endpoint, reason);
+            failed.add(request.endpoint);
         }
-        boolean[] canReplace = new boolean[asked.size()];
-        for (int i = 0; i < asked.size(); i++)
-        {
-            Attempt attempt = attempts.get(asked.get(i).replica);
-            canReplace[i] = answers.get(i) == null
-                            && !attempt.isAfterTimeout
-                            && reserve(attempt, attempt.tokens, given, true);
-        }
-        return canReplace;
-    }
 
-    /**
-     * Counts tokens of a replica as given to others.
-     *
-     * @param allOrNothing whether nothing is given when no replica is left for some of them
-     * @return whether there is another replica for all of them
-     */
-    private boolean reserve(Attempt attempt,
-                            TokenIntervals tokens,
-                            Map<RingRange, Map<InetAddressAndPort, TokenIntervals>> given,
-                            boolean allOrNothing)
-    {
-        boolean isComplete = true;
-        Map<RingRange, Map<InetAddressAndPort, TokenIntervals>> changed = new HashMap<>();
-        for (RingRange range : rangesOf(attempt))
+        @Override
+        @Nullable
+        public List<Request> replace(Request request, TokenIntervals tokens, RequestFailureReason reason)
         {
-            TokenIntervals left = ReadRanges.intersection(range.tokens, tokens);
-            Map<InetAddressAndPort, TokenIntervals> ofRange = new HashMap<>(given.get(range));
-            for (InetAddressAndPort candidate : range.candidates)
+            boolean isOverloaded = reason == RequestFailureReason.INDEX_OVERLOADED;
+            // those that refuse at the same time are to be known first: one replica that takes the tokens can refuse
+            if (!isServedByOthers(reason) || isOverloaded && (request.isAfterOverload || !request.isSubstitute))
+                return null;
+            Assignment assignment = new Assignment();
+            for (RingRange range : rangesOf(request.endpoint))
             {
-                TokenIntervals before = ofRange.getOrDefault(candidate, TokenIntervals.NONE);
-                ofRange.put(candidate, union(before, left));
-                left = ReadRanges.intersection(left, before);
+                TokenIntervals part = ReadRanges.intersection(range.tokens, tokens);
+                if (!assignComplete(range, part, byPreference(range.candidates), assignment).intervals().isEmpty())
+                {
+                    assignment.complete.forEach((endpoint, given) -> takeBack(endpoint, TokenIntervals.of(given)));
+                    return null;
+                }
             }
-            isComplete &= left.intervals().isEmpty();
-            changed.put(range, ofRange);
+            List<Request> requests = new ArrayList<>(assignment.complete.size());
+            assignment.complete.forEach((endpoint, given) -> requests.add(
+                new Request(endpoint, TokenIntervals.of(given), request.maxEntries,
+                            isOverloaded || request.isAfterOverload)));
+            return requests;
         }
-        if (isComplete || !allOrNothing)
-            given.putAll(changed);
-        return isComplete;
+
+        @Override
+        public void discard(Request request)
+        {
+            takeBack(request.endpoint, request.tokens);
+        }
+
+        private void takeBack(InetAddressAndPort endpoint, TokenIntervals tokens)
+        {
+            for (RingRange range : rangesOf(endpoint))
+            {
+                TokenIntervals part = ReadRanges.intersection(range.tokens, tokens);
+                range.given.computeIfPresent(endpoint, (e, given) -> ReadRanges.difference(given, part));
+            }
+        }
     }
 
     /** Gives tokens of a replica to others. */
     private List<Double> replace(Attempt attempt, TokenIntervals tokens, RequestFailureReason reason)
     {
         Assignment assignment = new Assignment();
-        for (RingRange range : rangesOf(attempt))
+        for (RingRange range : rangesOf(attempt.endpoint))
         {
             TokenIntervals part = ReadRanges.intersection(range.tokens, tokens);
             if (!part.intervals().isEmpty())
                 assign(range, part, assignment, reason);
         }
-        return add(assignment, attempt.isAfterOverload || reason == RequestFailureReason.INDEX_OVERLOADED,
-                   attempt.isAfterTimeout || reason == RequestFailureReason.TIMEOUT);
+        return add(assignment, attempt.isAfterOverload || reason == RequestFailureReason.INDEX_OVERLOADED);
     }
 
     /**

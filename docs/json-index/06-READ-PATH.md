@@ -493,13 +493,13 @@ such entry, and a count reads no row.
   has this rule of its own. When no replica is left the query fails with the reason of each, never with a short page.
   The replicas that fail in one round are all known before their ranges move, and one that failed for other ranges is
   asked last.
-- **A replica that does not answer**, as built: when the failure detector marks it down, or after half of the time that
-  the statement has left, its search is cancelled and its ranges move, once if it is only slow. At most as many are
-  given up as there are replicas left for their ranges: the coordinator waits for the others until the deadline, and
-  gives up none before they have ended. A sort that needs more than half of the time on every replica therefore starts
-  again on another one and fails, though the first would have answered in time. The statement holds its thread and its
-  place in `search_max_statements` until its end. Row 9.6b of the plan brings the rule of slow attempts of the table
-  below, which acts much earlier and leaves the slow attempt open.
+- **A replica that does not answer or fails**, as built for sorts and counts. When the failure detector marks it down,
+  or it fails, others get its ranges at once, while the rest of the statement goes on. When it is only slow, by the rule
+  of the table below, others get them too and **it goes on beside them**: what is used is its answer, or those of all
+  that took its place, whichever is complete first, and the others are cancelled. A replica that takes the place of another
+  is replaced by the same rules, while one is left that did not have the ranges. The ranges of overloaded replicas move
+  once all the replicas asked have answered, so that they do not go to one that refuses at the same time. The statement
+  holds its thread and its place in `search_max_statements` until its end.
 - **A ring that changes.** The page is read again when the ring that the coordinator knows changed meanwhile, whether the
   search succeeded or failed: a node that joined can have rows that the search did not see, and a replica that lost a
   range refuses it. When the coordinator learns of the change only after the failure, the query fails.
@@ -625,7 +625,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | Admission on the replica | `search_max_concurrent` slots; a request costs the part of the node's ranges it covers, at least an eighth of a slot. A request without a slot or a thread `search_queue_timeout` (default 250 ms) after it came is answered with `INDEX_OVERLOADED`. A vector request takes no slot: it is admitted by its estimated cost ([section 14.2](07-SEARCH.md)) |
 | Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once**: when a replica that took such a range is overloaded too, the statement fails with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which a driver retries on another coordinator when the statement is marked idempotent. A filter or a sort whose coordinator cannot make its first reservation in `search_space`, and a statement refused by the limits below, get that error instead: another coordinator may have room (section 10.3) |
 | Admission at the coordinator | a statement holds a thread of the native request stage until it ends, so their number is limited: `search_max_statements` (default a quarter of `native_transport_max_threads`, 32) sorted, BM25 and vector statements, and `aggregation_max_statements` (default 8, at most an eighth of those threads and at least 1) counts and aggregations. Beyond, the statement fails at once with the protocol's overloaded error, which names the setting. The sum of the two is at most half of `native_transport_max_threads`: at startup larger values are lowered to fit, neither below 1, with a warning; `nodetool json_index set` refuses them |
-| Slow attempts | the rule of section 10.3, with the same `search_max_moved`; the unit of choice is the whole attempt: either its own answer or those of all its substitutes, whichever is complete first |
+| Slow attempts | the rule of section 10.3, with the same `search_max_moved`; the first replica of a range is also slow after `search_move_after` (default 3 s) when no replica has answered the statement yet and a third of its timeout is longer; the unit of choice is the whole attempt: either its own answer or those of all its substitutes, whichever is complete first |
 | Not supported | `NODE_LOCAL`, `SERIAL` and `LOCAL_SERIAL`, transient replicas: rejected |
 | Metrics | per kind: statements, attempts, continuations, moved attempts, overloaded answers, entries received and dropped, rows fetched, incomplete ranges used, latency of search and fetch, time queued, stale entries of a supplier that read repair will not correct |
 
@@ -1183,9 +1183,9 @@ it, every valid document), an optional `token()` range. Rejected: other selected
 - A partial result covers all the ranges of its attempt except the excluded ones it lists, and cannot be split. An
   attempt that fails gives its **whole** set of ranges to other replicas, and its late answer is discarded.
 - An attempt is moved for slowness only under the rule of section 10.3 (at most `search_max_moved` replicas owe an
-  answer, with `aggregation_timeout` as the timeout of the statement). The first complete side wins,
-  as a whole, and the other is cancelled. When many nodes are still working the coordinator waits: restarting them
-  elsewhere would double the load.
+  answer, with `aggregation_timeout` as the timeout of the statement and `search_move_after` as long as none has
+  answered). The first complete side wins, as a whole, and the other is cancelled. When many nodes are
+  still working the coordinator waits: restarting them elsewhere would double the load.
 - Ranges reported incomplete follow section 10.4: another replica, else a warning, or a failure with `"strict": true`.
 
 **Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match the
