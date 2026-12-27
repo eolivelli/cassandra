@@ -1441,6 +1441,8 @@ public class SortSearchTest extends CQLTester
     public void searchesOfATableDroppedMeanwhile() throws Throwable
     {
         writeRows();
+        // the drop of the table can take longer than the default
+        settings().search_queue_timeout = new DurationSpec.LongMillisecondsBound("1m");
         searches = searches(4, 1);
         Outcome running = start(request(BY_AGE, null, null, 10, MIB));
         started.poll().run();
