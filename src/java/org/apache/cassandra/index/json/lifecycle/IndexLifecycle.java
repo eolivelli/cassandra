@@ -90,8 +90,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * or dropped. While the table breaks a rule the index reports a failure with the reason, and handles no write.
  * <p>
  * The document index opens its shards in its initialization task, which the index manager runs on a thread of its own,
- * after the schema is applied and at each start of the node: from then on the writes that reach the node are queued for
- * them (see {@link LiveShards}). The rows that the table holds already, and the writes whose indexer ran before, are
+ * after the schema is applied and at each start of the node, or, when another index had the documents, once a reload of
+ * the schema gives them to it: from then on the writes that reach the node are queued for them (see
+ * {@link LiveShards}). The rows that the table holds already, and the writes whose indexer ran before, are
  * built once the shards are open (see {@link TableBuilds}). A failure to open them leaves nothing open,
  * and the index reports it as the failure of its initialization. The flush task of each memtable commits the shards
  * (see {@link org.apache.cassandra.index.json.write.TableFlushes}), and the truncate task empties them. The shards are
@@ -120,10 +121,6 @@ public final class IndexLifecycle
     @VisibleForTesting
     static final String LOST_DOCUMENT_ROLE = "The index stopped being the document index of the table while its " +
                                              "shards were open, so they miss writes: drop and create it again";
-
-    @VisibleForTesting
-    static final String BECAME_DOCUMENT_INDEX = "The index became the document index of the table after it was " +
-                                                "initialized, so its shards are not open: drop and create it again";
 
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
@@ -257,10 +254,16 @@ public final class IndexLifecycle
         if (listening.compareAndSet(false, true))
         {
             Schema.instance.registerListener(viewListener);
-            if (view.handlesDocuments())
-                metrics = new JsonIndexTableMetrics(table.getKeyspaceName(), table.getTableName(),
-                                                    writes.get().metrics(), reads.get().metrics(), this::shards);
+            createMetrics();
         }
+    }
+
+    /** Of a document index, once. The registration, the reload and the drop, which releases them, never overlap. */
+    private void createMetrics()
+    {
+        if (metrics == null && view.handlesDocuments())
+            metrics = new JsonIndexTableMetrics(table.getKeyspaceName(), table.getTableName(),
+                                                writes.get().metrics(), reads.get().metrics(), this::shards);
     }
 
     /** @see Index#unregister(IndexRegistry) */
@@ -343,10 +346,9 @@ public final class IndexLifecycle
     {
         synchronized (shardsLock)
         {
-            IndexView current = view;
             if (shardsClosed || shards != null)
                 return null;
-            initializedWith(current.role());
+            IndexView current = initializedView();
             if (!current.handlesDocuments())
                 return null;
             LiveShards opened;
@@ -599,9 +601,11 @@ public final class IndexLifecycle
         return true;
     }
 
-    private synchronized void initializedWith(IndexView.Role role)
+    /** @return the view that the initialization goes by: a reload that changes it later sees the role set here */
+    private synchronized IndexView initializedView()
     {
-        initializedRole = role;
+        initializedRole = view.role();
+        return view;
     }
 
     private synchronized long voids()
@@ -1150,8 +1154,19 @@ public final class IndexLifecycle
         }
         return () -> {
             checkTable(metadata);
+            createMetrics();
+            // by the executor that initializes the indexes: the opening can wait, and this thread applies the schema
+            if (becameDocumentIndex())
+                table.indexManager.buildIndex(index);
             return null;
         };
+    }
+
+    /** @return whether the last initialization opened no shards as another index had the documents, which now has not */
+    private synchronized boolean becameDocumentIndex()
+    {
+        return view.handlesDocuments() && shards == null && !shardsClosed
+               && initializedRole != null && initializedRole != IndexView.Role.DOCUMENT;
     }
 
     /**
@@ -1216,9 +1231,6 @@ public final class IndexLifecycle
         String failure = initializationFailure != null ? initializationFailure : current.failure();
         if (failure == null)
             failure = shardsFailure;
-        if (failure == null && current.handlesDocuments() && shards == null && !shardsClosed
-            && initializedRole != null && initializedRole != IndexView.Role.DOCUMENT)
-            failure = BECAME_DOCUMENT_INDEX;
         LiveShards open = shards;
         if (failure == null && open != null)
             failure = open.journalFailure();

@@ -113,6 +113,7 @@ import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.metrics.CassandraMetricsRegistry;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -600,10 +601,10 @@ public class LiveShardsTest extends CQLTester
 
     /**
      * Of two document indexes created at once, the one with the higher id loses and opens nothing; when the winner
-     * is dropped, the loser becomes the document index, which it cannot serve without its shards.
+     * is dropped, the loser becomes the document index: it opens its shards and builds the rows of the table.
      */
     @Test
-    public void testIndexThatBecomesTheDocumentIndexFails() throws Throwable
+    public void testIndexThatBecomesTheDocumentIndex() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         IndexMetadata first = injectIndex("doc_a");
@@ -614,11 +615,55 @@ public class LiveShardsTest extends CQLTester
         JsonIndex losing = awaitInitialized(loser.name);
         assertThat(winning.lifecycle().shards()).isNotNull();
         assertThat(losing.lifecycle().shards()).isNull();
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"a\":1}");
+        flush();
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 3, "{\"a\":1}");
+        execute("DELETE FROM %s WHERE k = ?", 2);
 
         dropIndex("DROP INDEX %s." + winner.name);
         assertThat(losing.lifecycle().view().handlesDocuments()).isTrue();
+        awaitInitialized(loser.name);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> gossiped(loser.name) == Index.Status.BUILD_SUCCEEDED);
+        assertQueryable(losing);
+        awaitApplied(losing);
+        refresh();
+        assertThat(count(losing)).isEqualTo(2);
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 4, "{\"a\":1}");
+        awaitApplied(losing);
+        refresh();
+        assertThat(count(losing)).isEqualTo(3);
+        assertThat(CassandraMetricsRegistry.Metrics.getNames())
+        .anyMatch(name -> name.contains("RowsReadByBuilds") && name.contains(currentTable()));
+
+        // another reload opens nothing more
+        LiveShards shards = live(losing);
+        alterTable("ALTER TABLE %s WITH comment = 'documents'");
+        losing.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        assertThat(losing.lifecycle().shards()).isSameAs(shards);
+        assertQueryable(losing);
+    }
+
+    /** The index is dropped too, before or after its opening: either way nothing stays open. */
+    @Test
+    public void testDropOfAnIndexThatBecomesTheDocumentIndex() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        int openBefore = NodeShards.node().openShards();
+        IndexMetadata first = injectIndex("doc_a");
+        IndexMetadata second = injectIndex("doc_b");
+        IndexMetadata winner = first.id.compareTo(second.id) < 0 ? first : second;
+        IndexMetadata loser = winner == first ? second : first;
+        JsonIndex winning = awaitInitialized(winner.name);
+        JsonIndex losing = awaitInitialized(loser.name);
+        dropIndex("DROP INDEX %s." + winner.name);
+        dropIndex("DROP INDEX %s." + loser.name);
+        losing.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        winning.lifecycle().closing().get(1, TimeUnit.MINUTES);
+        losing.lifecycle().closing().get(1, TimeUnit.MINUTES);
         assertThat(losing.lifecycle().shards()).isNull();
-        assertNotQueryable(losing, IndexLifecycle.BECAME_DOCUMENT_INDEX);
+        assertThat(NodeShards.node().openShards()).isEqualTo(openBefore);
     }
 
     private JsonIndex awaitInitialized(String name) throws Exception
