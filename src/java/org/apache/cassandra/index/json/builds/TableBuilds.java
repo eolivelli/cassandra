@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.builds;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -35,6 +36,7 @@ import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.compaction.CompactionManager;
@@ -48,6 +50,13 @@ import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.document.DocumentSettings;
+import org.apache.cassandra.index.json.engine.OperationStoppedException;
+import org.apache.cassandra.index.json.engine.QueryDescription;
+import org.apache.cassandra.index.json.engine.SearchCursor;
+import org.apache.cassandra.index.json.engine.SearchRequest;
+import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.shard.ShardPaths;
 import org.apache.cassandra.index.json.write.QueueEntry;
 import org.apache.cassandra.index.json.write.ShardQueue;
@@ -91,7 +100,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <p>
  * An instance that rewrites builds the whole table only, for path indexes added to the shards: a document of the same
  * version as its row is made again, with the sort paths that the queues have when the row is applied. It has threads of
- * its own, as many as the other builds of the node, so that rows received meanwhile do not wait for its end.
+ * its own, as many as the other builds of the node, so that rows received meanwhile do not wait for its end. At the end
+ * of a scan it has the rows of the documents that still lack a sort key read again: the scan has not met those whose
+ * row the table no longer has, as after a compaction that purged a deletion before the index read it. They are removed.
  * <p>
  * Thread-safe. The listener is called without the lock.
  */
@@ -119,6 +130,8 @@ public final class TableBuilds implements AutoCloseable
 
     /** How much a scan reads between two requests to the rate limiter of the compactions. */
     private static final long THROTTLE_BYTES = 128 * 1024;
+    /** The documents without a sort key that a scan holds at once, about. */
+    private static final int MAX_WINDOW_MATCHES = 1000;
 
     private final ColumnFamilyStore table;
     private final TableQueues queues;
@@ -428,6 +441,24 @@ public final class TableBuilds implements AutoCloseable
         forget();
     }
 
+    /**
+     * Forgets the requests of {@link #buildTable} before one, with the stop or the failure of their build, and ends the
+     * build that runs for no other. A {@link #rebuild} asked by the user goes on. Waits for nothing.
+     *
+     * @param oldest the first request that is needed, {@link Long#MAX_VALUE} for none
+     */
+    public synchronized void forgetBefore(long oldest)
+    {
+        if (running != null && running.asked < oldest && running.rebuilds.isEmpty())
+            running.cancelled = true;
+        if (asked >= oldest || !rebuilds.isEmpty())
+            return;
+        whole = false;
+        stopped = false;
+        cancelRetry();
+        failuresInARow = 0;
+    }
+
     /** Guarded by this. */
     private void forget()
     {
@@ -662,6 +693,10 @@ public final class TableBuilds implements AutoCloseable
         void start()
         {
             List<ShardQueue> shards = queues.queues();
+            // before the flush: what is written afterwards has the sort paths of these, unless they are dropped
+            List<DocumentSettings> settings = new ArrayList<>(shards.size());
+            for (ShardQueue shard : shards)
+                settings.add(shard.settings());
             logger.info("Building the JSON index of {}, {} shards, from {}", table.metadata(), shards.size(), source);
             synchronized (this)
             {
@@ -687,8 +722,12 @@ public final class TableBuilds implements AutoCloseable
                 ended(this);
                 return;
             }
-            for (ShardQueue shard : shards)
-                executor().execute(() -> scan(shard));
+            for (int i = 0; i < shards.size(); i++)
+            {
+                ShardQueue shard = shards.get(i);
+                DocumentSettings atStart = settings.get(i);
+                executor().execute(() -> scan(shard, atStart));
+            }
         }
 
         @Nullable
@@ -708,12 +747,12 @@ public final class TableBuilds implements AutoCloseable
             }
         }
 
-        private void scan(ShardQueue shard)
+        private void scan(ShardQueue shard, DocumentSettings settings)
         {
             try
             {
                 if (!cancelled && !stopped)
-                    scanShard(shard);
+                    scanShard(shard, settings);
             }
             catch (Throwable t)
             {
@@ -728,7 +767,7 @@ public final class TableBuilds implements AutoCloseable
                 ended(this);
         }
 
-        private void scanShard(ShardQueue shard) throws IOException, InterruptedException
+        private void scanShard(ShardQueue shard, DocumentSettings settings) throws IOException, InterruptedException
         {
             // before the sstables are chosen: a truncate that starts later refuses the rows read from them
             long truncates = shard.startedTruncates();
@@ -737,7 +776,7 @@ public final class TableBuilds implements AutoCloseable
                 sstables.addAll(references);
             if (!whole)
             {
-                scanShard(shard, sstables, truncates);
+                scanShard(shard, settings, sstables, truncates);
                 return;
             }
             // an sstable that is compacted meanwhile stays on disk until the end of the scan
@@ -747,7 +786,7 @@ public final class TableBuilds implements AutoCloseable
                                                           sstable -> slice.intersects(sstable.getBounds()))))
             {
                 sstables.addAll(live.sstables);
-                scanShard(shard, sstables, truncates);
+                scanShard(shard, settings, sstables, truncates);
             }
         }
 
@@ -792,7 +831,10 @@ public final class TableBuilds implements AutoCloseable
             return memtables;
         }
 
-        private void scanShard(ShardQueue shard, Collection<SSTableReader> sstables, long truncates)
+        private void scanShard(ShardQueue shard,
+                               DocumentSettings settings,
+                               Collection<SSTableReader> sstables,
+                               long truncates)
         throws IOException, InterruptedException
         {
             List<ISSTableScanner> scanners = new ArrayList<>(sstables.size());
@@ -805,7 +847,7 @@ public final class TableBuilds implements AutoCloseable
                     scanners.add(scanner);
                     bytes += scanner.getLengthInBytes();
                 }
-                Scan scan = new Scan(shard, sstables, scanners, bytes, truncates);
+                Scan scan = new Scan(shard, settings, sstables, scanners, bytes, truncates);
                 try (NonThrowingCloseable tracked = CompactionManager.instance.active.onOperationStart(scan))
                 {
                     if (!scan.run() && !cancelled)
@@ -822,6 +864,8 @@ public final class TableBuilds implements AutoCloseable
         private final class Scan extends IndexOperation
         {
             private final ShardQueue shard;
+            /** Those of the documents of the shard before the build started. */
+            private final DocumentSettings settings;
             private final Collection<SSTableReader> sstables;
             private final List<ISSTableScanner> scanners;
             private final long totalBytes;
@@ -832,6 +876,7 @@ public final class TableBuilds implements AutoCloseable
             private long throttledBytes;
 
             Scan(ShardQueue shard,
+                 DocumentSettings settings,
                  Collection<SSTableReader> sstables,
                  List<ISSTableScanner> scanners,
                  long totalBytes,
@@ -839,6 +884,7 @@ public final class TableBuilds implements AutoCloseable
             {
                 super(table.metadata, tableDirectory(shard), new File(shard.shardDirectory()), totalBytes);
                 this.shard = shard;
+                this.settings = settings;
                 this.sstables = sstables;
                 this.scanners = scanners;
                 this.totalBytes = totalBytes;
@@ -861,10 +907,14 @@ public final class TableBuilds implements AutoCloseable
             {
                 if (!scanners.isEmpty() && !queueRows())
                     return false;
-                // the first one waits for the rows, the second one for the base rows that they asked to read again
-                if (!awaitApplied() || !awaitApplied() || shard.hasFailed() || shard.startedTruncates() != truncates)
-                    return false;
-                shard.refresh();
+                return showApplied() && (!rewrites || queueDocumentsWithoutSortKeys() && showApplied()) && commit();
+            }
+
+            /**
+             * Commits all that the scan has applied, and records it.
+             */
+            private boolean commit() throws InterruptedException
+            {
                 if (!flushes.commit(shard, this::ends) || shard.startedTruncates() != truncates)
                     return false;
                 Set<SSTableId> read = new HashSet<>();
@@ -872,6 +922,54 @@ public final class TableBuilds implements AutoCloseable
                     read.add(sstable.descriptor.id);
                 // after the commit: a crash in between only costs building the rows again
                 records.built(shard.slice(), whole, read, begun);
+                return true;
+            }
+
+            /**
+             * @return whether what was queued before this is applied and visible to the readers of the shard
+             */
+            private boolean showApplied() throws IOException, InterruptedException
+            {
+                // the first one waits for the entries, the second one for the base rows that they asked to read again
+                if (!awaitApplied() || !awaitApplied() || shard.hasFailed() || shard.startedTruncates() != truncates)
+                    return false;
+                shard.refresh();
+                return true;
+            }
+
+            /**
+             * Has the row of each document that lacks a sort key read again: the document is made from it, or removed
+             * when there is none. Every other document of the shard has been made by this scan, or since the build
+             * started.
+             */
+            private boolean queueDocumentsWithoutSortKeys() throws IOException, InterruptedException
+            {
+                // without the paths dropped meanwhile, which the scan has given to no document since
+                QueryDescription withoutSortKeys = shard.settings().documentsWithoutSortKeys(settings);
+                if (withoutSortKeys == null)
+                    return true;
+                SearchRequest request = SearchRequest.builder(withoutSortKeys, TokenIntervals.ALL, MAX_WINDOW_MATCHES)
+                                                     .stopped(this::ends)
+                                                     .build();
+                long documents = 0;
+                try (ShardReader reader = shard.shard().engine().acquireReader();
+                     SearchCursor cursor = reader.search(request))
+                {
+                    while (cursor.next())
+                    {
+                        DecoratedKey key = table.decorateKey(ByteBuffer.wrap(cursor.key().array()));
+                        if (!queues.enqueueBuild(shard, QueueEntry.refresh(key, 0), truncates, this::ends))
+                            return false;
+                        documents++;
+                    }
+                }
+                catch (OperationStoppedException e)
+                {
+                    return false;
+                }
+                if (documents > 0)
+                    logger.info("The build of {} read again the rows of {} documents that it had not met",
+                                shard, documents);
                 return true;
             }
 

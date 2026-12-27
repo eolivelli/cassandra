@@ -423,12 +423,12 @@ public final class TableQueues implements AutoCloseable
     }
 
     /**
-     * Queues what a build read from an sstable in the build lane of the shard. Waits for room in the space of the
-     * builds, and until the shard may take entries of a build and is under {@link #MAX_BUILD_PRESSURE}, so that a
-     * build alone makes the shard drop no write.
+     * Queues what a build read from an sstable, or a key whose row it has read again, in the build lane of the shard.
+     * Waits for room in the space of the builds, and until the shard may take entries of a build and is under {@link
+     * #MAX_BUILD_PRESSURE}, so that a build alone makes the shard drop no write.
      *
      * @param queue of the shard of the key
-     * @param entry a write entry without an epoch
+     * @param entry without an epoch
      * @param truncates {@link ShardQueue#startedTruncates} of the shard before the sstables were chosen
      * @param stop whether to stop waiting, asked from time to time
      * @return false when the entry is not queued: the wait was stopped, a truncate has started since, or the shard

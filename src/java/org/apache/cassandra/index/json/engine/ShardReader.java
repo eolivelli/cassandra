@@ -72,8 +72,8 @@ public interface ShardReader extends AutoCloseable
      * @param stopped as {@link SearchRequest#stopped}
      * @return how many documents were examined
      * @throws OperationStoppedException when {@code stopped} answers true
-     * @throws IllegalStateException when a document that matches, and is not one of {@code unsorted}, has no value for
-     * a field of the order. It is not always found: a document is not looked at when the order alone rules it out
+     * @throws MissingSortKeyException when a document that matches, and is not one of {@code unsorted}, has no value
+     * for a field of the order, wherever the entries end
      */
     long findBest(QueryDescription query, QueryDescription unsorted, TokenIntervals intervals, BestEntries best,
                   BooleanSupplier stopped) throws IOException;

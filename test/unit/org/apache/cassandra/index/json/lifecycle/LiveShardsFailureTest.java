@@ -212,7 +212,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                                     LiveShardsFailureTest.FLUSH + "\")"),
                    @BMRule(name = "the refresh at the end of the build of the last shard",
                            targetClass = "org.apache.cassandra.index.json.builds.TableBuilds$Build$Scan",
-                           targetMethod = "run",
+                           targetMethod = "showApplied",
                            targetLocation = "AT INVOKE refresh" + FaultPointRule.COMPILE,
                            condition = "$0.shard.slice().right.isMinimum()",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +

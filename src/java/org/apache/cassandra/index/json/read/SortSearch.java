@@ -55,6 +55,7 @@ import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.BestEntries;
+import org.apache.cassandra.index.json.engine.MissingSortKeyException;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.SearchCursor;
@@ -345,6 +346,15 @@ final class SortSearch implements AutoCloseable
         catch (OperationStoppedException e)
         {
             // the answer says why, when somebody waits for it
+        }
+        catch (MissingSortKeyException e)
+        {
+            // an answer without the document would be wrong: another replica may have its key
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES,
+                             "The shard {} of the JSON index of {} cannot sort, nodetool rebuild_index of the index " +
+                             "of the path repairs it: {}", part.shard, table, e.getMessage());
+            fail(part, IndexReads.unavailable(table, "a document of its JSON index cannot be sorted: " +
+                                                     e.getMessage()));
         }
         catch (IOException e)
         {

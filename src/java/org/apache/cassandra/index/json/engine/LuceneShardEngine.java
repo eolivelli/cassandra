@@ -127,6 +127,7 @@ final class LuceneShardEngine implements ShardEngine
     private volatile long mergesAtRefresh;
     /** The view of the last refresh and the earlier ones that a reader still uses. */
     private final Set<View> openViews = ConcurrentHashMap.newKeySet();
+    private final DocumentsWithoutSortKey withoutSortKey = new DocumentsWithoutSortKey();
     private volatile long bufferSetting;
     private volatile long lastBufferedBytes;
     private volatile boolean closed;
@@ -512,7 +513,7 @@ final class LuceneShardEngine implements ShardEngine
     {
         View current = acquireView();
         try (LuceneShardReader reader = new LuceneShardReader(current.reader, shards.settings, path(),
-                                                              this::readFailure))
+                                                              withoutSortKey, this::readFailure))
         {
             StoredDocument replaced = reader.lookup(document.key());
             if (replaced == null)
@@ -763,7 +764,7 @@ final class LuceneShardEngine implements ShardEngine
     @Override
     public ShardReader acquireReader() throws IOException
     {
-        return new LuceneShardReader(acquireView().reader, shards.settings, path(), this::readFailure);
+        return new LuceneShardReader(acquireView().reader, shards.settings, path(), withoutSortKey, this::readFailure);
     }
 
     /**
@@ -1123,7 +1124,7 @@ final class LuceneShardEngine implements ShardEngine
             try (Directory own = shards.openLuceneDirectory(path()))
             {
                 return new LuceneShardReader(DirectoryReader.open(new CommitIn(own, commit)), shards.settings,
-                                             path(), this::readFailure);
+                                             path(), withoutSortKey, this::readFailure);
             }
             catch (IOException e)
             {

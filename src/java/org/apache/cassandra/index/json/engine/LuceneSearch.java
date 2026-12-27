@@ -28,6 +28,7 @@ import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.lucene.index.LeafReader;
 import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.util.Bits;
 
 /**
@@ -938,12 +939,15 @@ final class LuceneSearch implements SearchCursor
         @Nullable
         private final Bits live;
         private final ShardQuery query;
+        private final DocumentsWithoutSortKey withoutSortKey;
         @Nullable
         private SegmentMatcher.Plan plan;
         private long visited;
 
-        private SegmentRead(LeafReader reader, int[] ranges, ShardQuery query, Memory memory)
+        private SegmentRead(LeafReader reader, int[] ranges, ShardQuery query, DocumentsWithoutSortKey withoutSortKey,
+                            Memory memory)
         {
+            this.withoutSortKey = withoutSortKey;
             this.reader = reader;
             this.stoppable = new StoppableReader(reader, memory.stopped);
             this.ranges = ranges;
@@ -960,6 +964,13 @@ final class LuceneSearch implements SearchCursor
                 memory.plan();
             }
             return plan;
+        }
+
+        /** @see DocumentsWithoutSortKey#of */
+        @Nullable
+        DocIdSetIterator withoutSortKey(String field) throws IOException
+        {
+            return withoutSortKey.of(reader, field, memory);
         }
 
         /**
@@ -1021,7 +1032,8 @@ final class LuceneSearch implements SearchCursor
                 continue;
             memory.reserve(SegmentMatcher.pathBytes(shardQuery.depth(), leaf.reader().maxDoc()));
             memory.charged(SEGMENT_BYTES);
-            SegmentRead segment = new SegmentRead(leaf.reader(), ranges, shardQuery, memory);
+            SegmentRead segment = new SegmentRead(leaf.reader(), ranges, shardQuery, reader.withoutSortKey(),
+                                                  memory);
             try
             {
                 visitor.visit(segment);

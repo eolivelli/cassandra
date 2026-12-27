@@ -17,11 +17,15 @@
 package org.apache.cassandra.index.json.document;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.index.json.engine.FieldDescription;
 import org.apache.cassandra.index.json.engine.FieldValue;
+import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.EscapedPaths;
 import org.apache.cassandra.index.json.model.PathTree;
@@ -61,6 +65,27 @@ public final class DocumentSettings
         for (String nonce : vectorIndexes)
             values.add(PathIndexValues.noVector(nonce));
         noVectors = List.copyOf(values);
+    }
+
+    /**
+     * @param earlier other settings of the same index
+     * @return the documents without the sort key of a path that both settings have, which is one of a path added after
+     * they were made; null when the settings have no path in common
+     */
+    @Nullable
+    public QueryDescription documentsWithoutSortKeys(DocumentSettings earlier)
+    {
+        Set<FieldDescription> earlierKeys = new HashSet<>();
+        for (SortPath path : earlier.sortPaths)
+            earlierKeys.add(path.sortKeys);
+        List<QueryDescription> withSortKeys = new ArrayList<>(sortPaths.size());
+        for (SortPath path : sortPaths)
+        {
+            if (earlierKeys.contains(path.sortKeys))
+                withSortKeys.add(QueryDescription.termRange(path.sortKeys, null, false, null, false));
+        }
+        return withSortKeys.isEmpty() ? null : QueryDescription.andNot(QueryDescription.marked(Fields.DOCUMENT),
+                                                                       QueryDescription.and(withSortKeys));
     }
 
     /**

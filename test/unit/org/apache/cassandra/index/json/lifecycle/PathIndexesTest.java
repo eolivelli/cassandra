@@ -43,6 +43,8 @@ import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DurationSpec;
+import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.CompactionManager;
@@ -53,6 +55,7 @@ import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.document.SortPath;
 import org.apache.cassandra.index.json.engine.LuceneShards;
@@ -70,8 +73,14 @@ import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.index.json.write.IndexerPool;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.TimeUUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -87,6 +96,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     PathIndexesTest.REWRITTEN_ROW + "\")"),
+                   @BMRule(name = "the end of a scan, before the documents that it did not meet",
+                           targetClass = "org.apache.cassandra.index.json.builds.TableBuilds$Build$Scan",
+                           targetMethod = "queueDocumentsWithoutSortKeys",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    PathIndexesTest.END_OF_SCAN + "\")"),
+                   @BMRule(name = "a row read by any build",
+                           targetClass = "org.apache.cassandra.index.json.write.TableQueues",
+                           targetMethod = "enqueueBuild",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    PathIndexesTest.BUILD_ROW + "\")"),
+                   @BMRule(name = "a commit of a shard",
+                           targetClass = "org.apache.cassandra.index.json.shard.IndexShard",
+                           targetMethod = "commit",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    PathIndexesTest.COMMIT + "\")"),
                    @BMRule(name = "the documents of a batch, made and not applied",
                            targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
                            targetMethod = "applyChanges",
@@ -96,6 +123,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class PathIndexesTest extends CQLTester
 {
     static final String REWRITTEN_ROW = "row read by a build of path indexes";
+    static final String END_OF_SCAN = "end of a scan";
+    static final String BUILD_ROW = "row read by any build";
+    static final String COMMIT = "commit of a shard";
     static final String MADE_DOCUMENTS = "documents made and not applied";
 
     private static final int ROWS = 300;
@@ -191,8 +221,14 @@ public class PathIndexesTest extends CQLTester
 
     private List<Integer> sorted(String path)
     {
+        return sorted(path, 2000);
+    }
+
+    private List<Integer> sorted(String path, int limit)
+    {
         List<Integer> keys = new ArrayList<>();
-        for (Row row : executeNet("SELECT k FROM %s WHERE expr(docs, '{\"sort\": {\"" + path + "\": 1}}') LIMIT 1000"))
+        for (Row row : executeNet("SELECT k FROM %s WHERE expr(docs, '{\"sort\": {\"" + path + "\": 1}}') LIMIT " +
+                                  limit))
             keys.add(row.getInt("k"));
         return keys;
     }
@@ -217,10 +253,20 @@ public class PathIndexesTest extends CQLTester
 
     private void assertSortRefused()
     {
-        int inProgress = RequestFailureReason.INDEX_BUILD_IN_PROGRESS.codeForNativeProtocol();
-        assertThatThrownBy(() -> sorted("a"))
+        assertRefused("a", RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
+    }
+
+    private void assertRefused(String path, RequestFailureReason reason)
+    {
+        assertRefused(path, 1000, reason);
+    }
+
+    private void assertRefused(String path, int limit, RequestFailureReason reason)
+    {
+        assertThatThrownBy(() -> sorted(path, limit))
         .isInstanceOfSatisfying(ReadFailureException.class,
-                                e -> assertThat(e.getFailuresMap().values()).containsOnly(inProgress));
+                                e -> assertThat(e.getFailuresMap().values())
+                                     .containsOnly(reason.codeForNativeProtocol()));
     }
 
     /** @return the path indexes that the last commit of each shard names, read from its files */
@@ -511,9 +557,391 @@ public class PathIndexesTest extends CQLTester
     }
 
     /**
+     * The tokens of a decommission that arrives during the build of a path stay refused for every sort until its rows
+     * are indexed, whichever of the two builds ends first.
+     */
+    @Test
+    public void testDecommissionDuringABuild() throws Throwable
+    {
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        alterTable("ALTER TABLE %s WITH incremental_backups = false");
+        flush();
+        Set<SSTableReader> streamed = Set.of(table.getLiveSSTables().iterator().next());
+        LiveShards shards = docs.lifecycle().shards();
+        TokenIntervals refused;
+        try (Fault build = FaultPoints.stop(REWRITTEN_ROW))
+        {
+            createPathIndex("by_a", "a");
+            build.awaitHit();
+            table.getTracker().removeUnsafe(streamed);
+            commit(streamed);
+            // the ranges of the ring that have a row of it: all, or nearly
+            refused = shards.notIndexed();
+            assertThat(refused).isNotEqualTo(TokenIntervals.NONE);
+        }
+        // the end of the build of the path lifts nothing
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        assertThat(shards.notIndexed()).isEqualTo(refused);
+        assertRefused("a", RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertRefused("b", RequestFailureReason.INDEX_NOT_AVAILABLE);
+        table.addSSTables(streamed, OperationType.STREAM);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.notIndexed().equals(TokenIntervals.NONE));
+        assertSorted();
+        assertThat(sorted("b")).hasSize(ROWS);
+
+        // the other way around
+        createPathIndex("by_d", "c.d");
+        awaitStatus("by_d", Index.Status.BUILD_SUCCEEDED);
+        execute("DROP INDEX " + KEYSPACE + ".by_a");
+        try (Fault build = FaultPoints.stop(REWRITTEN_ROW))
+        {
+            createPathIndex("by_a", "a");
+            build.awaitHit();
+            table.getTracker().removeUnsafe(streamed);
+            commit(streamed);
+            assertRefused("b", RequestFailureReason.INDEX_NOT_AVAILABLE);
+            assertRefused("c.d", RequestFailureReason.INDEX_NOT_AVAILABLE);
+            table.addSSTables(streamed, OperationType.STREAM);
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> shards.notIndexed().equals(TokenIntervals.NONE));
+            assertThat(sorted("b")).hasSize(ROWS);
+            assertThat(sorted("c.d")).hasSize(ROWS);
+            assertSortRefused();
+        }
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        assertSorted();
+    }
+
+    private void commit(Set<SSTableReader> sstables)
+    {
+        getCurrentColumnFamilyStore().indexManager.onSSTablesCommitting(TimeUUID.Generator.nextTimeUUID(),
+                                                                        OperationType.STREAM,
+                                                                        StreamOperation.DECOMMISSION, List.of(),
+                                                                        sstables, null);
+    }
+
+    /**
+     * Deletions that come in an sstable, and that a compaction purges before the index has read them: their documents
+     * stay, and the scan of the table for a new path does not meet them. They are gone at its end, also when it was
+     * stopped just before.
+     */
+    @Test
+    public void testDocumentsOfPurgedDeletions() throws Throwable
+    {
+        // the deletions are written before the index is created, and are not told to it
+        execute("DROP INDEX " + KEYSPACE + ".docs");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text) WITH gc_grace_seconds = 0 AND " +
+                    "incremental_backups = false");
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        table.disableAutoCompaction();
+        rows.clear();
+        for (int k = 0; k < 40; k++)
+            write(k, k % 7);
+        flush();
+        Set<SSTableReader> before = Set.copyOf(table.getLiveSSTables());
+        for (int k = 0; k < 15; k++)
+        {
+            execute("DELETE FROM %s WHERE k = ?", k);
+            rows.remove(k);
+        }
+        flush();
+        Set<SSTableReader> deletions = new HashSet<>(table.getLiveSSTables());
+        deletions.removeAll(before);
+        table.getTracker().removeUnsafe(deletions);
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex' WITH OPTIONS = {'sort_paths': 'b'}");
+        docs = index("docs");
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        long deleted = FBUtilities.nowInSeconds();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> FBUtilities.nowInSeconds() > deleted);
+
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        long window = settings.build_window_bytes;
+        // so that no build keeps the sstable of the deletions
+        settings.build_window_bytes = 1;
+        try (Fault build = FaultPoints.stop(BUILD_ROW))
+        {
+            Future<?> rebuild = docs.rebuild();
+            build.awaitHit();
+            table.addSSTables(deletions, OperationType.UNKNOWN);
+            // the history of the compactions has the columns of the mode that the node started with
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            table.forceMajorCompaction();
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            build.close();
+            rebuild.get(1, TimeUnit.MINUTES);
+        }
+        finally
+        {
+            settings.build_window_bytes = window;
+        }
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        assertThat(execute("SELECT k FROM %s").size()).isEqualTo(rows.size());
+        assertThat(documents()).isEqualTo(40);
+
+        try (Fault end = FaultPoints.stop(END_OF_SCAN))
+        {
+            createPathIndex("by_a", "a");
+            // the scan of each shard
+            end.awaitHits(docs.lifecycle().shards().shards().size());
+            CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
+        }
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> CompactionManager.instance.active.getTableOperations().isEmpty());
+        assertSortRefused();
+        assertThat(documents()).isEqualTo(40);
+        index("by_a").rebuild().get(1, TimeUnit.MINUTES);
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        assertThat(documents()).isEqualTo(rows.size());
+        assertSorted();
+    }
+
+    /** @return the documents that the readers of the shards see, tombstones left out */
+    private long documents() throws Exception
+    {
+        long documents = 0;
+        for (IndexShard shard : docs.lifecycle().shards().shards())
+        {
+            try (ShardReader reader = shard.engine().acquireReader())
+            {
+                documents += reader.count(QueryDescription.marked(Fields.DOCUMENT), TokenIntervals.ALL, () -> false);
+            }
+        }
+        return documents;
+    }
+
+    /**
+     * Rows that leave the table before the build and come back after it, as with a cleanup of tokens that the node lost
+     * and got again. Few of them are asked for, so that rows with later sort keys could fill the answer without them.
+     */
+    @Test
+    public void testRowsThatComeBackAfterTheBuild() throws Throwable
+    {
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        alterTable("ALTER TABLE %s WITH incremental_backups = false");
+        flush();
+        for (OperationType operation : List.of(OperationType.STREAM, OperationType.UNKNOWN))
+        {
+            Set<SSTableReader> live = new HashSet<>(table.getLiveSSTables());
+            table.getTracker().removeUnsafe(live);
+            createPathIndex("by_a", "a");
+            awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+            // so what comes back is new to the index, as any row received after the build
+            assertThat(documents()).isZero();
+            for (int k = 1000; k < 1200; k++)
+                write(k, 1000 + k);
+            table.addSSTables(live, operation);
+            LiveShards shards = docs.lifecycle().shards();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> shards.builds().isDone() && documents() >= rows.size());
+            assertThat(sorted("a", 5)).isEqualTo(sorted("a").subList(0, 5));
+            assertSorted();
+            execute("DROP INDEX " + KEYSPACE + ".by_a");
+            flush();
+        }
+    }
+
+    /**
+     * A document without the sort key of a path that is built, which no build leaves: the sort fails wherever its
+     * entries end, for another replica to answer, and a rebuild repairs the index.
+     */
+    @Test
+    public void testSortNeverLeavesOutADocumentWithoutItsKey() throws Throwable
+    {
+        List<DocumentSettings> before = new ArrayList<>();
+        for (ShardQueue queue : docs.lifecycle().shards().queues().queues())
+            before.add(queue.settings());
+        createPathIndex("by_a", "a");
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        assertSorted();
+        List<ShardQueue> queues = docs.lifecycle().shards().queues().queues();
+        List<DocumentSettings> settings = new ArrayList<>();
+        for (int i = 0; i < queues.size(); i++)
+        {
+            settings.add(queues.get(i).settings());
+            queues.get(i).changeSortPaths(before.get(i), 1);
+        }
+        write(7, -1);
+        awaitVisible();
+        for (int limit : new int[]{ 1, 5, 1000 })
+            assertRefused("a", limit, RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertThat(sorted("b")).hasSize(ROWS);
+
+        for (int i = 0; i < queues.size(); i++)
+            queues.get(i).changeSortPaths(settings.get(i), 2);
+        index("by_a").rebuild().get(1, TimeUnit.MINUTES);
+        assertThat(sorted("a", 1)).containsExactly(7);
+        assertSorted();
+    }
+
+    /** The stop of the build of one index holds neither those created after its drop nor those created beside it. */
+    @Test
+    public void testIndexCreatedAfterAStoppedBuild() throws Throwable
+    {
+        for (boolean isDropped : new boolean[]{ true, false })
+        {
+            try (Fault build = FaultPoints.stop(REWRITTEN_ROW))
+            {
+                createPathIndex("by_a", "a");
+                build.awaitHit();
+                CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
+            }
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> CompactionManager.instance.active.getTableOperations().isEmpty());
+            assertThat(status("by_a")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            if (isDropped)
+                execute("DROP INDEX " + KEYSPACE + ".by_a");
+            createPathIndex("by_d", "c.d");
+            awaitStatus("by_d", Index.Status.BUILD_SUCCEEDED);
+            assertThat(sorted("c.d")).hasSize(ROWS);
+            execute("DROP INDEX " + KEYSPACE + ".by_d");
+        }
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        assertSorted();
+    }
+
+    /** An index created while the build of a dropped one waits for its next try does not wait with it. */
+    @Test
+    public void testIndexCreatedAfterAFailedBuild() throws Throwable
+    {
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound backoff = settings.shard_rebuild_backoff;
+        settings.shard_rebuild_backoff = new DurationSpec.LongMillisecondsBound("1h");
+        try
+        {
+            try (Fault build = FaultPoints.fail(REWRITTEN_ROW, () -> new IllegalStateException("bad row")))
+            {
+                createPathIndex("by_a", "a");
+                Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                          .until(() -> docs.lifecycle().shards().failedBuilds() > 0);
+            }
+            execute("DROP INDEX " + KEYSPACE + ".by_a");
+            createPathIndex("by_d", "c.d");
+            awaitStatus("by_d", Index.Status.BUILD_SUCCEEDED);
+        }
+        finally
+        {
+            settings.shard_rebuild_backoff = backoff;
+        }
+    }
+
+    /** The build of an index ends with its drop, but not when it is also that of another one. */
+    @Test
+    public void testDropEndsTheBuild() throws Throwable
+    {
+        for (boolean hasOther : new boolean[]{ false, true })
+        {
+            long changes;
+            try (Fault build = FaultPoints.stop(REWRITTEN_ROW))
+            {
+                createPathIndex("by_a", "a");
+                build.awaitHit();
+                if (hasOther)
+                    createPathIndex("by_d", "c.d");
+                awaitVisible();
+                changes = appliedChanges();
+                execute("DROP INDEX " + KEYSPACE + ".by_a");
+            }
+            if (hasOther)
+            {
+                awaitStatus("by_d", Index.Status.BUILD_SUCCEEDED);
+                assertThat(sorted("c.d")).hasSize(ROWS);
+                continue;
+            }
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> CompactionManager.instance.active.getTableOperations().isEmpty());
+            awaitVisible();
+            // the row that each scan had read, at most
+            assertThat(appliedChanges() - changes).isLessThanOrEqualTo(docs.lifecycle().shards().shards().size());
+        }
+    }
+
+    /** The commit that names an index is made after the index is reported built: a crash before it loses only that. */
+    @Test
+    public void testCrashBeforeTheCommitOfABuiltIndex() throws Throwable
+    {
+        flush();
+        awaitCommitted(Map.of());
+        LiveShards shards = docs.lifecycle().shards();
+        try (Fault commit = FaultPoints.stop(COMMIT))
+        {
+            createPathIndex("by_a", "a");
+            awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+            assertSorted();
+            commit.awaitHit();
+            // what a node that crashes now finds in the files
+            assertThat(committed()).containsExactly(Map.of());
+        }
+        awaitCommitted(Map.of("by_a", nonce("by_a")));
+
+        // as when only some of the shards had made that commit
+        Map<String, String> declared = Map.of("by_a", nonce("by_a"));
+        List<ShardQueue> queues = shards.queues().queues();
+        assertThat(queues.size()).isGreaterThan(1);
+        queues.get(0).changePathIndexes(Map.of());
+        shards.pathIndexes().close();
+        AtomicBoolean ended = new AtomicBoolean();
+        PathIndexes opened = pathIndexes(shards, declared, ended);
+        assertThat(opened.isBuilt(declared.get("by_a"))).isFalse();
+        opened.buildMissing();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).untilTrue(ended);
+        assertThat(opened.isBuilt(declared.get("by_a"))).isTrue();
+        awaitCommitted(declared);
+        opened.close();
+    }
+
+    /** Of two indexes created at once for a path, the one that loses is built when the other is dropped. */
+    @Test
+    public void testTwoIndexesOfAPath() throws Throwable
+    {
+        createPathIndex("by_a", "a");
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        injectPathIndex("again", "a");
+        IndexMetadata first = index("by_a").getIndexMetadata();
+        IndexMetadata second = index("again").getIndexMetadata();
+        String winner = first.id.compareTo(second.id) < 0 ? "by_a" : "again";
+        String loser = winner.equals("by_a") ? "again" : "by_a";
+        awaitStatus(winner, Index.Status.BUILD_SUCCEEDED);
+        awaitStatus(loser, Index.Status.BUILD_FAILED);
+        assertThatThrownBy(() -> index(loser).rebuild().get(1, TimeUnit.MINUTES))
+        .hasMessageContaining("cannot be rebuilt: The path 'a' belongs to the index " + winner);
+        assertThat(index(loser).status().failure())
+        .isEqualTo("The path 'a' belongs to the index " + winner + " of the table: drop this index");
+        assertSorted();
+
+        try (Fault build = FaultPoints.stop(REWRITTEN_ROW))
+        {
+            execute("DROP INDEX " + KEYSPACE + '.' + winner);
+            build.awaitHit();
+            assertThat(status(loser)).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+            assertSortRefused();
+        }
+        awaitStatus(loser, Index.Status.BUILD_SUCCEEDED);
+        assertSorted();
+    }
+
+    /** Adds the index to the schema as one that comes from another node, without its validation. */
+    private void injectPathIndex(String name, String path)
+    {
+        TableMetadata table = currentTableMetadata();
+        Map<String, String> options = IndexOptions.complete(Map.of("class_name", "JsonIndex", "path", path,
+                                                                   "sortable", "true"),
+                                                            TableIndexes.of(table).documentLimits(),
+                                                            Integer.MAX_VALUE);
+        options.put("target", "doc");
+        IndexMetadata added = IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM, options);
+        TableMetadata withIndex = table.unbuild().indexes(table.indexes.with(added)).build();
+        Schema.instance.transform(schema -> {
+            KeyspaceMetadata keyspace = schema.getNullable(withIndex.keyspace);
+            return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(withIndex)));
+        }, false);
+    }
+
+    /**
      * What the commits of the shards say decides what is built when they are opened again without a build of the
      * document index: an index whose build was interrupted, or that was created while the node was down, is missing,
-     * and one that they name is not built again.
+     * and one that they name is not built again. The shards themselves stay open here: that one opened from its files
+     * takes the names from its commit is a test of {@link IndexShard}.
      */
     @Test
     public void testShardsOpenedAgain() throws Throwable

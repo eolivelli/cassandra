@@ -122,6 +122,8 @@ public final class ShardQueue
     private final ShardEngine engine;
     /** Replaced when the sort paths of the table change; what is made with the old one may still be applied then. */
     private volatile DocumentBuilder builder;
+    /** Those of the {@link #builder}. */
+    private volatile DocumentSettings settings;
     private final Path shardDirectory;
     private final Path dataDirectory;
     private final DocumentLimits limits;
@@ -266,6 +268,7 @@ public final class ShardQueue
         this.pool = pool;
         this.shard = shard;
         this.engine = shard.writtenByQueue();
+        this.settings = settings;
         // one builder, so one set of dedicated paths, for all the parts
         this.builder = new DocumentBuilder(settings, shard.dedicatedPaths());
         this.shardDirectory = shardDirectory;
@@ -304,6 +307,14 @@ public final class ShardQueue
     {
         this.sortPaths = sortPaths;
         builder = new DocumentBuilder(settings, shard.dedicatedPaths());
+        // last: who sees these settings gets no document made with those before
+        this.settings = settings;
+    }
+
+    /** @return the settings of the documents made from now on */
+    public DocumentSettings settings()
+    {
+        return settings;
     }
 
     /**
@@ -399,9 +410,10 @@ public final class ShardQueue
     }
 
     /**
-     * Queues a write entry of a build, which must be charged already and have no epoch.
+     * Queues an entry of a build, which must be charged already and have no epoch. A refresh entry stands for no later
+     * request of its key.
      *
-     * @param truncates {@link #startedTruncates} before the row was read
+     * @param truncates {@link #startedTruncates} before the row or the document was read
      * @return false when the entry is not queued: the shard has failed, the queue is closed or a truncate has started
      */
     boolean placeBuild(QueueEntry entry, long truncates)

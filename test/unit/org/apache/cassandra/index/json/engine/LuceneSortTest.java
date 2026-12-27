@@ -22,10 +22,12 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
+import org.apache.lucene.search.DocIdSetIterator;
 import org.junit.Test;
 
 import static org.apache.cassandra.index.json.engine.QueryDescription.and;
 import static org.apache.cassandra.index.json.engine.QueryDescription.everyDocument;
+import static org.apache.cassandra.index.json.engine.QueryDescription.marked;
 import static org.apache.cassandra.index.json.engine.QueryDescription.noDocument;
 import static org.apache.cassandra.index.json.engine.QueryDescription.pointRange;
 import static org.apache.cassandra.index.json.engine.QueryDescription.term;
@@ -34,6 +36,7 @@ import static org.apache.cassandra.index.json.engine.QueryDescription.wildcard;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.ANY;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.ANY_NUMBER;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.ELEMENT;
+import static org.apache.cassandra.index.json.engine.ShardEngineTester.RECHECK;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.SORT_KEY;
 import static org.apache.cassandra.index.json.engine.ShardEngineTester.STRING;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -153,6 +156,43 @@ public class LuceneSortTest extends LuceneSearchTester
             // a part of the tokens, whose documents are next to each other in the documents of a value
             TokenIntervals part = TokenIntervals.of(5000, 5999);
             assertThat(examined(reader, everyDocument(), part, 20, new CountingSignal(), FEW)).isLessThan(100);
+        }
+    }
+
+    /**
+     * The documents without a sort key are found once for a segment, and make no difference to those that are examined:
+     * tombstones are not among them, and one that is not to be sorted is examined for each search.
+     */
+    @Test
+    public void testDocumentsWithoutSortKeyAreKept() throws Exception
+    {
+        ShardEngine engine = sorted(DocumentUpdate.replace(DocumentDescription.tombstone(ShardEngineTester.key(1, "t"),
+                                                                                         List.of())),
+                                    replace(-5, FieldValue.mark(RECHECK)));
+        BestEntries best = new BestEntries(SortOrder.of(List.of(UNIQUE)), 20, Long.MAX_VALUE, null);
+        try (LuceneShardReader reader = (LuceneShardReader) engine.acquireReader())
+        {
+            assertThat(reader.leaves()).hasSize(1);
+            assertThat(reader.withoutSortKey().segments()).isZero();
+            for (int i = 0; i < 2; i++)
+            {
+                assertThat(reader.findBest(everyDocument(), marked(RECHECK), TokenIntervals.ALL, best, () -> false))
+                .isLessThan(100);
+                assertThat(reader.withoutSortKey().segments()).isEqualTo(1);
+            }
+            DocIdSetIterator documents = reader.withoutSortKey().of(reader.leaves().get(0).reader(),
+                                                                   UNIQUE.field().name(),
+                                                                   new LuceneSearch.Memory(1L << 20));
+            assertThat(documents.nextDoc()).isNotEqualTo(DocIdSetIterator.NO_MORE_DOCS);
+            assertThat(documents.nextDoc()).isEqualTo(DocIdSetIterator.NO_MORE_DOCS);
+
+            engine.deleteAll();
+            engine.refresh();
+            assertThat(reader.withoutSortKey().segments()).isEqualTo(1);
+        }
+        try (LuceneShardReader reader = (LuceneShardReader) engine.acquireReader())
+        {
+            assertThat(reader.withoutSortKey().segments()).isZero();
         }
     }
 
@@ -385,10 +425,11 @@ public class LuceneSortTest extends LuceneSearchTester
     }
 
     /**
-     * At the end of a walk only the documents without a sort key are left to examine.
+     * A walk that reaches the last term examines nothing else: the documents without a sort key come first, and a
+     * tombstone is not one of them.
      */
     @Test
-    public void testATombstoneIsExaminedAtTheEndOfAWalk() throws Exception
+    public void testATombstoneIsNotExaminedByAWalk() throws Exception
     {
         ShardEngine engine = sorted(DocumentUpdate.replace(
             DocumentDescription.tombstone(ShardEngineTester.key(SIZE), List.of())));
@@ -398,7 +439,7 @@ public class LuceneSortTest extends LuceneSearchTester
             SortPosition after = SortPosition.beforeToken(List.of(bytes(String.valueOf(SIZE - 11))), 0);
             BestEntries best = new BestEntries(SortOrder.of(List.of(UNIQUE)), 20, Long.MAX_VALUE, after);
             assertThat(reader.findBest(everyDocument(), noDocument(), TokenIntervals.ALL, best, () -> false))
-            .isEqualTo(12);
+            .isEqualTo(11);
             assertThat(best.entries()).hasSize(11);
             assertThat(best.isExhausted()).isTrue();
         }

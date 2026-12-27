@@ -828,6 +828,10 @@ public final class IndexLifecycle
 
     private Future<?> rebuildPathIndexes()
     {
+        if (view.failure() != null)
+            return ImmediateFuture.failure(new IllegalStateException(
+                "JSON index " + view.metadata().name + " on " + table.metadata() + " cannot be rebuilt: " +
+                view.failure()));
         LiveShards open = documentShards();
         if (open == null)
             return ImmediateFuture.failure(new IllegalStateException(

@@ -117,16 +117,38 @@ final class PathIndexes
             return;
         this.declared = Map.copyOf(declared);
         missing.keySet().retainAll(declared.values());
+        // the build of a dropped index ends, and its stop or its failure holds no other
+        builds.forgetBefore(firstRequest());
+        boolean isAdded = false;
         for (String nonce : declared.values())
         {
             if (!built.contains(nonce))
-                missing.putIfAbsent(nonce, NOT_ASKED);
+                isAdded |= missing.putIfAbsent(nonce, NOT_ASKED) == null;
         }
         // the shards name no dropped index once documents are made without its sort key
         changed();
         for (ShardQueue queue : queues.queues())
             queue.changeSortPaths(settings, sortPaths);
         buildMissing();
+        // who creates an index asks for its build, also after one that was stopped or that waits to be tried again
+        if (isAdded)
+            builds.resume();
+    }
+
+    /**
+     * Guarded by this.
+     *
+     * @return the first request of a build that a missing index waits for, {@link Long#MAX_VALUE} for none
+     */
+    private long firstRequest()
+    {
+        long first = Long.MAX_VALUE;
+        for (long asked : missing.values())
+        {
+            if (asked != NOT_ASKED)
+                first = Math.min(first, asked);
+        }
+        return first;
     }
 
     /**
@@ -197,7 +219,7 @@ final class PathIndexes
                 isNew = true;
             }
         }
-        // not waited for: a node that stops before has nothing to answer with, and builds the index again
+        // not waited for: the documents are visible, and a node that stops before the commit builds the index again
         if (isNew)
             flushes.requestCommits();
     }

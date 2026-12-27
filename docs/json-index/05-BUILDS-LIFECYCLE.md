@@ -1078,8 +1078,14 @@ and no switch:
 2. The table is flushed, and its live sstables are scanned as in section 9.1. An entry of this scan whose version **is
    the stored one** writes the document again, where that of any other build is skipped; one older than the stored
    document is skipped, since a write already replaced it. The document keeps its epoch and its marks.
-3. At the end of the scan, once its entries are applied and visible, the shard takes the name and the nonce of the index
-   in the `path_indexes` of its commit data, and commits. The index is then queryable on this node.
+3. At the end of the scan, once its entries are applied and visible, the shard is searched for the documents that still
+   lack the sort key, and the row of each is read again. The scan has not met them: their row is not in the table any
+   more, as after a compaction that purged a deletion before the index read it (section 9.1). A document without a row
+   is removed, one with a row is made again. These entries wait for room and pressure as those of the scan do.
+4. Once these are applied and visible too, the shard takes the name and the nonce of the index in the
+   `path_indexes` of its commit data, once every shard is done. The index is then queryable on this node. The commit
+   follows and is not waited for: it has the documents that it speaks for, and after a crash before it, or before that
+   of one shard of the node, the index is built again.
 
 - **The commits are the record of what is built.** A path index of the schema whose nonce is missing from the commit
   data of a shard is not built on this node, and is built once the document index is: one created while the node was
@@ -1090,13 +1096,22 @@ and no switch:
   range that has it. As with the document index, a level needs as many replicas that have it as it reads: two of three
   at `QUORUM`, though the sort searches one. The status of each path index is its own.
 - **A second path** added during a build waits for its end, and is built by a scan of its own; paths added while one
-  waits share that scan. A drop starts no build, and does not end the one that runs.
+  waits share that scan. A drop starts no build, and ends the one that runs when no other index waits for it.
+- **Rows that arrive after the build**, by a stream, a repair or an import, are indexed with the new path, as those of
+  any write. A row that left the table before the build and comes back, as after a cleanup of tokens that the node lost
+  and got again, finds no older document with the same version: step 3 has removed it.
+- **Not a declared path of the shards yet.** Which paths are always dedicated is decided when a shard is created
+  ([section 4.5](02-DOCUMENT-MODEL.md)). The added path is an ordinary one for the filters on it until then, on the
+  catch-all fields when the shard is full: their results are the same, their cost can be higher. Sorts do not depend
+  on it.
 - **Threads.** These builds run on `build_threads` threads of their own (`JsonIndexRewrite`), so that the sstables
   that a stream or an import adds meanwhile are indexed without waiting for the end of a scan of the whole table. The
   refusals by range of section 9.2 are those of the document index and do not change: the received rows are indexed
   with the new path. The two kinds share the compaction throughput, the build lane and its waits under pressure.
 - **Failures.** A build that fails is tried again, with the back-off of the others. One that the user stopped waits for
-  `nodetool rebuild_index`, with the name of the path index or of the document index. `rebuild_index` of a path index
+  `nodetool rebuild_index`, with the name of the path index or of the document index, or for the next `CREATE INDEX` of
+  a sort path on the table, which asks for its build and so for this one. The stop or the failure of the build of an
+  index that is dropped holds no other. `rebuild_index` of a path index
   that is built writes the documents again.
 - **Cost.** All nodes build at once: every replica of a range is slower at the same time. What bounds it is
   `build_threads`, the compaction throughput and the pressure of the queues, which holds a build before it makes a
@@ -1104,9 +1119,6 @@ and no switch:
   them. Measured on one node with 2 build threads and no other load, on 1 million documents of 950 bytes: 62 seconds,
   as long as the first build of the index; 1.5 GiB of index before, 2.6 at the end of the build, 3.3 at most in the
   merges after it, and 2.8 once they had ended, since a merge waits for enough replaced documents.
-- **A document whose row the table no longer has** is not written again: the scan does not meet it. Only a deletion that
-  a compaction purged before the index read it leaves one (section 9.1). The other queries leave it out when they read
-  the row, but a sort on the new path that meets it fails, until the shard is built from the table again.
 - **A path that two indexes declare**, created at the same time, belongs to the document index, or to the path index
   with the lowest id; the other one fails, with a message that names it. Once the winner is dropped the other is
   built.

@@ -89,7 +89,8 @@ class InMemoryShardReader implements ShardReader
             List<Bytes> sortKeys = new ArrayList<>();
             for (SortOrder.Field field : best.order().fields())
             {
-                // throws when there is none
+                if (!cursor.hasValue(field.field()))
+                    throw new MissingSortKeyException(field.field());
                 sortKeys.add(cursor.bytesValue(field.field()));
             }
             SortPosition position = new SortPosition(sortKeys, cursor.token(), cursor.key());

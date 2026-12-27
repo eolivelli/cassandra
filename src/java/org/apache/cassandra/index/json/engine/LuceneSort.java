@@ -57,8 +57,6 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
     /** The documents examined in one pass of the query, at first and at most. */
     private static final int MIN_BATCH = 32;
     private static final int MAX_BATCH = 4096;
-    /** The documents without a sort key looked for between two questions to the stop signal, a power of two. */
-    private static final int DOCUMENTS_BETWEEN_CHECKS = 4096;
     /** The documents scanned between two readings of the bound, a power of two. */
     private static final int DOCUMENTS_BETWEEN_BOUNDS = 1024;
 
@@ -143,9 +141,7 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
     private LuceneSearch.SegmentRead segment;
     private LuceneShardReader.LeafValues values;
     private LuceneShardReader.Tokens tokens;
-    /** Null for a field that no document of the segment has. */
     private final SortedDocValues[] sortKeys;
-    private boolean hasSortKeys;
     @Nullable
     private Bound after;
     @Nullable
@@ -158,9 +154,6 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
 
     // the document that was last asked for
     private final int[] current;
-    /** The field of the order that it does not have. */
-    @Nullable
-    private FieldDescription missing;
 
     /**
      * @param memory with the stop signal of the read. The entries are not charged to it: they have their own limit
@@ -201,6 +194,8 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
 
     /**
      * Doc values are read forwards only.
+     *
+     * @return false when the segment has no value of some sort key
      */
     private boolean readFromTheStart() throws IOException
     {
@@ -224,10 +219,9 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
         entries = new FirstEntries<>(this::compare, Entry::bytes, best.maxEntries(), best.maxBytes());
         after = null;
         bound = null;
-        // otherwise no document of the segment can be sorted, and one that matches is an error
-        hasSortKeys = readFromTheStart();
-        if (!hasSortKeys)
-            return true;
+        checkSortKeys();
+        if (!readFromTheStart())
+            return false;
         if (best.after() != null)
         {
             after = new Bound(best.after());
@@ -236,6 +230,45 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
         }
         readBound();
         return bound == null || !bound.isOutside(false);
+    }
+
+    /**
+     * A document without a sort key has no place in the order, so the best entries could leave it out unseen.
+     *
+     * @throws MissingSortKeyException when one of them matches
+     */
+    private void checkSortKeys() throws IOException
+    {
+        for (SortOrder.Field field : fields)
+        {
+            DocIdSetIterator documents = segment.withoutSortKey(field.field().name());
+            if (documents == null)
+                continue;
+            SegmentMatcher matcher = null;
+            try
+            {
+                int document = -1;
+                for (int i = 0; i < segment.ranges.length && document != DocIdSetIterator.NO_MORE_DOCS; i += 2)
+                {
+                    if (document < segment.ranges[i])
+                        document = documents.advance(segment.ranges[i]);
+                    for (; document < segment.ranges[i + 1]; document = documents.nextDoc())
+                    {
+                        if (!segment.visit(document))
+                            continue;
+                        if (matcher == null)
+                            matcher = segment.plan().open(documents.cost());
+                        if (matcher.check(document) == document)
+                            throw new MissingSortKeyException(field.field());
+                    }
+                }
+            }
+            finally
+            {
+                if (matcher != null)
+                    matcher.release();
+            }
+        }
     }
 
     private void readBound() throws IOException
@@ -258,7 +291,7 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
             documents += segment.ranges[i + 1] - segment.ranges[i];
         for (int i = 0; i < sortKeys.length; i++)
         {
-            if (sortKeys[i] == null || segment.stoppable.terms(fields.get(i).field().name()) == null)
+            if (segment.stoppable.terms(fields.get(i).field().name()) == null)
                 return null;
         }
         double all = segment.reader.maxDoc();
@@ -277,21 +310,18 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
      */
     private boolean isWanted(int document, @Nullable TermWalk walk) throws IOException
     {
-        if ((++scanned & (DOCUMENTS_BETWEEN_BOUNDS - 1)) == 0 && hasSortKeys)
+        if ((++scanned & (DOCUMENTS_BETWEEN_BOUNDS - 1)) == 0)
             readBound();
         Entry last = entries.bound();
         for (int i = 0; i < sortKeys.length; i++)
         {
-            if (sortKeys[i] == null || !sortKeys[i].advanceExact(document))
-            {
-                missing = fields.get(i).field();
-                return true;
-            }
+            // a tombstone, or a document that does not match
+            if (!sortKeys[i].advanceExact(document))
+                return false;
             current[i] = sortKeys[i].ordValue();
             if (i == 0 && isOutsideByFirstSortKey(last) || walk != null && !walk.isInGroup(i, current[i]))
                 return false;
         }
-        missing = null;
         if (walked != null && walked.hasRead(document))
             return false;
         return (after == null || compareTo(document, after) > 0)
@@ -309,8 +339,6 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
     @Override
     public void match(int document) throws IOException
     {
-        if (missing != null)
-            throw new IllegalStateException("A document to sort has no value of " + missing);
         entries.add(new Entry(current.clone(), tokens.token(document), values.binary(LuceneDocuments.KEY, document)));
     }
 
@@ -416,7 +444,6 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
         private final int[] ordinals = new int[fields.size()];
         private int level;
         private int nextDocument;
-        private final boolean allHaveSortKeys;
         /** The part of the documents of the segment that the groups being read have, up to that of each sort key. */
         private final double[] shares = new double[fields.size()];
 
@@ -434,16 +461,13 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
         private TermWalk(double matches) throws IOException
         {
             this.matches = matches;
-            boolean allHaveSortKeys = true;
             for (int i = 0; i < terms.length; i++)
             {
                 dictionaries[i] = sortKeys[i];
                 Terms fieldTerms = segment.stoppable.terms(fields.get(i).field().name());
-                allHaveSortKeys &= fieldTerms.getDocCount() == segment.reader.maxDoc();
                 terms[i] = fieldTerms.iterator();
                 enumerated[i] = !descending[i] && fieldTerms.size() == sortKeys[i].getValueCount();
             }
-            this.allHaveSortKeys = allHaveSortKeys;
         }
 
         /**
@@ -486,36 +510,7 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
             if (step == Step.GIVEN_UP)
                 return false;
             examineBatch();
-            if (step == Step.CONTINUE && !allHaveSortKeys)
-                examineOthers();
             return true;
-        }
-
-        /**
-         * After the last term, examines the documents that lack a sort key, none of which can match.
-         */
-        private void examineOthers() throws IOException
-        {
-            SortedDocValues[] keys = new SortedDocValues[fields.size()];
-            for (int i = 0; i < keys.length; i++)
-                keys[i] = segment.reader.getSortedDocValues(fields.get(i).field().name());
-            for (int i = 0; i < segment.ranges.length; i += 2)
-            {
-                for (int document = segment.ranges[i]; document < segment.ranges[i + 1]; document++)
-                {
-                    if ((document & (DOCUMENTS_BETWEEN_CHECKS - 1)) == 0)
-                        memory.check();
-                    boolean hasAll = true;
-                    for (int j = 0; j < keys.length && hasAll; j++)
-                        hasAll = keys[j].advanceExact(document);
-                    if (hasAll)
-                        continue;
-                    if (batched == batch.length)
-                        examineBatch();
-                    batch[batched++] = document;
-                }
-            }
-            examineBatch();
         }
 
         /**

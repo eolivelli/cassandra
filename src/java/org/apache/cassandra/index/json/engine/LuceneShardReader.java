@@ -60,6 +60,7 @@ final class LuceneShardReader implements ShardReader
     private final DirectoryReader reader;
     private final EngineSettings settings;
     private final Path shard;
+    private final DocumentsWithoutSortKey withoutSortKey;
     private final UnaryOperator<IOException> onFailure;
     private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -67,13 +68,19 @@ final class LuceneShardReader implements ShardReader
      * @param reader with a reference that is given back when this one is closed
      * @param settings asked for the bytes of a search or a count when it starts, and told of those that do not fit
      * @param shard the directory of the shard, which the log names
+     * @param withoutSortKey of the segments of the shard
      * @param onFailure told of an exception of a read, and gives the one to throw
      */
-    LuceneShardReader(DirectoryReader reader, EngineSettings settings, Path shard, UnaryOperator<IOException> onFailure)
+    LuceneShardReader(DirectoryReader reader,
+                      EngineSettings settings,
+                      Path shard,
+                      DocumentsWithoutSortKey withoutSortKey,
+                      UnaryOperator<IOException> onFailure)
     {
         this.reader = reader;
         this.settings = settings;
         this.shard = shard;
+        this.withoutSortKey = withoutSortKey;
         this.onFailure = onFailure;
     }
 
@@ -114,6 +121,11 @@ final class LuceneShardReader implements ShardReader
     List<LeafReaderContext> leaves()
     {
         return reader.leaves();
+    }
+
+    DocumentsWithoutSortKey withoutSortKey()
+    {
+        return withoutSortKey;
     }
 
     DirectoryReader reader()

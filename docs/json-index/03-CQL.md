@@ -109,8 +109,9 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   `max_exact_bytes` 64 – 8,192, `sort_key_bytes` 16 – 1,024. An unknown option or a malformed value is an error.
 - Two `CREATE INDEX` statements racing on two coordinators can both pass a check that depends on the other (same path,
   two analyzers or two wildcard indexes). Every node resolves the conflict the same way: the index with the lowest id
-  wins; the other is never built, reports `BUILD_FAILED`, and its reason is in `system_views.json_index_status` of every
-  node. It stays failed if the winner is dropped later: the operator drops and recreates it. Two document indexes: the
+  wins; the other is not built, reports `BUILD_FAILED`, and its reason is in `system_views.json_index_status` of every
+  node. When the winner is dropped, a loser with `sortable` is built, as if it were created then; a loser of the other
+  kinds stays failed: the operator drops and recreates it. Two document indexes: the
   lowest id wins too, and the loser owns no directory and handles no write, but it is built when the winner is dropped
   ([section 2](01-ARCHITECTURE.md)). Two statements with the same index **name** leave one index: the options of the
   later statement win as a whole, nonce included, on every node ([section 9.3](05-BUILDS-LIFECYCLE.md)).

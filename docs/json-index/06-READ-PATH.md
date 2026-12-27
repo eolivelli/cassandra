@@ -736,17 +736,19 @@ the postings of one `o:p` term are already in result order. Two ways, chosen per
   entries found, or all before the start, is not read.
 
 The documents without a usable sort key are given to the engine as a query of their own, which it excludes. A document
-that matches and has no sort key is then an error of the index, not a row that lacks. Expired documents are left out by
-a condition on `_ldt` in the filter. The entries kept have a limit of their number and one of their bytes; when the
-bytes end the answer, no entry at or after the first one left out is returned, so the next page has it.
+that matches and has no sort key is then an error of the index, never a row left out: the engine looks at the documents
+of each segment without the key before any other, wherever the entries end. The sort then fails on this replica with
+`INDEX_NOT_AVAILABLE`, the coordinator asks another one, and `nodetool rebuild_index` of the path index repairs it.
+These documents are found once for a segment, by one pass over it, and there is normally none. Expired documents are
+left out by a condition on `_ldt` in the filter. The entries kept have a limit of their number and one of their bytes;
+when the bytes end the answer, no entry at or after the first one left out is returned, so the next page has it.
 
 With `n` entries wanted and a filter that matches a part `d` of the `N` documents of the segment, the walk examines
 about `n / d` documents and the sort at most `d × N`, where `d` comes from the cost of the leading clause. Finding a
 term costs about as much as 32 documents, or 4 when it is the one after the last term in the order of the terms, so
 the walk counts more when the sort key has few documents per value. The walk is used when it costs less. When filter
 and sort key are correlated the estimate can be wrong: a walk that has examined four times its estimate continues as a
-sort of the matches, without the documents it has read. One that reaches the last term examines the documents of the
-segment without a sort key, such as tombstones, none of which may match.
+sort of the matches, without the documents it has read.
 
 The walk verifies the filter on batches of documents. A range, a set or a wildcard on an undeclared path has no values
 per document to look at: its documents are found once for the segment and kept until the segment is read, in the memory
@@ -915,6 +917,10 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   setting on.
 - **Until the fetch from the supplier exists** a sort is refused at `ONE`, `LOCAL_ONE`, `TWO` and `THREE` when a range
   has several replicas: the row could be read from replicas that do not have it.
+- **A sort needs as many replicas that can sort as its level reads**, though without `sort_searches_quorum` it searches
+  one replica of each range. While a new sort path is built ([section 9.4](05-BUILDS-LIFECYCLE.md)), a sort on it at
+  `QUORUM` with RF 3 is refused with `INDEX_BUILD_IN_PROGRESS` until two replicas of each range have it. It is the rule
+  of every query of the index, and it keeps the same guarantee when the setting is turned on.
 - When too few replicas have a queryable index the read fails with `INDEX_NOT_AVAILABLE` or
   `INDEX_BUILD_IN_PROGRESS`.
 - **Availability.** A node whose index is not queryable counts as down for index queries, and a range a node reports

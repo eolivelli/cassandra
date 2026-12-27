@@ -1144,7 +1144,17 @@ public abstract class ShardEngineTester
             {
                 assertThatThrownBy(() -> reader.findBest(everyDocument(), noDocument(), TokenIntervals.of(token, token),
                                                          best(order(false), 10, null), () -> false))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining(SORT_KEY.toString());
+                .isInstanceOf(MissingSortKeyException.class).hasMessageContaining(SORT_KEY.toString());
+            }
+            // also when others fill the entries, or are all that is after the start
+            for (boolean isDescending : new boolean[]{ false, true })
+            {
+                for (SortPosition after : new SortPosition[]{ null, SortPosition.beforeToken(List.of(bytes("n")), 0) })
+                {
+                    assertThatThrownBy(() -> reader.findBest(everyDocument(), noDocument(), TokenIntervals.ALL,
+                                                             best(order(isDescending), 1, after), () -> false))
+                    .isInstanceOf(MissingSortKeyException.class);
+                }
             }
             // a document that does not match needs none
             BestEntries best = best(order(false), 10, null);
