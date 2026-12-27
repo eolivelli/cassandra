@@ -88,6 +88,7 @@ import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.streaming.StreamOperation;
+import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
@@ -819,6 +820,24 @@ public interface Index
     throws InvalidRequestException
     {
         throw new UnsupportedOperationException(getClass().getName() + " does not order rows");
+    }
+
+    /**
+     * Counts the rows that match a custom expression without reading them, for a statement that selects only the
+     * function {@code json_index_count} of the indexed column. Called by the thread that executes the statement, only
+     * if the index evaluates its expressions on rows ({@link #evaluatesCustomExpressions()}).
+     *
+     * @param expression the only restriction of the statement, made by {@link #customExpressionFor}. It neither
+     * {@link #ordersRows} nor yields {@link #partitionKeysFor partition keys}
+     * @param range the read of the whole ring that would give the rows
+     * @param requestTime of the statement. The index decides for how long it counts
+     * @throws InvalidRequestException if the index does not support the statement
+     */
+    default long countRows(RowFilter.CustomExpression expression, PartitionRangeReadQuery range,
+                           ConsistencyLevel consistency, ClientState state, Dispatcher.RequestTime requestTime)
+    throws InvalidRequestException
+    {
+        throw new InvalidRequestException("The index " + getIndexMetadata().name + " does not count rows");
     }
 
     /**

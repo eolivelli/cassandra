@@ -71,6 +71,7 @@ import org.apache.cassandra.cql3.Term;
 import org.apache.cassandra.cql3.VariableSpecifications;
 import org.apache.cassandra.cql3.WhereClause;
 import org.apache.cassandra.cql3.functions.Function;
+import org.apache.cassandra.cql3.functions.IndexFcts;
 import org.apache.cassandra.cql3.restrictions.CustomIndexExpression;
 import org.apache.cassandra.cql3.restrictions.ExternalRestriction;
 import org.apache.cassandra.cql3.restrictions.Restrictions;
@@ -119,6 +120,7 @@ import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.rows.Row;
@@ -214,6 +216,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
      */
     private final ColumnComparator<List<ByteBuffer>> orderingComparator;
 
+    /** The only selection, if the index of the custom expression computes it; else {@code null}. */
+    @Nullable
+    private final IndexFcts.IndexCountFunction indexCount;
+
     // Used by forSelection below
     private static final Parameters defaultParameters = new Parameters(Collections.emptyList(),
                                                                        Collections.emptyList(),
@@ -248,6 +254,20 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         this.perPartitionLimit = perPartitionLimit;
         this.offset = offset;
         this.selectOptions = selectOptions;
+        this.indexCount = indexCountIn(selection);
+    }
+
+    @Nullable
+    private static IndexFcts.IndexCountFunction indexCountIn(Selection selection)
+    {
+        List<Function> functions = new ArrayList<>();
+        selection.addFunctionsTo(functions);
+        for (Function function : functions)
+        {
+            if (function instanceof IndexFcts.IndexCountFunction)
+                return (IndexFcts.IndexCountFunction) function;
+        }
+        return null;
     }
 
     @Override
@@ -481,6 +501,12 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             query.maybeValidateIndexes();
         }
 
+        if (indexCount != null)
+        {
+            checkFalse(externalQuery != null, "%s does not count the rows of another query", indexCount.name().name);
+            return executeIndexCount((PartitionRangeReadQuery) query, options, state.getClientState(), requestTime);
+        }
+
         if (options.isReadThresholdsEnabled())
             query.trackWarnings();
         ResultMessage.Rows rows;
@@ -513,6 +539,18 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             ClientRequestSizeMetrics.recordReadResponseMetrics(rows, restrictions, selection);
 
         return rows;
+    }
+
+    private ResultMessage.Rows executeIndexCount(PartitionRangeReadQuery query, QueryOptions options,
+                                                 ClientState state, Dispatcher.RequestTime requestTime)
+    {
+        RowFilter.CustomExpression expression = (RowFilter.CustomExpression) query.rowFilter().expressions().get(0);
+        Index index = IndexRegistry.obtain(table).getIndex(expression.getTargetIndex());
+        checkNotNull(index, "The index %s was dropped", expression.getTargetIndex().name);
+        long count = index.countRows(expression, query, options.getConsistency(), state, requestTime);
+        ResultSet result = new ResultSet(getResultMetadata());
+        result.addRow(Collections.singletonList(LongType.instance.decompose(count)));
+        return new ResultMessage.Rows(result);
     }
 
     /**
@@ -638,6 +676,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             validateMaskedPartitionKey(rowFilter, indexRegistry, state);
         }
         RowFilter.CustomExpression ordering = orderingExpression(rowFilter, indexRegistry);
+        if (indexCount != null)
+            validateIndexCount(rowFilter, indexRegistry, options.getConsistency(), ordering, indexedKeys);
         if (ordering != null)
             validateOrderingExpression(ordering, rowFilter, options.getConsistency(), userOffset, aggregationSpec);
 
@@ -904,6 +944,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                               long nowInSec,
                                               Dispatcher.RequestTime requestTime)
     {
+        checkFalse(indexCount != null, "json_index_count is not supported in an internal query");
         int userLimit = getLimit(options);
         int userPerPartitionLimit = getPerPartitionLimit(options);
         int userOffset = getOffset(options);
@@ -1162,6 +1203,29 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                    "OFFSET is not supported with an expression of the index %s that sorts the rows", index);
         checkFalse(consistency.isSerialConsistency(),
                    "%s is not supported with an expression of the index %s that sorts the rows", consistency, index);
+    }
+
+    /**
+     * Refuses the restrictions and the consistency levels that a count by the index of a custom expression does not
+     * support. What the text of the statement can have beside the count is refused when it is prepared.
+     */
+    private void validateIndexCount(RowFilter rowFilter, IndexRegistry indexRegistry, ConsistencyLevel consistency,
+                                    @Nullable RowFilter.CustomExpression ordering, @Nullable IndexedKeys indexedKeys)
+    {
+        Index index = evaluatingIndex(rowFilter, indexRegistry);
+        checkTrue(index != null && index.dependsOn(selection.getColumns().get(0)),
+                  "%s needs an expression of an index on its column that evaluates the rows", indexCount.name().name);
+        String name = index.getIndexMetadata().name;
+        checkFalse(rowFilter.expressions().size() > 1
+                   || restrictions.hasPartitionKeyRestrictions()
+                   || restrictions.hasClusteringColumnsRestrictions(),
+                   "%s needs the expression of the index %s as the only restriction", indexCount.name().name, name);
+        checkFalse(indexedKeys != null,
+                   "%s does not support an expression of the index %s that restricts the partition key",
+                   indexCount.name().name, name);
+        checkFalse(ordering != null, "%s does not support an expression of the index %s that sorts the rows",
+                   indexCount.name().name, name);
+        checkFalse(consistency.isSerialConsistency(), "%s does not support %s", indexCount.name().name, consistency);
     }
 
     /**
@@ -1971,6 +2035,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                                    resultSetOrderingColumns,
                                                    restrictions);
 
+            IndexFcts.IndexCountFunction indexCount = indexCountIn(selection);
+            if (indexCount != null)
+                validateIndexCount(indexCount, table);
+
             if (parameters.isDistinct)
             {
                 checkNull(perPartitionLimit, "PER PARTITION LIMIT is not allowed with SELECT DISTINCT queries");
@@ -2017,6 +2085,26 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                        prepareLimit(bindVariables, perPartitionLimit, ks, perPartitionLimitReceiver()),
                                        prepareLimit(bindVariables, offset, ks, offsetReceiver()),
                                        options);
+        }
+
+        /**
+         * Refuses what a statement cannot have beside a count by an index.
+         */
+        private void validateIndexCount(IndexFcts.IndexCountFunction count, TableMetadata table)
+        {
+            // without its alias
+            Selectable selected = selectClause.get(0).selectable.prepare(table);
+            checkTrue(selectClause.size() == 1
+                      && selected instanceof Selectable.WithFunction
+                      && ((Selectable.WithFunction) selected).function == count
+                      && ((Selectable.WithFunction) selected).args.get(0) instanceof ColumnMetadata,
+                      "%s can only be the whole selection of a SELECT, and its argument a column", count.name().name);
+            checkFalse(parameters.isDistinct || parameters.isJson, "%s does not support DISTINCT nor JSON",
+                       count.name().name);
+            checkFalse(!parameters.groups.isEmpty() || !parameters.orderings.isEmpty(),
+                       "%s does not support GROUP BY nor ORDER BY", count.name().name);
+            checkFalse(limit != null || perPartitionLimit != null || offset != null,
+                       "%s does not support LIMIT nor OFFSET", count.name().name);
         }
 
         private Map<ColumnMetadata, Ordering> getScoreOrdering(List<Ordering> orderings)

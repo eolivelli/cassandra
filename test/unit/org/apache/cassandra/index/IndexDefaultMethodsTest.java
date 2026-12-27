@@ -40,6 +40,7 @@ import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
 import org.apache.cassandra.locator.EndpointsForRange;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -200,6 +201,16 @@ public class IndexDefaultMethodsTest
     {
         assertThat(index.ordersRows(expression)).isFalse();
         assertThatThrownBy(() -> index.orderedQuery(expression, null)).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    public void countRows()
+    {
+        doReturn(IndexMetadata.fromSchemaMetadata("idx", IndexMetadata.Kind.CUSTOM, Collections.emptyMap()))
+        .when(index).getIndexMetadata();
+        assertThatThrownBy(() -> index.countRows(expression, null, ConsistencyLevel.ONE, null, null))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage("The index idx does not count rows");
     }
 
     @Test

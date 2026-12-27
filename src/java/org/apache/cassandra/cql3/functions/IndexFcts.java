@@ -23,6 +23,7 @@ import java.util.List;
 import com.google.common.base.Charsets;
 
 import org.apache.cassandra.db.marshal.ListType;
+import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.analyzer.JSONAnalyzerParser;
@@ -35,6 +36,25 @@ public abstract class IndexFcts
     public static void addFunctionsTo(NativeFunctions functions)
     {
         functions.add(new SAIAnalyzeFunction());
+        functions.add(new IndexCountFunction());
+    }
+
+    /**
+     * How many rows match the custom expression of a statement, counted by the index of the expression on the column
+     * given as argument. It has no value for a row: the statement that selects it, alone, reads none.
+     */
+    public static final class IndexCountFunction extends NativeScalarFunction
+    {
+        private IndexCountFunction()
+        {
+            super("json_index_count", LongType.instance, UTF8Type.instance);
+        }
+
+        @Override
+        public ByteBuffer execute(Arguments arguments) throws InvalidRequestException
+        {
+            throw new InvalidRequestException(name().name + " can only be the whole selection of a SELECT");
+        }
     }
 
     /**
