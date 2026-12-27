@@ -61,6 +61,8 @@ final class JsonQueryPlan implements Index.QueryPlan
     private final Index index;
     private final RowFilter.CustomExpression expression;
     private final RowFilter postIndexFilter;
+    /** The index, and the path indexes that the expression of a statement uses. */
+    private final Set<Index> indexes;
     /** Null until computed; a race computes it twice. */
     @Nullable
     private volatile IndexReads.Estimate estimate;
@@ -80,13 +82,15 @@ final class JsonQueryPlan implements Index.QueryPlan
         this.reads = reads;
         this.index = index;
         this.expression = expression;
+        this.indexes = expression instanceof JsonExpression ? reads.indexesOf((JsonExpression) expression)
+                                                            : Collections.singleton(index);
         this.postIndexFilter = filter.restrictFirstLevel(e -> e != expression);
     }
 
     @Override
     public Set<Index> getIndexes()
     {
-        return Collections.singleton(index);
+        return indexes;
     }
 
     @Override

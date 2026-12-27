@@ -1992,7 +1992,7 @@ public class LiveShardsFailureTest extends CQLTester
         JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
         assertThatThrownBy(() -> LiveShards.open(getCurrentColumnFamilyStore(), index.lifecycle().view(),
-                                                 index.writes(), reason -> {}, () -> {}, () -> {}))
+                                                 index.writes(), reason -> {}, () -> {}, () -> {}, () -> {}))
         .isInstanceOf(IOException.class)
         .hasMessageContaining("is still open in");
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");

@@ -162,6 +162,14 @@ public class JsonIndex implements Index
     }
 
     /**
+     * Called by reflection at {@code DROP INDEX} on its coordinator, see {@link Index}.
+     */
+    public static void validateDrop(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index)
+    {
+        StatementRules.validateDropIndex(table, index);
+    }
+
+    /**
      * Called by reflection at every change of the schema that validates the indexes, see {@link Index}: checks the
      * rules on the metadata of the table, and that the options can be read and have a nonce. Options that this
      * release does not know are accepted (a later release may have written them) and ranges are not checked again:

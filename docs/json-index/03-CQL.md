@@ -58,9 +58,10 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   a text in a `tuple<tinyint, text>`, and has the order of section 5.4. `CREATE INDEX` refuses it unless this is the
   type of the only partition key column. It is part of the definition, like a path list: an index with it is not equal
   to one without it. The name can change until the format is frozen.
-- **Which release accepts what.** The first release accepts the document index, with its `sort_paths`. A `path`
-  (analyzer, `sortable`, `wildcard`, `values`, vector options) is rejected with an `InvalidRequestException` that names
-  the feature. Each feature is enabled when the minimum version of the cluster is a release that ships it; an
+- **Which release accepts what.** The first release accepts the document index, with its `sort_paths`, and path
+  indexes with `sortable`. A `path` with any other feature (analyzer, `wildcard`, `values`, vector options) is rejected
+  with an `InvalidRequestException` that names the feature. Each feature is enabled when the minimum version of the
+  cluster is a release that ships it; an
   unknown release is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but
   cannot tell an HCD 2 build without the index from one with it: `json_index.allow_create` stays false until every node
   runs a release with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A
@@ -72,12 +73,15 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   validation and for the walk ([section 14.2](07-SEARCH.md)).
 - **Table restrictions** are in [section 2](01-ARCHITECTURE.md). Among them: a table with materialized views or a masked
   JSON column is rejected, and so are a view or a mask added while a JSON index exists.
-- **Cost of changing it later.** Adding an analyzer, a sort path, a wildcard index or value paths builds a new
-  generation in groups of nodes, a rack at a time in the recommended deployment ([section 9.4](05-BUILDS-LIFECYCLE.md)):
-  days on a large cluster, and a second copy of the index on the nodes that are building. **Dropping** a path index
-  takes effect at once and needs no build; its disk space returns at the next build. The `sort_paths` of the document
-  index cannot be dropped one by one. Declare sort paths and dedicated paths at creation. A vector index does not need a
-  new generation.
+- **Cost of changing it later.** Adding a sort path, with `sortable`, writes the documents of the table again in the
+  shards that serve ([section 9.4](05-BUILDS-LIFECYCLE.md)): the read of the table and the indexing of a first build,
+  on every replica at the same time. The replaced documents take about as much disk as the index until they are merged
+  away. The other queries are answered meanwhile; a sort on the new path is refused by each replica until its own
+  build ends. Adding an analyzer, a wildcard index or value paths builds a new generation in groups of nodes, a rack
+  at a time in the recommended deployment ([section 9.4](05-BUILDS-LIFECYCLE.md)): days on a large cluster, and a
+  second copy of the index on the nodes that are building. **Dropping** a path index takes effect at once and needs no
+  build; its disk space returns at the next build. The `sort_paths` of the document index cannot be dropped one by
+  one. Declare sort paths and dedicated paths at creation. A vector index does not need a new generation.
 - `JsonIndex` is an alias registered next to `sai` in `IndexMetadata`. Its entry in `IndexGuardrails` has no threshold:
   the index class checks its own limits on the coordinator of the statement ([section 13](10-PROJECT.md), C1 and C2):
   `max_indexed_tables` (default 32, fewer on small heaps, [section 20](09-OPERATIONS.md)), `max_path_indexes_per_table`

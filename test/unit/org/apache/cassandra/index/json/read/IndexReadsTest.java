@@ -50,6 +50,8 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 
+import org.awaitility.Awaitility;
+
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
@@ -944,8 +946,10 @@ public class IndexReadsTest extends CQLTester
                           "the expression uses another definition of the index " + indexName + " than the shard");
         assertThat(queries.running()).isEmpty();
 
-        // a path index of the schema that the serving generation does not have
+        // a path index of the schema that the index has built and the shards of these reads do not name
         String path = injectPathIndex("p", "a");
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> getCurrentColumnFamilyStore().indexManager.isIndexQueryable("p"));
         ByteBuffer value = ReplicaExpression.encode(nonce, List.of(path), text("{}"));
         RowFilter.CustomExpression expression = index.customExpressionForReplica(currentTableMetadata(), value);
         assertUnavailable(() -> searchWith(reads, all, expression), "than the shard");

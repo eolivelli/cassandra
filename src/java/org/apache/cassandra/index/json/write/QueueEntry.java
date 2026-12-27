@@ -70,6 +70,8 @@ public final class QueueEntry
      * Guarded by the queue.
      */
     long notStartedAt;
+    /** Set once, before the entry is queued. */
+    private boolean rewrites;
     /** Set by the queue. */
     long sequence;
     /** When it was queued, in nanoseconds. Set by the queue. */
@@ -187,6 +189,20 @@ public final class QueueEntry
     void setEpoch(long epoch)
     {
         this.epoch = epoch;
+    }
+
+    /**
+     * Makes a write entry replace the document of its own version, which is skipped otherwise: that document may lack
+     * the fields of a path index that was added after it was made.
+     */
+    public void setRewrites()
+    {
+        rewrites = true;
+    }
+
+    boolean rewrites()
+    {
+        return rewrites;
     }
 
     public Kind kind()

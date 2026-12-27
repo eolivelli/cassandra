@@ -615,8 +615,6 @@ public final class IndexOptions
             return "vector indexes";
         if (hasAnalyzer())
             return "analyzers";
-        if (sortable)
-            return "sortable path indexes";
         return null;
     }
 

@@ -223,7 +223,7 @@ public class IndexOptionsTest
         IndexOptions parsed = IndexOptions.validate(sortable);
         assertThat(parsed.isDocumentIndex()).isFalse();
         assertThat(parsed.isSortable()).isTrue();
-        assertThat(parsed.laterFeature()).isEqualTo("sortable path indexes");
+        assertThat(parsed.laterFeature()).isNull();
         assertThatThrownBy(parsed::limits).isInstanceOf(IllegalStateException.class);
 
         Map<String, String> analyzer = complete(options("path", "a.*", "index_analyzer", "standard",

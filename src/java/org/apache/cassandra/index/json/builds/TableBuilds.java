@@ -89,6 +89,10 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * next start. A truncate ends the build and forgets what was asked for, but the tokens refused for it stay refused
  * until the table is found empty or built again.
  * <p>
+ * An instance that rewrites builds the whole table only, for path indexes added to the shards: a document of the same
+ * version as its row is made again, with the sort paths that the queues have when the row is applied. It has threads of
+ * its own, as many as the other builds of the node, so that rows received meanwhile do not wait for its end.
+ * <p>
  * Thread-safe. The listener is called without the lock.
  */
 public final class TableBuilds implements AutoCloseable
@@ -123,8 +127,13 @@ public final class TableBuilds implements AutoCloseable
     private final Runnable listener;
     private final BuildRecords records;
     private final TableFlushes flushes;
+    private final boolean rewrites;
     /** Whether the whole table is to be built. Guarded by this. */
     private boolean whole;
+    /** How many times the build of the whole table was asked for. Guarded by this. */
+    private long asked;
+    /** {@link #asked} when the last build of the whole table that did not fail started. Guarded by this. */
+    private long built;
     /** Whether the next build reads rows that the index refuses its queries without. Guarded by this. */
     private boolean awaited;
     /** The sstables added that no build has taken. Guarded by this. */
@@ -164,19 +173,22 @@ public final class TableBuilds implements AutoCloseable
      * @param column of the documents
      * @param listener told when a build ends, after which {@link #isDone} may have changed
      * @param records told what is built, once {@code flushes} has committed it
+     * @param rewrites whether the builds replace the documents that are of the version of their row
      */
     public TableBuilds(ColumnFamilyStore table,
                        TableQueues queues,
                        ColumnMetadata column,
                        Runnable listener,
                        TableFlushes flushes,
-                       BuildRecords records)
+                       BuildRecords records,
+                       boolean rewrites)
     {
         this.table = table;
         this.queues = queues;
         this.column = column;
         this.filter = ColumnFilter.selection(RegularAndStaticColumns.of(column));
         this.listener = listener;
+        this.rewrites = rewrites;
         this.unbuilt = new UnbuiltRanges(table.metadata().toString());
         this.flushes = flushes;
         this.records = records;
@@ -222,14 +234,27 @@ public final class TableBuilds implements AutoCloseable
 
     /**
      * Builds every row that the table holds now.
+     *
+     * @return what {@link #isBuilt} needs
      */
-    public synchronized void buildTable()
+    public synchronized long buildTable()
     {
         received.addAll(receivedBeforeTruncate);
         receivedBeforeTruncate.clear();
         whole = true;
         awaited = true;
+        long request = ++asked;
         startNext();
+        return request;
+    }
+
+    /**
+     * @param request of {@link #buildTable}
+     * @return whether a build of the whole table that started after it has ended, and did not fail
+     */
+    public synchronized boolean isBuilt(long request)
+    {
+        return built >= request;
     }
 
     /**
@@ -255,6 +280,23 @@ public final class TableBuilds implements AutoCloseable
         whole = true;
         startNext();
         return rebuild;
+    }
+
+    /**
+     * Goes on with the build of the whole table after one that was stopped or that waits to be tried again, if any.
+     */
+    public synchronized void resume()
+    {
+        if (closed || !stopped && !waitsToRetry)
+            return;
+        if (stopped)
+        {
+            whole = true;
+            awaited = true;
+            stopped = false;
+        }
+        cancelRetry();
+        startNext();
     }
 
     /**
@@ -352,14 +394,14 @@ public final class TableBuilds implements AutoCloseable
             received.addAll(found);
             found = new HashSet<>();
         }
-        running = new Build(whole, awaited, added, keysNotAwaited, received, rebuilds);
+        running = new Build(whole, asked, awaited, added, keysNotAwaited, received, rebuilds);
         whole = false;
         awaited = false;
         added = new ArrayList<>();
         keysNotAwaited = 0;
         received = new HashSet<>();
         rebuilds = new ArrayList<>();
-        Threads.EXECUTOR.execute(running::start);
+        executor().execute(running::start);
     }
 
     /**
@@ -427,9 +469,10 @@ public final class TableBuilds implements AutoCloseable
             }
             else if (build.stopped)
             {
-                logger.warn("The build of the JSON index of {} stopped after {} rows: the index refuses the queries " +
-                            "that need the rows it lacks until nodetool rebuild_index, a truncate or a restart",
-                            table.metadata(), build.rows, failure);
+                logger.warn("The build of the JSON index of {} from {} stopped after {} rows: the index refuses the " +
+                            "{} until nodetool rebuild_index, a truncate or a restart", table.metadata(), build.source,
+                            build.rows, rewrites ? "sorts on its new paths" : "queries that need the rows it lacks",
+                            failure);
                 build.release();
                 releaseAdded();
                 stopped = true;
@@ -453,6 +496,8 @@ public final class TableBuilds implements AutoCloseable
             else
             {
                 build.release();
+                if (build.whole)
+                    built = build.asked;
                 unbuilt.remove(build.received);
                 failuresInARow = 0;
                 logger.info("Built the JSON index of {}: {} rows of {} in {} ms", table.metadata(), build.rows,
@@ -520,7 +565,13 @@ public final class TableBuilds implements AutoCloseable
     public static List<ExecutorPlus> stopNode()
     {
         Threads.EXECUTOR.shutdown();
-        return List.of(Threads.EXECUTOR);
+        RewriteThreads.EXECUTOR.shutdown();
+        return List.of(Threads.EXECUTOR, RewriteThreads.EXECUTOR);
+    }
+
+    private ExecutorPlus executor()
+    {
+        return rewrites ? RewriteThreads.EXECUTOR : Threads.EXECUTOR;
     }
 
     /** The threads that read the tables for the builds of the node, created with the first one. */
@@ -530,12 +581,21 @@ public final class TableBuilds implements AutoCloseable
             executorFactory().pooled("JsonIndexBuild", DatabaseDescriptor.getRawConfig().json_index.build_threads);
     }
 
+    /** The same for the builds that rewrite. */
+    private static final class RewriteThreads
+    {
+        static final ExecutorPlus EXECUTOR =
+            executorFactory().pooled("JsonIndexRewrite", DatabaseDescriptor.getRawConfig().json_index.build_threads);
+    }
+
     /**
      * One build: a flush when it is of the whole table, then one scan for each shard.
      */
     private final class Build
     {
         private final boolean whole;
+        /** {@link TableBuilds#asked} when it started. */
+        private final long asked;
         private final boolean awaited;
         private final List<Refs<SSTableReader>> added;
         private final long keysNotAwaited;
@@ -558,6 +618,7 @@ public final class TableBuilds implements AutoCloseable
         private long begun;
 
         Build(boolean whole,
+              long asked,
               boolean awaited,
               List<Refs<SSTableReader>> added,
               long keysNotAwaited,
@@ -565,12 +626,13 @@ public final class TableBuilds implements AutoCloseable
               List<AsyncPromise<Void>> rebuilds)
         {
             this.whole = whole;
+            this.asked = asked;
             this.awaited = awaited;
             this.added = added;
             this.keysNotAwaited = keysNotAwaited;
             this.received = received;
             this.rebuilds = rebuilds;
-            source = source(whole, added);
+            source = rewrites ? "the whole table for its new sort paths" : source(whole, added);
         }
 
         /**
@@ -626,7 +688,7 @@ public final class TableBuilds implements AutoCloseable
                 return;
             }
             for (ShardQueue shard : shards)
-                Threads.EXECUTOR.execute(() -> scan(shard));
+                executor().execute(() -> scan(shard));
         }
 
         @Nullable
@@ -831,6 +893,8 @@ public final class TableBuilds implements AutoCloseable
                         throttle(bytes);
                         if (entry == null)
                             continue;
+                        if (rewrites)
+                            entry.setRewrites();
                         if (!queues.enqueueBuild(shard, entry, truncates, this::ends))
                             return false;
                         rows.increment();

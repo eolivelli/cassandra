@@ -120,11 +120,12 @@ public final class ShardQueue
     private final IndexShard shard;
     /** The engine of the shard, without the checks that keep others from changing it behind the queue. */
     private final ShardEngine engine;
-    private final DocumentBuilder builder;
+    /** Replaced when the sort paths of the table change; what is made with the old one may still be applied then. */
+    private volatile DocumentBuilder builder;
     private final Path shardDirectory;
     private final Path dataDirectory;
     private final DocumentLimits limits;
-    private final int sortPaths;
+    private volatile int sortPaths;
     private final int buckets;
 
     /** By bucket then lane, made when first used. Guarded by this. */
@@ -290,6 +291,29 @@ public final class ShardQueue
     public IndexShard shard()
     {
         return shard;
+    }
+
+    /**
+     * Changes the sort paths of the documents made from now on. An entry queued after this call is applied after every
+     * document of its key made with the settings before.
+     *
+     * @param settings that differ from those before in their sort paths only
+     * @param sortPaths how many it has
+     */
+    public void changeSortPaths(DocumentSettings settings, int sortPaths)
+    {
+        this.sortPaths = sortPaths;
+        builder = new DocumentBuilder(settings, shard.dedicatedPaths());
+    }
+
+    /**
+     * Has the next commit of the shard name other path indexes, see {@link IndexShard#setPathIndexes}; a commit is then
+     * due.
+     */
+    public void changePathIndexes(Map<String, String> pathIndexes)
+    {
+        shard.setPathIndexes(pathIndexes);
+        appliedChanges.incrementAndGet();
     }
 
     public Range<Token> slice()
@@ -1573,16 +1597,20 @@ public final class ShardQueue
                     continue;
                 }
                 DocumentVersion version = VersionRules.versionOf(entry);
-                VersionRules.Outcome outcome = VersionRules.decide(version, entry.epoch(), stored, hasEnded,
-                                                                    mayBePurged);
+                VersionRules.Outcome outcome = VersionRules.decide(version, entry.epoch(), entry.rewrites(), stored,
+                                                                    hasEnded, mayBePurged);
                 // the table does not have every row yet during the replay of the commit log
                 if (outcome.needsRefresh() && !(isReplay && stored.isPlaceholder()))
                     refreshes.add(entry);
                 if (outcome == VersionRules.Outcome.PLACEHOLDER)
                     changes.put(key, placeholder(entry, key, stored, isStored));
                 else if (outcome == VersionRules.Outcome.WRITE || outcome == VersionRules.Outcome.WRITE_AGAIN)
-                    changes.put(key, document(entry, key, version, outcome == VersionRules.Outcome.WRITE_AGAIN
-                                                                   && stored.isLate(), isStored));
+                    changes.put(key, document(entry, key, new DocumentStamp(version, entry.epoch(),
+                                                                            outcome == VersionRules.Outcome.WRITE_AGAIN
+                                                                            && stored.isLate()), isStored));
+                else if (outcome == VersionRules.Outcome.REWRITE)
+                    changes.put(key, document(entry, key, new DocumentStamp(version, stored.epoch(), stored.isLate()),
+                                              isStored));
             }
         }
 
@@ -1763,7 +1791,8 @@ public final class ShardQueue
         {
             DocumentVersion version = VersionRules.versionOf(read.row);
             return mayBePurged.test(version) ? placeholder(entry, key, stored, isStored)
-                                             : document(read.row, key, version, false, isStored);
+                                             : document(read.row, key,
+                                                        new DocumentStamp(version, read.row.epoch(), false), isStored);
         }
         return new Change(key, null, isStored, VersionMap.Entry.REMOVED, DocumentUpdate.remove(key));
     }
@@ -1857,13 +1886,8 @@ public final class ShardQueue
             versions.put(change.key, change.entry);
     }
 
-    private Change document(QueueEntry entry,
-                            DocumentKey key,
-                            DocumentVersion version,
-                            boolean isLate,
-                            boolean isStored)
+    private Change document(QueueEntry entry, DocumentKey key, DocumentStamp stamp, boolean isStored)
     {
-        DocumentStamp stamp = new DocumentStamp(version, entry.epoch(), isLate);
         DocumentDescription document = entry.isDeletion() ? builder.tombstone(key, stamp)
                                                           : describe(entry, key, stamp);
         return new Change(key, stamp, isStored, document, isStored ? DocumentUpdate.replace(document)

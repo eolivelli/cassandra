@@ -957,7 +957,7 @@ public class JsonQueryTest extends CQLTester
         assertThatThrownBy(() -> query("{\"filter\": {\"a\": 1, \"a\": 2}}"))
         .isInstanceOf(InvalidRequestException.class);
 
-        // a path index, as a later release adds it
+        // a path index, as the schema of another node adds it
         injectPathIndex("p", "a");
         assertThatThrownBy(() -> execute("SELECT k FROM %s WHERE expr(p, '{}')"))
         .isInstanceOf(InvalidRequestException.class)
@@ -967,6 +967,9 @@ public class JsonQueryTest extends CQLTester
         List<ShardEngine> engines = new ArrayList<>();
         for (IndexShard shard : live().shards())
             engines.add(shard.engineBehindTheQueue());
+        assertThatThrownBy(() -> dropIndex("DROP INDEX %s." + indexName))
+        .hasStackTraceContaining("cannot be dropped before the path indexes of its table");
+        dropIndex("DROP INDEX %s.p");
         dropIndex("DROP INDEX %s." + indexName);
         index.lifecycle().closing().get(1, TimeUnit.MINUTES);
         assertThatThrownBy(() -> query("{}")).isInstanceOf(InvalidRequestException.class);

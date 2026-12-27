@@ -899,10 +899,7 @@ public class JsonIndexTest extends CQLTester
     public void testPathIndexes() throws Throwable
     {
         createDocumentTable();
-        // this release refuses them before any other rule
-        assertRefused("CREATE CUSTOM INDEX p ON %s (doc) USING 'JsonIndex' WITH OPTIONS = {'path': 'a', " +
-                      "'sortable': 'true'}",
-                      "This release of the JSON index does not support sortable path indexes");
+        // what this release refuses comes before any other rule
         assertRefused("CREATE CUSTOM INDEX p ON %s (doc) USING 'JsonIndex' WITH OPTIONS = {'path': 'a', " +
                       "'index_analyzer': 'standard'}",
                       "This release of the JSON index does not support analyzers");
@@ -910,9 +907,9 @@ public class JsonIndexTest extends CQLTester
                       "'dimension': '3'}",
                       "This release of the JSON index does not support vector indexes");
 
-        // the rules of the indexes of a table, which a later release reaches
-        assertRules(pathIndex("p", "doc", "path", "a", "sortable", "true"),
-                    "A path index needs the document index of the table, which must be created first");
+        assertRefused("CREATE CUSTOM INDEX p ON %s (doc) USING 'JsonIndex' WITH OPTIONS = {'path': 'a', " +
+                      "'sortable': 'true'}",
+                      "A path index needs the document index of the table, which must be created first");
         createDocumentIndex("d", "");
         assertRules(pathIndex("p", "other", "path", "a", "sortable", "true"),
                     "A path index must be on the column of the document index d");
@@ -1030,7 +1027,7 @@ public class JsonIndexTest extends CQLTester
         assertThat(index(loser.name).view().handlesDocuments()).isFalse();
 
         // a path index of a later release is registered, not queryable
-        injectIndex("path", "doc", "path", "a", "sortable", "true");
+        injectIndex("path", "doc", "path", "a", "index_analyzer", "standard");
         assertServing("path");
         assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable("path")).isFalse();
         assertThat(index("path").ownsDirectory(IndexLifecycle.DIRECTORY)).isTrue();

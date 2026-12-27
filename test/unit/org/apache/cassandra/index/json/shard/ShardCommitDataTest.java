@@ -111,7 +111,7 @@ public class ShardCommitDataTest
     {
         ShardCommitData data = sample(ShardRole.BUILDING, new Range<>(new LongToken(1), new LongToken(2)));
         List<DedicatedPath> paths = List.of(new DedicatedPath("p", false, false));
-        ShardCommitData next = data.next(ShardRole.SERVING, paths, 5, 100);
+        ShardCommitData next = data.next(data.pathIndexes(), ShardRole.SERVING, paths, 5, 100);
         assertThat(next).isEqualTo(new ShardCommitData(NONCE, FormatVersion.V1_0, 3, Map.of("by_name", OTHER_NONCE), 7,
                                                        List.of(1L, 2L), ShardRole.SERVING, data.slice(), 175, paths,
                                                        5, 100));

@@ -51,6 +51,7 @@ import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.builds.TableBuilds;
 import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
@@ -249,7 +250,7 @@ public final class IndexLifecycle
         if (inert || registry != table.indexManager)
             return;
 
-        if (view.role() == IndexView.Role.PATH)
+        if (view.role() == IndexView.Role.PATH && view.options().laterFeature() != null)
             logger.info("JSON index {} on {} is a path index, which this release does not support: it is registered " +
                         "as not queryable", view.metadata().name, table.metadata());
         status.building();
@@ -337,7 +338,7 @@ public final class IndexLifecycle
                 // before the writes are queued: a truncate that comes before the shards are published finds none
                 voids = voids();
                 opened = LiveShards.open(table, current, writes.get(), this::shardsFailed, this::reportCoverage,
-                                         this::journalChanged);
+                                         this::reportPathIndexes, this::journalChanged);
                 if (!publish(opened))
                 {
                     opened.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, false);
@@ -405,6 +406,9 @@ public final class IndexLifecycle
             return false;
         // subscribed before the check, so that an sstable is seen by one of them
         shards = opened;
+        // the schema may have changed since the shards started to open
+        if (view.handlesDocuments())
+            opened.updatePathIndexes(view, table.metadata());
         table.getTracker().subscribe(sstables);
         return true;
     }
@@ -552,6 +556,7 @@ public final class IndexLifecycle
             findReceived(open);
             open.builds().buildTable();
         }
+        open.pathIndexes().buildMissing();
         checked = true;
         reportCoverage();
     }
@@ -579,7 +584,7 @@ public final class IndexLifecycle
     {
         try
         {
-            ScheduledExecutors.optionalTasks.execute(this::reportJournal);
+            ScheduledExecutors.optionalTasks.execute(this::reportStatusAgain);
         }
         catch (RejectedExecutionException e)
         {
@@ -587,7 +592,7 @@ public final class IndexLifecycle
         }
     }
 
-    private synchronized void reportJournal()
+    private synchronized void reportStatusAgain()
     {
         reportCoverage();
         reportStatus();
@@ -767,15 +772,18 @@ public final class IndexLifecycle
     }
 
     /**
-     * Builds the rows of the table again, and goes on after a build that was stopped. When the shards may hold
-     * documents that the table lacks, or miss rows that the journal does not know of, they are emptied first, and the
-     * index refuses its queries until the build ends.
+     * Builds the rows of the table again, and goes on after a build that was stopped, also one of path indexes. When the
+     * shards may hold documents that the table lacks, or miss rows that the journal does not know of, they are emptied
+     * first, and the index refuses its queries until the build ends. That of a path index makes every document of the
+     * table again.
      *
      * @return completed when they are built, or with the reason why they are not
      * @see Index#rebuild()
      */
     public Future<?> rebuild()
     {
+        if (view.role() == IndexView.Role.PATH)
+            return rebuildPathIndexes();
         LiveShards open = shards;
         if (open == null || !open.needsEmptyShards())
             return rebuild(open, false);
@@ -812,9 +820,20 @@ public final class IndexLifecycle
         boolean missesRows = isEmptied || !awaited.isEmpty();
         awaited.clear();
         findReceived(open);
+        open.pathIndexes().retry();
         Future<?> rebuild = open.builds().rebuild(missesRows);
         reportCoverage();
         return rebuild;
+    }
+
+    private Future<?> rebuildPathIndexes()
+    {
+        LiveShards open = documentShards();
+        if (open == null)
+            return ImmediateFuture.failure(new IllegalStateException(
+                "JSON index " + view.metadata().name + " on " + table.metadata() + " cannot be rebuilt: the document " +
+                "index of the table has no open shard"));
+        return open.pathIndexes().rebuild();
     }
 
     /**
@@ -960,7 +979,10 @@ public final class IndexLifecycle
     {
         LiveShards open = shards;
         if (open != null)
+        {
             open.builds().close();
+            open.pathIndexes().close();
+        }
     }
 
     /**
@@ -1054,19 +1076,25 @@ public final class IndexLifecycle
             covered = false;
             shardsFailure = LOST_DOCUMENT_ROLE;
         }
+        if (shards != null && view.handlesDocuments())
+            shards.updatePathIndexes(view, table.metadata());
         reportStatus();
     }
 
     /**
      * Judges a status that any replica reports, this one or another: a built document index can be queried, and so can
      * one whose status is unknown, as when it is left out of the gossiped statuses for their size: the replica checks
-     * its own status at every read. This node reports built only when its shards cover the table.
+     * its own status at every read. This node reports built only when its shards cover the table. The same holds for a
+     * path index, which this node reports built when the documents of the shards have its fields: the sorts that use it
+     * need the document index too.
      *
      * @see Index#isQueryable(Index.Status)
      */
     public boolean isQueryable(Index.Status status)
     {
-        return (status == Index.Status.BUILD_SUCCEEDED || status == Index.Status.UNKNOWN) && view.handlesDocuments();
+        IndexView current = view;
+        return (status == Index.Status.BUILD_SUCCEEDED || status == Index.Status.UNKNOWN)
+               && (current.handlesDocuments() || current.addsSortPath());
     }
 
     private synchronized void initialized(@Nullable String failure)
@@ -1077,11 +1105,13 @@ public final class IndexLifecycle
 
     /**
      * Reports failed with the reason, else built when the shards of the document index cover the table, else
-     * building. Guarded by this.
+     * building. A path index is built when the shards of the document index have it. Guarded by this.
      */
     private void reportStatus()
     {
         IndexView current = view;
+        if (current.handlesDocuments())
+            reportPathIndexes();
         String failure = initializationFailure != null ? initializationFailure : current.failure();
         if (failure == null)
             failure = shardsFailure;
@@ -1095,8 +1125,42 @@ public final class IndexLifecycle
             status.failed(failure);
         else if (covered && current.handlesDocuments() && shards != null)
             status.built();
+        else if (current.addsSortPath() && isPathIndexBuilt(current.nonce()))
+            status.built();
         else
             status.building();
+    }
+
+    private boolean isPathIndexBuilt(String nonce)
+    {
+        LiveShards open = documentShards();
+        return open != null && open.pathIndexes().isBuilt(nonce);
+    }
+
+    /**
+     * @return the open shards of the document index of the table, null when none is open
+     */
+    @Nullable
+    private LiveShards documentShards()
+    {
+        for (Index other : table.indexManager.listIndexes())
+        {
+            if (other instanceof JsonIndex && ((JsonIndex) other).lifecycle().view().handlesDocuments())
+                return ((JsonIndex) other).lifecycle().shards();
+        }
+        return null;
+    }
+
+    /**
+     * Has the path indexes of the table report their status again. Their lifecycles take no lock of another one.
+     */
+    private void reportPathIndexes()
+    {
+        for (Index other : table.indexManager.listIndexes())
+        {
+            if (other instanceof JsonIndex && ((JsonIndex) other).lifecycle().view().addsSortPath())
+                ((JsonIndex) other).lifecycle().reportStatusAgain();
+        }
     }
 
     /**

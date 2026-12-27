@@ -85,6 +85,7 @@ import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
@@ -106,6 +107,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * of the table and what the builds read (see {@link SSTableRecords}). Nothing reads it at a start yet: the next opening
  * deletes the files of the index, its journal included, and starts again from empty shards. A startup that opens the
  * shards a journal names must not delete them.
+ * <p>
+ * The sort keys of the path indexes added since are built in place, see {@link PathIndexes}.
  * <p>
  * The {@link IndexLifecycle} of the index opens it once and closes it. A truncate and the close may come from two
  * threads: each of them holds the shards from its first change of them to its last. A read may find a shard closed.
@@ -137,8 +140,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private final SSTableRecords sstables;
     private final Unrecorded unrecorded;
     private final TableBuilds builds;
+    private final PathIndexes pathIndexes;
     private final TableEngineSettings settings;
-    private final DocumentSettings documents;
+    private volatile DocumentSettings documents;
     private final NodeShards node;
     private final IndexWrites writes;
     /**
@@ -164,6 +168,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                        SSTableRecords sstables,
                        Unrecorded unrecorded,
                        TableBuilds builds,
+                       PathIndexes pathIndexes,
                        TableEngineSettings settings,
                        DocumentSettings documents,
                        NodeShards node,
@@ -183,6 +188,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         this.sstables = sstables;
         this.unrecorded = unrecorded;
         this.builds = builds;
+        this.pathIndexes = pathIndexes;
         this.settings = settings;
         this.documents = documents;
         this.node = node;
@@ -200,6 +206,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      * @param writes of the index, which queue nothing yet
      * @param failed told once, with the reason, when a shard fails or a write is dropped without being indexed
      * @param buildEnded told when a build ends
+     * @param pathBuildEnded told when a build of path indexes ends
      * @param journalChanged told when {@link #journalFailure} or {@link #unrecordedChange} changes, by a thread that
      * must not wait nor take a lock
      */
@@ -208,6 +215,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                            IndexWrites writes,
                            Consumer<String> failed,
                            Runnable buildEnded,
+                           Runnable pathBuildEnded,
                            Runnable journalChanged)
     throws IOException
     {
@@ -233,6 +241,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         TableEngineSettings settings = new TableEngineSettings(name, node.settings(), node::openShards);
         ShardEngine.Factory factory = new LuceneShards(settings, pool, node.merges());
         List<SortPath> sortPaths = view.keptSortPaths(table.metadata());
+        Map<String, String> pathIndexesOfTable = view.sortPathIndexes(table.metadata());
         DocumentSettings documents = view.documentSettings(table.metadata());
         List<DedicatedPath> declared = new ArrayList<>();
         for (String path : options.dedicatedPaths().escaped())
@@ -265,8 +274,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 // once the builds have read the table; the journal, which says what a restart has to build, has its
                 // generation as BUILDING
                 ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, IndexJournal.FIRST_GENERATION,
-                                                            Map.of(), id, List.of(), ShardRole.SERVING, shard.slice(),
-                                                            splitFactor, declared, IndexJournal.FIRST_BOOT, 0);
+                                                            pathIndexesOfTable, id, List.of(), ShardRole.SERVING,
+                                                            shard.slice(), splitFactor, declared,
+                                                            IndexJournal.FIRST_BOOT, 0);
                 Path data = dataDirectory.location.toPath();
                 // counted before it opens, so that its engine takes its share of the buffer space from the start
                 node.opened(directory, data);
@@ -329,8 +339,10 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                     indexDirectories);
         return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, journal, queues, refreshes,
                               flushes, records, sstables, unrecorded,
-                              new TableBuilds(table, queues, view.column(), buildEnded, flushes, sstables), settings,
-                              documents, node, writes);
+                              new TableBuilds(table, queues, view.column(), buildEnded, flushes, sstables, false),
+                              new PathIndexes(table, queues, flushes, view.column(), pathIndexesOfTable,
+                                              pathBuildEnded),
+                              settings, documents, node, writes);
     }
 
     /**
@@ -443,6 +455,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private void stop()
     {
         builds.close();
+        pathIndexes.close();
         refreshes.close(0, TimeUnit.NANOSECONDS);
         writes.close();
         queues.close();
@@ -664,6 +677,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             List<Long> epochs = records.truncatedEpochs();
             // before the queues: what a build that runs reads from now on is refused
             builds.truncate();
+            pathIndexes.truncate();
             List<ShardQueue.Barrier> barriers = queues.truncating();
             if (!truncation.isDone())
             {
@@ -893,6 +907,22 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         return builds;
     }
 
+    PathIndexes pathIndexes()
+    {
+        return pathIndexes;
+    }
+
+    /**
+     * Takes the sort paths and the path indexes of the schema, which may have changed.
+     *
+     * @param view of this index
+     */
+    void updatePathIndexes(IndexView view, TableMetadata table)
+    {
+        documents = view.documentSettings(table);
+        pathIndexes.update(documents, view.keptSortPaths(table).size(), view.sortPathIndexes(table));
+    }
+
     /** @return the journal of the index */
     IndexJournal journal()
     {
@@ -985,7 +1015,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     @Override
     public long failedBuilds()
     {
-        return builds.failures();
+        return builds.failures() + pathIndexes.failedBuilds();
     }
 
     @Override

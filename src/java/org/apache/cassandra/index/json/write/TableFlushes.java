@@ -460,6 +460,13 @@ public final class TableFlushes
         return failedCommits.sum();
     }
 
+    /** Asks for a commit of every shard that changed since its last one. Waits for nothing. */
+    public void requestCommits()
+    {
+        for (ShardFlush shard : shards)
+            shard.requestCommit();
+    }
+
     /** Asks for a commit of the shard of the queue, as a flush whose entries are drained does. */
     @VisibleForTesting
     void requestCommit(ShardQueue queue)

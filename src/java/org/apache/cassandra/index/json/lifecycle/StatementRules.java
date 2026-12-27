@@ -119,6 +119,24 @@ public final class StatementRules
     }
 
     /**
+     * Checks that {@code DROP INDEX} does not drop the document index of a table that has path indexes.
+     *
+     * @throws InvalidRequestException if it does
+     */
+    public static void validateDropIndex(TableMetadata table, IndexMetadata index)
+    {
+        TableIndexes indexes = TableIndexes.of(table);
+        List<IndexMetadata> pathIndexes = indexes.pathIndexes();
+        if (!index.equals(indexes.documentIndex()) || pathIndexes.isEmpty())
+            return;
+        List<String> names = new ArrayList<>(pathIndexes.size());
+        for (IndexMetadata pathIndex : pathIndexes)
+            names.add(pathIndex.name);
+        throw new InvalidRequestException("The document index " + index.name + " cannot be dropped before the path " +
+                                          "indexes of its table: " + String.join(", ", names));
+    }
+
+    /**
      * Checks a new index against the other JSON indexes of its table: one document index, the column and the number
      * of the path indexes, the sort and vector paths. {@link #validateCreateIndex} refuses the features of later
      * releases before it gets here.

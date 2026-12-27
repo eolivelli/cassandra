@@ -29,6 +29,27 @@ import org.apache.cassandra.utils.concurrent.Refs;
  */
 public interface BuildRecords
 {
+    /** For the builds of rows that the shards have already, which add nothing to what is indexed. */
+    BuildRecords NONE = new BuildRecords()
+    {
+        @Override
+        public long begin()
+        {
+            return 0;
+        }
+
+        @Override
+        public Refs<SSTableReader> referencePending()
+        {
+            return new Refs<>();
+        }
+
+        @Override
+        public void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, long begun)
+        {
+        }
+    };
+
     /**
      * A build begins, before it looks at the sstables of the table.
      *

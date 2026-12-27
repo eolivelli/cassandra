@@ -58,6 +58,7 @@ final class JsonExpression extends RowFilter.CustomExpression
     private final ByteBuffer text;
     private final String documentIndexNonce;
     private final List<String> pathIndexNonces;
+    private final TableMetadata table;
     private final IdConditions ids;
     private final JsonMatcher matcher;
     private final ColumnMetadata column;
@@ -86,6 +87,7 @@ final class JsonExpression extends RowFilter.CustomExpression
                    ReadMetrics metrics)
     {
         super(table, index, value);
+        this.table = table;
         this.text = text;
         this.documentIndexNonce = documentIndexNonce;
         this.pathIndexNonces = pathIndexNonces;
@@ -102,6 +104,11 @@ final class JsonExpression extends RowFilter.CustomExpression
     ByteBuffer text()
     {
         return text;
+    }
+
+    TableMetadata table()
+    {
+        return table;
     }
 
     /**

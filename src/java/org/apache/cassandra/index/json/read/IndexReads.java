@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -661,7 +662,7 @@ public final class IndexReads
         JsonExpression expression = (JsonExpression) customExpressionForReplica(metadata, request.expression);
         if (!expression.ids().expression().waitsForRefresh())
             return null;
-        table.indexManager.checkQueryability(index);
+        checkQueryability(table, expression);
         TokenIntervals tokens = request.tokens;
         return openShards(metadata).awaitVisible(shard -> ReadRanges.intersect(shard.lastCommit().slice(), tokens),
                                               nanoTime() - request.elapsedNanos,
@@ -692,9 +693,40 @@ public final class IndexReads
         TokenIntervals tokens = replicated.get(table.keyspace);
         // what the index lacks is looked at after the tokens, and before the readers: a node can get some tokens before
         // it has indexed their rows
-        table.indexManager.checkQueryability(index);
+        checkQueryability(table, expression);
         return new SortSearch(table, request, expression, openShards(metadata), tokens, queries, space, maxTasks,
                               stopped);
+    }
+
+    /**
+     * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when this index
+     * or a path index that the expression uses is not queryable on this node
+     */
+    private void checkQueryability(ColumnFamilyStore table, JsonExpression expression)
+    {
+        for (Index used : indexesOf(table, expression))
+            table.indexManager.checkQueryability(used);
+    }
+
+    /**
+     * @return this index, and the path indexes that the expression uses which the table still has
+     */
+    Set<Index> indexesOf(JsonExpression expression)
+    {
+        ColumnFamilyStore table = expression.pathIndexNonces().isEmpty() ? null : storeOf(expression.table());
+        return table == null ? Collections.singleton(index) : indexesOf(table, expression);
+    }
+
+    private Set<Index> indexesOf(ColumnFamilyStore table, JsonExpression expression)
+    {
+        Set<Index> used = new LinkedHashSet<>();
+        used.add(index);
+        for (Index other : table.indexManager.listIndexes())
+        {
+            if (expression.pathIndexNonces().contains(other.getIndexMetadata().options.get(IndexOptions.NONCE)))
+                used.add(other);
+        }
+        return used;
     }
 
     /**
@@ -707,7 +739,7 @@ public final class IndexReads
                                 ShardCommitData commit)
     {
         if (!commit.nonce().equals(expression.documentIndexNonce())
-            || !commit.pathIndexes().values().containsAll(expression.pathIndexNonces()))
+            || !shard.pathIndexes().values().containsAll(expression.pathIndexNonces()))
             throw unavailable(table, "the expression uses another definition of the index " +
                                      expression.getTargetIndex().name + " than the shard " + shard);
     }

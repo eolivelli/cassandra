@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.shard;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Set;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -50,6 +51,7 @@ public final class IndexShard implements AutoCloseable
     private final IPartitioner partitioner;
     private final DedicatedPaths dedicatedPaths;
     private volatile ShardCommitData lastCommit;
+    private volatile Map<String, String> pathIndexes;
 
     private IndexShard(ShardEngine engine,
                        IPartitioner partitioner,
@@ -61,6 +63,7 @@ public final class IndexShard implements AutoCloseable
         this.partitioner = partitioner;
         this.dedicatedPaths = dedicatedPaths;
         this.lastCommit = lastCommit;
+        this.pathIndexes = lastCommit.pathIndexes();
     }
 
     /**
@@ -126,10 +129,12 @@ public final class IndexShard implements AutoCloseable
     public synchronized long commit(long bootCounter, long journalSequence) throws IOException
     {
         ShardCommitData previous = lastCommit;
+        // read before the engine fixes the documents of the commit, which then have the fields of these
+        Map<String, String> named = pathIndexes;
         ShardCommitData[] committed = new ShardCommitData[1];
         long sequence = engine.commit(() -> {
             // the set is read once the engine has fixed the documents of the commit, so that it covers them
-            committed[0] = previous.next(previous.state(), dedicatedPaths.paths(), bootCounter, journalSequence);
+            committed[0] = previous.next(named, previous.state(), dedicatedPaths.paths(), bootCounter, journalSequence);
             return committed[0].toCommitData(partitioner, MAINTAINED_VECTOR_INDEXES);
         });
         lastCommit = committed[0];
@@ -168,6 +173,23 @@ public final class IndexShard implements AutoCloseable
     {
         exposed = new QueuedShardEngine(engine);
         return engine;
+    }
+
+    /**
+     * @return the nonce of each path index whose fields every document of the shard has, by the name of the index
+     */
+    public Map<String, String> pathIndexes()
+    {
+        return pathIndexes;
+    }
+
+    /**
+     * Changes the {@link #pathIndexes} that the next commits name: every document applied so far must have the fields
+     * of each, and so must those applied until it is taken out.
+     */
+    public void setPathIndexes(Map<String, String> pathIndexes)
+    {
+        this.pathIndexes = Map.copyOf(pathIndexes);
     }
 
     public DedicatedPaths dedicatedPaths()

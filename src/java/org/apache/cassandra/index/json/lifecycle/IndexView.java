@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.lifecycle;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import javax.annotation.Nullable;
@@ -112,7 +113,7 @@ public final class IndexView
 
         if (!options.isDocumentIndex())
             return new IndexView(index, Role.PATH, options, column, indexes.documentLimits(), indexes.vectorPathTree(),
-                                 indexes.sortPathNonces(), null);
+                                 indexes.sortPathNonces(), lostPath(index, options, indexes));
 
         IndexMetadata document = indexes.documentIndex();
         if (document != null && !document.name.equals(index.name))
@@ -123,6 +124,23 @@ public final class IndexView
 
         return new IndexView(index, Role.DOCUMENT, options, column, options.limits(), indexes.vectorPathTree(),
                              indexes.sortPathNonces(), TableRules.brokenRule(table, column));
+    }
+
+    /**
+     * @return the failure of a sortable path index whose path another index of the table keeps, null for another one
+     */
+    @Nullable
+    private static String lostPath(IndexMetadata index, IndexOptions options, TableIndexes indexes)
+    {
+        if (!options.isSortable())
+            return null;
+        String path = options.path().normalized().iterator().next();
+        IndexMetadata owner = indexes.sortPaths().get(path);
+        if (owner == null)
+            owner = indexes.vectorPaths().get(path);
+        if (owner == null || owner.name.equals(index.name))
+            return null;
+        return "The path '" + path + "' belongs to the index " + owner.name + " of the table: drop this index";
     }
 
     private static ColumnMetadata column(TableMetadata table, @Nullable String target)
@@ -215,18 +233,32 @@ public final class IndexView
 
     /**
      * @param table of the index
-     * @return the sort paths that this document index declares and keeps against the vector paths of the table: this
-     * release maintains no path index
+     * @return the sort paths of the table, those of its path indexes included, but those kept by a vector index
      */
     List<SortPath> keptSortPaths(TableMetadata table)
     {
         List<SortPath> sortPaths = new ArrayList<>();
         for (Map.Entry<String, String> sortPath : TableIndexes.of(table).sortPathNonces().entrySet())
         {
-            if (sortPath.getValue().equals(nonce()))
-                sortPaths.add(new SortPath(sortPath.getValue(), sortPath.getKey()));
+            sortPaths.add(new SortPath(sortPath.getValue(), sortPath.getKey()));
         }
         return sortPaths;
+    }
+
+    /**
+     * @param table of the index, which is its document index
+     * @return the nonces of the path indexes that make a path sortable, by their names
+     */
+    Map<String, String> sortPathIndexes(TableMetadata table)
+    {
+        Map<String, String> nonces = new HashMap<>();
+        TableIndexes indexes = TableIndexes.of(table);
+        for (IndexMetadata index : indexes.sortPaths().values())
+        {
+            if (!indexes.options(index).isDocumentIndex())
+                nonces.put(index.name, indexes.options(index).nonce());
+        }
+        return nonces;
     }
 
     /**
@@ -244,6 +276,14 @@ public final class IndexView
         if (table.partitionKeyColumns().size() == 1)
             builder.idType(table.partitionKeyColumns().get(0).type).idFormat(options().idFormat());
         return builder.build();
+    }
+
+    /**
+     * @return whether the index is a path index that makes a path sortable
+     */
+    public boolean addsSortPath()
+    {
+        return role == Role.PATH && options.isSortable() && failure == null;
     }
 
     /**

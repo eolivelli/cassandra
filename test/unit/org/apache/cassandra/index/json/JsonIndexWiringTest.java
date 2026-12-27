@@ -58,6 +58,7 @@ public class JsonIndexWiringTest
         assertStatic(boolean.class, "sameDefinition", Map.class, Map.class);
         assertStatic(void.class, "validateStatement", KeyspaceMetadata.class, TableMetadata.class, IndexMetadata.class,
                      ClientState.class);
+        assertStatic(void.class, "validateDrop", KeyspaceMetadata.class, TableMetadata.class, IndexMetadata.class);
         assertStatic(Map.class, "validateOptions", Map.class, TableMetadata.class);
     }
 

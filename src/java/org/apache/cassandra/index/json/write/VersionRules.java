@@ -54,6 +54,8 @@ final class VersionRules
         WRITE,
         /** The document of the entry takes the place of the stored one, with the marks of the stored one. */
         WRITE_AGAIN,
+        /** The document of the entry takes the place of the stored one, with its marks and its epoch. */
+        REWRITE,
         /** Nothing changes. */
         SKIP,
         /** A placeholder without a version takes the place of the stored document, and the row is read again. */
@@ -185,12 +187,14 @@ final class VersionRules
      *
      * @param version of the entry
      * @param epoch of the entry
+     * @param rewrites whether the entry replaces the stored document of its own version, whose fields may be older
      * @param stored the document of the key, null when it has none
      * @param hasEnded whether an epoch other than 0 has ended: an sstable holds its versions
      * @param mayBePurged see {@link #mayBePurged}
      */
     static Outcome decide(DocumentVersion version,
                           long epoch,
+                          boolean rewrites,
                           @Nullable VersionMap.Entry stored,
                           LongPredicate hasEnded,
                           Predicate<DocumentVersion> mayBePurged)
@@ -225,7 +229,7 @@ final class VersionRules
                 long storedEpoch = stored.epoch();
                 // so the document never keeps an open epoch older than that of the entry
                 if (storedEpoch == 0 || storedEpoch >= epoch || hasEnded.test(storedEpoch))
-                    return Outcome.SKIP;
+                    return rewrites ? Outcome.REWRITE : Outcome.SKIP;
                 return Outcome.WRITE_AGAIN;
             default:
                 throw new AssertionError();

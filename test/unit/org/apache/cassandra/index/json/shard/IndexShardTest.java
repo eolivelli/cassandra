@@ -220,11 +220,31 @@ public class IndexShardTest
         try (IndexShard shard = IndexShard.create(factory, directory, first(), PARTITIONER, MAX_PATHS))
         {
             shard.commit(5, 100);
-            assertThat(shard.lastCommit()).isEqualTo(first().next(ShardRole.SERVING, first().dedicatedPaths(), 5, 100));
+            assertThat(shard.lastCommit()).isEqualTo(first().next(first().pathIndexes(), ShardRole.SERVING,
+                                                                  first().dedicatedPaths(), 5, 100));
         }
         ShardCommitData read = ShardCommitData.read(factory.readLastCommit(directory), PARTITIONER);
         assertThat(read.bootCounter()).isEqualTo(5);
         assertThat(read.journalSequence()).isEqualTo(100);
+    }
+
+    /** The commits name the path indexes that the documents have, also once the shard is opened again. */
+    @Test
+    public void testCommitAfterAChangeOfThePathIndexes() throws IOException
+    {
+        Map<String, String> pathIndexes = Map.of("added", VECTOR_INDEX);
+        try (IndexShard shard = IndexShard.create(factory, directory, first(), PARTITIONER, MAX_PATHS))
+        {
+            assertThat(shard.pathIndexes()).isEqualTo(first().pathIndexes());
+            shard.setPathIndexes(pathIndexes);
+            assertThat(shard.lastCommit().pathIndexes()).isEqualTo(first().pathIndexes());
+            shard.commit(5, 100);
+            assertThat(shard.lastCommit().pathIndexes()).isEqualTo(pathIndexes);
+        }
+        try (IndexShard shard = IndexShard.open(factory, directory, PARTITIONER, MAX_PATHS))
+        {
+            assertThat(shard.pathIndexes()).isEqualTo(pathIndexes);
+        }
     }
 
     /**
@@ -281,7 +301,8 @@ public class IndexShardTest
     {
         IndexShard.create(factory, directory, first(), PARTITIONER, MAX_PATHS).close();
         // the commit read before opening differs from the one opened, as if a writer had committed in between
-        CommitData other = first().next(ShardRole.SERVING, List.of(), 9, 9).toCommitData(PARTITIONER, Set.of());
+        CommitData other = first().next(first().pathIndexes(), ShardRole.SERVING, List.of(), 9, 9)
+                                  .toCommitData(PARTITIONER, Set.of());
         ShardEngine.Factory changing = wrap(factory, null, other);
         assertThatThrownBy(() -> IndexShard.open(changing, directory, PARTITIONER, MAX_PATHS))
         .isInstanceOf(IllegalStateException.class)

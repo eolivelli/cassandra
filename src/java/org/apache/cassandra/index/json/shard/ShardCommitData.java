@@ -138,7 +138,8 @@ public final class ShardCommitData
     /**
      * @return the data of a later commit of the same shard
      */
-    public ShardCommitData next(ShardRole state,
+    public ShardCommitData next(Map<String, String> pathIndexes,
+                                ShardRole state,
                                 List<DedicatedPath> dedicatedPaths,
                                 long bootCounter,
                                 long journalSequence)
