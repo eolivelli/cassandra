@@ -453,6 +453,16 @@ What an operator has to know, in one place; the runbook is written with the firs
 | Moving the index | `nodetool json_index relocate` |
 | Security | the index adds no permission: `SELECT` on the table is enough for `expr`. `nodetool json_index` needs the JMX permissions of any operator command. The virtual tables show path names, which come from user documents, to whoever may read them. Expressions carry values from documents: the slow query log prints only the name of the index; the audit log and `system_views.json_index_queries` cut them at `logged_expression_max_bytes`; a statement that did not parse or was not valid, a value made by a function or a cast in the audit log, and the full query log, keep them whole. So do, for every statement: `system_traces.sessions`, for a traced request; `system.prepared_statements`, when the value is in the prepared text; and `system_views.queries`, while a `QUERY` or a `PREPARE` runs. Binding the expression keeps its value out of the text in all of them |
 
+**What the clients of a restarted node see.** The node opens its indexes and replays the commit log before it listens for clients: until then a connection is refused, and the coordinators of the other nodes send their reads elsewhere. From then on it answers the index queries, the first ones in up to a second as the caches are empty. None is refused, unless the start has something to build. Measured on one node with 16 cores, busy with other work, and a heap of 4 GB, with documents of about 330 bytes, one sort path, and the files in the page cache:
+
+| 1 million documents, then | Connections refused | First right filter, sort and count after that | Refused queries |
+| :--- | :--- | :--- | :--- |
+| a clean stop | 5.6 to 8.9 s | 0.1 to 0.5 s | none |
+| `kill -9`, no load | 6.5 to 7.2 s | 0.2 to 0.3 s | none |
+| `kill -9` under 14,000 to 20,000 writes a second for 30 s, up to 1.8 million documents in the end | 33 to 60 s | 0.3 to 0.9 s | none |
+
+Two things make the start after a crash under writes long. The replay writes the documents to the index as well, about 20,000 a second here; a clean stop leaves it nothing to do. When the crash interrupts a flush, the start first replaces the documents that the shards have committed ahead of it, one shard after the other, about 23,000 a second here: 20 of the 60 s. A start that builds the whole index refuses its index queries with `INDEX_BUILD_IN_PROGRESS` once the clients are connected, for 17 to 23 s here; reads by key are answered meanwhile.
+
 **Is an index usable?** One query to any node tells, from what the node has in memory: it reads no file and no table.
 
 `SELECT * FROM system_views.json_index_status WHERE keyspace_name = 'ks' AND table_name = 't'`
