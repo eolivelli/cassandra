@@ -207,7 +207,7 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 | :--- | :--- | :--- | :--- | :--- |
 | `v` | integer | all | grammar version: 1, the default | 1 |
 | `filter` | object | all | the filter below. Absent or `{}`: every valid document | 1 |
-| `refresh` | `"wait_for"` | all, but with a `sort` it is refused until row 9.5b of the plan | [section 6.4](04-WRITE-PATH.md) | 1 |
+| `refresh` | `"wait_for"` | all; for what a `sort` then sees, [section 10.4](06-READ-PATH.md) | [section 6.4](04-WRITE-PATH.md) | 1 |
 | `strict` | boolean, default false | all | fail with `INDEX_RANGE_INCOMPLETE` instead of using a range that is not completely indexed ([section 10.6](06-READ-PATH.md)). Refused until row 4.3 of the plan | 1 |
 | `degraded` | boolean, default false | unsorted filters | [section 10.5](06-READ-PATH.md); an error together with `"strict": true` | 2 |
 | `sort` | object or array | rows | below | 4 |
@@ -1717,8 +1717,11 @@ Differences from the Data API:
 - **Visibility**
   - writes are visible to index queries after the indexing and refresh delay, except point reads and `_id`
     equality; `"refresh": "wait_for"` covers unsorted filters ([section 6.4](04-WRITE-PATH.md));
-  - sorted queries, counts and vector search find rows through one replica per range
-    ([section 3.2](01-ARCHITECTURE.md)).
+  - sorted queries, counts and vector search find rows through one replica per range ([section
+    3.2](01-ARCHITECTURE.md)). A sorted find at `LOCAL_QUORUM` can thus miss a row acknowledged at `LOCAL_QUORUM` until
+    the searched replica has it indexed, and `"refresh": "wait_for"` with a sort gives read-your-writes only on one
+    node. With `sort_searches_quorum`, off by default, a sort searches as many replicas as the level reads: only
+    the refresh delay is left, and `"wait_for"` avoids it.
 - **Filters**
   - `{"a": {}}` is equality with the empty object; the Data API adds no condition for it;
   - `{"a": [1, 2]}`, an array as an implicit `$eq`, is accepted; the Data API asks for `$eq`;
@@ -1796,12 +1799,10 @@ document as one JSON column, with one document index, created with the option `'
   `{"_id": {"$gt": "(2, '9')"}}`, `{"_id": "(1, 'it''s')"}`. The types are those of the key: 1 string, `$uuid` and
   `$objectId`, 2 number, 3 boolean, 4 null, 5 date in milliseconds. A range on null is refused by the Data API itself.
 - **Sort paths.** `createCollection` takes an optional list `options.sort.paths`, which becomes the option `sort_paths`.
-  A sort whose every path is in the list goes to the index, where the index executes it: until rows 9.5b and 9.7 of the
-  plan, only when the node that receives the statement is the only replica of all the rows of the keyspace, as the node
-  of a cluster of one. Elsewhere the statement is refused, and the Data API does the sort itself. `"refresh": "wait_for"`,
-  which its reads send, must be left out of a sorted find, or the statement is refused; the find then does not see the
-  writes of the last refresh interval. A sort on another path is always done in memory by the Data API, over the rows of
-  the filter, as with super shredding. The list cannot change after the creation in the first release.
+  A sort whose every path is in the list goes to the index, at `LOCAL_QUORUM`, the level of the Data API. A sort on
+  another path is always done in memory by the Data API, over the rows of the filter, as with super shredding. The list
+  cannot change after the creation in the first release. The text of the expression must be the same on every page of the
+  driver: a paging state is refused with another text, one that only formats the JSON differently included.
 - **`countDocuments`** with a limit of n reads the keys of the filter with `LIMIT n + 1`: a row more than n means that
   there is more.
 - **Errors.** It recognises a refused document and a refused filter by the two beginnings of section 5.2. It speaks

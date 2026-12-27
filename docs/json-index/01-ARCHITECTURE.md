@@ -279,7 +279,7 @@ applied to the row as stored.
 | :--- | :--- |
 | Partition key or top-level `_id` equality | the base table: nothing can be missed |
 | Unsorted filter (range read) | the index of **every replica of the consistency level**, merged |
-| Sort, BM25, vector, `json_index_count`, aggregations (search verb) | the index of **one replica per range**, at every consistency level. The rows returned are read at the requested level, and the replica searched is always one of the replicas read; the set of candidates has the consistency of one replica |
+| Sort, BM25, vector, `json_index_count`, aggregations (search verb) | the index of **one replica per range**, at every consistency level. The rows returned are read at the requested level, and the replica searched will be one of the replicas read once the fetch asks it (row 9.7 of the plan); the set of candidates has the consistency of one replica. **A sort at a quorum level can miss a row acknowledged at quorum until the searched replica has it indexed**, and with `"refresh": "wait_for"` it gives read-your-writes only on one node; with `sort_searches_quorum`, off by default, it searches as many replicas as the level reads: only the refresh lag is left, and `wait_for` avoids it |
 
 **What a replica knows about its own gaps.** Everything a node knows to be missing from its index is in its set of
 pending entries, by token range, with a report level ([section 9.3](05-BUILDS-LIFECYCLE.md)):
@@ -320,7 +320,7 @@ vector use the report.
 | :--- | :--- |
 | Unsorted filter | **every** replica of the consistency level misses it. After a `QUORUM` write, a `QUORUM` query finds the row once the refresh lag has passed on **every** replica that holds it: at least one of them is contacted, and which one is not known. Exceptions: a write that waits as a refresh entry (a version tie, a loss to a late document, a failed memtable update), and rows that reached a replica only through a small repair or import, which are missing from its index until their build ends; two replicas can then miss the row together, in the second case with a warning |
 | Unsorted filter with `degraded_index_reads` ([section 10.5](06-READ-PATH.md)) | the replicas left after lowering the level of a range miss it; a client warning says so |
-| Any search-verb query | the **one** replica searched for its range misses it, at every consistency level. This is weaker than OpenSearch, where every in-sync copy holds every acknowledged write. An incomplete range is searched on a complete replica when there is one ([section 10.4](06-READ-PATH.md)); when every replica is incomplete the query answers with a warning, or fails with `"strict": true` |
+| Any search-verb query | the **one** replica searched for its range misses it, at every consistency level; for a sort with `sort_searches_quorum`, every replica of the consistency level, as for an unsorted filter, within one page. This is weaker than OpenSearch, where every in-sync copy holds every acknowledged write. An incomplete range is searched on a complete replica when there is one ([section 10.4](06-READ-PATH.md)); when every replica is incomplete the query answers with a warning, or fails with `"strict": true` |
 | Sorted query, BM25, vector: the fetch | the replicas of the fetch do not return the row at the statement's level. At `ONE` and `LOCAL_ONE` the row is read from **the replica that supplied the entry**, so one replica having the row is enough; another replica is asked, and may miss it, only when that one does not answer |
 | Sorted query | also when a write moved the row to an earlier position and the refresh has not shown it yet: the row is dropped where the index still puts it, and lies before the cursor afterwards. A row moved to a later position is returned at once when that position is on the page being built; otherwise a later page finds it only if the index of the replica searched has been refreshed before that page ([section 10.4](06-READ-PATH.md)). A client that pages faster than the refresh can miss a row that matched all the time |
 | Sorted query | also when more than `max_recheck_rows` documents without a sort key, or more than `max_recheck_bytes` of them, lie in the ranges of a replica (cut at the root because they bypassed `max_document_bytes`, `max_parsed_values` or, with more than 100 cuts, the other limits; or rejected by Lucene, [section 6.6](04-WRITE-PATH.md)): the range is incomplete for that query, on every replica, until they are rewritten |
@@ -331,8 +331,9 @@ vector use the report.
   position up to which it is complete, and the query continues from there or fails with its reason.
 - `expr` together with restrictions on other columns is rejected above `ONE`, point reads included: replicas could
   each drop a version of the row that the merged row satisfies.
-- `"consistency": "all_replicas"` in the expression is a later option that searches as many replicas as the level
-  asks and merges entries by key, at that many times the cost.
+- Sorts search as many replicas as the level asks, and merge entries by key, with the setting `sort_searches_quorum`,
+  at that many times the search work. `"consistency": "all_replicas"` in the expression is a later option that does the
+  same for one query, and for the other queries of the search verb.
 
 **Rows returned twice, or out of order.**
 
