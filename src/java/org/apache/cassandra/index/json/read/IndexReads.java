@@ -45,6 +45,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.PartitionRangeReadQuery;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadQuery;
@@ -77,6 +78,7 @@ import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.NoSpamLogger;
@@ -338,9 +340,22 @@ public final class IndexReads
      */
     public static RuntimeException unavailable(TableMetadata table, String reason)
     {
-        if (ColumnFamilyStore.getIfExists(table.id) == null)
+        if (storeOf(table) == null)
             return new TableNotFoundException(table.id);
         return new IndexExpressionUnavailableException("A read of " + table + " cannot be served: " + reason);
+    }
+
+    /**
+     * Never opens the keyspace of the table, unlike {@link ColumnFamilyStore#getIfExists(TableMetadata)}, which waits
+     * for the end of the drop of the keyspace and then throws.
+     *
+     * @return the store of the table, null when the table or its keyspace is dropped
+     */
+    @Nullable
+    static ColumnFamilyStore storeOf(TableMetadata table)
+    {
+        Keyspace keyspace = Schema.instance.getKeyspaceInstance(table.keyspace);
+        return keyspace == null ? null : keyspace.getIfExists(table.id);
     }
 
     /**

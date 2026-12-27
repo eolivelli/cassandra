@@ -48,6 +48,8 @@ import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.net.JsonIndexVerbs;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.TimeUUID;
@@ -307,7 +309,8 @@ public final class NodeSearches implements SortCoordinator.Searches
             {
                 if (isStopped())
                     throw new OperationStoppedException();
-                ColumnFamilyStore table = ColumnFamilyStore.getIfExists(request.table);
+                TableMetadata metadata = Schema.instance.getTableMetadata(request.table);
+                ColumnFamilyStore table = metadata == null ? null : IndexReads.storeOf(metadata);
                 if (table == null)
                     throw new TableNotFoundException(request.table);
                 IndexReads index = indexes.apply(table);

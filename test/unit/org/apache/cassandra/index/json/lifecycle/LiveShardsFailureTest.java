@@ -52,6 +52,7 @@ import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.db.marshal.Int32Type;
@@ -189,6 +190,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.BUILD_ROW + "\")"),
+                   @BMRule(name = "the close of the shards of a dropped index",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.LiveShards",
+                           targetMethod = "close",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "$3",
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.CLOSE_DROPPED + "\")"),
+                   @BMRule(name = "a keyspace without tables that is still in the schema",
+                           targetClass = "org.apache.cassandra.schema.Schema",
+                           targetMethod = "unload",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.UNLOAD_KEYSPACE + "\")"),
                    @BMRule(name = "a flush of the test keyspace",
                            targetClass = "org.apache.cassandra.db.memtable.Flushing",
                            targetMethod = "createFlushWriter",
@@ -252,6 +266,8 @@ public class LiveShardsFailureTest extends CQLTester
     static final String TRUNCATE_COMMIT = "commit of a truncate";
     static final String BUILD_ROW = "row read by a build";
     static final String FLUSH = "flush of the test keyspace";
+    static final String CLOSE_DROPPED = "close of the shards of a dropped index";
+    static final String UNLOAD_KEYSPACE = "removal of a keyspace from the schema";
     static final String BUILD_REFRESH = "refresh at the end of the build of the last shard";
     static final String APPLY = "apply of a batch";
     static final String UNCHARGE = "charges given back";
@@ -492,6 +508,72 @@ public class LiveShardsFailureTest extends CQLTester
         }
         index.lifecycle().closing().get(1, TimeUnit.MINUTES);
         assertNoFiles(index);
+    }
+
+    /**
+     * The shards close while the keyspace is dropped: its tables are closed, but the schema still has them. The read
+     * that waits fails as one of an unknown table, and everything that the index held is given back.
+     */
+    @Test
+    public void testDropOfTheKeyspace() throws Throwable
+    {
+        long writes = QueueSpace.writes().used();
+        long refreshes = QueueSpace.refreshes().used();
+        long uncaught = StorageMetrics.uncaughtExceptions.getCount();
+        String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = " +
+                                         "{'class': 'SimpleStrategy', 'replication_factor': 1}");
+        String name = keyspace + '.' + createTable(keyspace, "CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createIndex(keyspace, "CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        ColumnFamilyStore table = getColumnFamilyStore(keyspace, currentTable());
+        JsonIndex index = (JsonIndex) table.indexManager.getIndexByName("docs");
+        LiveShards shards = index.lifecycle().shards();
+        String nonce = index.lifecycle().view().nonce();
+        assertThat(NodeShards.node().openShards()).isPositive();
+
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        int delay = settings.refresh_wait_delay_ms;
+        int interval = settings.refresh_interval_ms;
+        int maxInterval = settings.refresh_max_interval_ms;
+        settings.refresh_interval_ms = settings.refresh_max_interval_ms = settings.refresh_wait_delay_ms = 600_000;
+        try (Fault unload = FaultPoints.stop(UNLOAD_KEYSPACE);
+             Fault close = FaultPoints.stop(CLOSE_DROPPED))
+        {
+            execute("INSERT INTO " + name + " (k, doc) VALUES (1, '{\"a\":1}')");
+            Future<?> read = shards.awaitVisible(shard -> true, nanoTime(), Long.MAX_VALUE);
+            assertThat(read).isNotNull();
+            assertThat(read.isDone()).isFalse();
+
+            Thread drop = new Thread(() -> schemaChange("DROP KEYSPACE " + keyspace));
+            drop.start();
+            close.awaitHit();
+            unload.awaitHit();
+            assertThat(Schema.instance.getTableMetadata(table.metadata.id)).isNotNull();
+            assertThatThrownBy(() -> read.get(1, TimeUnit.MINUTES))
+            .hasRootCauseInstanceOf(TableNotFoundException.class);
+
+            // the close does not wait for the end of the drop
+            close.close();
+            index.lifecycle().closing().get(1, TimeUnit.MINUTES);
+            assertThat(NodeShards.node().openShards()).isZero();
+            assertThat(NodeJournals.disks().journals()).isEmpty();
+            for (Directories.DataDirectory data : Directories.dataDirectories.getDataDirectoriesFor(table.metadata()))
+                assertThat(ShardPaths.indexDirectory(ShardPaths.tableDirectory(table.getDirectories(), data), nonce))
+                .doesNotExist();
+            unload.close();
+            drop.join(TimeUnit.MINUTES.toMillis(1));
+            assertThat(drop.isAlive()).isFalse();
+        }
+        finally
+        {
+            settings.refresh_wait_delay_ms = delay;
+            settings.refresh_interval_ms = interval;
+            settings.refresh_max_interval_ms = maxInterval;
+        }
+        assertThat(QueueSpace.writes().used()).isEqualTo(writes);
+        assertThat(QueueSpace.refreshes().used()).isEqualTo(refreshes);
+        assertThat(RefreshScheduler.node().waits()).isZero();
+        assertThat(RefreshScheduler.node().tables()).noneMatch(open -> open.contains(keyspace));
+        assertThat(StorageMetrics.uncaughtExceptions.getCount()).isEqualTo(uncaught);
     }
 
     /**
