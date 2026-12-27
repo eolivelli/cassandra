@@ -288,11 +288,133 @@ public class QueueSpaceTest
                 return null;
             }));
         }
-        for (Future<?> thread : done)
-            thread.get(5, TimeUnit.MINUTES);
-        threads.shutdown();
+        try
+        {
+            for (Future<?> thread : done)
+                thread.get(5, TimeUnit.MINUTES);
+        }
+        finally
+        {
+            threads.shutdownNow();
+        }
         assertThat(waits.get()).isZero();
         assertThat(share.used()).isZero();
+    }
+
+    /** The next one does not wait until the threads of those before it, which fit too, have run. */
+    @Test
+    public void testReservationsThatWaitedAndFitDoNotHoldUpTheNext() throws Exception
+    {
+        QueueSpace space = new QueueSpace(100);
+        QueueSpace.Share share = space.register("t", 0);
+        assertThat(share.tryReserve(100)).isTrue();
+        ExecutorService threads = Executors.newCachedThreadPool();
+        CountDownLatch asked = new CountDownLatch(1);
+        CountDownLatch blocked = new CountDownLatch(1);
+        try
+        {
+            BooleanSupplier firstStop = () -> {
+                asked.countDown();
+                Uninterruptibles.awaitUninterruptibly(blocked);
+                return false;
+            };
+            CompletableFuture<Boolean> first =
+            CompletableFuture.supplyAsync(() -> reserve(share, 10, () -> true, firstStop), threads);
+            assertThat(asked.await(1, TimeUnit.MINUTES)).isTrue();
+            share.release(100);
+            AtomicInteger waits = new AtomicInteger();
+            BooleanSupplier secondStop = () -> waits.incrementAndGet() > 0;
+            CompletableFuture<Boolean> second =
+            CompletableFuture.supplyAsync(() -> reserve(share, 10, () -> true, secondStop), threads);
+            assertThat(second.get(1, TimeUnit.MINUTES)).isTrue();
+            assertThat(waits.get()).isZero();
+            assertThat(first.isDone()).isFalse();
+            assertThat(share.used()).isEqualTo(20);
+            blocked.countDown();
+            assertThat(first.get(1, TimeUnit.MINUTES)).isTrue();
+            assertThat(share.used()).isEqualTo(20);
+            assertThat(space.waiting()).isZero();
+        }
+        finally
+        {
+            blocked.countDown();
+            threads.shutdownNow();
+        }
+    }
+
+    /** One that fails after another thread has granted it its bytes. */
+    @Test
+    public void testReservationThatFailsGivesBackWhatItWasGranted() throws Exception
+    {
+        QueueSpace space = new QueueSpace(100);
+        QueueSpace.Share share = space.register("t", 0);
+        assertThat(share.tryReserve(100)).isTrue();
+        ExecutorService threads = Executors.newCachedThreadPool();
+        CountDownLatch asked = new CountDownLatch(1);
+        CountDownLatch blocked = new CountDownLatch(1);
+        try
+        {
+            BooleanSupplier stop = () -> {
+                asked.countDown();
+                Uninterruptibles.awaitUninterruptibly(blocked);
+                throw new IllegalStateException("stop");
+            };
+            CompletableFuture<Boolean> fails = CompletableFuture.supplyAsync(() -> reserve(share, 10, () -> true, stop),
+                                                                             threads);
+            assertThat(asked.await(1, TimeUnit.MINUTES)).isTrue();
+            share.release(100);
+            CompletableFuture<Boolean> next = CompletableFuture.supplyAsync(() -> reserve(share, 10), threads);
+            assertThat(next.get(1, TimeUnit.MINUTES)).isTrue();
+            assertThat(share.used()).isEqualTo(20);
+            blocked.countDown();
+            assertThatThrownBy(() -> fails.get(1, TimeUnit.MINUTES)).hasRootCauseMessage("stop");
+            assertThat(share.used()).isEqualTo(10);
+            assertThat(space.waiting()).isZero();
+        }
+        finally
+        {
+            blocked.countDown();
+            threads.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testReservationsThatStopAsOthersAreGrantedLoseNothing() throws Exception
+    {
+        int threadCount = 16;
+        QueueSpace space = new QueueSpace(5);
+        QueueSpace.Share share = space.register("t", 0);
+        ExecutorService threads = Executors.newFixedThreadPool(threadCount);
+        List<Future<?>> done = new ArrayList<>();
+        for (int i = 0; i < threadCount; i++)
+        {
+            int bytes = 1 + i % 3;
+            boolean stops = i % 2 == 0;
+            done.add(threads.submit(() -> {
+                for (int j = 0; j < 5_000; j++)
+                {
+                    boolean reserved = share.reserve(bytes, () -> true, () -> stops);
+                    assertThat(reserved || stops).isTrue();
+                    if (reserved)
+                    {
+                        assertThat(share.used()).isBetween((long) bytes, 5L);
+                        share.release(bytes);
+                    }
+                }
+                return null;
+            }));
+        }
+        try
+        {
+            for (Future<?> thread : done)
+                thread.get(5, TimeUnit.MINUTES);
+        }
+        finally
+        {
+            threads.shutdownNow();
+        }
+        assertThat(share.used()).isZero();
+        assertThat(space.waiting()).isZero();
     }
 
     private static boolean reserve(QueueSpace.Share share, long bytes)

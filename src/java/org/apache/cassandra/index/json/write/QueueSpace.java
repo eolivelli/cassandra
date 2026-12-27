@@ -188,7 +188,7 @@ public final class QueueSpace
         /** Written under the space. */
         private volatile boolean closed;
         /** The reservations that wait, in the order in which they are granted. Guarded by the space. */
-        private final ArrayDeque<Object> waiters = new ArrayDeque<>();
+        private final ArrayDeque<Place> waiters = new ArrayDeque<>();
 
         private Share(String table, long minimum)
         {
@@ -234,8 +234,9 @@ public final class QueueSpace
          */
         public boolean reserve(long bytes, BooleanSupplier ready, BooleanSupplier stop) throws InterruptedException
         {
-            Object place = new Object();
+            Place place = new Place(bytes);
             boolean placed = false;
+            boolean taken = false;
             boolean waits = false;
             boolean stopped = false;
             try
@@ -250,13 +251,10 @@ public final class QueueSpace
                             waiters.addLast(place);
                             placed = true;
                         }
-                        if (placed && waiters.peekFirst() == place && tryReserve(bytes))
+                        grantWaiting(place);
+                        if (place.granted)
                         {
-                            // under the same lock, or a reservation made meanwhile would wait though it fits
-                            waiters.removeFirst();
-                            placed = false;
-                            if (!waiters.isEmpty())
-                                changed();
+                            taken = true;
                             return true;
                         }
                         if (closed || stopped)
@@ -285,7 +283,13 @@ public final class QueueSpace
                 {
                     if (waits)
                         waiting--;
-                    if (placed)
+                    if (place.granted)
+                    {
+                        // it can be granted until here, also when it has stopped or failed
+                        if (!taken)
+                            release(bytes);
+                    }
+                    else if (placed)
                     {
                         waiters.remove(place);
                         // the next one may be granted
@@ -293,6 +297,25 @@ public final class QueueSpace
                     }
                 }
             }
+        }
+
+        /**
+         * Reserves the bytes of those that wait, in their order, while they fit: also of the ones whose threads have
+         * not run since there is room, or they would hold up all those that follow. Guarded by the space.
+         *
+         * @param own the place of this thread, which needs no signal
+         */
+        private void grantWaiting(Place own)
+        {
+            boolean others = false;
+            while (!waiters.isEmpty() && tryReserve(waiters.peekFirst().bytes))
+            {
+                Place place = waiters.removeFirst();
+                place.granted = true;
+                others |= place != own;
+            }
+            if (others)
+                changed();
         }
 
         /**
@@ -372,6 +395,19 @@ public final class QueueSpace
         public String toString()
         {
             return table;
+        }
+    }
+
+    /** The place of a reservation in the line of its table. */
+    private static final class Place
+    {
+        final long bytes;
+        /** Whether the bytes are reserved. Guarded by the space. */
+        boolean granted;
+
+        Place(long bytes)
+        {
+            this.bytes = bytes;
         }
     }
 }
