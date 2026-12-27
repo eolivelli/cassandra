@@ -1044,12 +1044,23 @@ answers as soon as nothing is pending that it waits for.
 - *Which queries are refused.* As before the stop, but for `nodetool rebuild`: its cause is that of the operations
   reported by range, so what it left to build is refused by range after a restart. Only the small sstables of a repair
   are answered without: an import, however small, and an sstable the journal does not know are refused by node.
-- *A change of the table without its record* leaves the whole ring to check: the next start empties every shard.
+- *A change of the table without its record* leaves the whole ring to check: the next start empties every shard. That
+  entry is waited for as a note. While the journal is unavailable it stays in memory, and the first files written again
+  have it. A crash before that loses it: the start then judges by the sstables that came and went, which shows a rewrite,
+  a drop, a stream and an import, and by the epochs that no record ended.
+- *An index that stops being the document index* takes no write from then on. The same entry is in the journal before the
+  first write it does not take, so before the record of the flush of that write.
+- *Shards emptied without a record.* `nodetool rebuild_index` fails, and empties nothing, while the journal cannot record
+  it. A truncate empties the shards all the same, and their commits, that one and the later ones, name the sequence of
+  its record: a journal that lacks it is older than the shards, so the whole table is built.
 - *Several directories of one shard*, as a data directory copied to another one leaves: the one with the highest pair
   (boot counter, journal sequence) in its commit is opened.
 - *A stop during a compaction* costs no build: its record is durable before it commits, and the live sstables tell
   whether it did. Without the record, as when the disk of the journal does not answer in time or the compaction commits
   after the index has closed, its inputs are gone unexplained: the shards that they meet are emptied.
+- *A stop during a stream or an import* costs no build either, but between its record and its commit: the sstables of the
+  stream are gone at the start, and nothing says that no build has read them, so the shards that they meet are emptied.
+  Those of an import that were moved are live, and are built.
 - *Directories.* The files of a shard emptied are deleted. Those of a shard that cannot be read, that the journal does
   not name, or that is an older copy, go to `orphaned/`, where nothing deletes them yet.
 - *Documents of an open epoch whose write the commit log has lost* stay placeholders until the next write of their key.

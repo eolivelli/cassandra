@@ -903,6 +903,17 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     /**
+     * Before a build from nothing, records that no row is indexed.
+     *
+     * @return whether the record is durable: else the shards must not be emptied, as a crash would leave empty ones
+     * that the next start takes for whole
+     */
+    boolean recordEmptying(long timeout, TimeUnit unit)
+    {
+        return sstables.recordEmptying(unit.toNanos(timeout));
+    }
+
+    /**
      * Empties the shards for a truncate of the table or a build from nothing, see {@link TableQueues#truncate};
      * nothing once the shards close.
      * What touches a file runs on a thread of the node for truncates, and this returns after the timeout at the
@@ -934,12 +945,13 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 truncation = Truncates.submit(() -> {
                     synchronized (changeLock)
                     {
-                        sstables.truncating();
+                        long recorded = sstables.truncating();
                         // after its record, which has the ranges of the sstables no longer referenced
                         long before = sstables.begin();
                         long marks = unrecorded.marks();
+                        // a start whose journal lacks that record then takes the shards for newer than it
                         queues.truncate(barriers, timeout, unit, journal.bootCounter(),
-                                        journal.durableSequence());
+                                        Math.max(journal.durableSequence(), recorded));
                         // no shard has a document of them; an index that failed stays so until it is dropped
                         if (queues.failure() == null)
                         {

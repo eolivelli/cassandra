@@ -176,6 +176,8 @@ public final class IndexLifecycle
     /** The role of the index at the end of its last initialization, null before. Guarded by this. */
     @Nullable
     private IndexView.Role initializedRole;
+    /** Whether the index stopped being the document index since {@link #initializedRole}. Guarded by this. */
+    private boolean roleLostWhileOpening;
     private final INotificationConsumer sstables = this::handleNotification;
     /**
      * The sstables of small repairs whose transactions commit, until the table has them, by transaction. Guarded by
@@ -506,6 +508,8 @@ public final class IndexLifecycle
         // subscribed before the check, so that an sstable is seen by one of them
         shards = opened;
         // the schema may have changed since the shards started to open
+        if (roleLostWhileOpening)
+            loseRole(opened);
         if (view.handlesDocuments())
             opened.updatePathIndexes(view, table.metadata());
         table.getTracker().subscribe(sstables);
@@ -605,6 +609,7 @@ public final class IndexLifecycle
     private synchronized IndexView initializedView()
     {
         initializedRole = view.role();
+        roleLostWhileOpening = false;
         return view;
     }
 
@@ -875,8 +880,8 @@ public final class IndexLifecycle
     /**
      * Builds the rows of the table again, and goes on after a build that was stopped, also one of path indexes. When the
      * shards may hold documents that the table lacks, or miss rows that the journal does not know of, they are emptied
-     * first, and the index refuses its queries until the build ends. That of a path index makes every document of the
-     * table again.
+     * first, and the index refuses its queries until the build ends; they are not, and this fails, while the journal
+     * cannot say so. That of a path index makes every document of the table again.
      *
      * @return completed when they are built, or with the reason why they are not
      * @see Index#rebuild()
@@ -888,6 +893,14 @@ public final class IndexLifecycle
         LiveShards open = shards;
         if (open == null || !open.needsEmptyShards())
             return rebuild(open, false);
+        if (open.journalFailure() != null || !open.recordEmptying(closeTimeoutMillis(), TimeUnit.MILLISECONDS))
+        {
+            String failure = open.journalFailure();
+            return ImmediateFuture.failure(new IllegalStateException(
+                "JSON index " + view.metadata().name + " on " + table.metadata() + " cannot be rebuilt: its journal " +
+                "cannot record that its shards are emptied: " +
+                (failure == null ? "a disk does not answer in time" : failure)));
+        }
         long voids = voidChecks();
         reportCoverage();
         RunningQueries.node().end(table.metadata().id, "The JSON index is built again from empty shards");
@@ -1179,19 +1192,32 @@ public final class IndexLifecycle
         checkTable(view.metadata());
     }
 
+    /** The next start of the node has to know too: the flushes from now on are recorded as if the shards had them. */
+    private void loseRole(LiveShards open)
+    {
+        SSTableRecords.recordUnknown(open.journal().journal(), table.getPartitioner());
+        voids++;
+        covered = false;
+        if (shardsFailure == null)
+            shardsFailure = LOST_DOCUMENT_ROLE;
+    }
+
     /**
      * An index whose shards are open and that stops being the document index queues no write from then on: its shards
      * miss writes for good, so it fails, also once it is the document index again.
      */
     private synchronized void checkTable(IndexMetadata metadata)
     {
-        view = IndexView.of(table.metadata(), metadata);
-        if (shards != null && !view.handlesDocuments() && shardsFailure == null)
+        IndexView current = IndexView.of(table.metadata(), metadata);
+        if (view.handlesDocuments() && !current.handlesDocuments())
         {
-            voids++;
-            covered = false;
-            shardsFailure = LOST_DOCUMENT_ROLE;
+            // before the first write that is not queued: the flush of its memtable is then recorded later
+            if (shards != null)
+                loseRole(shards);
+            else
+                roleLostWhileOpening = true;
         }
+        view = current;
         if (shards != null && view.handlesDocuments())
             shards.updatePathIndexes(view, table.metadata());
         reportStatus();

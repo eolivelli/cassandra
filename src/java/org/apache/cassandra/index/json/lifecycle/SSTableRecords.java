@@ -153,25 +153,28 @@ final class SSTableRecords implements BuildRecords
 
     /**
      * What the caller does goes on without the record: the index does not know what it lacks, and refuses its queries
-     * until it is built from empty shards.
+     * until it is built from empty shards. The next start has to know too, so this waits for that record, but not
+     * longer than a flush does: without it the start still finds the sstables that came and went.
      */
     private void failed(String what, Throwable t)
     {
         notRecorded(what, t);
         unrecorded.mark(what);
-        recordUnknown(journal, table.getPartitioner());
+        await(recordUnknown(journal, table.getPartitioner()), FlushBudget.RECORD_NANOS);
     }
 
     /**
      * After a change that is not recorded, for the next start of the node, which does not know of it: no shard can be
      * opened as it is.
+     *
+     * @return the sequence of the record, 0 when it cannot be written either
      */
-    static void recordUnknown(Journal journal, IPartitioner partitioner)
+    static long recordUnknown(Journal journal, IPartitioner partitioner)
     {
         Token minimum = partitioner.getMinimumToken();
         try
         {
-            journal.append(state -> {
+            return journal.append(state -> {
                 List<ReplacingEntry> entries = new ArrayList<>();
                 for (PendingEntry entry : state.checkedEntries(List.of(new Range<>(minimum, minimum)),
                                                                CodedValue.of(PendingEntry.Cause.RECONCILE),
@@ -184,6 +187,7 @@ final class SSTableRecords implements BuildRecords
         catch (RuntimeException e)
         {
             logger.error("The next start of the node may open a JSON index that lacks rows: rebuild it before", e);
+            return 0;
         }
     }
 
@@ -534,7 +538,8 @@ final class SSTableRecords implements BuildRecords
     }
 
     /**
-     * The transaction failed after its hook; nothing for one without an open record here, as a flush.
+     * The transaction failed after its hook; nothing for one without an open record here, as a flush. The caller holds
+     * the lock of the index, so nothing waits here: a start finds out by the sstables that the table has.
      */
     void aborted(TimeUUID transaction)
     {
@@ -557,7 +562,10 @@ final class SSTableRecords implements BuildRecords
         }
         catch (Throwable t)
         {
-            failed("The abort of " + transaction, t);
+            String what = "The abort of " + transaction;
+            notRecorded(what, t);
+            unrecorded.mark(what);
+            recordUnknown(journal, table.getPartitioner());
         }
     }
 
@@ -741,8 +749,11 @@ final class SSTableRecords implements BuildRecords
      * a crash before that build ends would leave those rows out of the index, but only for a part of the time that the
      * truncate has. The pending sstables that a compaction had replaced are no longer referenced: their rows are not to
      * be built.
+     *
+     * @return the sequence without which the emptied shards cannot be opened again: that of the record, or one that no
+     * journal reaches when it is not written; 0 once closed
      */
-    void truncating()
+    long truncating()
     {
         try
         {
@@ -750,9 +761,8 @@ final class SSTableRecords implements BuildRecords
             synchronized (this)
             {
                 if (isClosed)
-                    return;
-                sequence = journal.append(new JournalRecord.Pending(List.of(new ReplacingEntry(truncated(), List.of())),
-                                                                    null));
+                    return 0;
+                sequence = recordTruncated();
                 Set<SSTableId> live = new HashSet<>(ids(table.getLiveSSTables()));
                 for (SSTableId id : new ArrayList<>(references.keySet()))
                 {
@@ -762,11 +772,32 @@ final class SSTableRecords implements BuildRecords
                 sourcesChanged();
             }
             await(sequence, FlushBudget.RECORD_NANOS);
+            return sequence;
         }
         catch (Throwable t)
         {
             failed("The truncate", t);
+            return Long.MAX_VALUE;
         }
+    }
+
+    /** Guarded by this. */
+    private long recordTruncated()
+    {
+        return journal.append(new JournalRecord.Pending(List.of(new ReplacingEntry(truncated(), List.of())), null));
+    }
+
+    /** @return whether the record that no row is indexed is durable, after this time at most */
+    boolean recordEmptying(long timeoutNanos)
+    {
+        long sequence;
+        synchronized (this)
+        {
+            if (isClosed)
+                return false;
+            sequence = recordTruncated();
+        }
+        return journal.awaitDurable(sequence, timeoutNanos, false);
     }
 
     /** Guarded by this. */

@@ -123,18 +123,21 @@ public final class IndexShard implements AutoCloseable
      * commit. One commit at a time.
      *
      * @param bootCounter the boot counter of the node
-     * @param journalSequence the last sequence of the journal that is durable now, before the commit begins
+     * @param journalSequence the last sequence of the journal that is durable now, before the commit begins, or a later
+     * one without which the shard cannot be opened again; the next commits of this boot keep it
      * @return the sequence of the commit, see {@link ShardEngine#commit}
      */
     public synchronized long commit(long bootCounter, long journalSequence) throws IOException
     {
         ShardCommitData previous = lastCommit;
+        long needed = previous.bootCounter() == bootCounter ? Math.max(previous.journalSequence(), journalSequence)
+                                                            : journalSequence;
         // read before the engine fixes the documents of the commit, which then have the fields of these
         Map<String, String> named = pathIndexes;
         ShardCommitData[] committed = new ShardCommitData[1];
         long sequence = engine.commit(() -> {
             // the set is read once the engine has fixed the documents of the commit, so that it covers them
-            committed[0] = previous.next(named, previous.state(), dedicatedPaths.paths(), bootCounter, journalSequence);
+            committed[0] = previous.next(named, previous.state(), dedicatedPaths.paths(), bootCounter, needed);
             return committed[0].toCommitData(partitioner, MAINTAINED_VECTOR_INDEXES);
         });
         lastCommit = committed[0];
