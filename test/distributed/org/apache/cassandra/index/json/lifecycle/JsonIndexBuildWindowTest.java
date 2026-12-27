@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import com.google.common.base.Throwables;
 import org.junit.Test;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.distributed.Cluster;
@@ -55,6 +56,9 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
     private static final String QUERY = "SELECT k FROM " + TABLE +
                                         " WHERE expr(docs_index, '{\"filter\": {\"a\": 1}}')";
 
+    private static final String SORTED = "SELECT k FROM " + TABLE + " WHERE expr(docs_index, " +
+                                         "'{\"filter\": {\"a\": 1}, \"sort\": {\"a\": 1}}') LIMIT 1000";
+
     private static final String COUNT = QUERY.replace("SELECT k", "SELECT count(*)");
 
     private static String lookup(int key, int value)
@@ -77,7 +81,8 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
         cluster.schemaChange("CREATE KEYSPACE " + KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', " +
                              "'replication_factor': " + replicas + '}');
         cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, doc text) WITH read_repair = 'NONE'");
-        cluster.schemaChange("CREATE CUSTOM INDEX docs_index ON " + TABLE + " (doc) USING 'JsonIndex'");
+        cluster.schemaChange("CREATE CUSTOM INDEX docs_index ON " + TABLE + " (doc) USING 'JsonIndex' " +
+                             "WITH OPTIONS = {'sort_paths': 'a'}");
         for (IInvokableInstance node : cluster)
             awaitLocalRows(node, 0);
         return cluster;
@@ -235,6 +240,21 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
                 int from = coordinator;
                 assertThatThrownBy(() -> cluster.coordinator(from).execute(QUERY, ALL))
                 .satisfies(e -> assertThat(Throwables.getStackTraceAsString(e)).contains("INDEX_NOT_AVAILABLE"));
+
+                // a sort asks one replica of each range at any level, or as many as the level reads
+                for (boolean isQuorum : new boolean[]{ false, true })
+                {
+                    cluster.get(from).runOnInstance(
+                        () -> DatabaseDescriptor.getRawConfig().json_index.sort_searches_quorum = isQuorum);
+                    Object[][] sorted = cluster.coordinator(from).execute(SORTED, QUORUM);
+                    assertThat(sorted).as("coordinator %s, %s", from, isQuorum).hasDimensions(expected.size(), 1);
+                    assertThat(keys(sorted)).as("coordinator %s, %s", from, isQuorum).isEqualTo(expected);
+                }
+                assertThatThrownBy(() -> cluster.coordinator(from).execute(SORTED, ALL))
+                .satisfies(e -> assertThat(Throwables.getStackTraceAsString(e)).contains("INDEX_NOT_AVAILABLE"));
+                cluster.get(from).runOnInstance(
+                    () -> DatabaseDescriptor.getRawConfig().json_index.sort_searches_quorum = false);
+                assertThat(keys(cluster.coordinator(from).execute(SORTED, ALL))).isEqualTo(expected);
             }
 
             for (IInvokableInstance node : cluster)

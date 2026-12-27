@@ -263,6 +263,8 @@ commit by the build and no resume where it ended.
     left.
   - `ALL` fails for these ranges, and `QUORUM` when another replica of one is down or building. A `move` in a small
     cluster can give parts of one range to two nodes: `QUORUM` then fails for it until one of them has built its part.
+    A sort searches one replica of each range at every level, so it fails only when no replica that is up has built one;
+    with `sort_searches_quorum` it fails as above.
   - The ranges are not saved: after a restart the node refuses every query until its build ends.
   - Each query pays one more round for them, since a coordinator does not remember what was reported.
 - **The exception: a small repair** (`REPAIR`, `REGION_REPAIR`), of at most `large_repair_percent` of the keys of the
