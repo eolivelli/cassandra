@@ -2506,7 +2506,7 @@ public class DatabaseDescriptor
         conf.native_transport_max_backoff_on_queue_overload = new DurationSpec.LongMillisecondsBound(maxBackoffMillis, timeUnit);
     }
 
-    private static long native_transport_timeout_nanos_cached = -1;
+    private static volatile long native_transport_timeout_nanos_cached = -1;
 
     public static long getNativeTransportTimeout(TimeUnit timeUnit)
     {
@@ -2523,6 +2523,7 @@ public class DatabaseDescriptor
     public static void setNativeTransportTimeout(long dealine, TimeUnit timeUnit)
     {
         conf.native_transport_timeout = new DurationSpec.LongMillisecondsBound(dealine, timeUnit);
+        native_transport_timeout_nanos_cached = conf.native_transport_timeout.to(TimeUnit.NANOSECONDS);
     }
 
     public static boolean getEnforceNativeDeadlineForHints()

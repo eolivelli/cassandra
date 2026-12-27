@@ -29,6 +29,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.EnumSet;
 import java.util.Enumeration;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import com.google.common.base.Throwables;
@@ -414,6 +415,27 @@ public class DatabaseDescriptorTest
         assertEquals(testConfig.counter_write_request_timeout, DatabaseDescriptor.LOWEST_ACCEPTED_TIMEOUT);
         assertEquals(testConfig.request_timeout, DatabaseDescriptor.LOWEST_ACCEPTED_TIMEOUT);
         assertEquals(testConfig.native_transport_timeout, DatabaseDescriptor.LOWEST_ACCEPTED_TIMEOUT);
+    }
+
+    @Test
+    public void testSetNativeTransportTimeout()
+    {
+        long previous = DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.MILLISECONDS);
+        // the nanoseconds are kept once they are asked for
+        assertEquals(TimeUnit.MILLISECONDS.toNanos(previous),
+                     DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.NANOSECONDS));
+        try
+        {
+            long millis = previous + 5000;
+            DatabaseDescriptor.setNativeTransportTimeout(millis, TimeUnit.MILLISECONDS);
+            assertEquals(millis, DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.MILLISECONDS));
+            assertEquals(TimeUnit.MILLISECONDS.toNanos(millis),
+                         DatabaseDescriptor.getNativeTransportTimeout(TimeUnit.NANOSECONDS));
+        }
+        finally
+        {
+            DatabaseDescriptor.setNativeTransportTimeout(previous, TimeUnit.MILLISECONDS);
+        }
     }
 
     @Test
