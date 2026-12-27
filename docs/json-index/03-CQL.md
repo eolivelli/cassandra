@@ -1126,8 +1126,10 @@ simpler, for a later release where the rest of this section says more:
   segment, 10,000 by default, and once it has read 1,000 terms for each of them. The number of documents is the cost
   that these members report, an upper bound: an equality with a number on a dedicated path reports some hundreds.
   Behind more documents the terms are read, and the read fails if they do not fit.
-- **A count or a sort reads the terms twice**, for the documents that the index decides and for those that it cannot
-  (section 11 of [the read path](06-READ-PATH.md)), each time with a whole budget.
+- **A count reads the terms twice**, for the documents that the index decides and for those that it cannot (section 11
+  of [the read path](06-READ-PATH.md)), and a third time to read the rows of the latter when there are some. **A sort
+  reads them twice**, and up to five times when some matches have no sort key. Each time has a whole budget, so below
+  it a count can take three seconds in a shard and a sort five.
 - **A string longer than its term is decided** when the pattern ends with `*` and matches the first bytes already,
   such as `*son*`; with any other pattern that can match, the row decides.
 - **The estimate**: a filter with a pattern has none, on any path, so its read is one round.

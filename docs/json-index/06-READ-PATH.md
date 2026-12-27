@@ -1192,11 +1192,15 @@ time is that of a page of 100 rows, the second that of `json_index_count`; the n
 | `*trs5*`, 37 | 136 ms, 1 million; 234 ms, 2 million | 116 ms; 232 ms | 3 ms; 9 ms |
 | `*trs5*kim.com`, 1 | 62 ms, 1 million; 121 ms, 2 million | 61 ms; 124 ms | 3 ms; 7 ms |
 
-These are on a dedicated path. On a catch-all path the pages and counts that read all the strings take the same; a count
-beside the selective condition took 70 to 150 ms, as it read half of the strings. So a term costs 0.06 to 0.17 µs, the
-0.1 µs assumed above, and a search of a shard reaches the default budget after about one second, at 10 million distinct
-strings. A count reads the strings twice ([section 5.6](03-CQL.md), first release). Only the condition with few matches
-makes a pattern without a literal start cheap: behind the broader one the terms of the pattern are read all the same.
+These are on a dedicated path. On a catch-all path the pages and counts that read all the strings take the same; a
+count beside the selective condition took 70 to 150 ms, as it read half of the strings. So a term costs 0.06 to 0.17
+µs, the 0.1 µs assumed above, and a search of a shard reaches the default budget after about one second, at 10 million
+distinct strings. A count reads the strings twice, and three times when some rows must be read; a sort twice, and up
+to five times when some matches have no sort key ([section 5.6](03-CQL.md), first release). To read them once, the
+searches of a request would have to share what they found and hold it, within `filter_read_space`, from the first
+search of a shard to the last: not done, as the engine takes one budget for each search. Only the condition with few
+matches makes a pattern without a literal start cheap: behind the broader one the terms of the pattern are read all
+the same.
 
 **The first queries** after a load or a restart are slow because the JVM has not compiled the code of the read path yet,
 not because the data of the index is cold: every stage gets faster together, parsing and messages included. Measured on
