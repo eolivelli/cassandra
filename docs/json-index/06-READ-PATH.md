@@ -26,7 +26,7 @@ Two paths reach the index:
 | Path | Used by | Replicas | Rows come from |
 | :--- | :--- | :--- | :--- |
 | **Range read** with the custom expression | unsorted filter queries, `SELECT count(*)` with `expr` | the replicas of the consistency level, per range | the replicas that searched |
-| **Search verb**: search, then fetch | sorted queries, BM25, vector search, `json_index_count`, aggregations | one replica per range | point reads by key at the requested consistency level; counts and aggregations read no row |
+| **Search verb**: search, then fetch | sorted queries, BM25, vector search, `json_index_count`, aggregations | one replica per range | point reads by key at the requested consistency level; aggregations read no row, and a count only those that its index cannot decide on ([section 11](#11-counts-and-aggregations)) |
 
 What bounds the cost of each query shape is in section 10.7.
 
@@ -293,9 +293,11 @@ no result, and the coordinator does not hand the plan the result of an answer th
   - The expected time comes from all the answers the statement has had, those to earlier requests included: their median
     time per part of the ring asked, times the part this attempt was asked for, whatever ended those answers. The time
     an answer reports as queued is left out.
-  - When the statement has had no answer, the limit is a third of its timeout. A statement with only one or two
-    attempts, as a search on few nodes, has nothing to compare with: when all its replicas are slow it is started a
-    second time at that point, which is accepted.
+  - When the statement has had no answer, the limit is a third of its timeout, or `search_move_after` if that is less
+    for the first replica of a range in a sort or a count (section 10.4). An answer that leaves out all its ranges
+    says nothing about the time of a search. A statement with only one or two attempts, as a search on few nodes, has
+    nothing to compare with: when all its replicas are slow it is started a second time at that point, which is
+    accepted.
   - A request with `"refresh": "wait_for"` gets `refresh_max_interval_ms` more.
   - A place is moved from the attempt opened last for it, so a slow substitute is moved too, while its range has a
     replica left: a read does not time out while a healthy replica was never asked and at most `search_max_moved`
@@ -453,7 +455,8 @@ then its key bytes. Positions are total: two entries never tie.
 
 **No member is left to the matcher.** The index answers the whole filter of a search verb request: a pattern is never
 left out of a segment, as a range read may do ([sections 5.6, 5.7](03-CQL.md)). A sort would verify and reject every
-such entry, and a count reads no row.
+such entry, and a count reads only the rows of the documents that the index cannot decide on ([section
+11](#11-counts-and-aggregations)).
 
 **Merge, continue, verify.** Let `K = LIMIT` and `W = K + skip + margin` (`fetch_margin`: 10% of K, at least 10).
 
@@ -491,15 +494,35 @@ such entry, and a count reads no row.
   request, which every replica would give for the documents that they all have. But a request of this verb concerns
   ranges, and the documents that one replica cannot sort differ after a crash or an import, so the coordinator of a sort
   has this rule of its own. When no replica is left the query fails with the reason of each, never with a short page.
-  The replicas that fail in one round are all known before their ranges move, and one that failed for other ranges is
-  asked last.
+  One that failed for other ranges is asked last. As soon as nobody is left for some ranges the query fails, also when
+  another replica is still silent; at the deadline the failure of a replica is reported before the silence of another,
+  so the client of a count is then not told to raise `aggregation_timeout`.
 - **A replica that does not answer or fails**, as built for sorts and counts. When the failure detector marks it down,
-  or it fails, others get its ranges at once, while the rest of the statement goes on. When it is only slow, by the rule
-  of the table below, others get them too and **it goes on beside them**: what is used is its answer, or those of all
-  that took its place, whichever is complete first, and the others are cancelled. A replica that takes the place of another
-  is replaced by the same rules, while one is left that did not have the ranges. The ranges of overloaded replicas move
-  once all the replicas asked have answered, so that they do not go to one that refuses at the same time. The statement
-  holds its thread and its place in `search_max_statements` until its end.
+  or it fails, others get its ranges at once, while the rest of the statement goes on. When it is only slow, by the
+  rule of the table below, others get them too and **it goes on beside them**: what is used is its answer, or those of
+  all that took its place, whichever is complete first. The others are cancelled at once, and what they sent is not
+  kept. A replica that takes the place of another is replaced by the same rules, while one is left that did not have
+  the ranges. The statement holds its thread and its place in `search_max_statements` until its end.
+  - An answer of the slow replica that leaves out some ranges is kept aside while the others work. It is used, and only
+    what it leaves out is searched again, once they cannot complete theirs: for some ranges nobody is left, or only a
+    copy that is slow itself and that no other replica can help.
+  - When only replicas with incomplete ranges are left beside a slow one, one of them searches these ranges after the
+    time of another slow attempt, but not before a third of the time that the statement had left, since a replica that
+    has them complete can be a little slow, and not later than two thirds. The client is warned.
+  - The ranges of an overloaded replica go at once to one that owes no answer. The others can refuse too, so they get
+    them only after `search_queue_timeout`, if they have not answered by then.
+  - A request that is a copy, as the replica it helps may still answer, is refused by a node that has no place for
+    another count at that moment. So copies wait in no queue, and do not push the first requests out of it. The time
+    that a replica has a count in its queue is not known to the coordinator, and makes it slow. A replica that refused a
+    copy is asked for the same ranges once more, with a request that waits for a place: at once when no other answer is
+    to come, and after the time of another slow attempt when the replica that it helps has still not answered. This
+    comes before a replica whose ranges are incomplete.
+  - When several replicas search each range and one of them fails, the last replica left for its ranges can be a copy
+    that helps a slow one, or a slow one that its copy has beaten, for this request or an earlier one of the page. It is
+    asked for the ranges of the failed one, and the slow one goes on without its copy. One that was beaten also helps
+    a replica that is only slow. A replica whose ranges are incomplete comes before a copy that is still at work.
+  - Each copy may send half as many bytes as the request it helps, so the answers held together stay within what is left
+    of `search_merge_space`.
 - **A ring that changes.** The page is read again when the ring that the coordinator knows changed meanwhile, whether the
   search succeeded or failed: a node that joined can have rows that the search did not see, and a replica that lost a
   range refuses it. When the coordinator learns of the change only after the failure, the query fails.
@@ -926,9 +949,12 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   - It **counts in excess** entries whose row has changed or is gone: until the next refresh after a write or a delete,
     until they are corrected when they are stale or `_late`, and without a bound for the documents of rows that
     vanished without a trace ([section 12](05-BUILDS-LIFECYCLE.md)).
-  - It counts the **candidates that the matcher would reject**: a string longer than `max_exact_bytes` matches on its
-    indexed prefix, and a document that was cut, or not parsed for its size, whenever the part that is not indexed
-    could match.
+  - It counts the **candidates that share a term with a match**: a string of `max_exact_bytes` or more matches on its
+    indexed prefix, a negation of such a literal excludes nothing, and a range with an integer of magnitude 2^53 or more
+    as its bound takes the ones with the same nearest `double`. Without a bound and without a warning: the index does
+    not know that they are wrong.
+  - It is **off either way** by the documents that the index cannot decide on, beyond those whose rows it reads
+    ([section 11](#11-counts-and-aggregations)): at most by the number that the client warning gives.
   - Rows that have expired are not counted.
 - **Until the fetch from the supplier exists** a sort is refused at `ONE`, `LOCAL_ONE`, `TWO` and `THREE` when a range
   has several replicas: the row could be read from replicas that do not have it.
@@ -1146,7 +1172,7 @@ round trip, not included below.
 | `skip` | as a sort with `LIMIT + skip`, the reads of the skipped rows included | |
 | `count(*)` | as its filter, at most `count_max_rows` rows | |
 | `json_index_count` without a filter | per-segment statistics | milliseconds |
-| `json_index_count` with a filter, aggregations | the matches, on `aggregation_threads`; `aggregation_timeout` | 1 billion matches: at least 15 s of CPU, 2 s on 8 threads; reading values costs more |
+| `json_index_count` with a filter, aggregations | the matches, and for a count at most `max_recheck_rows` rows of a replica, on `aggregation_threads`; `aggregation_timeout` | 1 billion matches: at least 15 s of CPU, 2 s on 8 threads; reading values costs more |
 | BM25, vector | [section 14](07-SEARCH.md) | |
 
 Above that density only the shapes bounded by the page, the keys or a selective filter keep these costs.
@@ -1197,20 +1223,36 @@ it, every valid document), an optional `token()` range. Rejected: other selected
   attempt that fails gives its **whole** set of ranges to other replicas, and its late answer is discarded.
 - An attempt is moved for slowness only under the rule of section 10.3 (at most `search_max_moved` replicas owe an
   answer, with `aggregation_timeout` as the timeout of the statement and `search_move_after` as long as none has
-  answered). The first complete side wins, as a whole, and the other is cancelled. When many nodes are
-  still working the coordinator waits: restarting them elsewhere would double the load.
+  answered). The first complete side wins, as a whole, and the other is cancelled. A copy never waits for a place.
+  When many nodes are still working the coordinator waits: restarting them elsewhere would double the load.
 - Ranges reported incomplete follow section 10.4: another replica, else a warning, or a failure with `"strict": true`.
 
 **Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match the
 filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries ([section
 7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject (lossy strings,
-those of a pattern on exact strings included, `_trunc` documents, placeholders, and the numbers with the same nearest
+those of a pattern on exact strings included, and the numbers with the same nearest
 `double` as the bound of a range, when that is an integer of magnitude 2^53 or more within the `long` range, or 2^63:
-[section 4.4](02-DOCUMENT-MODEL.md)). A text over `max_document_bytes` or `max_parsed_values` is counted even when it is
-not valid JSON, since it is not parsed. `SELECT count(*)` is checked against the base rows and bounded
+[section 4.4](02-DOCUMENT-MODEL.md)). `SELECT count(*)` is checked against the base rows and bounded
 ([section 5.2](03-CQL.md)); it is still subject to guarantee 2. Deleted rows are out of the count with the refresh that
 follows the delete, and rows that have expired at once: the search has the condition `_ldt` above the time of the
 statement. What a count can miss or count in excess is listed in [section 10.5](#105-consistency-levels).
+
+**Documents that the index cannot decide on.** The replica reads their rows and applies the matcher. They are:
+
+- the **placeholders** ([section 6.5](04-WRITE-PATH.md)), for every filter;
+- the documents that the engine **rejected**, for every filter;
+- those whose value has an **invalid deletion time** ([section 7](04-WRITE-PATH.md)), for every filter;
+- those that were **not parsed**, over `max_document_bytes` or `max_parsed_values`, and those cut at the root, for every
+  filter with which they can match, `{}` included: they may not be valid JSON;
+- those with a **cut value**, only when the filter, negations included, matches them or not by what was cut.
+
+They are counted apart, by their marks, so without any of them a count reads no row. A request of a count to a replica
+reads at most `max_recheck_rows` rows and `max_recheck_bytes` of documents, one at a time, after it has counted the
+others, and stops at `max_count`. The rows are read as they are then, on this replica only. Those left are counted **in
+the proportion of the ones read that match**: these come first in the order of the tokens, which is that of a hash of
+the keys. The answer gives their number, and the client gets a warning with the sum, by which the count can be off at most,
+either way; none when `max_count` is reached without them. No range is reported as not indexed, unlike for a sort: the
+count does not look for a replica without placeholders.
 
 **First release of the count.** It needs `expr`: `expr(idx, '{}')` counts every valid document. It refuses a `token()`
 range, a restriction on the partition key or `_id`, `"verify"`, `SERIAL`, `LOCAL_SERIAL` and `NODE_LOCAL`. A count

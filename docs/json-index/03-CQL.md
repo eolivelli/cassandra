@@ -358,14 +358,15 @@ three `RequestFailureReason` codes of its own: `INDEX_OVERLOADED`, `INDEX_RESULT
 A search verb that reaches a node which has opened no JSON index fails with `INCOMPATIBLE_SCHEMA`, since the node cannot
 read the message.
 
-**The client warnings of the index.** An answer that can miss rows comes with a warning for each cause, once for each
-response. All start with `The answer of the JSON index `, a **contract** like the two beginnings of the messages below;
-a test pins each whole sentence. `<name>` is the name of the index.
+**The client warnings of the index.** An answer that can miss rows, or a count that is an estimate, comes with a
+warning for each cause, once for each response. All start with `The answer of the JSON index `, a **contract** like the
+two beginnings of the messages below; a test pins each whole sentence. `<name>` is the name of the index.
 
 | Warning | When |
 | :--- | :--- |
 | `The answer of the JSON index <name> can miss rows received by an import or a repair until they are indexed` | a replica whose answer was used has received sstables of few rows that its index does not have yet ([section 10.6](06-READ-PATH.md)), at every consistency level; for a sort, only when no other replica has the range complete. Only small repairs give it now: until the reads take their ranges from the journal, an import makes the index of the node refuse every query until it is built |
 | `The answer of the JSON index <name> can miss up to <n> rows whose documents the sort cannot place` | a sort by path, when every replica of a range has more cut or rejected documents than a request may read ([section 10.4](06-READ-PATH.md)). Two replicas can count the same document |
+| `The answer of the JSON index <name> can be off by up to <n> rows: the index cannot tell whether they match, and they are too many to be read` | `json_index_count`, when a replica whose answer was used has more documents that its index cannot decide on than a request may read ([section 11](06-READ-PATH.md)), unless `max_count` is reached without them |
 
 A read by key has no such warning: it does not use the index. The warnings of `CREATE INDEX` and `ALTER TABLE` are not
 about an answer and have their own texts.
@@ -412,7 +413,7 @@ too few are left for the level. The search verb is never sent to a node that doe
 | `SELECT DISTINCT` | rejected with `expr` |
 | `expr` under a CQL `OR`, at any depth and at every consistency level; CQL `ORDER BY` with `expr` | rejected: the index would select the rows of one branch only. `$or` in the filter is the way to write it |
 | `SELECT count(*)` and every other aggregate, `GROUP BY`, user-defined aggregates | computed on the row path over at most `count_max_rows` (default 1000) matching rows, in the whole statement; for a paged `GROUP BY` without `OFFSET`, on each client page, so smaller pages get past the bound. The read asks for one more, and the query fails beyond it; the message points to `json_index_count` ([section 11](06-READ-PATH.md)) in place of `count(*)`, and to smaller pages for a `GROUP BY`. Rejected with `sort`. Point reads, the reads of the keys of `_id` included, are not bounded |
-| `json_index_count(doc)`, `json_index_aggs(doc)` | [section 11](06-READ-PATH.md). An exact count is `SELECT count(*)` with the expression: the rows are checked, at most `count_max_rows` of them. `"verify"` is not accepted with `json_index_count` yet. A user function `json_index_count(text)` of the keyspace is used in its place for a column; with a literal as argument the call is ambiguous |
+| `json_index_count(doc)`, `json_index_aggs(doc)` | [section 11](06-READ-PATH.md). Approximate; [section 10.5](06-READ-PATH.md) says how a count can differ. An exact count is `SELECT count(*)` with the expression: the rows are checked, at most `count_max_rows` of them. `"verify"` is not accepted with `json_index_count` yet. A user function `json_index_count(text)` of the keyspace is used in its place for a column; with a literal as argument the call is ambiguous |
 | `json_index_similarity(doc)`, `json_index_score(doc)` | a `float` per row, beside any other selected column: the similarity of a vector sort, the score of a BM25 sort ([section 14](07-SEARCH.md)). An error with any other query, and on any column but the indexed one. Phase 6 |
 | any projection | allowed: the expression adds the JSON column to the columns the replicas read |
 
