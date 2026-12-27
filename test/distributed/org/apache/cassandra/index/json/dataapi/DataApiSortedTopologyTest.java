@@ -60,7 +60,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Sorted finds while a node joins or leaves, with one replica searched for each row and with as many as
+ * Sorted finds while a node joins, leaves or is removed, with one replica searched for each row and with as many as
  * {@code LOCAL_QUORUM} reads: each gives every row that was there before, in order, also while indexes are being built.
  */
 public class DataApiSortedTopologyTest extends DataApiTopologyTester
@@ -106,6 +106,18 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
         testNodeThatLeaves(true);
     }
 
+    @Test
+    public void testNodeThatIsRemoved() throws Throwable
+    {
+        testNodeThatIsRemoved(false);
+    }
+
+    @Test
+    public void testNodeThatIsRemovedAtQuorum() throws Throwable
+    {
+        testNodeThatIsRemoved(true);
+    }
+
     /** The new node refuses every search until it has indexed the rows that it received. */
     private void testNodeThatJoins(boolean isQuorum) throws Throwable
     {
@@ -114,7 +126,7 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
             start(cluster, isQuorum);
             test(cluster, isQuorum, () -> joinWithoutBuilding(cluster),
                  () -> nodesInRing(cluster) == 4 && !indexStatus(cluster.get(4)).equals("BUILD_SUCCEEDED"),
-                 () -> holdBuilds(cluster.get(4), false));
+                 () -> holdBuilds(cluster.get(4), false), () -> {});
         }
     }
 
@@ -124,13 +136,44 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
         try (Cluster cluster = startCluster(4, 4, TokenSupplier.evenlyDistributedTokens(4, 8)))
         {
             start(cluster, isQuorum);
-            List<IInvokableInstance> staying = List.of(cluster.get(1), cluster.get(2), cluster.get(3));
-            staying.forEach(node -> holdBuilds(node, true));
-            test(cluster, isQuorum, () -> cluster.get(4).nodetoolResult("decommission").asserts().success(),
-                 () -> nodesInRing(cluster) == STAYING
-                       && staying.stream().anyMatch(DataApiSortedTopologyTest::lacksRows),
-                 () -> staying.forEach(node -> holdBuilds(node, false)));
+            testNodeThatGoes(cluster, isQuorum,
+                             () -> cluster.get(4).nodetoolResult("decommission").asserts().success(),
+                             () -> {});
         }
+    }
+
+    /**
+     * As when it leaves, but the rows come from the others: the node is down. A write through a node that does not know
+     * yet of the removal does not reach the new replica, whose table and index then lack the row until a repair. A find
+     * that searches one replica of each range can ask that one, so the rows written meanwhile are looked for after a
+     * repair. One that searches as many as {@code LOCAL_QUORUM} reads always asks one that acknowledged the write, and
+     * finds every row without a repair.
+     */
+    private void testNodeThatIsRemoved(boolean isQuorum) throws Throwable
+    {
+        try (Cluster cluster = startCluster(4, 4, TokenSupplier.evenlyDistributedTokens(4, 8)))
+        {
+            start(cluster, isQuorum);
+            String host = cluster.get(4).callOnInstance(() -> StorageService.instance.getLocalHostId().toString());
+            ClusterUtils.stopUnchecked(cluster.get(4));
+            awaitSeen(cluster, 4, "Down");
+            testNodeThatGoes(cluster, isQuorum,
+                             () -> cluster.get(1).nodetoolResult("removenode", host).asserts().success(),
+                             () -> {
+                                 if (!isQuorum)
+                                     cluster.get(1).nodetoolResult("repair", "--full", KEYSPACE).asserts().success();
+                             });
+        }
+    }
+
+    private void testNodeThatGoes(Cluster cluster, boolean isQuorum, Change change, Change after) throws Throwable
+    {
+        List<IInvokableInstance> staying = List.of(cluster.get(1), cluster.get(2), cluster.get(3));
+        staying.forEach(node -> holdBuilds(node, true));
+        test(cluster, isQuorum, change,
+             () -> nodesInRing(cluster) == STAYING
+                   && staying.stream().anyMatch(DataApiSortedTopologyTest::lacksRows),
+             () -> staying.forEach(node -> holdBuilds(node, false)), after);
     }
 
     private static int nodesInRing(Cluster cluster)
@@ -232,8 +275,10 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
      * @param change made while the clients write and search
      * @param isBuilding whether a node that has got ranges has not indexed their rows
      * @param build lets it index them
+     * @param after done once the clients have stopped, before every row is looked for
      */
-    private void test(Cluster cluster, boolean isQuorum, Change change, BooleanSupplier isBuilding, Runnable build)
+    private void test(Cluster cluster, boolean isQuorum, Change change, BooleanSupplier isBuilding, Runnable build,
+                      Change after)
     throws Throwable
     {
         ExecutorService executor = Executors.newFixedThreadPool(STAYING + 1);
@@ -292,7 +337,19 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
 
             assertThat(wrong).isEmpty();
             assertThat(refused).isEmpty();
-            awaitSorted(written(1, last.get()));
+            after.run();
+            List<String> acknowledged = written(1, last.get());
+            if (isQuorum)
+            {
+                // the replicas searched overlap those of each write: the first find has every row
+                for (Client client : clients)
+                    assertThat(ids(client.execute(ALL_SORTED, SORT))).as("through node %s", client.node)
+                                                                     .isEqualTo(acknowledged);
+            }
+            else
+            {
+                awaitSorted(acknowledged);
+            }
             assertNoErrorLogged(cluster);
         }
         finally

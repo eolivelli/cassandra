@@ -513,6 +513,8 @@ such entry, and a count reads no row.
     read once. An acknowledged write is found when the levels of the write and of the read overlap and a replica in the
     overlap has it refreshed. It costs about as many times the searches, and fails when fewer replicas can search a
     range.
+  - For example, a write through a node that does not know yet of a `nodetool removenode` can miss the new replica of
+    its range: one replica of each range can then lack the row until a repair, and several at `LOCAL_QUORUM` find it.
   - *Several, with `"refresh": "wait_for"`*: read-your-writes.
   - *Across pages*, in all these cases: a page starts after the position of the last row of the one before, so a row
     whose index is behind can be missed by both. One that moved before that position between two pages is on none, and
