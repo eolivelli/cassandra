@@ -145,7 +145,9 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
     excludes that member of each object of an array `address`. Of two entries of which one is below the other, the
     shorter one counts.
   - `_id` is accepted in both lists and changes nothing: it is the partition key, and is queried in every index.
-    `$vector`, `$vectorize` and `$lexical` have their existence term unless `excluded_paths` names them.
+    `$vector`, `$vectorize` and `$lexical` have their existence term unless `excluded_paths` names them, as in the Data
+    API: a non-empty `allow` adds the three to the list, `deny: ["*"]` keeps them, and another `deny` leaves out those
+    that it names.
   - **An excluded value is one that the document does not have**, for everything the index does: it has no term, no sort
     key and no part in the hash of a container around it, and the matcher compares the documents without it. So
     `{"address": {"street": "x"}}` finds a document whose address has that street and an excluded `geo`, and
@@ -179,7 +181,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   an index with `values`, follows the rule of `dedicated_paths`. A path of `value_paths` may be in any other list too;
 - `indexed_paths` and `excluded_paths` accept all-digit segments, `_id`, `$vector`, `$vectorize` and `$lexical`, alone in
   their entry, and no other segment starting with `$`. `*` is accepted as the only entry; `'indexed_paths': '*'` is the
-  default, and the schema does not keep it;
+  default, and the schema does not keep it. An empty list is an error whose text gives the two alternatives: omit the
+  option to index every path, or use `'excluded_paths': '*'` to index none;
 - the schema keeps each list in its **normalized form**: the entries in the order of the statement, separated by a comma
   and a space, escaped where the rules above need it and nowhere else. A list that was not given is absent. This is what
   a client reads, in the map `options` of `system_schema.indexes`, in the metadata of the drivers and in `DESCRIBE`:
@@ -1863,7 +1866,8 @@ document as one JSON column, with one document index, created with the option `'
   cannot change after the creation in the first release. The text of the expression must be the same on every page of the
   driver: a paging state is refused with another text, one that only formats the JSON differently included.
 - **`options.indexing`** of `createCollection` is passed as it is: the paths of `allow`, separated by commas, are the
-  option `indexed_paths`, those of `deny` are `excluded_paths`, `["*"]` is `*`. The paths of the Data API are already
+  option `indexed_paths`, those of `deny` are `excluded_paths`, `["*"]` is `*`. An empty `allow` or
+  `deny` means every path there: the option is omitted. The paths of the Data API are already
   escaped for `.` and `&`; a comma, a `*` in a name, and a space at the start or the end of a name need the `&` of
   section 5.1. The Data API refuses the paths that are not indexed itself, before the index does; `_id` with `$eq` or
   `$in` is accepted by both also when it is not in the list.

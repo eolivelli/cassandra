@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.lifecycle;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
 
@@ -368,7 +369,14 @@ public class IndexOptionsTest
                       "An index has the option indexed_paths or the option excluded_paths, not both");
         assertRefused(options("indexed_paths", "*", "excluded_paths", "b"),
                       "An index has the option indexed_paths or the option excluded_paths, not both");
-        assertRefused(options("indexed_paths", ""), "The option indexed_paths has an empty entry");
+        for (String option : List.of("indexed_paths", "excluded_paths"))
+        {
+            for (String empty : List.of("", "  "))
+                assertRefused(options(option, empty),
+                              "The option " + option + " is empty, which is ambiguous: omit it to index " +
+                              "every path, or use 'excluded_paths': '*' to index none");
+            assertRefused(options(option, "a,"), "The option " + option + " has an empty entry");
+        }
         assertRefused(options("excluded_paths", "a", "sort_paths", "b, a.c"),
                       "The option sort_paths has the path 'a.c', which the option excluded_paths leaves out of the " +
                       "index");

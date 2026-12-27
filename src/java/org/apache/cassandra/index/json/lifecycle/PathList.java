@@ -83,6 +83,11 @@ public final class PathList
      */
     static PathList parse(String option, String value, Kind kind, int maxPathLength, int maxDepth)
     {
+        // read as every path by the Data API, and as none by others
+        if (kind == Kind.SCOPE && value.isBlank())
+            throw invalid(option, "is empty, which is ambiguous: omit it to index every path, or use '%s': '*' to " +
+                                  "index none", IndexOptions.EXCLUDED_PATHS);
+
         Map<String, Entry> entries = new LinkedHashMap<>();
         int start = 0;
         for (int i = 0; i <= value.length(); i++)
