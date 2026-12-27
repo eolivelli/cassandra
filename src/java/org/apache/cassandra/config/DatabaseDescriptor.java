@@ -2512,18 +2512,23 @@ public class DatabaseDescriptor
     {
         if (timeUnit == TimeUnit.NANOSECONDS)
         {
-            if (native_transport_timeout_nanos_cached == -1)
-                native_transport_timeout_nanos_cached = conf.native_transport_timeout.to(TimeUnit.NANOSECONDS);
-
-            return native_transport_timeout_nanos_cached;
+            long nanos = native_transport_timeout_nanos_cached;
+            return nanos == -1 ? cacheNativeTransportTimeoutNanos() : nanos;
         }
         return conf.native_transport_timeout.to(timeUnit);
     }
 
-    public static void setNativeTransportTimeout(long dealine, TimeUnit timeUnit)
+    private static synchronized long cacheNativeTransportTimeoutNanos()
+    {
+        native_transport_timeout_nanos_cached = conf.native_transport_timeout.to(TimeUnit.NANOSECONDS);
+        return native_transport_timeout_nanos_cached;
+    }
+
+    // synchronized so that a first read at the same time does not keep the previous value
+    public static synchronized void setNativeTransportTimeout(long dealine, TimeUnit timeUnit)
     {
         conf.native_transport_timeout = new DurationSpec.LongMillisecondsBound(dealine, timeUnit);
-        native_transport_timeout_nanos_cached = conf.native_transport_timeout.to(TimeUnit.NANOSECONDS);
+        cacheNativeTransportTimeoutNanos();
     }
 
     public static boolean getEnforceNativeDeadlineForHints()
