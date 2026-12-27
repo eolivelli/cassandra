@@ -57,6 +57,7 @@ import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.service.StorageProxy;
 
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
@@ -177,6 +178,7 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
         {
             // the table of the previous test
             clients.get(0).session.execute("DROP TABLE IF EXISTS " + TABLE);
+            awaitDropped();
             create(clients);
             long[] marks = new long[NODES];
             for (int i = 0; i < NODES; i++)
@@ -195,11 +197,13 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
                 if (dropKeyspace)
                 {
                     client.session.execute("DROP KEYSPACE " + KEYSPACE);
+                    awaitDropped();
                     clients.get(0).session.execute(CREATE_KEYSPACE);
                 }
                 else
                 {
                     client.session.execute("DROP TABLE " + TABLE);
+                    awaitDropped();
                 }
                 create(clients);
             }
@@ -223,6 +227,17 @@ public class ReadsDuringDropAndCreateTest extends TestBaseImpl
             for (CloseFuture close : closes)
                 close.get();
         }
+    }
+
+    /**
+     * Waits until no node has the table, so that any of them can create it again: the agreement that a driver waits for
+     * after the drop can be that on the schema before it.
+     */
+    private static void awaitDropped()
+    {
+        for (IInvokableInstance node : cluster)
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> node.callOnInstance(() -> Schema.instance.getTableMetadata(KEYSPACE, "t") == null));
     }
 
     private void create(List<Client> clients)
