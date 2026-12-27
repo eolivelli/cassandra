@@ -20,6 +20,7 @@ package org.apache.cassandra.db.virtual;
 import com.google.common.collect.ImmutableList;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.index.json.status.IndexStatusTable;
 import org.apache.cassandra.index.sai.virtual.IndexesSystemView;
 import org.apache.cassandra.index.sai.virtual.SSTablesSystemView;
 import org.apache.cassandra.index.sai.virtual.StorageAttachedIndexTables;
@@ -69,7 +70,7 @@ public final class SystemViewsKeyspace extends VirtualKeyspace
                     .addAll(StorageAttachedIndexTables.getAll(VIRTUAL_VIEWS));
         if (CassandraRelevantProperties.SYSTEM_VIEWS_INCLUDE_ALL.getBoolean()
             || CassandraRelevantProperties.SYSTEM_VIEWS_INCLUDE_INDEXES.getBoolean())
-            tables.add(new IndexesSystemView(VIRTUAL_VIEWS));
+            tables.add(new IndexesSystemView(VIRTUAL_VIEWS), new IndexStatusTable(VIRTUAL_VIEWS));
 
         return tables.build();
     }
