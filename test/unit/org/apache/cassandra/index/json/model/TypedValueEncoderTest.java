@@ -623,4 +623,29 @@ public class TypedValueEncoderTest
     {
         return Hex.hexToBytes(hex);
     }
+
+    /** Of a string it has all the bytes, or their hash when it is longer than a hash. */
+    @Test
+    public void testValuesOfMembers()
+    {
+        byte[] pathHash = Encodings.pathHash("m");
+        TypedValueEncoder encoder = new TypedValueEncoder(8);
+        byte[] prefix = concat(pathHash, hex("04"));
+        assertThat(encoder.memberValue(pathHash, value("\"red\""))).isEqualTo(concat(prefix, hex("50726564")));
+        assertThat(encoder.memberValue(pathHash, value('"' + "a".repeat(16) + '"')))
+        .isEqualTo(concat(prefix, hex("50"), utf8("a".repeat(16))));
+        assertThat(encoder.memberValue(pathHash, value('"' + "a".repeat(17) + '"')))
+        .isEqualTo(concat(prefix, hex("51b860666ee2966dd8f903be44ee605c6e")));
+        // the bytes count, not the characters
+        assertThat(encoder.memberValue(pathHash, value("\"aaaaaaaaaaaaaa\u20ac\"")))
+        .isEqualTo(concat(prefix, hex("51"), hash(utf8("aaaaaaaaaaaaaa\u20ac"))));
+        for (String json : List.of("null", "true", "5", "0.5", "{\"$date\":1}", "[1]", "{\"a\":1}"))
+        {
+            JsonValue value = value(json);
+            assertThat(encoder.memberValue(pathHash, value)).isEqualTo(concat(prefix, encoder.typedValue(value)));
+        }
+        for (String json : List.of("1e400", "{\"$binary\":\"" + "QUFB".repeat(8) + "\"}"))
+            assertThatThrownBy(() -> encoder.memberValue(pathHash, value(json)))
+            .as(json).isInstanceOf(IllegalArgumentException.class);
+    }
 }

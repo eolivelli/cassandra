@@ -25,6 +25,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.common.base.Strings;
@@ -215,8 +216,8 @@ public class DocumentParserTest
             try
             {
                 for (String nested : List.of(text, nested(99)))
-                    DocumentWalk.walk(utf8(nested), limits, PathTree.EMPTY, IndexedPaths.EVERYTHING, PathTree.EMPTY,
-                                      new RecordingVisitor());
+                    DocumentWalk.walk(utf8(nested), limits, PathTree.EMPTY, IndexedPaths.EVERYTHING, Set.of(),
+                                      PathTree.EMPTY, new RecordingVisitor());
                 DocumentValidator.validate(utf8(text), limits, PathTree.of(List.of("a")), IndexedPaths.EVERYTHING);
                 DocumentValidator.validate(utf8(nested(99)), limits, PathTree.EMPTY, IndexedPaths.EVERYTHING);
             }

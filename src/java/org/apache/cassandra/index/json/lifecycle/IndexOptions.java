@@ -59,6 +59,7 @@ public final class IndexOptions
     /** What the partition key holds: absent for a value of its type, else {@link #DATA_API_IDS}. */
     public static final String ID_FORMAT = "id_format";
     private static final String DATA_API_IDS = "data_api";
+    public static final String VALUE_PATHS = "value_paths";
     public static final String MAX_PATHS = "max_paths";
     public static final String MAX_EXACT_BYTES = "max_exact_bytes";
     public static final String SORT_KEY_BYTES = "sort_key_bytes";
@@ -87,6 +88,7 @@ public final class IndexOptions
 
     /** A table has at most this many sort paths, those of path indexes included. */
     public static final int MAX_SORT_PATHS = 64;
+    public static final int MAX_VALUE_PATHS = 32;
 
     /** The options that the schema adds to every index, which the index class does not read. */
     private static final Set<String> SCHEMA_OPTIONS = Set.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME,
@@ -113,6 +115,7 @@ public final class IndexOptions
     private final PathList path;
     private final PathList sortPaths;
     private final PathList dedicatedPaths;
+    private final PathList valuePaths;
     /** Of the lists of indexed and of excluded paths one at least is empty. */
     private final PathList indexedList;
     private final PathList excludedList;
@@ -132,6 +135,7 @@ public final class IndexOptions
                          @Nullable PathList path,
                          PathList sortPaths,
                          PathList dedicatedPaths,
+                         PathList valuePaths,
                          PathList indexedList,
                          PathList excludedList,
                          IdFormat idFormat,
@@ -145,6 +149,7 @@ public final class IndexOptions
         this.path = path;
         this.sortPaths = sortPaths;
         this.dedicatedPaths = dedicatedPaths;
+        this.valuePaths = valuePaths;
         this.indexedList = indexedList;
         this.excludedList = excludedList;
         this.indexedPaths = indexedPaths(indexedList, excludedList);
@@ -266,6 +271,7 @@ public final class IndexOptions
         return Objects.equals(path, other.path)
                && sortPaths.equals(other.sortPaths)
                && dedicatedPaths.equals(other.dedicatedPaths)
+               && valuePaths.equals(other.valuePaths)
                && indexedList.equals(other.indexedList)
                && excludedList.equals(other.excludedList)
                && idFormat == other.idFormat
@@ -285,8 +291,8 @@ public final class IndexOptions
             for (String name : options.keySet())
             {
                 if (!SCHEMA_OPTIONS.contains(name) && !name.equals(NONCE) && !DOCUMENT_NUMBERS.containsKey(name)
-                    && !name.equals(SORT_PATHS) && !name.equals(DEDICATED_PATHS) && !name.equals(ID_FORMAT)
-                    && !name.equals(INDEXED_PATHS) && !name.equals(EXCLUDED_PATHS)
+                    && !name.equals(SORT_PATHS) && !name.equals(DEDICATED_PATHS) && !name.equals(VALUE_PATHS)
+                    && !name.equals(INDEXED_PATHS) && !name.equals(EXCLUDED_PATHS) && !name.equals(ID_FORMAT)
                     && !PATH_INDEX_OPTIONS.contains(name))
                     throw new InvalidRequestException("Unknown option of a JSON index: " + name);
             }
@@ -331,6 +337,7 @@ public final class IndexOptions
         int maxDepth = strict ? numbers.get(MAX_DEPTH) : Integer.MAX_VALUE;
         PathList sortPaths = pathList(options, SORT_PATHS, PathList.Kind.DECLARED, maxPathLength, maxDepth);
         PathList dedicatedPaths = pathList(options, DEDICATED_PATHS, PathList.Kind.DECLARED, maxPathLength, maxDepth);
+        PathList valuePaths = pathList(options, VALUE_PATHS, PathList.Kind.DECLARED, maxPathLength, maxDepth);
         if (options.containsKey(INDEXED_PATHS) && options.containsKey(EXCLUDED_PATHS))
             throw new InvalidRequestException("An index has the option " + INDEXED_PATHS + " or the option " +
                                               EXCLUDED_PATHS + ", not both");
@@ -344,6 +351,9 @@ public final class IndexOptions
             if (sortPaths.size() > MAX_SORT_PATHS)
                 throw new InvalidRequestException("The option " + SORT_PATHS + " has " + sortPaths.size() +
                                                   " paths, more than " + MAX_SORT_PATHS);
+            if (valuePaths.size() > MAX_VALUE_PATHS)
+                throw new InvalidRequestException("The option " + VALUE_PATHS + " has " + valuePaths.size() +
+                                                  " paths, more than " + MAX_VALUE_PATHS);
             for (String path : sortPaths.normalized())
             {
                 if (dedicatedPaths.normalized().contains(path))
@@ -351,13 +361,15 @@ public final class IndexOptions
                                                       DEDICATED_PATHS + ": a sort path is already dedicated");
             }
         }
-        IndexOptions parsed = new IndexOptions(nonce, null, sortPaths, dedicatedPaths, indexedList, excludedList,
-                                               idFormat(options.get(ID_FORMAT)), Collections.unmodifiableMap(numbers),
-                                               null, null, false, Collections.emptyMap());
+        IndexOptions parsed = new IndexOptions(nonce, null, sortPaths, dedicatedPaths, valuePaths, indexedList,
+                                               excludedList, idFormat(options.get(ID_FORMAT)),
+                                               Collections.unmodifiableMap(numbers), null, null, false,
+                                               Collections.emptyMap());
         if (strict)
         {
             parsed.checkIndexed(SORT_PATHS, sortPaths);
             parsed.checkIndexed(DEDICATED_PATHS, dedicatedPaths);
+            parsed.checkIndexed(VALUE_PATHS, valuePaths);
         }
         return parsed;
     }
@@ -373,7 +385,8 @@ public final class IndexOptions
                 throw new InvalidRequestException("The option " + name + " is an option of the document index, " +
                                                   "not of a path index");
         }
-        for (String name : new String[]{ SORT_PATHS, DEDICATED_PATHS, INDEXED_PATHS, EXCLUDED_PATHS, ID_FORMAT })
+        for (String name : new String[]{ SORT_PATHS, DEDICATED_PATHS, VALUE_PATHS, INDEXED_PATHS, EXCLUDED_PATHS,
+                                         ID_FORMAT })
         {
             if (options.containsKey(name))
                 throw new InvalidRequestException("The option " + name + " is an option of the document index, " +
@@ -421,8 +434,8 @@ public final class IndexOptions
         if (path.normalized().contains("$vector") && vector.isEmpty())
             throw new InvalidRequestException("The path $vector is for a vector index");
         return new IndexOptions(nonce, path, PathList.EMPTY, PathList.EMPTY, PathList.EMPTY, PathList.EMPTY,
-                                IdFormat.CQL, Collections.emptyMap(), indexAnalyzer, queryAnalyzer, sortable,
-                                Collections.unmodifiableMap(vector));
+                                PathList.EMPTY, IdFormat.CQL, Collections.emptyMap(), indexAnalyzer, queryAnalyzer,
+                                sortable, Collections.unmodifiableMap(vector));
     }
 
     /**
@@ -557,6 +570,8 @@ public final class IndexOptions
                 options.put(SORT_PATHS, sortPaths.toOption());
             if (!dedicatedPaths.isEmpty())
                 options.put(DEDICATED_PATHS, dedicatedPaths.toOption());
+            if (!valuePaths.isEmpty())
+                options.put(VALUE_PATHS, valuePaths.toOption());
             if (!indexedList.isEmpty())
                 options.put(INDEXED_PATHS, indexedList.toOption());
             if (!excludedList.isEmpty())
@@ -603,6 +618,14 @@ public final class IndexOptions
     public PathList dedicatedPaths()
     {
         return dedicatedPaths;
+    }
+
+    /**
+     * @return the paths of the objects whose members can be found by their values alone
+     */
+    public PathList valuePaths()
+    {
+        return valuePaths;
     }
 
     /**

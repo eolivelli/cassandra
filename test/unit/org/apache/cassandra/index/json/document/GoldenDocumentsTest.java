@@ -345,6 +345,15 @@ public class GoldenDocumentsTest
         document("vector path whose value is not visited",
                  DocumentSettings.builder().vectorPaths(PathTree.of(List.of("v"))).limits(indexedValues(1)).build(),
                  DedicatedPaths.create(200, List.of()), "vector_paths=v", "{\"a\":1,\"v\":[1]}");
+        document("value path",
+                 DocumentSettings.builder().valuePaths(List.of("m", "o.m")).vectorPaths(PathTree.of(List.of("m.v")))
+                                 .build(),
+                 DedicatedPaths.create(1, List.of()), "max_paths=1 value_paths=m,o.m vector_paths=m.v",
+                 "{\"m\":{\"a\":\"red\",\"b\":\"" + Strings.repeat("a", 17) + "\",\"n\":5,\"z\":null," +
+                 "\"l\":[1],\"v\":[0.5],\"x\":{\"$binary\":\"QQ==\"}},\"o\":{\"m\":{\"d\":{\"$date\":-1}}}}");
+        document("value path over the limit of values",
+                 DocumentSettings.builder().valuePaths(List.of("m")).limits(indexedValues(2)).build(),
+                 DedicatedPaths.create(200, List.of()), "value_paths=m", "{\"m\":{\"a\":1,\"b\":2},\"z\":1}");
         document("declared path", DocumentSettings.builder().limits(indexedValues(2)).build(),
                  DedicatedPaths.create(200, List.of("z.y")), "declared=z.y", "{\"a\":1,\"z\":{\"x\":1,\"y\":2}}");
         document("restored paths, one marked both", plain,

@@ -341,8 +341,8 @@ final class QueueFixture implements AutoCloseable
         int id = shards.size();
         Path data = root.resolve(dataDirectory);
         Path directory = ShardPaths.shardDirectory(data, NONCE, 1, id);
-        ShardCommitData first = new ShardCommitData(NONCE, FormatVersion.V1_0, 1, Map.of(), id, List.of(), role, slice,
-                                                    200, List.of(), 0, 0);
+        ShardCommitData first = new ShardCommitData(NONCE, FormatVersion.V1_0, 1, Map.of(), List.of(), id, List.of(),
+                                                    role, slice, 200, List.of(), 0, 0);
         Shard[] made = new Shard[1];
         IndexShard shard = IndexShard.create(hooked(made), directory, first, PARTITIONER, maxPaths);
         made[0] = new Shard(data, directory, shard, 0);
@@ -474,8 +474,9 @@ final class QueueFixture implements AutoCloseable
             IndexView view = index.lifecycle().view();
             Path directory = ShardPaths.shardDirectory(data, view.nonce(), 1, 0);
             Token min = table.getPartitioner().getMinimumToken();
-            ShardCommitData first = new ShardCommitData(view.nonce(), FormatVersion.V1_0, 1, Map.of(), 0, List.of(),
-                                                        ShardRole.SERVING, new Range<>(min, min), 200, List.of(), 0, 0);
+            ShardCommitData first = new ShardCommitData(view.nonce(), FormatVersion.V1_0, 1, Map.of(), List.of(), 0,
+                                                        List.of(), ShardRole.SERVING, new Range<>(min, min), 200,
+                                                        List.of(), 0, 0);
             shard = IndexShard.create(factory(pool), directory, first, table.getPartitioner(), 10);
             queue = new ShardQueue(pool, shard, DocumentSettings.builder().limits(view.limits()).build(), directory,
                                    data, view.limits(), 0);

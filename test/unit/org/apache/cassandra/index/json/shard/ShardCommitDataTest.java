@@ -43,8 +43,8 @@ public class ShardCommitDataTest
 
     static ShardCommitData sample(ShardRole state, Range<Token> slice)
     {
-        return new ShardCommitData(NONCE, FormatVersion.V1_0, 3, Map.of("by_name", OTHER_NONCE), 7, List.of(1L, 2L),
-                                   state, slice, 175,
+        return new ShardCommitData(NONCE, FormatVersion.V1_0, 3, Map.of("by_name", OTHER_NONCE),
+                                   List.of("v:1", "w"), 7, List.of(1L, 2L), state, slice, 175,
                                    List.of(new DedicatedPath("sort", true, false),
                                            new DedicatedPath("a:b,c\u20ac", false, true),
                                            new DedicatedPath("x", true, true),
@@ -71,6 +71,7 @@ public class ShardCommitDataTest
                 .containsExactly("sort declared", "a:b,c\u20ac both", "x declared both", "");
                 assertThat(read.parents()).containsExactly(1L, 2L);
                 assertThat(read.pathIndexes()).containsExactly(Map.entry("by_name", OTHER_NONCE));
+                assertThat(read.valuePaths()).containsExactly("v:1", "w");
                 assertThat(read.state()).isEqualTo(state);
                 assertThat(read.slice()).isEqualTo(slice);
                 assertThat(read.splitFactor()).isEqualTo(175);
@@ -79,7 +80,7 @@ public class ShardCommitDataTest
             }
         }
 
-        ShardCommitData empty = new ShardCommitData(NONCE, FormatVersion.V1_0, 0, Map.of(), 0, List.of(),
+        ShardCommitData empty = new ShardCommitData(NONCE, FormatVersion.V1_0, 0, Map.of(), List.of(), 0, List.of(),
                                                     ShardRole.BUILDING, new Range<>(new LongToken(1), new LongToken(2)),
                                                     1, List.of(), 0, 0);
         assertThat(ShardCommitData.read(empty.toCommitData(PARTITIONER, Set.of()), PARTITIONER)).isEqualTo(empty);
@@ -95,6 +96,7 @@ public class ShardCommitDataTest
                                                           Map.entry("format", "1.0"),
                                                           Map.entry("generation", "3"),
                                                           Map.entry("path_indexes", "7:by_name32:" + OTHER_NONCE),
+                                                          Map.entry("value_paths", "3:v:11:w"),
                                                           Map.entry("shard", "7"),
                                                           Map.entry("parents", "1,2"),
                                                           Map.entry("state", "serving"),
@@ -112,9 +114,9 @@ public class ShardCommitDataTest
         ShardCommitData data = sample(ShardRole.BUILDING, new Range<>(new LongToken(1), new LongToken(2)));
         List<DedicatedPath> paths = List.of(new DedicatedPath("p", false, false));
         ShardCommitData next = data.next(data.pathIndexes(), ShardRole.SERVING, paths, 5, 100);
-        assertThat(next).isEqualTo(new ShardCommitData(NONCE, FormatVersion.V1_0, 3, Map.of("by_name", OTHER_NONCE), 7,
-                                                       List.of(1L, 2L), ShardRole.SERVING, data.slice(), 175, paths,
-                                                       5, 100));
+        assertThat(next).isEqualTo(new ShardCommitData(NONCE, FormatVersion.V1_0, 3, Map.of("by_name", OTHER_NONCE),
+                                                       List.of("v:1", "w"), 7, List.of(1L, 2L), ShardRole.SERVING,
+                                                       data.slice(), 175, paths, 5, 100));
     }
 
     @Test
@@ -134,7 +136,7 @@ public class ShardCommitDataTest
     {
         Map<String, String> entries = sample(ShardRole.SERVING, new Range<>(new LongToken(1), new LongToken(2)))
                                       .toCommitData(PARTITIONER, Set.of()).userData();
-        assertThat(entries).hasSize(12);
+        assertThat(entries).hasSize(13);
         for (String name : entries.keySet())
         {
             Map<String, String> without = new HashMap<>(entries);

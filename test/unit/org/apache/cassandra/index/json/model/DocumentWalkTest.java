@@ -32,6 +32,7 @@ public class DocumentWalkTest
 {
     private final DocumentLimits.Builder limits = DocumentLimits.builder();
     private List<String> vectors = List.of();
+    private List<String> valuePaths = List.of();
     private List<String> declared = List.of();
     private RecordingVisitor visitor;
 
@@ -373,7 +374,8 @@ public class DocumentWalkTest
     {
         visitor = new RecordingVisitor();
         return DocumentWalk.walk(ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8)), limits.build(),
-                                 PathTree.of(vectors), indexedPaths, PathTree.of(declared), visitor);
+                                 PathTree.of(vectors), indexedPaths, Set.copyOf(valuePaths), PathTree.of(declared),
+                                 visitor);
     }
 
     private static String members(int count)
@@ -392,5 +394,52 @@ public class DocumentWalkTest
     private static Cut below(String path)
     {
         return Cut.below(path);
+    }
+
+    @Test
+    public void testMembersOfValuePaths() throws Exception
+    {
+        valuePaths = List.of("m", "o.m", "x&.y", "l");
+        vectors = List.of("m.v");
+        String extended = "\"b\":{\"$binary\":\"QQ==\"},\"n\":1e400,\"d\":{\"$date\":1}";
+        // the array of the vector has a term, a binary, a number without a value and what is deeper have none
+        assertThat(walk("{\"m\":{\"s\":\"x\",\"z\":null,\"v\":[1],\"o\":{\"p\":1}," + extended + "}}"))
+        .containsExactly(Cut.at("m.v"));
+        assertThat(visitor.membersOfValuePaths).containsExactly("m STRING", "m NULL", "m ARRAY", "m OBJECT", "m DATE");
+        walk("{\"o\":{\"m\":{\"a\":true},\"n\":1},\"x.y\":{\"\":[2]}}");
+        assertThat(visitor.membersOfValuePaths).containsExactly("o.m BOOLEAN", "x&.y ARRAY");
+        // not an object
+        assertThat(walk("{\"m\":[{\"a\":1}],\"o\":{\"m\":5},\"l\":[1]}")).isEmpty();
+        assertThat(visitor.membersOfValuePaths).isEmpty();
+    }
+
+    /**
+     * Whatever limit leaves out a member, the object has the mark "below", also when its other members are visited
+     * first.
+     */
+    @Test
+    public void testMembersOfValuePathsOverALimit() throws Exception
+    {
+        valuePaths = List.of("m", "o.m");
+        limits.maxIndexedValues(2);
+        assertThat(walk("{\"m\":{\"a\":1,\"b\":2,\"c\":{\"d\":1}},\"z\":1}")).containsExactly(below("m"), at("z"));
+        assertThat(visitor.membersOfValuePaths).containsExactly("m NUMBER");
+        declared = List.of("m.b");
+        assertThat(walk("{\"m\":{\"a\":1,\"b\":2}}")).containsExactly(below("m"));
+        assertThat(visitor.membersOfValuePaths).containsExactly("m NUMBER");
+        // the object itself is left out
+        declared = List.of();
+        assertThat(walk("{\"a\":1,\"b\":1,\"m\":{\"a\":1}}")).containsExactly(at("m"));
+        assertThat(walk("{\"a\":1,\"o\":{\"m\":{\"a\":1}}}")).containsExactly(at("o.m"));
+        // inside an array the array has the mark
+        assertThat(walk("{\"m\":{\"a\":[1,2]}}")).containsExactly(below("m.a"));
+
+        limits.maxIndexedValues(100).maxDepth(2);
+        assertThat(walk("{\"o\":{\"m\":{\"a\":1}},\"m\":{\"a\":{\"b\":1}}}"))
+        .containsExactly(below("o.m"), below("m.a"));
+        assertThat(visitor.membersOfValuePaths).containsExactly("m OBJECT");
+        limits.maxDepth(16).maxPathLength(3);
+        assertThat(walk("{\"m\":{\"a\":1,\"long\":2}}")).containsExactly(below("m"));
+        assertThat(visitor.membersOfValuePaths).containsExactly("m NUMBER");
     }
 }

@@ -72,7 +72,8 @@ public final class QueryExpressionParser
                                                                          Map.entry("$all", Operator.ALL),
                                                                          Map.entry("$exists", Operator.EXISTS),
                                                                          Map.entry("$size", Operator.SIZE),
-                                                                         Map.entry("$wildcard", Operator.WILDCARD));
+                                                                         Map.entry("$wildcard", Operator.WILDCARD),
+                                                                         Map.entry("$hasValue", Operator.HAS_VALUE));
     private static final String MATCH = "$match";
 
     /** The keys of the features that are not implemented yet. */
@@ -523,7 +524,7 @@ public final class QueryExpressionParser
         }
         if (operator == Operator.ALL && literals.isEmpty())
             throw InvalidExpressionException.at(position, "Empty list");
-        if (field.isId && (operator == Operator.ALL || operator == Operator.SIZE))
+        if (field.isId && (operator == Operator.ALL || operator == Operator.SIZE || operator == Operator.HAS_VALUE))
             throw InvalidExpressionException.at(position, "The operator is not accepted on " + SpecialNames.ID);
 
         Operator result = isNegated ? operator.negation() : operator;

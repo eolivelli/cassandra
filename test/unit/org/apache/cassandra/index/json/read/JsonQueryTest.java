@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.ReadFailureException;
 import org.awaitility.Awaitility;
 import org.junit.After;
@@ -147,6 +148,8 @@ public class JsonQueryTest extends CQLTester
                                               "{\"filter\": {\"$not\": {\"name\": {\"$wildcard\": \"*1\"}}}}",
                                               "{\"filter\": {\"tags\": {\"$wildcard\": \"*2\"}, \"flag\": true}}",
                                               "{\"filter\": {\"long\": {\"$wildcard\": \"p*1\"}}}",
+                                              "{\"filter\": {\"address\": {\"$hasValue\": \"Rome\"}}}",
+                                              "{\"filter\": {\"$not\": {\"address\": {\"$hasValue\": 1006}}}}",
                                               "{\"filter\": {\"_id\": 7}}",
                                               "{\"filter\": {\"_id\": {\"$in\": [3, 4, 5000]}}}",
                                               "{\"filter\": {\"_id\": {\"$gt\": 30}, \"name\": \"n2\"}}" };
@@ -1130,5 +1133,42 @@ public class JsonQueryTest extends CQLTester
     private String select(String columns, String filter)
     {
         return "SELECT " + columns + " FROM %s WHERE expr(" + indexName + ", '{\"filter\": " + filter + "}')";
+    }
+
+    /**
+     * What verifies no row needs the terms of the members of a value path, which the coordinator knows from the schema.
+     */
+    @Test
+    public void testHasValueWithoutTheRows() throws Throwable
+    {
+        for (String options : new String[]{ "'sort_paths': 'n'", "'sort_paths': 'n', 'value_paths': 'm'" })
+        {
+            createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text, other int)");
+            indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex' WITH OPTIONS = {" +
+                                         options + '}');
+            index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
+            index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+            awaitStatus(Index.Status.BUILD_SUCCEEDED);
+            for (int k = 0; k < 20; k++)
+                execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k,
+                        "{\"n\": " + -k + ", \"m\": {\"k" + k + "\": " + k % 5 + ", \"other\": [3]}}");
+            refresh();
+            String filter = "{\"$or\": [{\"m\": {\"$hasValue\": 3}}, {\"n\": 1}]}";
+            assertThat(keys(executeNet(select("k", filter)))).containsExactlyInAnyOrder(3, 8, 13, 18);
+            String count = select("json_index_count(doc)", filter);
+            String sorted = "SELECT k FROM %s WHERE expr(" + indexName + ", '{\"filter\": " + filter +
+                            ", \"sort\": {\"n\": 1}}') LIMIT 3";
+            if (options.contains("value_paths"))
+            {
+                assertThat(executeNet(count).one().getLong(0)).isEqualTo(4);
+                assertThat(executeNet(sorted).all()).extracting(row -> row.getInt(0)).containsExactly(18, 13, 8);
+                continue;
+            }
+            for (String query : List.of(count, sorted))
+                assertThatThrownBy(() -> executeNet(query))
+                .isInstanceOf(InvalidQueryException.class)
+                .hasMessageContaining("$hasValue on the path 'm', with a sort or in json_index_count, needs the path " +
+                                      "in the option value_paths of the index");
+        }
     }
 }

@@ -20,6 +20,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
@@ -87,15 +88,16 @@ final class FilterSemantics
 
     /**
      * @return whether a string that a condition looks at has the first bytes of one of the condition, both of them as
-     * long as a term or longer
+     * long as a term or longer, or whether it looks for a value in an object that is not at one of the value paths
      */
-    static boolean hasLongString(Filter filter, IdConditions ids, ObjectValue root, ByteBuffer key, int maxExactBytes)
+    static boolean hasLongString(Filter filter, IdConditions ids, ObjectValue root, ByteBuffer key, int maxExactBytes,
+                                 Collection<String> valuePaths)
     {
         if (filter instanceof Filter.Group)
         {
             for (Filter member : ((Filter.Group) filter).members())
             {
-                if (hasLongString(member, ids, root, key, maxExactBytes))
+                if (hasLongString(member, ids, root, key, maxExactBytes, valuePaths))
                     return true;
             }
             return false;
@@ -116,6 +118,8 @@ final class FilterSemantics
         JsonValue value = resolve(root, segments);
         if (value == null)
             return false;
+        if (condition.operator().isHasValue())
+            return !valuePaths.contains(condition.path());
         if (condition.operator().isPattern())
         {
             for (JsonValue string : stringsAt(value))
@@ -176,6 +180,18 @@ final class FilterSemantics
         for (JsonValue string : stringsAt(value))
         {
             if (pattern.matcher(((TextValue) string).text()).matches())
+                return true;
+        }
+        return false;
+    }
+
+    private static boolean hasValue(@Nullable JsonValue value, JsonValue literal)
+    {
+        if (value == null || value.kind() != Kind.OBJECT)
+            return false;
+        for (int i = 0; i < value.size(); i++)
+        {
+            if (same(((ObjectValue) value).value(i), literal))
                 return true;
         }
         return false;
@@ -266,6 +282,10 @@ final class FilterSemantics
                 return hasMatch(value, literals.get(0));
             case NOT_WILDCARD:
                 return !hasMatch(value, literals.get(0));
+            case HAS_VALUE:
+                return hasValue(value, literals.get(0));
+            case NOT_HAS_VALUE:
+                return !hasValue(value, literals.get(0));
             default:
                 return inRange(condition, value, literals.get(0));
         }

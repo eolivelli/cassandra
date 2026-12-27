@@ -971,4 +971,26 @@ public class QueryExpressionParserTest
         assertInvalidReplicaFilter(many + ",{\"a\":{\"$wildcard\":\"x*\"}}]}",
                                    "More than 16 patterns, at path 'filter.$and.16.a.$wildcard'");
     }
+
+    @Test
+    public void testHasValue() throws Exception
+    {
+        for (String literal : List.of("5", "null", "\"x\"", "[1,{\"a\":2}]", "{}", "{\"x\":[]}", "{\"$date\":5}"))
+        {
+            String filter = "{\"a\":{\"$hasValue\":" + literal + "}}";
+            assertThat(condition(filter).operator()).isEqualTo(Operator.HAS_VALUE);
+            assertThat(condition(filter).literals()).hasSize(1);
+            assertThat(condition("{\"$not\":" + filter + '}').operator()).isEqualTo(Operator.NOT_HAS_VALUE);
+            assertThat(condition("{\"$not\":{\"$not\":" + filter + "}}").operator()).isEqualTo(Operator.HAS_VALUE);
+        }
+        assertThat(filter("{\"a\": {\"$hasValue\": 1, \"$exists\": true}}"))
+        .hasToString("AND['a' HAS_VALUE, 'a' EXISTS]");
+        String at = ", at path 'filter.a.$hasValue'";
+        assertInvalidFilter("{\"a\": {\"$hasValue\": 1e400}}",
+                            "Number out of range, or with more than 30 characters" + at);
+        assertInvalidFilter("{\"_id\": {\"$hasValue\": 1}}",
+                            "The operator is not accepted on _id, at path 'filter._id.$hasValue'");
+        assertInvalidStatement("{\"v\": {\"$hasValue\": 1}}",
+                               "Only $exists is accepted on this path, at path 'filter.v.$hasValue'");
+    }
 }

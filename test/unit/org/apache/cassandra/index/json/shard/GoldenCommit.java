@@ -40,6 +40,7 @@ public final class GoldenCommit
                             FormatVersion.V1_0,
                             2,
                             Map.of("by_title", PATH_INDEX_NONCE),
+                            List.of("attributes", "a:b,c\uD83D\uDE00"),
                             5,
                             List.of(3L, 4L),
                             ShardRole.SERVING,
@@ -66,6 +67,7 @@ public final class GoldenCommit
         assertThat(read.format().minor()).isEqualTo(0);
         assertThat(read.generation()).isEqualTo(2);
         assertThat(read.pathIndexes()).containsExactly(Map.entry("by_title", "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf"));
+        assertThat(read.valuePaths()).containsExactly("attributes", "a:b,c\uD83D\uDE00");
         assertThat(read.shard()).isEqualTo(5);
         assertThat(read.parents()).containsExactly(3L, 4L);
         assertThat(read.state()).isEqualTo(ShardRole.SERVING);

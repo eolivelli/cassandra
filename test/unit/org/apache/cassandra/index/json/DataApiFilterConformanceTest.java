@@ -116,6 +116,14 @@ public class DataApiFilterConformanceTest extends CQLTester
     {
         final List<String[]> documents = new ArrayList<>();
         final List<Case> cases = new ArrayList<>();
+        /** The options of the index: every case is asked with each of them. */
+        String[] options = { "", " WITH OPTIONS = {'max_paths': '0'}" };
+
+        Cases options(String... options)
+        {
+            this.options = options;
+            return this;
+        }
 
         Cases doc(String key, String json)
         {
@@ -175,7 +183,7 @@ public class DataApiFilterConformanceTest extends CQLTester
         void run() throws Throwable
         {
             List<String> failures = new ArrayList<>();
-            for (String options : new String[]{ "", " WITH OPTIONS = {'max_paths': '0'}" })
+            for (String options : this.options)
             {
                 createTableAndIndex("text", options);
                 for (String[] document : documents)
@@ -183,7 +191,7 @@ public class DataApiFilterConformanceTest extends CQLTester
                 refresh();
                 for (Case test : cases)
                 {
-                    String failure = check(test);
+                    String failure = check(test, options);
                     if ((failure == null) == (test.kind == Kind.KNOWN_GAPS))
                         failures.add(options + ' ' + test.filter + ": " +
                                      (failure == null ? "no longer a gap: " + test.note : failure));
@@ -193,7 +201,7 @@ public class DataApiFilterConformanceTest extends CQLTester
         }
 
         /** @return what is wrong with the answer, or null */
-        private String check(Case test)
+        private String check(Case test, String options)
         {
             Set<String> keys = new TreeSet<>();
             try
@@ -211,12 +219,12 @@ public class DataApiFilterConformanceTest extends CQLTester
             }
             if (!keys.equals(test.keys))
                 return keys + " instead of " + (test.keys == null ? test.error : test.keys);
-            return checkCount(test);
+            return checkCount(test, options);
         }
     }
 
     /** The index alone counts the rows that the query returns, but for what it cannot tell apart. */
-    private String checkCount(Case test)
+    private String checkCount(Case test, String options)
     {
         String query = "SELECT json_index_count(doc) FROM %s WHERE expr(" + indexName + ", ?)";
         long count;
@@ -226,7 +234,10 @@ public class DataApiFilterConformanceTest extends CQLTester
         }
         catch (InvalidQueryException e)
         {
-            return e.getMessage().contains("restricts the partition key") ? null : e.toString();
+            // only an object at a value path has what the count needs
+            return e.getMessage().contains("restricts the partition key")
+                   || (!options.contains("value_paths") && e.getMessage().contains("in the option value_paths"))
+                   ? null : e.toString();
         }
         return count == test.keys.size() ? null : count + " counted instead of " + test.keys.size();
     }
@@ -1293,5 +1304,35 @@ public class DataApiFilterConformanceTest extends CQLTester
         refresh();
         assertThat(RefreshScheduler.node().waits()).isZero();
         return answer.get(1, TimeUnit.MINUTES);
+    }
+
+    /** The index alone has it. */
+    @Test
+    public void testHasValue() throws Throwable
+    {
+        String unknown = "an unknown operator";
+        new Cases()
+               .options("", " WITH OPTIONS = {'value_paths': 'm'}",
+                        " WITH OPTIONS = {'max_paths': '0', 'value_paths': 'm'}")
+               .doc("five", "{'m': {'x': 5}}")
+               .doc("decimal", "{'m': {'x': 1, 'y': 5.0}}")
+               .doc("scalar", "{'m': 5}")
+               .doc("array", "{'m': [5]}")
+               .doc("deep", "{'m': {'x': {'y': 5}}}")
+               .doc("list", "{'m': {'x': [5]}}")
+               .doc("null", "{'m': {'x': null}}")
+               .doc("long", "{'m': {'x': '" + "p".repeat(2000) + "'}}")
+               .doc("empty", "{'m': {}}")
+               .doc("missing", "{}")
+               .different(unknown, "{'m': {'$hasValue': 5}}", "five", "decimal")
+               .different(unknown, "{'m': {'$hasValue': [5]}}", "list")
+               .different(unknown, "{'m': {'$hasValue': {'y': 5}}}", "deep")
+               .different(unknown, "{'m': {'$hasValue': null}}", "null")
+               .different(unknown, "{'m': {'$hasValue': '" + "p".repeat(2000) + "'}}", "long")
+               .different(unknown, "{'m': {'$hasValue': '" + "p".repeat(1999) + "q'}}")
+               .different(unknown, "{'$not': {'m': {'$hasValue': 5}}}", "scalar", "array", "deep", "list", "null",
+                          "long", "empty", "missing")
+               .refused("{'_id': {'$hasValue': 5}}", "The operator is not accepted on _id")
+               .run();
     }
 }

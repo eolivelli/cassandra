@@ -66,7 +66,7 @@ public final class PathList
          * document has, below {@code _id} or over a limit, is accepted, as in the Data API.
          */
         SCOPE,
-        /** {@code sort_paths} and {@code dedicated_paths}. */
+        /** {@code sort_paths}, {@code dedicated_paths} and {@code value_paths}. */
         DECLARED,
         /**
          * {@code path}: entries that may have wildcards, or {@code $lexical} or {@code $vector} alone. How many entries

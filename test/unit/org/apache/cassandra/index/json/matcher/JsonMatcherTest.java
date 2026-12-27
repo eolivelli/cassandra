@@ -674,4 +674,24 @@ public class JsonMatcherTest
                                                  () -> questions.incrementAndGet() == 10))
         .isInstanceOf(OperationStoppedException.class);
     }
+
+    @Test
+    public void testHasValue() throws Exception
+    {
+        for (int i = 0; i < KINDS.length; i++)
+        {
+            boolean isEqual = i == 1;
+            assertOperator("$hasValue", null, KINDS[1], KINDS[i], false);
+            assertOperator("$hasValue", null, KINDS[1], "{\"x\":" + KINDS[i] + '}', isEqual);
+        }
+        accepts("{\"a\":{\"$hasValue\":5}}", "{\"a\":{\"x\":5}}", "{\"a\":{\"x\":1,\"y\":5.0}}");
+        // one level, and an array as a whole
+        rejects("{\"a\":{\"$hasValue\":5}}", "{}", "{\"a\":5}", "{\"a\":[5]}", "{\"a\":{\"x\":{\"y\":5}}}",
+                "{\"a\":{\"x\":[5]}}", "{\"a\":[{\"x\":5}]}", "{\"a\":{\"x\":1e400}}");
+        accepts("{\"a\":{\"$hasValue\":[5]}}", "{\"a\":{\"x\":[5]}}");
+        accepts("{\"a\":{\"$hasValue\":null}}", "{\"a\":{\"x\":null}}");
+        rejects("{\"a\":{\"$hasValue\":null}}", "{\"a\":{}}", "{\"a\":null}");
+        accepts("{\"$not\":{\"a\":{\"$hasValue\":5}}}", "{}", "{\"a\":5}", "{\"a\":{\"x\":[5]}}");
+        rejects("{\"$not\":{\"a\":{\"$hasValue\":5}}}", "{\"a\":{\"x\":5}}");
+    }
 }

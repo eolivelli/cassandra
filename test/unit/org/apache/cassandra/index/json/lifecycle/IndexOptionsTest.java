@@ -176,6 +176,20 @@ public class IndexOptionsTest
                       "cassandra.json_index.max_dedicated_paths");
         complete(options("sort_paths", paths(64), "dedicated_paths", paths(256).replace('p', 'q')), DEFAULTS);
 
+        assertRefused(options("value_paths", paths(33)), "The option value_paths has 33 paths, more than 32");
+        // a value path may be in the other lists too
+        complete(options("sort_paths", "p0", "dedicated_paths", "p1", "value_paths", paths(32)), DEFAULTS);
+        assertRefused(options("value_paths", "a.0"),
+                      "The option value_paths accepts no all-digit segment, but has 'a.0'");
+        assertRefused(options("value_paths", "_id"), "The option value_paths accepts no path of _id, but has '_id'");
+        assertRefused(options("path", "a", "sortable", "true", "value_paths", "b"),
+                      "The option value_paths is an option of the document index, not of a path index");
+        Map<String, String> objects = complete(options("value_paths", " b , a&.x"), DEFAULTS);
+        assertThat(objects.get("value_paths")).isEqualTo("b, a&.x");
+        assertThat(IndexOptions.read(objects).valuePaths().escaped()).containsExactly("b", "a&.x");
+        assertThat(IndexOptions.sameDefinition(objects, complete(options("value_paths", "a&.x,b"), DEFAULTS))).isTrue();
+        assertThat(IndexOptions.sameDefinition(objects, complete(options("value_paths", "b"), DEFAULTS))).isFalse();
+
         // the ceiling of dedicated_paths is given
         IndexOptions.complete(options("dedicated_paths", paths(10)), DEFAULTS, 10);
         assertThatThrownBy(() -> IndexOptions.complete(options("dedicated_paths", paths(11)), DEFAULTS, 10))

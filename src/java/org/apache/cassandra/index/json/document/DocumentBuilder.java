@@ -105,7 +105,7 @@ public final class DocumentBuilder
         try
         {
             cuts = DocumentWalk.walk(json, settings.limits, settings.vectorPaths, settings.indexedPaths,
-                                     dedicatedPaths.declaredPaths(), collector);
+                                     settings.valuePaths, dedicatedPaths.declaredPaths(), collector);
         }
         catch (InvalidJsonException e)
         {
@@ -360,6 +360,12 @@ public final class DocumentBuilder
                 addBytes(dedicated.elements, encoder.typedValue(element), values);
             else
                 addBytes(Fields.CATCH_ALL, encoder.catchAllElement(arrayPath.hash(), element), values);
+        }
+
+        @Override
+        public void onMemberValue(ValuePath objectPath, JsonValue value)
+        {
+            addBytes(Fields.CATCH_ALL, encoder.memberValue(objectPath.hash(), value), values);
         }
 
         @Nullable

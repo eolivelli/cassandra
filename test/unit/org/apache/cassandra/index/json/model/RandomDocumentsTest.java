@@ -45,6 +45,7 @@ public class RandomDocumentsTest
 
     private static final Set<String> VECTORS = Set.of("v", "a.v", ".v");
     private static final PathTree VECTOR_PATHS = PathTree.of(VECTORS);
+    private static final Set<String> VALUE_PATHS = Set.of("a", "b", "a.b", ".a", "a&.b");
     private static final List<PathTree> DECLARED = List.of(PathTree.EMPTY,
                                                            PathTree.of(List.of("a.b", "b")),
                                                            PathTree.of(List.of(".a", "a.v", "a")));
@@ -101,6 +102,7 @@ public class RandomDocumentsTest
             assertThat(walk.cuts).as(description).isEqualTo(vectorCuts);
             assertThat(walk.visitor.visited).as(description).containsExactlyInAnyOrderElementsOf(expected.paths);
             assertThat(walk.visitor.arraysOfElements).as(description).hasSize(expected.elements());
+            assertThat(walk.visitor.membersOfValuePaths).as(description).hasSize(expected.membersOfValuePaths());
 
             // the walk stops one value earlier
             if (count > 1)
@@ -128,6 +130,7 @@ public class RandomDocumentsTest
     {
         int cut = 0;
         int cutAtRoot = 0;
+        int membersLeftOut = 0;
         for (int seed = 0; seed < DOCUMENTS; seed++)
         {
             Random random = new Random(seed);
@@ -163,11 +166,27 @@ public class RandomDocumentsTest
                                || walk.isCut(array, expected.arrayAncestors.get(i)))
                     .as("elements of %s in %s", array, description).isTrue();
             }
+            for (int i = 0; i < expected.objects.size(); i++)
+            {
+                String object = expected.objects.get(i);
+                int members = 0;
+                for (String member : walk.visitor.membersOfValuePaths)
+                    members += member.startsWith(object + ' ') ? 1 : 0;
+                assertThat(members).as(description).isLessThanOrEqualTo(expected.objectMembers.get(i));
+                if (members < expected.objectMembers.get(i))
+                {
+                    assertThat(walk.cuts.contains(new Cut(Cut.Kind.BELOW, object))
+                               || walk.isCut(object, expected.objectAncestors.get(i)))
+                    .as("members of %s in %s", object, description).isTrue();
+                    membersLeftOut++;
+                }
+            }
             cut += walk.cuts.isEmpty() ? 0 : 1;
             cutAtRoot += walk.cuts.contains(Cut.AT_ROOT) ? 1 : 0;
         }
         assertThat(cut).isGreaterThan(DOCUMENTS / 4);
         assertThat(cutAtRoot).isGreaterThan(DOCUMENTS / 100);
+        assertThat(membersLeftOut).isGreaterThan(DOCUMENTS / 20);
     }
 
     private static DocumentLimits.Builder limits(Expected expected, Generator generator)
@@ -318,7 +337,8 @@ public class RandomDocumentsTest
         {
             try
             {
-                cuts = DocumentWalk.walk(utf8(text), limits, VECTOR_PATHS, IndexedPaths.EVERYTHING, declared, visitor);
+                cuts = DocumentWalk.walk(utf8(text), limits, VECTOR_PATHS, IndexedPaths.EVERYTHING, VALUE_PATHS,
+                                         declared, visitor);
             }
             catch (InvalidJsonException e)
             {
@@ -349,6 +369,10 @@ public class RandomDocumentsTest
         private final List<String> arrays = new ArrayList<>();
         private final List<Integer> arrayElements = new ArrayList<>();
         private final List<List<String>> arrayAncestors = new ArrayList<>();
+        /** The objects at value paths, and the number of their members that have terms. */
+        private final List<String> objects = new ArrayList<>();
+        private final List<Integer> objectMembers = new ArrayList<>();
+        private final List<List<String>> objectAncestors = new ArrayList<>();
         private int depth = 1;
         private int properties;
         private int arrayLength;
@@ -368,12 +392,26 @@ public class RandomDocumentsTest
             }
         }
 
+        private static boolean hasTerm(JsonValue value)
+        {
+            return value.kind() != Kind.BINARY
+                   && (value.kind() != Kind.NUMBER || ((NumberValue) value).canonical() != null);
+        }
+
         private int elements()
         {
             int elements = 0;
             for (int count : arrayElements)
                 elements += count;
             return elements;
+        }
+
+        private int membersOfValuePaths()
+        {
+            int members = 0;
+            for (int count : objectMembers)
+                members += count;
+            return members;
         }
 
         private void add(String path, List<String> ancestorsOfPath)
@@ -395,6 +433,15 @@ public class RandomDocumentsTest
             if (value.kind() == Kind.OBJECT)
             {
                 ObjectValue object = (ObjectValue) value;
+                if (VALUE_PATHS.contains(path))
+                {
+                    objects.add(path);
+                    objectAncestors.add(ancestorsOfPath);
+                    int members = 0;
+                    for (int i = 0; i < object.size(); i++)
+                        members += hasTerm(object.value(i)) ? 1 : 0;
+                    objectMembers.add(members);
+                }
                 for (int i = 0; i < object.size(); i++)
                 {
                     String name = object.name(i);
@@ -413,9 +460,7 @@ public class RandomDocumentsTest
             {
                 JsonValue element = array.element(i);
                 addAll(path + '.' + i, length, element, depthOfValue + 1, childAncestors);
-                boolean isUnrepresentable = element.kind() == Kind.NUMBER
-                                            && ((NumberValue) element).canonical() == null;
-                if (element.kind() != Kind.BINARY && !isUnrepresentable)
+                if (hasTerm(element))
                     terms++;
             }
             if (!path.isEmpty())

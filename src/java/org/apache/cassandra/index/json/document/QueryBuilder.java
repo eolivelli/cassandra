@@ -110,12 +110,14 @@ public final class QueryBuilder
 
     private final int maxExactBytes;
     private final int maxDepth;
+    private final Set<String> valuePaths;
     private final TypedValueEncoder encoder;
 
     public QueryBuilder(DocumentSettings settings)
     {
         this.maxExactBytes = settings.maxExactBytes;
         this.maxDepth = settings.limits.maxDepth;
+        this.valuePaths = settings.valuePaths;
         this.encoder = new TypedValueEncoder(settings.maxExactBytes);
     }
 
@@ -233,10 +235,10 @@ public final class QueryBuilder
 
         /**
          * The documents of {@link #bind} for which the index does not have what the filter asks: those that every query
-         * must look at, those that were not parsed, and those that match or not by a value that was cut or by a long
-         * string, of which the index has the first bytes. For a pattern it finds the documents by its terms. The
-         * matcher accepts the others, but for a number or a date at a path whose hash starts as that of the path in the
-         * filter.
+         * must look at, those that were not parsed, and those that match or not by a value that was cut, by a long
+         * string, of which the index has the first bytes, or by the members of an object that is not at a value path.
+         * For a pattern it finds the documents by its terms. The matcher accepts the others, but for a number or a
+         * date at a path whose hash starts as that of the path in the filter.
          *
          * @param paths as for {@link #bind}
          */
@@ -463,6 +465,12 @@ public final class QueryBuilder
                 addMatches(union, target, false);
                 return;
             }
+            if (condition.operator().isHasValue())
+            {
+                if (!valuePaths.contains(condition.path()))
+                    union.add(exists(target));
+                return;
+            }
             for (Filter.Condition condition : conditions)
             {
                 for (JsonValue literal : condition.literals())
@@ -661,6 +669,24 @@ public final class QueryBuilder
                 addMatches(union, target, target.withUndecided);
                 return union.isEmpty() ? target.validDocuments() : target.validExcept(union.build());
             }
+            case HAS_VALUE:
+            {
+                Union union = new Union();
+                if (valuePaths.contains(target.path))
+                    addMember(union, target, literals.get(0));
+                else if (target.withUndecided)
+                    union.add(exists(target));
+                target.addCuts(union);
+                return union.build();
+            }
+            case NOT_HAS_VALUE:
+            {
+                if (!valuePaths.contains(target.path))
+                    return target.withUndecided ? target.validDocuments() : target.validExcept(exists(target));
+                Union union = new Union();
+                addMember(union, target, literals.get(0));
+                return target.validExcept(union.build());
+            }
             case NOT_SIZE:
             {
                 if (condition.size() > Integer.MAX_VALUE)
@@ -742,6 +768,11 @@ public final class QueryBuilder
         }
         if (target.isCatchAll)
             union.addTerm(Fields.CATCH_ALL, encoder.catchAllValue(target.hash(), literal));
+    }
+
+    private void addMember(Union union, Target target, JsonValue literal)
+    {
+        union.addTerm(Fields.CATCH_ALL, encoder.memberValue(target.hash(), literal));
     }
 
     private void addElement(Union union, Target target, JsonValue literal)
@@ -923,6 +954,11 @@ public final class QueryBuilder
             case WILDCARD:
             case NOT_WILDCARD:
                 withBelow = true;
+                break;
+            case HAS_VALUE:
+            case NOT_HAS_VALUE:
+                // the members of the object
+                withBelow = valuePaths.contains(condition.path());
                 break;
             case GT:
             case GTE:

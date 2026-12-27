@@ -53,8 +53,11 @@ public final class TypedValueEncoder
     private static final byte KIND_VALUE = 0x01;
     private static final byte KIND_ELEMENT = 0x02;
     private static final byte KIND_ARRAY_LENGTH = 0x03;
+    private static final byte KIND_MEMBER = 0x04;
     /** Between the tag of strings and the next one. */
     private static final byte AFTER_STRINGS = STRING + 1;
+    /** In the terms of the values of members only: of a string that is hashed whole. */
+    private static final byte HASHED_STRING = 0x51;
     private static final int CATCH_ALL_PREFIX_LENGTH = Encodings.HASH_LENGTH + 1;
 
     private static final int INITIAL_NESTING = 16;
@@ -111,6 +114,32 @@ public final class TypedValueEncoder
         byte[] term = new byte[CATCH_ALL_PREFIX_LENGTH + Integer.BYTES];
         Encodings.putInt(term, CATCH_ALL_PREFIX_LENGTH, length);
         return withPrefix(term, pathHash, KIND_ARRAY_LENGTH);
+    }
+
+    /**
+     * The term of the value of a member, whatever its name, of the object at a value path. It is exact for a string of
+     * any length but for the collisions of its hash, since no shorter one tells the whole value.
+     *
+     * @param pathHash the {@link Encodings#pathHash} of the object
+     * @throws IllegalArgumentException as {@link #typedValue(JsonValue)}
+     */
+    public byte[] memberValue(byte[] pathHash, JsonValue value)
+    {
+        byte[] term;
+        if (isString(value))
+        {
+            String text = ((TextValue) value).text();
+            boolean isHashed = Utf8.length(text) > Encodings.HASH_LENGTH;
+            byte[] string = isHashed ? Sha256.start().putUtf8(text).finish()
+                                     : Encodings.stringTerm(text, Encodings.HASH_LENGTH);
+            term = tagged(isHashed ? HASHED_STRING : STRING, CATCH_ALL_PREFIX_LENGTH, string.length);
+            System.arraycopy(string, 0, term, CATCH_ALL_PREFIX_LENGTH + 1, string.length);
+        }
+        else
+        {
+            term = typedValue(value, CATCH_ALL_PREFIX_LENGTH);
+        }
+        return withPrefix(term, pathHash, KIND_MEMBER);
     }
 
     /**
@@ -174,6 +203,11 @@ public final class TypedValueEncoder
     public static byte[] stringsStart()
     {
         return tagged(STRING, 0, 0);
+    }
+
+    private static boolean isString(JsonValue value)
+    {
+        return value.kind() == Kind.STRING || value.kind() == Kind.UUID || value.kind() == Kind.OBJECT_ID;
     }
 
     private static byte[] withPrefix(byte[] term, byte[] pathHash, byte kind)

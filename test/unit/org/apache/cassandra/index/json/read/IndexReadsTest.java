@@ -215,8 +215,9 @@ public class IndexReadsTest extends CQLTester
         for (int id = 0; id < slices.size(); id++)
         {
             Path directory = ShardPaths.shardDirectory(folder.getRoot().toPath(), view.nonce(), 0, id);
-            ShardCommitData first = new ShardCommitData(view.nonce(), FormatVersion.V1_0, 0, Map.of(), id, List.of(),
-                                                        ShardRole.SERVING, slices.get(id), 200, List.of(), 1, 0);
+            ShardCommitData first = new ShardCommitData(view.nonce(), FormatVersion.V1_0, 0, Map.of(), List.of(), id,
+                                                        List.of(), ShardRole.SERVING, slices.get(id), 200, List.of(),
+                                                        1, 0);
             shards.add(IndexShard.create(factory, directory, first, PARTITIONER, 100));
         }
         reads = new IndexReads(index, index.lifecycle()::view, this::openShards, () -> clock.getAsLong(), queries);
@@ -794,8 +795,8 @@ public class IndexReadsTest extends CQLTester
                                  Map<String, String> pathIndexes) throws IOException
     {
         Path directory = ShardPaths.shardDirectory(folder.getRoot().toPath(), nonce, generation, id);
-        ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, generation, pathIndexes, id, List.of(),
-                                                    ShardRole.SERVING, slice, 200, List.of(), 1, 0);
+        ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, generation, pathIndexes, List.of(), id,
+                                                    List.of(), ShardRole.SERVING, slice, 200, List.of(), 1, 0);
         IndexShard shard = IndexShard.create(factory, directory, first, PARTITIONER, 100);
         shards.add(shard);
         return shard;

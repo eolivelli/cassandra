@@ -121,6 +121,10 @@ final class PathCondition
                 return hasMatch(value, stopped);
             case NOT_WILDCARD:
                 return !hasMatch(value, stopped);
+            case HAS_VALUE:
+                return hasValue(value, stopped);
+            case NOT_HAS_VALUE:
+                return !hasValue(value, stopped);
             default:
                 throw new IllegalStateException("Unknown operator " + operator);
         }
@@ -204,6 +208,20 @@ final class PathCondition
             }
         }
         return missing == 0;
+    }
+
+    private boolean hasValue(@Nullable JsonValue value, BooleanSupplier stopped)
+    {
+        if (value == null || value.kind() != JsonValue.Kind.OBJECT)
+            return false;
+        ObjectValue object = (ObjectValue) value;
+        for (int i = 0; i < object.size(); i++)
+        {
+            checkStopped(i, stopped);
+            if (find(object.value(i)) >= 0)
+                return true;
+        }
+        return false;
     }
 
     /**

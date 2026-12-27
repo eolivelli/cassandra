@@ -625,6 +625,8 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
   - Without a matcher the second way would count every row that has the path. So `json_index_count`, `json_index_aggs`
     and a query with `sort` refuse `$hasValue` on a path that is not a value path, with an error that names
     `value_paths`.
+    The message is "$hasValue on the path 'm', with a sort or in json_index_count, needs the path in the option
+    value_paths of the index". The coordinator checks it with the schema.
   - The terms of a path index with `values` are used **per shard**, only when the commit data of the shard name its
     nonce, tested after the reader is taken, as for a wildcard index (section 5.6). In any other shard the path counts
     as undeclared, and a query without a matcher fails there until the generation serves

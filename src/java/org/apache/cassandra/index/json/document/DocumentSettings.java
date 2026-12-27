@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.document;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -47,6 +48,8 @@ public final class DocumentSettings
     final IdType idType;
     final PathTree vectorPaths;
     final IndexedPaths indexedPaths;
+    /** Of the objects whose members have terms of their values, in the form of {@link EscapedPaths}. */
+    final Set<String> valuePaths;
     final List<SortPath> sortPaths;
     final List<String> vectorIndexes;
     /** Of a document without a vector: a value for each of {@link #vectorIndexes}, in the same order. */
@@ -62,6 +65,7 @@ public final class DocumentSettings
                                                                 builder.idFormat);
         vectorPaths = builder.vectorPaths;
         indexedPaths = builder.indexedPaths;
+        valuePaths = Set.copyOf(builder.valuePaths);
         sortPaths = List.copyOf(builder.sortPaths);
         vectorIndexes = List.copyOf(builder.vectorIndexes);
         List<FieldValue> values = new ArrayList<>(vectorIndexes.size());
@@ -109,6 +113,7 @@ public final class DocumentSettings
         private IdFormat idFormat = IdFormat.CQL;
         private PathTree vectorPaths = PathTree.EMPTY;
         private IndexedPaths indexedPaths = IndexedPaths.EVERYTHING;
+        private Collection<String> valuePaths = List.of();
         private List<SortPath> sortPaths = List.of();
         private List<String> vectorIndexes = List.of();
 
@@ -157,10 +162,16 @@ public final class DocumentSettings
             return this;
         }
 
-        /** The paths that are indexed; the sort paths are among them. */
+        /** The paths that are indexed; the sort paths and the value paths are among them. */
         public Builder indexedPaths(IndexedPaths paths)
         {
             indexedPaths = paths;
+            return this;
+        }
+
+        public Builder valuePaths(Collection<String> escapedPaths)
+        {
+            valuePaths = escapedPaths;
             return this;
         }
 

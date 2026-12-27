@@ -65,9 +65,17 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
          * The value is an element of the array; it is passed to {@link #onValue} too.
          */
         void onElement(ValuePath arrayPath, JsonValue element);
+
+        /**
+         * The value is a member of the object at one of the value paths; it is passed to {@link #onValue} too, or to
+         * {@link #onExistence} when it is that of a vector index. Not called for a {@code $binary} nor for an
+         * unrepresentable number.
+         */
+        void onMemberValue(ValuePath objectPath, JsonValue value);
     }
 
     private final Visitor visitor;
+    private final Set<String> valuePaths;
     private final Set<Cut> cuts = new LinkedHashSet<>();
     private int vectorCuts;
     private boolean isCutAtRoot;
@@ -76,9 +84,10 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
     /** The number of elements visited before the rest of the document, from the first one, by path of the array. */
     private final Map<String, Integer> elementsVisitedFirst = new HashMap<>();
 
-    private DocumentWalk(DocumentLimits limits, PathTree vectorPaths, Visitor visitor)
+    private DocumentWalk(DocumentLimits limits, PathTree vectorPaths, Set<String> valuePaths, Visitor visitor)
     {
         super(limits, vectorPaths);
+        this.valuePaths = valuePaths;
         this.visitor = visitor;
     }
 
@@ -90,6 +99,8 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
      * @param utf8 the stored text
      * @param vectorPaths the paths of all the vector indexes of the table
      * @param indexedPaths the paths whose values are visited, with the objects on the way to them
+     * @param valuePaths those of the objects whose members are passed to {@link Visitor#onMemberValue}, in the form of
+     * {@link EscapedPaths}, without a segment of only digits
      * @param declaredPaths paths to visit before the rest of the document, without {@code _id}
      * @return the marks on what is not indexed; only on the paths of vector indexes when the document is within the
      * limits
@@ -99,6 +110,7 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
                                 DocumentLimits limits,
                                 PathTree vectorPaths,
                                 IndexedPaths indexedPaths,
+                                Set<String> valuePaths,
                                 PathTree declaredPaths,
                                 Visitor visitor) throws InvalidJsonException
     {
@@ -116,7 +128,7 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
         }
 
         visitor.onDocument(document);
-        DocumentWalk walk = new DocumentWalk(limits, vectorPaths, visitor);
+        DocumentWalk walk = new DocumentWalk(limits, vectorPaths, valuePaths, visitor);
         for (List<String> path : declaredPaths.paths())
             walk.visitDeclared(document.root(), path);
         walk.traverse(document.root());
@@ -190,6 +202,9 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
     {
         if (outermostArray != null)
             addCut(Cut.Kind.BELOW, outermostArray);
+        else if (isMemberAtValuePath(path))
+            // the mark on the member would not say that the object misses the term of its value
+            addCut(Cut.Kind.BELOW, path.parent());
         else
             addCut(Cut.Kind.AT, path);
     }
@@ -207,7 +222,10 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
             cuts.add(Cut.at(path.escaped()));
             vectorCuts++;
         }
-        if (isOpaque || value.kind() == Kind.BINARY || isUnrepresentable(value))
+        boolean hasNoTerm = value.kind() == Kind.BINARY || isUnrepresentable(value);
+        if (!hasNoTerm && isMemberAtValuePath(path))
+            visitor.onMemberValue(path.parent(), value);
+        if (isOpaque || hasNoTerm)
         {
             visitor.onExistence(path);
             return;
@@ -215,6 +233,11 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
         visitor.onValue(path, value);
         if (path.isElement() && !path.parent().isEmpty())
             visitor.onElement(path.parent(), value);
+    }
+
+    private boolean isMemberAtValuePath(ValuePath path)
+    {
+        return !valuePaths.isEmpty() && !path.isElement() && valuePaths.contains(path.parent().escaped());
     }
 
     private static boolean isUnrepresentable(JsonValue value)

@@ -1363,4 +1363,33 @@ public class QueryBuilderTest
         assertThat(((QueryDescription.Or) query).members().get(1)).isEqualTo(RECHECKED);
         return (QueryDescription.And) ((QueryDescription.Or) query).members().get(0);
     }
+
+    /**
+     * At a value path the member terms decide; at another one the object may have the value or not.
+     */
+    @Test
+    public void testHasValue() throws Exception
+    {
+        QueryDescription member = QueryDescription.term(Fields.CATCH_ALL,
+                                                        Bytes.wrap(new TypedValueEncoder(MAX_EXACT_BYTES)
+                                                                   .memberValue(HASH, JsonValue.string("0123456789"))));
+        QueryDescription exists = QueryDescription.term(Fields.EXISTS, Bytes.wrap(Encodings.pathTerm("a")));
+        String filter = "{\"a\":{\"$hasValue\":\"0123456789\"}}";
+        String negation = "{\"$not\":" + filter + '}';
+        for (Kind kind : Kind.values())
+        {
+            assertThat(build(filter, kind)).isEqualTo(or(List.of(or(List.of(exists, CUT)), RECHECKED)));
+            assertThat(build(negation, kind)).isEqualTo(or(List.of(VALID, RECHECKED)));
+            assertThat(buildAtValuePath(filter, kind)).isEqualTo(or(List.of(or(List.of(member, CUT_PLUS)), RECHECKED)));
+            assertThat(buildAtValuePath(negation, kind)).isEqualTo(or(List.of(andNot(VALID, member), RECHECKED)));
+        }
+    }
+
+    private static QueryDescription buildAtValuePath(String filter, Kind kind) throws Exception
+    {
+        DocumentSettings settings = DocumentSettings.builder().maxExactBytes(MAX_EXACT_BYTES).valuePaths(List.of("a"))
+                                                    .idType(UTF8Type.instance).build();
+        QueryExpression expression = parse(filter);
+        return new QueryBuilder(settings).prepare(expression.filter(), ids(expression)).bind(paths(kind));
+    }
 }

@@ -273,6 +273,7 @@ public final class IndexView
                                                            .sortKeyBytes(options().number(IndexOptions.SORT_KEY_BYTES))
                                                            .vectorPaths(vectorPaths())
                                                            .indexedPaths(options().indexedPaths())
+                                                           .valuePaths(options().valuePaths().escaped())
                                                            .sortPaths(keptSortPaths(table));
         if (table.partitionKeyColumns().size() == 1)
             builder.idType(table.partitionKeyColumns().get(0).type).idFormat(options().idFormat());

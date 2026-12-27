@@ -30,6 +30,8 @@ class RecordingVisitor implements DocumentWalk.Visitor
     final List<String> visited = new ArrayList<>();
     /** Those of which only the existence is indexed. */
     final List<String> existence = new ArrayList<>();
+    /** The value of every member of a value path, with the path of its object. */
+    final List<String> membersOfValuePaths = new ArrayList<>();
     /** The array of every element passed. */
     final List<String> arraysOfElements = new ArrayList<>();
 
@@ -56,5 +58,11 @@ class RecordingVisitor implements DocumentWalk.Visitor
     public void onElement(ValuePath arrayPath, JsonValue element)
     {
         arraysOfElements.add(arrayPath.escaped());
+    }
+
+    @Override
+    public void onMemberValue(ValuePath objectPath, JsonValue value)
+    {
+        membersOfValuePaths.add(objectPath.escaped() + ' ' + value.kind());
     }
 }

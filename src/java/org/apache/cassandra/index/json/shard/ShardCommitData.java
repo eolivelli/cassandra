@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -57,6 +58,7 @@ public final class ShardCommitData
     static final String SPLIT_FACTOR = "split_factor";
     static final String DEDICATED_PATHS = "dedicated_paths";
     static final String BOOT_COUNTER = "boot_counter";
+    static final String VALUE_PATHS = "value_paths";
     static final String JOURNAL_SEQUENCE = "journal_sequence";
 
     private static final String BUILDING = "building";
@@ -68,6 +70,7 @@ public final class ShardCommitData
     private final FormatVersion format;
     private final long generation;
     private final SortedMap<String, String> pathIndexes;
+    private final List<String> valuePaths;
     private final long shard;
     private final List<Long> parents;
     private final ShardRole state;
@@ -82,6 +85,7 @@ public final class ShardCommitData
      * @param format the format of the files of the shard
      * @param generation the id of the generation of the shard
      * @param pathIndexes the nonce of each path index of the generation, by the name of the index
+     * @param valuePaths of the document index, in the escaped form of the expressions
      * @param shard the id of the shard
      * @param parents the ids of the shards that it was made from or will replace
      * @param state whether the shard is being built or serves
@@ -96,6 +100,7 @@ public final class ShardCommitData
                            FormatVersion format,
                            long generation,
                            Map<String, String> pathIndexes,
+                           List<String> valuePaths,
                            long shard,
                            List<Long> parents,
                            ShardRole state,
@@ -116,6 +121,7 @@ public final class ShardCommitData
                 throw new IllegalArgumentException("Not a nonce: " + pathIndexNonce);
         }
         this.pathIndexes = Collections.unmodifiableSortedMap(new TreeMap<>(pathIndexes));
+        this.valuePaths = List.copyOf(valuePaths);
         this.shard = checkId(SHARD, shard);
         for (long parent : parents)
             checkId(PARENTS, parent);
@@ -144,8 +150,8 @@ public final class ShardCommitData
                                 long bootCounter,
                                 long journalSequence)
     {
-        return new ShardCommitData(nonce, format, generation, pathIndexes, shard, parents, state, slice, splitFactor,
-                                   dedicatedPaths, bootCounter, journalSequence);
+        return new ShardCommitData(nonce, format, generation, pathIndexes, valuePaths, shard, parents, state, slice,
+                                   splitFactor, dedicatedPaths, bootCounter, journalSequence);
     }
 
     /**
@@ -165,6 +171,10 @@ public final class ShardCommitData
             appendString(indexes, index.getValue());
         }
         data.put(PATH_INDEXES, indexes.toString());
+        StringBuilder objects = new StringBuilder();
+        for (String path : valuePaths)
+            appendString(objects, path);
+        data.put(VALUE_PATHS, objects.toString());
         data.put(SHARD, Long.toString(shard));
         StringBuilder ids = new StringBuilder();
         for (long parent : parents)
@@ -233,6 +243,15 @@ public final class ShardCommitData
             previous = name;
         }
 
+        Reader objects = new Reader(VALUE_PATHS, get(data, VALUE_PATHS));
+        Set<String> valuePaths = new LinkedHashSet<>();
+        while (!objects.isAtEnd())
+        {
+            String path = objects.string();
+            if (!valuePaths.add(path))
+                throw malformed(VALUE_PATHS, "the path " + path + " is there twice");
+        }
+
         List<Long> parents = new ArrayList<>();
         String ids = get(data, PARENTS);
         if (!ids.isEmpty())
@@ -278,6 +297,7 @@ public final class ShardCommitData
                                        format,
                                        number(GENERATION, get(data, GENERATION)),
                                        pathIndexes,
+                                       List.copyOf(valuePaths),
                                        number(SHARD, get(data, SHARD)),
                                        parents,
                                        state,
@@ -418,6 +438,14 @@ public final class ShardCommitData
         return pathIndexes;
     }
 
+    /**
+     * @return the value paths of the document index, in the escaped form of the expressions
+     */
+    public List<String> valuePaths()
+    {
+        return valuePaths;
+    }
+
     public long shard()
     {
         return shard;
@@ -465,7 +493,8 @@ public final class ShardCommitData
             return false;
         ShardCommitData that = (ShardCommitData) other;
         return nonce.equals(that.nonce) && format.equals(that.format) && generation == that.generation
-               && pathIndexes.equals(that.pathIndexes) && shard == that.shard && parents.equals(that.parents)
+               && pathIndexes.equals(that.pathIndexes) && valuePaths.equals(that.valuePaths)
+               && shard == that.shard && parents.equals(that.parents)
                && state == that.state && slice.equals(that.slice) && splitFactor == that.splitFactor
                && samePaths(dedicatedPaths, that.dedicatedPaths)
                && bootCounter == that.bootCounter && journalSequence == that.journalSequence;

@@ -69,6 +69,7 @@ import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.lifecycle.TableIndexes;
 import org.apache.cassandra.index.json.metrics.ReadMetrics;
+import org.apache.cassandra.index.json.model.EscapedPaths;
 import org.apache.cassandra.index.json.query.Filter;
 import org.apache.cassandra.index.json.query.FilterLimits;
 import org.apache.cassandra.index.json.query.IdConditions;
@@ -245,6 +246,8 @@ public final class IndexReads
                                                                               filterLimits());
             IdConditions ids = new IdConditions(expression, idType(table, current));
             QuerySort sort = querySort(expression, table, current);
+            if (sort != null)
+                checkValuePaths(expression.filter(), current);
             List<String> pathIndexNonces = pathIndexNonces(sort, current.nonce());
             ByteBuffer encoded = ReplicaExpression.encode(current.nonce(), pathIndexNonces, value);
             ByteBuffer text = encoded.duplicate();
@@ -508,7 +511,9 @@ public final class IndexReads
     public long countRows(RowFilter.CustomExpression expression, PartitionRangeReadQuery range,
                           ConsistencyLevel consistency, Dispatcher.RequestTime requestTime)
     {
-        return new CountCoordinator(range, statementExpression(expression), consistency, requestTime,
+        JsonExpression statement = statementExpression(expression);
+        checkValuePaths(statement.ids().expression().filter(), view.get());
+        return new CountCoordinator(range, statement, consistency, requestTime,
                                     NodeSearches.node()).count();
     }
 
@@ -921,6 +926,32 @@ public final class IndexReads
         }
         keep(expression.text(), estimate);
         return estimate;
+    }
+
+    /**
+     * For a query whose matches are not verified on their rows.
+     *
+     * @throws InvalidRequestException if the filter asks for a value of the members of an object that is not at a value
+     * path, which only the rows can tell
+     */
+    private static void checkValuePaths(Filter filter, IndexView view)
+    {
+        if (filter instanceof Filter.Group)
+        {
+            for (Filter member : ((Filter.Group) filter).members())
+                checkValuePaths(member, view);
+        }
+        else if (filter instanceof Filter.Condition)
+        {
+            Filter.Condition condition = (Filter.Condition) filter;
+            if (condition.operator().isHasValue() && !view.options().valuePaths().escaped().contains(condition.path()))
+                throw new InvalidRequestException(String.format("The expression of the JSON index %s: $hasValue on " +
+                                                                "the path %s, with a sort or in json_index_count, " +
+                                                                "needs the path in the option %s of the index",
+                                                                view.metadata().name,
+                                                                EscapedPaths.quote(condition.path()),
+                                                                IndexOptions.VALUE_PATHS));
+        }
     }
 
     private static boolean hasPattern(Filter filter)

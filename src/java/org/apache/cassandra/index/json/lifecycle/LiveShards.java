@@ -304,7 +304,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                                            view.limits(), sortPaths.size()));
         };
         ShardCreation creation = new ShardCreation(table, nonce, node, factory, declared, pathIndexesOfTable,
-                                                   partitioner, maxPaths, bootCounter);
+                                                   options.valuePaths().escaped(), partitioner, maxPaths,
+                                                   bootCounter);
         IndexJournal journal = null;
         TableQueues queues = null;
         RefreshScheduler.Refreshes refreshes = null;
@@ -399,6 +400,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         final ShardEngine.Factory factory;
         private final List<DedicatedPath> declared;
         private final Map<String, String> pathIndexes;
+        private final List<String> valuePaths;
         final IPartitioner partitioner;
         final int maxPaths;
         final int bootCounter;
@@ -409,6 +411,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                       ShardEngine.Factory factory,
                       List<DedicatedPath> declared,
                       Map<String, String> pathIndexes,
+                      List<String> valuePaths,
                       IPartitioner partitioner,
                       int maxPaths,
                       int bootCounter)
@@ -419,6 +422,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             this.factory = factory;
             this.declared = declared;
             this.pathIndexes = pathIndexes;
+            this.valuePaths = valuePaths;
             this.partitioner = partitioner;
             this.maxPaths = maxPaths;
             this.bootCounter = bootCounter;
@@ -437,8 +441,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             // once the builds have read the table; the journal, which says what a restart has to build, has its
             // generation as BUILDING
             ShardCommitData first = new ShardCommitData(nonce, FormatVersion.V1_0, IndexJournal.FIRST_GENERATION,
-                                                        pathIndexes, id, List.of(), ShardRole.SERVING, slice,
-                                                        splitFactor, declared, bootCounter, 0);
+                                                        pathIndexes, valuePaths, id, List.of(), ShardRole.SERVING,
+                                                        slice, splitFactor, declared, bootCounter, 0);
             Path data = dataDirectory.location.toPath();
             // counted before it opens, so that its engine takes its share of the buffer space from the start
             node.opened(directory, data);

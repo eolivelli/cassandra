@@ -115,6 +115,8 @@ public class RandomQueriesTest
                                             ".x", "a.0.b", "a.b.c", "c.a.b.0", "x", VECTOR_PATH, "v.0", LONG_NAME,
                                             "a." + LONG_NAME, COLLIDING, COLLIDING_TOO };
     private static final String[] DEDICATED = { "a", "b", "c", "a.b", "b.c", "x", "a.b.c", LONG_NAME, COLLIDING };
+    /** Those of {@link #PATHS} that a document index accepts, and the parent of a vector. */
+    private static final String[] VALUE_PATHS = { "a", "b", "c", "a.b", "b.c", "a&.b", ".x", "x", LONG_NAME };
     private static final String[] NUMBERS = { "0", "-0", "5", "5.0", "-1", "0.1", "-0.1", "1e2", "1.5",
                                               "9007199254740992", "9007199254740993", "-9007199254740993",
                                               "9223372036854775807", "9223372036854775806", "9223372036854775808",
@@ -204,7 +206,8 @@ public class RandomQueriesTest
                     for (Row row : shard.rows)
                     {
                         check(seed, text, parsed, query, row, coverage);
-                        checkUndecided(seed, text, parsed, query, undecided, row, index.maxExactBytes, coverage);
+                        checkUndecided(seed, text, parsed, query, undecided, row, index.maxExactBytes,
+                                       index.valuePaths, coverage);
                         assertThat(DescriptionMatcher.matches(forMatcher, row.document))
                         .as("seed %d: %s on %s", seed, text, row.description)
                         .isEqualTo(DescriptionMatcher.matches(query, row.document));
@@ -307,7 +310,8 @@ public class RandomQueriesTest
 
     /** The undecided documents are candidates, and the others are accepted. */
     private static void checkUndecided(int seed, String text, Parsed parsed, QueryDescription query,
-                                       QueryDescription undecided, Row row, int maxExactBytes, Coverage coverage)
+                                       QueryDescription undecided, Row row, int maxExactBytes,
+                                       List<String> valuePaths, Coverage coverage)
     {
         String description = "seed " + seed + ": " + text + " on " + row.description;
         boolean isCandidate = DescriptionMatcher.matches(query, row.document);
@@ -324,7 +328,8 @@ public class RandomQueriesTest
                 coverage.undecided++;
                 return;
             }
-            assertThat(FilterSemantics.hasLongString(parsed.filter, parsed.ids, row.root, row.key, maxExactBytes))
+            assertThat(FilterSemantics.hasLongString(parsed.filter, parsed.ids, row.root, row.key, maxExactBytes,
+                                                     valuePaths))
             .as(description).isTrue();
             coverage.undecidedStrings++;
         }
@@ -478,12 +483,18 @@ public class RandomQueriesTest
         private final Projection projection;
         private final AbstractType<?> keyType;
         private final int maxExactBytes;
+        private final List<String> valuePaths;
         private final String[] strings;
         private final List<String> keyLiterals = new ArrayList<>();
         private final List<Shard> shards = new ArrayList<>();
 
-        private Index(QueryBuilder builder, Projection projection, AbstractType<?> keyType, int maxExactBytes)
+        private Index(QueryBuilder builder,
+                      Projection projection,
+                      AbstractType<?> keyType,
+                      int maxExactBytes,
+                      List<String> valuePaths)
         {
+            this.valuePaths = valuePaths;
             this.builder = builder;
             this.projection = projection;
             this.keyType = keyType;
@@ -543,9 +554,12 @@ public class RandomQueriesTest
                     sortPaths.add(new SortPath(NONCE, path));
             }
             settings.sortPaths(sortPaths);
+            List<String> valuePaths = random.nextBoolean() ? someOf(random, VALUE_PATHS) : List.of();
+            valuePaths = valuePaths.stream().filter(projection::hasPath).collect(Collectors.toList());
+            settings.valuePaths(valuePaths);
             DocumentSettings built = settings.build();
 
-            Index index = new Index(new QueryBuilder(built), projection, keyType, maxExactBytes);
+            Index index = new Index(new QueryBuilder(built), projection, keyType, maxExactBytes, valuePaths);
             projection.checkPaths();
             for (int i = 0; i < SHARDS; i++)
                 index.shards.add(index.shard(random, built, declared, isSmall));
@@ -818,7 +832,7 @@ public class RandomQueriesTest
             if (random.nextInt(10) == 0)
                 return idCondition(random);
             String path = quote(PATHS[random.nextInt(PATHS.length)]);
-            switch (random.nextInt(17))
+            switch (random.nextInt(20))
             {
                 case 0:
                     return path + ':' + literal(random);
@@ -858,6 +872,11 @@ public class RandomQueriesTest
                     String string = strings[random.nextInt(strings.length)];
                     return path + (random.nextBoolean() ? ":{\"$ne\":" + string + '}' : ":{\"$nin\":[" + string + "]}");
                 }
+                case 17:
+                case 18:
+                case 19:
+                    return quote(VALUE_PATHS[random.nextInt(VALUE_PATHS.length)]) + ":{\"$hasValue\":"
+                           + literal(random) + '}';
                 case 15:
                 case 16:
                     return path + ":{\"$wildcard\":" + quote(pattern(random)) + '}';
