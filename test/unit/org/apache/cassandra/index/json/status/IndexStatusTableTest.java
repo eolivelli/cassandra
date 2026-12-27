@@ -16,7 +16,10 @@
 
 package org.apache.cassandra.index.json.status;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.After;
@@ -41,6 +44,12 @@ import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
+import org.apache.cassandra.index.json.lifecycle.IndexOptions;
+import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.jboss.byteman.contrib.bmunit.BMRule;
@@ -234,6 +243,59 @@ public class IndexStatusTableTest extends CQLTester
         assertThat(row("docs").getString("reason")).contains("nodetool rebuild_index");
         rebuild("docs");
         awaitState("docs", "built");
+    }
+
+    /** The numbers are those of the document index of the table, whose shards they count. */
+    @Test
+    public void testIndexThatLostTheDocuments() throws Throwable
+    {
+        createRows();
+        // the id of an index is made from its name, and the lowest one has the documents
+        boolean isOrdered = UUID.nameUUIDFromBytes("doc_a".getBytes())
+                                .compareTo(UUID.nameUUIDFromBytes("doc_b".getBytes())) < 0;
+        String winner = isOrdered ? "doc_a" : "doc_b";
+        String loser = isOrdered ? "doc_b" : "doc_a";
+        injectIndex(loser, Map.of());
+        awaitState(loser, "built");
+        injectIndex(winner, Map.of());
+        awaitState(winner, "built");
+        assertThat(row(winner).getInt("pending_ranges")).isZero();
+        assertThat(row(winner).getLong("placeholders")).isZero();
+        assertState(loser, "failed", false);
+        UntypedResultSet.Row lost = row(loser);
+        assertThat(lost.getString("reason")).contains("drop this index");
+        assertThat(lost.has("progress")).isFalse();
+        assertThat(lost.has("pending_ranges")).isFalse();
+        assertThat(lost.has("placeholders")).isFalse();
+    }
+
+    /** As the other nodes add it during an upgrade. */
+    @Test
+    public void testPathIndexOfALaterRelease() throws Throwable
+    {
+        createRows();
+        createDocumentIndex();
+        awaitState("docs", "built");
+        injectIndex("later", Map.of("path", "a", "index_analyzer", "standard", "query_analyzer", "standard"));
+        assertState("later", "building", false);
+        assertThat(row("later").getString("reason")).contains("does not support analyzers");
+        assertThat(row("docs").has("reason")).isFalse();
+    }
+
+    /** Adds an index to the table without the checks of {@code CREATE INDEX}, as another node can. */
+    private void injectIndex(String name, Map<String, String> added)
+    {
+        TableMetadata table = currentTableMetadata();
+        Map<String, String> options = new HashMap<>(added);
+        options.put("class_name", "JsonIndex");
+        options = IndexOptions.complete(options, DocumentLimits.builder().build(), Integer.MAX_VALUE);
+        options.put("target", "doc");
+        IndexMetadata index = IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM, options);
+        TableMetadata updated = table.unbuild().indexes(table.indexes.with(index)).build();
+        Schema.instance.transform(schema -> {
+            KeyspaceMetadata keyspace = schema.getNullable(updated.keyspace);
+            return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(updated)));
+        }, false);
     }
 
     @Test

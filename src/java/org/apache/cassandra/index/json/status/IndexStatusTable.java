@@ -156,7 +156,9 @@ public final class IndexStatusTable extends AbstractVirtualTable
         options.remove(IndexTarget.CUSTOM_INDEX_OPTION_NAME);
         options.remove(IndexTarget.TARGET_OPTION_NAME);
         String path = options.get(IndexOptions.PATH);
-        LiveShards shards = documents == null ? null : documents.lifecycle().shards();
+        // the shards of the table are not those of an index that is not its document index
+        boolean hasShards = documents != null && (path != null || index == documents);
+        LiveShards shards = hasShards ? documents.lifecycle().shards() : null;
         BuildProgress builds = null;
         if (shards != null)
             builds = path == null ? shards.builds().progress() : shards.pathBuilds();
@@ -165,6 +167,8 @@ public final class IndexStatusTable extends AbstractVirtualTable
         boolean built = table.indexManager.isIndexQueryable(index);
         boolean queryable = built && documents != null && table.indexManager.isIndexQueryable(documents);
         String failure = index.status().failure();
+        IndexOptions known = index.lifecycle().view().options();
+        String laterFeature = known == null ? null : known.laterFeature();
         String state;
         String reason = null;
         if (built)
@@ -181,6 +185,8 @@ public final class IndexStatusTable extends AbstractVirtualTable
         // a build of what a node has received can fail beside an index that is built
         if (!built && failure != null)
             reason = failure;
+        else if (laterFeature != null)
+            reason = "This release does not support " + laterFeature + ", and never builds the index";
         else if (path != null && built && !queryable)
             reason = "The document index of the table cannot be queried";
         else if (path != null && built)
