@@ -450,6 +450,15 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
   a number in another needs nothing special. An unrepresentable number is in no block but `X`. A `$uuid` or an
   `$objectId`, in a document or as an operand, is a string for both: it equals the string of its text in lower case and
   is ordered as that string.
+- **Two bounds on one path are one range.** The `$gt`, `$gte`, `$lt` and `$lte` of one conjunction on one path, with
+  operands of one type, are one `R` on the intersection of their ranges, `_id` included: `{"a": {"$gte": 1, "$lt": 5}}`
+  reads the values between 1 and 5, not two halves of the field to intersect, and is estimated at its matches. No match
+  is lost: a document has one value at a path (of a name given twice the last one wins,
+  [section 4.3](02-DOCUMENT-MODEL.md)), and an ordered operator compares that value and not the elements of an array
+  (table below, section 5.8), so a document that the matcher accepts has a value inside every range. `[0, 10]` passes
+  neither bound of the example. Bounds of two types stay two clauses, which no document satisfies; an empty
+  intersection selects nothing. Ranges in a disjunction, in two groups or inside an `$elemMatch` are not joined here:
+  section 5.8 joins those on one element in its own way.
 - **Capped strings.** A literal **shorter** than `max_exact_bytes` equals a term only when the whole strings are equal,
   so `V`, `E` and exclusive range bounds are exact. A longer or equal literal is replaced by its prefix: `V` and `E`
   then give false candidates, and a range bound becomes inclusive.

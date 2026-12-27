@@ -76,10 +76,16 @@ replica deserializes it.
   count of the most selective clause (document frequency or point count; a range or a set of terms is estimated by the
   bounded walk of [section 5.3](03-CQL.md), because Lucene's own estimate for it is the size of the field; a pattern by
   a sample of values, and a filter with one on a catch-all path or in a `$word` has no estimate, [sections 5.6,
-  5.7](03-CQL.md); a `$phrase` by its rarest word). It is computed on the 8 largest local segments and scaled by the
-  documents, and kept for 10 seconds per table and filter, so the pages of a query share it. A coordinator with no local
-  shards for the table (another datacenter, a coordinator-only node, an index being built) has no estimate and uses one
-  round (section 10.3).
+  5.7](03-CQL.md); a `$phrase` by its rarest word). Two bounds on one path are one range, [section 5.3](03-CQL.md):
+  estimated apart, each would count the whole side of the field that it leaves open. It is computed on the 8 largest
+  segments of a shard and scaled by the documents, one shard after the other. A shard has the keys of a slice of the ring, so what it finds is scaled to the
+  documents of the node: no other shard is asked once that is below the page, which already means one round (section
+  10.3), or once 32 matches are found. The estimate is kept for 10 seconds per table and filter, so the pages of a query
+  share it. A coordinator with no local shards for the table (another datacenter, a coordinator-only node, an index
+  being built) has no estimate and uses one round (section 10.3). **The estimate can be wrong**: when the matches are in
+  a few partitions, the shards asked have more or fewer of them than their share, and this node than its own. It decides
+  only how many ranges are asked at once: too high a number costs more rounds, too low a one asks replicas for rows that
+  the page does not need. The rows of the answer never depend on it.
 
 ### 10.2 Point reads
 
