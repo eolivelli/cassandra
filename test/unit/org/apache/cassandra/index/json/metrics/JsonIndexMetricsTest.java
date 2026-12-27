@@ -84,6 +84,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "Gaps",
                                                             "IncompleteAnswers",
                                                             "MatchFailures",
+                                                            "Placeholders",
                                                             "Pressure",
                                                             "QueueDelay",
                                                             "QueueUsedPercent",
@@ -109,7 +110,7 @@ public class JsonIndexMetricsTest extends CQLTester
     private static final Pattern NOT_IN_THIS_RELEASE =
         Pattern.compile("(Truncated|Late|AnalysisCut|Recheck)Documents|GapAge|GapsNeedRestart|MergeRateUsedPercent|" +
                         "BarrierWait|PendingSSTables(Age)?|UnindexedPercent|ShardsNeedOperator|PausedShards|" +
-                        "ShardLimitReached|NotOwnedBytes|Placeholders|Journal(WriteFailures|Copies)|" +
+                        "ShardLimitReached|NotOwnedBytes|Journal(WriteFailures|Copies)|" +
                         "OrphanedDirectories|PurgeSuspended|GenerationBuildPaused|Build(Progress|Stalled)|" +
                         "FreeSpaceMargin|BudgetUsedPercent|ReaderStateBytes|LiveDocsBytes|MappedFiles|" +
                         "Queries(Failed)?|DegradedReads|StaleEntriesNotRepaired|Status(EntriesOmitted|NotSent)|" +
@@ -406,7 +407,8 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("BuildFailures", 11L),
                                                      Map.entry("UnindexedRanges", 12L),
                                                      Map.entry("RowsReadByBuilds", 13L),
-                                                     Map.entry("StartupRebuilds", 14L));
+                                                     Map.entry("StartupRebuilds", 14L),
+                                                     Map.entry("Placeholders", 15L));
             for (String name : values.keySet())
                 assertThat(gauge(name, "values")).as(name).isZero();
             open.set(new FixedValues());
@@ -557,6 +559,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public long startupRebuilds()
         {
             return 14;
+        }
+
+        @Override
+        public long placeholders()
+        {
+            return 15;
         }
 
         @Override

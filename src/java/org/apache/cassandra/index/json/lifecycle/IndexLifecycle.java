@@ -1097,10 +1097,7 @@ public final class IndexLifecycle
     {
         LiveShards open = shards;
         if (open != null)
-        {
-            open.builds().close();
-            open.pathIndexes().close();
-        }
+            open.stopBackground();
     }
 
     /**

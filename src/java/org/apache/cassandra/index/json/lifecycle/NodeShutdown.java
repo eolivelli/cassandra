@@ -36,6 +36,7 @@ import org.apache.cassandra.index.json.read.NodeSearches;
 import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.write.IndexerPool;
 import org.apache.cassandra.index.json.write.NodeFlushes;
+import org.apache.cassandra.index.json.write.PlaceholderRefresh;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.ExecutorUtils;
@@ -211,6 +212,7 @@ final class NodeShutdown
                                    NodeFlushes::stopNode,
                                    NodeSearches::stopNode,
                                    TableBuilds::stopNode,
+                                   PlaceholderRefresh::stopNode,
                                    LiveShards::stopNode);
         for (Stop stop : stops)
             run(() -> threads.addAll(stop.run()));

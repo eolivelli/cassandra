@@ -437,7 +437,10 @@ public class StartupShardsTest extends CQLTester
         return to;
     }
 
-    /** The documents of rows that no sstable has are placeholders, before anything replays the commit log. */
+    /**
+     * The documents of rows that no sstable has are placeholders, before anything replays the commit log. Once the node
+     * has started they are made from the rows, or removed.
+     */
     @Test
     public void testDocumentsThatWereNotFlushed() throws Throwable
     {
@@ -454,6 +457,10 @@ public class StartupShardsTest extends CQLTester
         assertThat(opened.startupRebuilds()).isZero();
         assertThat(documents(QueryDescription.everyDocument())).isEqualTo(ROWS + 3);
         assertThat(documents(QueryDescription.marked(Fields.REINDEX))).isEqualTo(3);
+        build();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> documents(QueryDescription.marked(Fields.REINDEX)) == 0);
+        assertThat(documents()).isEqualTo(ROWS + 3);
     }
 
     /** Without a journal nothing says what the shards lack. */

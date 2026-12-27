@@ -82,6 +82,7 @@ import org.apache.cassandra.index.json.shard.TableEngineSettings;
 import org.apache.cassandra.index.json.write.IndexWrites;
 import org.apache.cassandra.index.json.write.IndexerPool;
 import org.apache.cassandra.index.json.write.NodeFlushes;
+import org.apache.cassandra.index.json.write.PlaceholderRefresh;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableFlushes;
@@ -146,6 +147,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private final Unrecorded unrecorded;
     private final TableBuilds builds;
     private final PathIndexes pathIndexes;
+    private final PlaceholderRefresh placeholders;
     private final TableEngineSettings settings;
     private volatile DocumentSettings documents;
     private final NodeShards node;
@@ -177,6 +179,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                        Unrecorded unrecorded,
                        TableBuilds builds,
                        PathIndexes pathIndexes,
+                       PlaceholderRefresh placeholders,
                        TableEngineSettings settings,
                        DocumentSettings documents,
                        NodeShards node,
@@ -199,6 +202,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         this.unrecorded = unrecorded;
         this.builds = builds;
         this.pathIndexes = pathIndexes;
+        this.placeholders = placeholders;
         this.settings = settings;
         this.documents = documents;
         this.node = node;
@@ -380,8 +384,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             pathIndexes.hold();
         }
         return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, journal, queues, refreshes,
-                              flushes, records, sstables, unrecorded, builds, pathIndexes, settings, documents, node,
-                              writes, isResumed, rebuilt);
+                              flushes, records, sstables, unrecorded, builds, pathIndexes,
+                              new PlaceholderRefresh(queues, table.getPartitioner()), settings, documents, node, writes,
+                              isResumed, rebuilt);
     }
 
     /** Creates the shards of one opening. */
@@ -491,6 +496,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     {
         builds.start();
         pathIndexes.start();
+        placeholders.start();
     }
 
     /**
@@ -571,6 +577,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         else if (coverage == TableBuilds.Coverage.IGNORED)
             builds.unbuilt().addIncomplete(tokens);
         builds.buildSSTablesLeft(List.of(sstable), coverage);
+    }
+
+    @Override
+    public long placeholders()
+    {
+        return placeholders.placeholders(TokenIntervals.ALL);
     }
 
     @Override
@@ -689,13 +701,22 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     /**
+     * Ends the builds and the reads of the placeholders, and starts none from now on. Waits for nothing.
+     */
+    void stopBackground()
+    {
+        builds.close();
+        pathIndexes.close();
+        placeholders.close();
+    }
+
+    /**
      * Starts no build, refresh, write, flush wait or commit from now on, and drops the queued entries; waits for
      * nothing.
      */
     private void stop()
     {
-        builds.close();
-        pathIndexes.close();
+        stopBackground();
         refreshes.close(0, TimeUnit.NANOSECONDS);
         writes.close();
         queues.close();

@@ -60,8 +60,7 @@ import static org.apache.cassandra.index.json.journal.ModelTokens.POINTS;
  * <li>a replay of the records from an earlier checkpoint gives the state in memory;</li>
  * <li>every row of the base table is in the document of its shard, or under a pending entry or a gap of that target,
  * for the serving generation and for each shard being built, in every view while a switch waits; a
- * document without a row only in the two cases that the design allows, and of an epoch that a startup leaves open
- * (the placeholders that refresh them are left out);</li>
+ * document without a row only in the two cases that the design allows;</li>
  * <li>the undo of a switch gives what a replay without it gives;</li>
  * </ul>
  * after a crash that every live sstable that the journal read names, and every sstable it proves was live, is known,
@@ -3244,18 +3243,15 @@ final class JournalModel
             vanished = isDurable(disk.get(vanishing), lastRead) ? disk.get(vanishing) : null;
         else if (!isEverythingKept)
             vanished = pickVanished(disk, checkpointSequence, lastRead);
+        // its documents are then placeholders after the startup
+        boolean isVanishedOfOpenEpoch = false;
         if (vanished != null)
         {
             disk.remove(vanished.id);
-            // its documents stay when its flush leaves its epoch open, whose documents a startup turns into
-            // placeholders (left out)
-            boolean isOfOpenEpoch = false;
             for (EpochInfo info : epochs.values())
-                isOfOpenEpoch |= info.table == vanished && !isEndedAtRestart(info, lastRead, disk);
+                isVanishedOfOpenEpoch |= info.table == vanished && !isEndedAtRestart(info, lastRead, disk);
             if (vanished.isAdded && (vanished.builtSequence == 0 || vanished.builtSequence > lastRead))
                 count("sstables of an add removed offline, unread by a durable built");
-            if (isOfOpenEpoch)
-                removed.add(new Removed(vanished, Long.MAX_VALUE));
             count("sstables removed offline");
             log("sstable " + vanished.id + " vanishes");
         }
@@ -3395,7 +3391,29 @@ final class JournalModel
                     markDropped(shard, epoch, shard.slice());
             }
         }
+        if (isVanishedOfOpenEpoch)
+            refreshPlaceholders(vanished);
         return true;
+    }
+
+    /**
+     * The documents that the replay has not written again, of a table lost with its epoch open, are made from the base
+     * rows. A crash before they are committed leaves placeholders, which the next startup has refreshed: the same.
+     */
+    private void refreshPlaceholders(Table lost)
+    {
+        for (PhysicalShard shard : shards.values())
+        {
+            for (int p = shard.from; p <= shard.to; p++)
+            {
+                // of its version, or of an older one of its epoch
+                if (shard.docs[p] > lost.rows[p] || shard.docs[p] <= base(p))
+                    continue;
+                shard.docs[p] = base(p);
+                shard.committed[p] = base(p);
+                count("placeholders refreshed");
+            }
+        }
     }
 
     /**

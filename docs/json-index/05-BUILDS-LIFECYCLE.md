@@ -1063,7 +1063,8 @@ answers as soon as nothing is pending that it waits for.
   Those of an import that were moved are live, and are built.
 - *Directories.* The files of a shard emptied are deleted. Those of a shard that cannot be read, that the journal does
   not name, or that is an older copy, go to `orphaned/`, where nothing deletes them yet.
-- *Documents of an open epoch whose write the commit log has lost* stay placeholders until the next write of their key.
+- *Documents of an open epoch whose write the commit log has lost* are placeholders until the background task of
+  [section 6.5](04-WRITE-PATH.md), which starts after the replay, has read their rows again.
 - *An index opened on a node that has started* begins from empty files: writes have reached the table without it.
 
 Whether the index is queryable does not depend on the state of the generation in the journal. While the journal is

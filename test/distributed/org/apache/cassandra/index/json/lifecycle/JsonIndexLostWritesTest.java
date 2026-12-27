@@ -31,7 +31,6 @@ import org.apache.cassandra.index.json.fault.NodeCrash;
 import org.apache.cassandra.index.json.write.ShardQueue;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
-import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -68,8 +67,8 @@ public class JsonIndexLostWritesTest extends JsonIndexCrashTester
             node.startup();
             rows.clear();
             rows.putAll(durable);
-            // not the count: it reads no row, and has the documents of the lost writes
-            assertRows(cluster, 1, ONE);
+            // the count reads no row: it is right once the documents of the lost writes are gone
+            assertAnswers(cluster);
             assertNoRebuild(node);
         }
     }
