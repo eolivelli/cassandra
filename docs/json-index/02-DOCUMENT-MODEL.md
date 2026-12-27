@@ -136,6 +136,20 @@ The indexer builds a parsed tree, at most `max_document_bytes` of text: duplicat
 the hashes and the analyzers need the whole document. Nothing is emitted while parsing. The content of a top-level
 `_id` is parsed and checked, but it is not in the tree. The size of a tree is in [section 6.3](04-WRITE-PATH.md).
 
+**Paths that are not indexed** ([section 5.1](03-CQL.md), `indexed_paths` and `excluded_paths`) are left out of the tree
+too, while the text is parsed: the validation, the walk of section 4.5, the hashes, the sort keys, the path indexes and
+the matcher all use that tree, so they agree without a rule of their own, and an excluded value costs its parsing only.
+What is parsed is checked as a whole: JSON syntax, 1,000 nested levels, duplicate members, lone surrogates and the
+number of values.
+
+- An excluded member of an object is not in it, also when the object is in an array. The elements of an array keep their
+  positions.
+- With `indexed_paths`, an object on the way to an indexed path is in the tree with the members that lead there, and has
+  no term and no dedicated field, since no query can name it; it counts for the limits. A scalar on the way is not in
+  the tree. Neither is an array, unless an entry goes on with a position, `tags.0` or `tags.0.name`: then the array at
+  `tags` is in it as a whole, so that a filter on the position compares all that is there.
+- Whether an object is an extended value is decided on the object as it is written, with its excluded members.
+
 **Model.** Arrays are **not** traversed implicitly: an object inside an array has the path `a.0.b`, never `a.b`.
 Ranges and sort apply to the value at the exact path. A condition on some element of an array is `$elemMatch`
 ([section 5.8](03-CQL.md)), which uses these paths. For the value at path `p`:
@@ -361,7 +375,8 @@ the index options at creation, with the Data API's definitions and defaults wher
   `$` names, extended values and unrepresentable numbers do, except under `$vector`, which is reserved.
 - `max_path_length` applies to every member but those under `_id`, reserved and vector paths included. An empty name
   counts 0, its dot counts 1. For a member of the root the term of rule 1 below is "cut below" the root.
-- A top-level `_id` is not counted at all, nor anything inside it, except in `max_parsed_values`.
+- A top-level `_id` is not counted at all, nor anything inside it, except in `max_parsed_values`. A value that is not
+  indexed is not either, nor is it checked: only `max_document_bytes` and `max_parsed_values` see it.
 - With these ranges and those of [section 5.1](03-CQL.md) no term can reach Lucene's limit of 32,766 bytes: the longest
   is a capped string, 8,192 bytes plus 18, and below arrays, when it is all U+0000, 16,384 plus 19 and at most 3 for
   each level of `max_depth`. Paths over 64 bytes are hashed in terms (section 4.7). Analyzed tokens are limited in the

@@ -130,12 +130,49 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   an unquoted one is lower-cased: with the tables `docs` and `"Docs"`,
   `CREATE CUSTOM INDEX IF NOT EXISTS Docs_idx ON "Docs" ...` finds `docs_idx`, the index of the other table, succeeds
   and creates nothing.
-- **No path can be left out of the index.** `max_paths` and `dedicated_paths` only choose the fields that a path goes
-  to; every path is indexed, and counts for the limits of [section 4.5](02-DOCUMENT-MODEL.md).
+- **`indexed_paths` or `excluded_paths`** say which paths of the documents the index has; without them it has every
+  path (`max_paths` and `dedicated_paths` only choose the fields that a path goes to). An index has one of the two, not
+  both, and like the other options they never change: another list is another index.
+
+  | Option | Indexed |
+  | :--- | :--- |
+  | none, or `'indexed_paths': '*'` | every path |
+  | `'indexed_paths': 'name, address.city'` | `name`, `address.city`, everything below them, and the fields that start with `$` |
+  | `'excluded_paths': 'notes, address.geo'` | every path but `notes`, `address.geo` and everything below them |
+  | `'excluded_paths': '*'` | the fields that start with `$` |
+
+  - An entry covers everything below it, and the elements of an array are at the path of the array: `address.geo` also
+    excludes that member of each object of an array `address`. Of two entries of which one is below the other, the
+    shorter one counts.
+  - `_id` is accepted in both lists and changes nothing: it is the partition key, and is queried in every index.
+    `$vector`, `$vectorize` and `$lexical` have their existence term unless `excluded_paths` names them, as in the Data
+    API: a non-empty `allow` adds the three to the list, `deny: ["*"]` keeps them, and another `deny` leaves out those
+    that it names.
+  - **An excluded value is one that the document does not have**, for everything the index does: it has no term, no sort
+    key and no part in the hash of a container around it, and the matcher compares the documents without it. So
+    `{"address": {"street": "x"}}` finds a document whose address has that street and an excluded `geo`, and
+    `{"address": {}}` one whose address has nothing but a `geo`.
+  - **What is not indexed cannot be named**: a filter of any operator, `$exists` and `$size` included, or a sort on such
+    a path is an error, never an empty answer. So is a literal with an excluded member, `{"address": {"geo": ...}}`,
+    also in an `$in`, `$nin` or `$all`: no document would be equal to it.
+  - With `indexed_paths`, a path **above** an entry is not indexed: with `address.city`, a filter on `address` is an
+    error. With `excluded_paths` it is, without the members that are excluded.
+  - **An all-digit segment** is a position or the name of a member, as in a query. With `excluded_paths`, a path of a
+    query is an error when one of its readings, position or name, is excluded: with `address.geo`, `address.0.geo` is.
+    With `indexed_paths` it must be in the list as it is written: with `address.city`, neither `address.0.city` nor any
+    other path through an array at `address` is indexed; with `tags.0`, a filter on `tags.0` or below it finds arrays
+    and objects, and one on `tags` or `tags.1` is an error. An array of which a position is in the list is indexed as a
+    whole, so the limits bind on all of it.
+  - **The limits of [section 4.5](02-DOCUMENT-MODEL.md) do not bind on excluded values**, nor do the rules on `$` names,
+    extended values and unrepresentable numbers. Those of the text as a whole do: `max_document_bytes`,
+    `max_parsed_values`, which bounds the memory of the parser, valid JSON of at most 1,000 nested levels, no duplicate
+    member and no lone surrogate.
+  - A path of `sort_paths` or `dedicated_paths`, and the `path` of a path index with `sortable` or `dimension`, must be
+    indexed: `CREATE INDEX` refuses it otherwise.
 - `CREATE INDEX` of a path index that needs a generation gives a client warning when the cluster has several
   datacenters and `system_distributed` does not use `NetworkTopologyStrategy` ([section 9.4](05-BUILDS-LIFECYCLE.md)).
 
-**Path lists** (`sort_paths`, `dedicated_paths`, `value_paths`, `path`):
+**Path lists** (`sort_paths`, `dedicated_paths`, `value_paths`, `indexed_paths`, `excluded_paths`, `path`):
 
 - entries are separated by commas; spaces around an entry are dropped; an empty entry is an error;
 - an entry is a path in the escaped form of section 5.2, with three more escapes, valid only in options: `&,` a
@@ -145,6 +182,12 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - `sort_paths`, `dedicated_paths` and `value_paths` accept no all-digit segment, no `_id`, and no segment starting with
   `$`; `path` accepts `$lexical` (analyzer) and `$vector` (vector index) besides. The `path` of a wildcard index, or of
   an index with `values`, follows the rule of `dedicated_paths`. A path of `value_paths` may be in any other list too;
+- `indexed_paths` and `excluded_paths` accept all-digit segments, `_id`, and `$vector`, `$vectorize` and `$lexical`
+  alone in their entry; no other entry may start with `$`. They also accept a path that no valid document has, which
+  changes nothing: below `_id`, with a later segment that starts with `$`, or over `max_depth` or `max_path_length`. `*`
+  is accepted as the only entry; `'indexed_paths': '*'` is the default, and the schema does not keep it. An empty list is
+  an error whose text gives the two alternatives: omit the option to index every path, or use `'excluded_paths': '*'` to
+  index none;
 - the schema keeps each list in its **normalized form**: the entries in the order of the statement, separated by a comma
   and a space, escaped where the rules above need it and nowhere else. A list that was not given is absent. This is what
   a client reads, in the map `options` of `system_schema.indexes`, in the metadata of the drivers and in `DESCRIBE`:
@@ -311,6 +354,7 @@ segment. The path `""` is an error. A segment that starts with `$` is an error, 
 | `$vector`, `$vectorize`, and the path of an existing vector index | `$exists` |
 | `$lexical` | `$exists`; `$match`, `$phrase` and `$word` with a path index on it |
 | any path below one of them | nothing |
+| a path that `indexed_paths` or `excluded_paths` leaves out (section 5.1) | nothing |
 | `_id` | section 5.4; nothing below it |
 
 **Limits**, checked by the coordinator:
@@ -1797,19 +1841,26 @@ Differences from the Data API:
   - strings longer than 1024 bytes are indexed by prefix and checked by the matcher; the Data API rejects strings
     over 8,000 bytes;
   - `max_document_bytes` counts bytes; the Data API counts characters;
-  - `max_properties` counts the whole document, as the Data API does; its additional limit of 1,000 per object is not
-    applied;
+  - `max_properties` counts the members of the whole document that are indexed, as the Data API does; its additional
+    limit of 1,000 per object is not applied;
   - `max_indexed_values` (10,000, array elements included) is an additional limit: the Data API bounds properties
     and array lengths only;
   - `max_parsed_values` (100,000, the content of `_id`, reserved fields and vectors included) is another: it bounds the
     memory of a parsed document;
   - a text with more tokens than `max_analyzed_tokens` is accepted (section 5.5).
-- **`indexing` allow and deny.** The index has no such list and indexes every path. The Data API applies it itself to the
-  paths of filters and sorts, and refuses those that are not indexed. Two differences are left:
-  - equality and `$in` on a sub-document compare the **whole** object, the members that `indexing` leaves out included;
-    super shredding compares only its indexed members;
-  - the limits of a document (`max_array_length` and the others) bind on every path, also on one that `indexing` leaves
-    out: an array of 1,010 elements there is refused, and accepted with super shredding.
+- **`indexing` allow and deny** are the options `indexed_paths` and `excluded_paths` (section 5.1), with the same
+  answers: equality and `$in` on a sub-document compare its indexed members, and an array of any length is accepted where
+  it is not indexed. Five differences are left:
+  - a path with a position is refused when one of its readings is denied, `a.0.b` with `a.b` denied, `a.0.1` with `a.1`
+    denied. Super shredding accepts the filter: on `a.0.b` it finds nothing, on `a.0.1` it finds the elements;
+  - the Data API counts the depth, the length of the paths and the names that start with `$` in the whole document, the
+    index only where it is indexed. The Data API checks a document first, so its clients see no difference;
+  - with `a.b` allowed, the Data API bounds the length of an array at `a`, of which the index has nothing;
+  - with `a.0` allowed, the Data API accepts a filter on `a.0.b`, but removes the members of the objects in an array
+    at `a` before it indexes them, dates included, so that `{"a": [{"b": 1}]}` is not found. The index finds it.
+    This was confirmed on a collection with super shredding: it is a defect of the Data API, not copied here;
+  - with `a.$date` denied, the Data API removes that member before it indexes the date at `a`, which is then not found.
+    For the index the entry changes nothing: a date is one value, without members.
 
 ### 15.1 How the Data API uses the index
 
@@ -1824,6 +1875,13 @@ document as one JSON column, with one document index, created with the option `'
   another path is always done in memory by the Data API, over the rows of the filter, as with super shredding. The list
   cannot change after the creation in the first release. The text of the expression must be the same on every page of the
   driver: a paging state is refused with another text, one that only formats the JSON differently included.
+- **`options.indexing`** of `createCollection` is passed as it is: the paths of `allow`, separated by commas, are the
+  option `indexed_paths`, those of `deny` are `excluded_paths`, `["*"]` is `*`. An empty `allow` or
+  `deny` means every path there: the option is omitted. The paths of the Data API are already
+  escaped for `.` and `&`; a comma, a `*` in a name, and a space at the start or the end of a name need the `&` of
+  section 5.1. `CREATE INDEX` accepts every list that the Data API does. With `sort.paths`, a path that the list leaves
+  out is an error of `CREATE INDEX` (section 5.1). The Data API refuses the paths that are not indexed itself, before
+  the index does; `_id` with `$eq` or `$in` is accepted by both also when it is not in the list.
 - **`countDocuments`** with a limit of n reads the keys of the filter with `LIMIT n + 1`: a row more than n means that
   there is more.
 - **Errors.** It recognises a refused document and a refused filter by the two beginnings of section 5.2. It speaks
@@ -1844,6 +1902,6 @@ The state on 26 December 2026, from 43 suites of integration tests of the Data A
 | :--- | :--- |
 | a feature that the index does not have: vector, `$vectorize`, reranking, `$lexical`, ranges on `_id` (added since) | 146 |
 | the environment of the run | 18 |
-| a difference by design: the two of `indexing` above | 3 |
+| `indexing` allow and deny, before the index had the lists | 3 |
 
 None is a wrong answer of the index.

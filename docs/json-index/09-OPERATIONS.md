@@ -215,6 +215,7 @@ Every limit and budget is configurable, except the constants listed near the end
 | Setting | Default |
 | :--- | :--- |
 | `sort_paths`, `value_paths`, `dedicated_paths` | none; at most 64 entries, 32 entries, and at most `cassandra.json_index.max_dedicated_paths` entries (a system property, 256 by default, read only by the coordinator of `CREATE INDEX`) ([section 5.1](03-CQL.md)) |
+| `indexed_paths`, `excluded_paths` | none: every path is indexed; one of the two at most, `*` or a list of paths ([section 5.1](03-CQL.md)) |
 | `id_format` | none; or `data_api`, for a partition key `tuple<tinyint, text>` ([section 5.1](03-CQL.md)) |
 | `max_paths` | 200 undeclared dedicated paths per shard; 0 to 1,000 |
 | `max_exact_bytes` | 1024; 64 to 8,192 |
