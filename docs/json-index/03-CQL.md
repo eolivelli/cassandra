@@ -480,7 +480,8 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
   section 5.8 joins those on one element in its own way.
 - **Capped strings.** A literal **shorter** than `max_exact_bytes` equals a term only when the whole strings are equal,
   so `V`, `E` and exclusive range bounds are exact. A longer or equal literal is replaced by its prefix: `V` and `E`
-  then give false candidates, and a range bound becomes inclusive.
+  then give false candidates, and a range bound becomes inclusive. A count reads the rows of the documents that match
+  or not by such a prefix ([section 11](06-READ-PATH.md)).
 - **Catch-all numbers and dates in ranges.** `_anyn` names the path by 63 bits of its hash, so a range on a catch-all
   path can have false candidates: the numbers or dates of another path whose hash starts with the same 63 bits. Such a
   pair is found with about 10^10 hashes.

@@ -49,7 +49,6 @@ import org.apache.cassandra.index.json.model.SpecialNames;
 import org.apache.cassandra.index.json.model.TypedValueEncoder;
 import org.apache.cassandra.index.json.query.Filter;
 import org.apache.cassandra.index.json.query.IdConditions;
-import org.apache.cassandra.index.json.query.IdValue;
 import org.apache.cassandra.index.json.query.Operator;
 
 /**
@@ -148,9 +147,6 @@ public final class QueryBuilder
     {
         private final Node filter;
         private final boolean withRechecked;
-        /** The documents with a mark that can make them undecided; null until it is needed. */
-        @Nullable
-        private volatile QueryDescription marked;
 
         private PreparedQuery(Node filter, boolean withRechecked)
         {
@@ -169,8 +165,9 @@ public final class QueryBuilder
 
         /**
          * The documents of {@link #bind} for which the index does not have what the filter asks: those that every query
-         * must look at, those that were not parsed, and those that match or not by a value that was cut. The matcher
-         * can also reject other candidates, as two long strings can have one term.
+         * must look at, those that were not parsed, and those that match or not by a value that was cut or by a long
+         * string, of which the index has the first bytes. The matcher accepts the others, but for a number or a date
+         * at a path whose hash starts as that of the path in the filter.
          *
          * @param paths as for {@link #bind}
          */
@@ -178,16 +175,12 @@ public final class QueryBuilder
         {
             if (!withRechecked)
                 return QueryDescription.noDocument();
-            QueryDescription marked = this.marked;
-            if (marked == null)
-            {
-                Set<Bytes> cuts = new LinkedHashSet<>();
-                cuts.add(CUT_AT_ROOT);
-                filter.addCuts(cuts);
-                marked = QueryDescription.or(List.of(RECHECKED_DOCUMENTS, QueryDescription.terms(Fields.CUTS, cuts)));
-                this.marked = marked;
-            }
-            // few documents have a mark, so the search starts from them
+            Union union = new Union();
+            union.add(RECHECKED_DOCUMENTS);
+            union.addTerm(Fields.CUTS, CUT_AT_ROOT);
+            filter.addMarked(union, paths);
+            QueryDescription marked = union.build();
+            // they are few in general, so the search starts from them
             QueryDescription candidates = QueryDescription.and(List.of(marked, bind(paths)));
             QueryDescription decided = QueryDescription.andNot(filter.bind(paths, false), NEVER_DECIDED);
             return QueryDescription.andNot(candidates, decided);
@@ -214,7 +207,7 @@ public final class QueryBuilder
             case CONDITION:
             {
                 Filter.Condition condition = (Filter.Condition) filter;
-                return isId(condition) ? new Fixed(idCondition(condition, ids))
+                return isId(condition) ? idNode(condition, ids)
                                        : new PathNode(Collections.singletonList(condition));
             }
             default:
@@ -253,8 +246,7 @@ public final class QueryBuilder
         for (Map.Entry<List<Object>, List<Filter.Condition>> entry : ranges.entrySet())
         {
             List<Filter.Condition> same = entry.getValue();
-            nodes.set(positions.get(entry.getKey()), isId(same.get(0)) ? new Fixed(idRange(same, ids))
-                                                                       : new PathNode(same));
+            nodes.set(positions.get(entry.getKey()), isId(same.get(0)) ? idRange(same, ids) : new PathNode(same));
         }
         return nodes.size() == 1 ? nodes.get(0) : new Group(true, nodes);
     }
@@ -289,13 +281,13 @@ public final class QueryBuilder
     private abstract static class Node
     {
         /**
-         * @param withUndecided whether the documents in which a value that the filter asks for may not be indexed are
-         * among them
+         * @param withUndecided whether the documents are among them that match or not by a value of which the index may
+         * not have all
          */
         abstract QueryDescription bind(DedicatedPaths paths, boolean withUndecided);
 
-        /** Adds the marks of those documents. */
-        abstract void addCuts(Set<Bytes> cuts);
+        /** Adds those documents, and maybe others. */
+        abstract void addMarked(Union union, DedicatedPaths paths);
     }
 
     /**
@@ -304,21 +296,35 @@ public final class QueryBuilder
     private static final class Fixed extends Node
     {
         private final QueryDescription query;
+        /** The same without the undecided documents. */
+        private final QueryDescription decided;
+        /** {@code null} when all are decided. */
+        @Nullable
+        private final QueryDescription marked;
 
         private Fixed(QueryDescription query)
         {
+            this(query, query, null);
+        }
+
+        private Fixed(QueryDescription query, QueryDescription decided, @Nullable QueryDescription marked)
+        {
             this.query = query;
+            this.decided = decided;
+            this.marked = marked;
         }
 
         @Override
         QueryDescription bind(DedicatedPaths paths, boolean withUndecided)
         {
-            return query;
+            return withUndecided ? query : decided;
         }
 
         @Override
-        void addCuts(Set<Bytes> cuts)
+        void addMarked(Union union, DedicatedPaths paths)
         {
+            if (marked != null)
+                union.add(marked);
         }
     }
 
@@ -343,10 +349,10 @@ public final class QueryBuilder
         }
 
         @Override
-        void addCuts(Set<Bytes> cuts)
+        void addMarked(Union union, DedicatedPaths paths)
         {
             for (Node member : members)
-                member.addCuts(cuts);
+                member.addMarked(union, paths);
         }
     }
 
@@ -378,15 +384,31 @@ public final class QueryBuilder
         }
 
         @Override
-        void addCuts(Set<Bytes> cuts)
+        void addMarked(Union union, DedicatedPaths paths)
         {
-            cuts.addAll(this.cuts);
+            for (Bytes cut : cuts)
+                union.addTerm(Fields.CUTS, cut);
+            Target target = new Target(this, dedicated(paths), true);
+            for (Filter.Condition condition : conditions)
+            {
+                for (JsonValue literal : condition.literals())
+                {
+                    if (isCapped(literal))
+                        addEquality(union, target, literal, true);
+                }
+            }
+        }
+
+        @Nullable
+        private DedicatedPath dedicated(DedicatedPaths paths)
+        {
+            return mayBeDedicated ? paths.find(condition.path()) : null;
         }
 
         @Override
         QueryDescription bind(DedicatedPaths paths, boolean withUndecided)
         {
-            DedicatedPath dedicated = mayBeDedicated ? paths.find(condition.path()) : null;
+            DedicatedPath dedicated = dedicated(paths);
             int way = (dedicated == null ? CATCH_ALL : dedicated.isBoth() ? BOTH : DEDICATED)
                       + (withUndecided ? 0 : WAYS);
             QueryDescription query = queries.get(way);
@@ -484,7 +506,8 @@ public final class QueryBuilder
             case EQ:
             {
                 Union union = new Union();
-                addEquality(union, target, literals.get(0), false);
+                if (target.withUndecided || !isCapped(literals.get(0)))
+                    addEquality(union, target, literals.get(0), false);
                 target.addCuts(union);
                 return union.build();
             }
@@ -492,11 +515,16 @@ public final class QueryBuilder
             {
                 Union union = new Union();
                 for (JsonValue literal : literals)
-                    addEquality(union, target, literal, true);
+                {
+                    if (target.withUndecided || !isCapped(literal))
+                        addEquality(union, target, literal, true);
+                }
                 target.addCuts(union);
                 return union.build();
             }
             case ALL:
+                if (!target.withUndecided && isAnyCapped(literals))
+                    return QueryDescription.noDocument();
                 return target.accepted(all(target, literals));
             case GT:
             case GTE:
@@ -522,8 +550,9 @@ public final class QueryBuilder
             }
             case NE:
             {
+                // a capped string is not certain, so it excludes nothing; those that have it are undecided
                 JsonValue literal = literals.get(0);
-                if (isCapped(literal))
+                if (target.withUndecided && isCapped(literal))
                     return target.validDocuments();
                 Union union = new Union();
                 addEquality(union, target, literal, false);
@@ -531,21 +560,17 @@ public final class QueryBuilder
             }
             case NOT_IN:
             {
-                // a capped string is not certain, so it excludes nothing
                 Union union = new Union();
                 for (JsonValue literal : literals)
                 {
-                    if (!isCapped(literal))
+                    if (!target.withUndecided || !isCapped(literal))
                         addEquality(union, target, literal, true);
                 }
                 return union.isEmpty() ? target.validDocuments() : target.validExcept(union.build());
             }
             case NOT_ALL:
-                for (JsonValue literal : literals)
-                {
-                    if (isCapped(literal))
-                        return target.validDocuments();
-                }
+                if (target.withUndecided && isAnyCapped(literals))
+                    return target.validDocuments();
                 return target.validExcept(all(target, literals));
             case NOT_EXISTS:
                 return target.validExcept(exists(target));
@@ -699,7 +724,7 @@ public final class QueryBuilder
             case UUID:
             case OBJECT_ID:
             {
-                TermRange range = new TermRange(null, null);
+                TermRange range = new TermRange(null, null, target.withUndecided);
                 for (Filter.Condition condition : ranges)
                 {
                     JsonValue literal = condition.literals().get(0);
@@ -716,7 +741,8 @@ public final class QueryBuilder
                     // inside the terms of the strings of the path, which come one after the other
                     byte[] hash = target.hash();
                     TermRange terms = new TermRange(TypedValueEncoder.catchAllStringsStart(hash),
-                                                    TypedValueEncoder.catchAllStringsEnd(hash));
+                                                    TypedValueEncoder.catchAllStringsEnd(hash),
+                                                    target.withUndecided);
                     for (Filter.Condition condition : ranges)
                     {
                         JsonValue literal = condition.literals().get(0);
@@ -809,7 +835,7 @@ public final class QueryBuilder
         return terms;
     }
 
-    private QueryDescription idCondition(Filter.Condition condition, IdConditions ids)
+    private Node idNode(Filter.Condition condition, IdConditions ids)
     {
         switch (condition.operator())
         {
@@ -817,15 +843,15 @@ public final class QueryBuilder
             case IN:
             {
                 Set<ByteBuffer> keys = ids.keys(condition);
-                return keys.isEmpty() ? QueryDescription.noDocument()
-                                      : QueryDescription.and(List.of(VALID_DOCUMENTS, keyTerms(keys)));
+                return new Fixed(keys.isEmpty() ? QueryDescription.noDocument()
+                                                : QueryDescription.and(List.of(VALID_DOCUMENTS, keyTerms(keys))));
             }
             case NE:
             case NOT_IN:
             {
                 Set<ByteBuffer> keys = ids.keys(condition);
-                return keys.isEmpty() ? VALID_DOCUMENTS
-                                      : validExcept(excludedKeys(keys, ids.excludedNumbers(condition)));
+                return new Fixed(keys.isEmpty() ? VALID_DOCUMENTS
+                                                : validExcept(excludedKeys(keys, ids.excludedNumbers(condition))));
             }
             case GT:
             case GTE:
@@ -842,14 +868,31 @@ public final class QueryBuilder
      *
      * @param ranges with bounds of one type
      */
-    private QueryDescription idRange(List<Filter.Condition> ranges, IdConditions ids)
+    private Node idRange(List<Filter.Condition> ranges, IdConditions ids)
+    {
+        QueryDescription query = idRange(ranges, ids, true);
+        if (ids.bound(ranges.get(0)).kind() != Kind.STRING)
+            return new Fixed(query);
+        List<Bytes> capped = new ArrayList<>(ranges.size());
+        for (Filter.Condition condition : ranges)
+        {
+            byte[] key = ids.bound(condition).utf8();
+            if (key.length >= maxExactBytes)
+                capped.add(Bytes.wrap(Encodings.stringTerm(key, maxExactBytes)));
+        }
+        return capped.isEmpty() ? new Fixed(query)
+                                : new Fixed(query, idRange(ranges, ids, false),
+                                            QueryDescription.terms(Fields.ID_STRING, capped));
+    }
+
+    private QueryDescription idRange(List<Filter.Condition> ranges, IdConditions ids, boolean withUndecided)
     {
         Kind kind = ids.bound(ranges.get(0)).kind();
         switch (kind)
         {
             case STRING:
             {
-                TermRange range = new TermRange(null, null);
+                TermRange range = new TermRange(null, null, withUndecided);
                 for (Filter.Condition condition : ranges)
                 {
                     byte[] key = ids.bound(condition).utf8();
@@ -1069,6 +1112,16 @@ public final class QueryBuilder
         }
     }
 
+    private boolean isAnyCapped(List<JsonValue> literals)
+    {
+        for (JsonValue literal : literals)
+        {
+            if (isCapped(literal))
+                return true;
+        }
+        return false;
+    }
+
     private static boolean isId(Filter.Condition condition)
     {
         List<String> segments = condition.segments();
@@ -1174,25 +1227,28 @@ public final class QueryBuilder
         @Nullable
         private Bytes upper;
         private boolean upperInclusive;
+        private final boolean withCapped;
 
         /**
          * @param start the lowest term, or {@code null}
          * @param end above every term, or {@code null}
+         * @param withCapped whether the strings that share the term of a capped bound are inside
          */
-        private TermRange(@Nullable byte[] start, @Nullable byte[] end)
+        private TermRange(@Nullable byte[] start, @Nullable byte[] end, boolean withCapped)
         {
+            this.withCapped = withCapped;
             this.lower = start == null ? null : Bytes.wrap(start);
             this.lowerInclusive = start != null;
             this.upper = end == null ? null : Bytes.wrap(end);
         }
 
         /**
-         * @param isCapped whether longer strings have the term too, so that the bound must be inclusive
+         * @param isCapped whether longer strings have the term too
          */
         private void restrict(Operator operator, byte[] term, boolean isCapped)
         {
             Bytes bound = Bytes.wrap(term);
-            boolean isInclusive = isCapped || operator == Operator.GTE || operator == Operator.LTE;
+            boolean isInclusive = isCapped ? withCapped : operator == Operator.GTE || operator == Operator.LTE;
             if (operator == Operator.GT || operator == Operator.GTE)
             {
                 int order = lower == null ? 1 : bound.compareTo(lower);

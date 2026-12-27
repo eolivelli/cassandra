@@ -113,9 +113,9 @@ public class RandomQueriesTest
                                               "2.5e-3" };
     private static final String[] DATES = { "{\"$date\":0}", "{\"$date\":5}", "{\"$date\":-5}",
                                             "{\"$date\":9223372036854775807}", "{\"$date\":-9223372036854775808}" };
-    /** The strings, the keys and the numbers below that can be too long for their term, or for a double. */
-    private static final Pattern LOSSY_LITERAL =
-    Pattern.compile("s{7}|k{1024}|0123456789abcdef|89ab-cdef|[0-9]{16}|1e19", Pattern.CASE_INSENSITIVE);
+    /** The strings and the keys below that can be too long for their term. */
+    private static final Pattern LONG_STRING =
+    Pattern.compile("s{7}|k{1024}|0123456789abcdef|89ab-cdef", Pattern.CASE_INSENSITIVE);
     private static final String[] RANGES = { "$gt", "$gte", "$lt", "$lte" };
     private static final String[] OTHERS = { "true", "false", "null" };
     private static final String[] CONTAINERS = { "[]", "{}", "[1]", "[5,\"x\"]", "[null]", "[[1]]", "{\"x\":1}",
@@ -265,7 +265,7 @@ public class RandomQueriesTest
             coverage.cut++;
     }
 
-    /** The undecided documents are candidates, and the others are accepted but for the literals that lose something. */
+    /** The undecided documents are candidates, and the others are accepted. */
     private static void checkUndecided(int seed, String text, Parsed parsed, QueryDescription query,
                                        QueryDescription undecided, Row row, Coverage coverage)
     {
@@ -279,14 +279,17 @@ public class RandomQueriesTest
         }
         if (isUndecided)
         {
-            assertThat(DescriptionMatcher.has(row.document, Fields.CUTS)).as(description).isTrue();
-            coverage.undecided++;
+            if (DescriptionMatcher.has(row.document, Fields.CUTS))
+            {
+                coverage.undecided++;
+                return;
+            }
+            assertThat(LONG_STRING.matcher(text).find()).as(description).isTrue();
+            coverage.undecidedStrings++;
         }
-        else if (!FilterSemantics.accepts(parsed.filter, parsed.ids, row.root, row.key))
+        else
         {
-            // the index has the value, and others have the same term or the same nearest double
-            assertThat(LOSSY_LITERAL.matcher(text).find()).as(description).isTrue();
-            coverage.lossy++;
+            assertThat(FilterSemantics.accepts(parsed.filter, parsed.ids, row.root, row.key)).as(description).isTrue();
         }
     }
 
@@ -842,7 +845,7 @@ public class RandomQueriesTest
         private int candidates;
         private int cut;
         private int undecided;
-        private int lossy;
+        private int undecidedStrings;
 
         private void check()
         {
@@ -851,7 +854,7 @@ public class RandomQueriesTest
             assertThat(candidates).isGreaterThan(filters / 10);
             assertThat(cut).isGreaterThan(filters);
             assertThat(undecided).isGreaterThan(filters / 10);
-            assertThat(lossy).isPositive();
+            assertThat(undecidedStrings).isGreaterThan(filters / 50);
         }
     }
 

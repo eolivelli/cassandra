@@ -179,7 +179,8 @@ public class SortSearchTest extends CQLTester
 
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         String name = createIndex("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex' " +
-                                  "WITH OPTIONS = {'sort_paths': 'age, name', 'max_document_bytes': '1000'}");
+                                  "WITH OPTIONS = {'sort_paths': 'age, name', 'max_document_bytes': '1000', " +
+                                  "'max_exact_bytes': '100'}");
         index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name);
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
         searches = searches(4, 8);
@@ -2152,6 +2153,35 @@ public class SortSearchTest extends CQLTester
         checkCount("{\"filter\": {\"n\": {\"$ne\": \"y\"}}}", ROWS + 1, 1, 0);
         checkCount("{\"filter\": {\"$or\": [{\"n\": \"y\"}, {\"age\": 4}]}}", rowsOfAge(4) + 1, 0, 0);
         checkCount("{\"filter\": {\"n\": \"y\", \"age\": 5}}", 0, 0, 0);
+    }
+
+    /** The index has their first bytes: only the rows with those of the string in the filter are read. */
+    @Test
+    public void rowsWithLongStringsAreReadToCount() throws Throwable
+    {
+        writeRows();
+        String start = "s".repeat(100);
+        write(ROWS, "{\"s\": \"" + start + "a\"}");
+        write(ROWS + 1, "{\"s\": [\"" + start + "b\", \"short\"]}");
+        write(ROWS + 2, "{\"s\": \"" + start + "c\", \"other\": \"" + start + "a\"}");
+        write(ROWS + 3, "{\"s\": \"t" + start + "\"}");
+        write(ROWS + 4, "{\"s\": \"short\"}");
+        refresh();
+        checkCount("{\"filter\": {\"s\": \"" + start + "a\"}}", 1, 3, 0);
+        checkCount("{\"filter\": {\"s\": {\"$ne\": \"" + start + "a\"}}}", ROWS + 4, 3, 0);
+        checkCount("{\"filter\": {\"s\": {\"$in\": [\"" + start + "a\", \"short\"]}}}", 3, 2, 0);
+        checkCount("{\"filter\": {\"s\": {\"$nin\": [\"" + start + "a\", \"short\"]}}}", ROWS + 2, 2, 0);
+        checkCount("{\"filter\": {\"s\": {\"$all\": [\"" + start + "b\", \"short\"]}}}", 1, 1, 0);
+        checkCount("{\"filter\": {\"$not\": {\"s\": {\"$all\": [\"" + start + "a\", \"short\"]}}}}", ROWS + 5, 1, 0);
+        checkCount("{\"filter\": {\"s\": {\"$gt\": \"" + start + "a\"}}}", 2, 2, 0);
+        checkCount("{\"filter\": {\"s\": {\"$lte\": \"" + start + "a\"}}}", 2, 2, 0);
+        // the filter is decided by something else, or by the first bytes
+        checkCount("{\"filter\": {\"s\": \"" + start + "a\", \"age\": 4}}", 0, 0, 0);
+        checkCount("{\"filter\": {\"s\": {\"$gt\": \"s\"}}}", 4, 0, 0);
+        checkCount("{\"filter\": {\"s\": \"" + "s".repeat(99) + "\"}}", 0, 0, 0);
+
+        settings().max_recheck_rows = 1;
+        checkCount("{\"filter\": {\"s\": {\"$gte\": \"" + start + "\"}}}", 3, 1, 1);
     }
 
     /** Whatever the document was, the row tells. */
