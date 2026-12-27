@@ -98,6 +98,7 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
+import static org.apache.cassandra.index.json.read.SortAnswer.Note.UNDECIDED_DOCUMENTS;
 import static org.apache.cassandra.index.json.read.SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT;
 import static org.apache.cassandra.index.json.read.SortAnswer.Reason.INCOMPLETE;
 import static org.apache.cassandra.index.json.read.SortAnswer.Reason.NOT_INDEXED;
@@ -381,8 +382,23 @@ public class SortSearchTest extends CQLTester
         SortAnswer answer = answer(countRequest(expression));
         assertThat(answer.excluded).isEmpty();
         assertThat(answer.incomplete).isEmpty();
+        assertThat(answer.notes).isEmpty();
         assertThat(answer.counters.rowsRead).isZero();
         return answer.count;
+    }
+
+    private void checkCount(String expression, long count, long rowsRead, long undecided)
+    {
+        checkCount(countRequest(expression), count, rowsRead, undecided);
+    }
+
+    private void checkCount(SortRequest request, long count, long rowsRead, long undecided)
+    {
+        SortAnswer answer = answer(request);
+        assertThat(answer.excluded).isEmpty();
+        assertThat(answer.count).isEqualTo(count);
+        assertThat(answer.counters.rowsRead).isEqualTo(rowsRead);
+        assertThat(answer.notes).isEqualTo(undecided == 0 ? Map.of() : Map.of(UNDECIDED_DOCUMENTS, undecided));
     }
 
     private static SortRequest with(SortRequest request, TableId table, TokenIntervals tokens, long nowInSec)
@@ -785,7 +801,7 @@ public class SortSearchTest extends CQLTester
     /** One thread reads the rows of a request. The others leave their shards to it and go on with other searches. */
     @Test
     @BMRule(name = "row read by a sort",
-            targetClass = "org.apache.cassandra.index.json.read.SortSearch",
+            targetClass = "org.apache.cassandra.index.json.read.ReplicaSearch",
             targetMethod = "read",
             targetLocation = "AT ENTRY",
             action = "org.apache.cassandra.index.json.read.SortSearchTest.rowIsRead()")
@@ -1044,16 +1060,7 @@ public class SortSearchTest extends CQLTester
     {
         writeRows();
         IndexShard shard = shard(0);
-        DocumentBuilder builder = new DocumentBuilder(index.lifecycle().shards().documentSettings(),
-                                                      shard.dedicatedPaths());
-        List<DocumentUpdate> placeholders = new ArrayList<>();
-        for (int k : rowsOf(shard, 3))
-        {
-            DocumentKey key = DocumentBuilder.key(Int32Type.instance.decompose(k), token(k));
-            placeholders.add(DocumentUpdate.replace(builder.placeholder(key, null, false, builder.withoutVectors())));
-        }
-        shard.engineBehindTheQueue().apply(placeholders);
-        shard.engineBehindTheQueue().refresh();
+        replaceByPlaceholders(rowsOf(shard, 3));
         SortRequest request = request(BY_AGE, null, null, 1000, MIB);
         settings().max_recheck_rows = 3;
         SortAnswer all = answer(request);
@@ -1085,6 +1092,29 @@ public class SortSearchTest extends CQLTester
         checkReport(answer.incomplete, ReadRanges.difference(TokenIntervals.ALL, tokensOf(shard)), INCOMPLETE,
                     ALL_QUERIES);
         unbuilt.remove(List.of(sstable));
+    }
+
+    /** As a start of the node does with the documents of writes that it may have lost. */
+    private void replaceByPlaceholders(List<Integer> rows) throws Exception
+    {
+        for (IndexShard shard : index.lifecycle().shards().shards())
+        {
+            DocumentBuilder builder = new DocumentBuilder(index.lifecycle().shards().documentSettings(),
+                                                          shard.dedicatedPaths());
+            List<DocumentUpdate> placeholders = new ArrayList<>();
+            for (int k : rows)
+            {
+                if (!tokensOf(shard).contains(token(k)))
+                    continue;
+                DocumentKey key = DocumentBuilder.key(Int32Type.instance.decompose(k), token(k));
+                placeholders.add(DocumentUpdate.replace(builder.placeholder(key, null, false,
+                                                                            builder.withoutVectors())));
+            }
+            if (placeholders.isEmpty())
+                continue;
+            shard.engineBehindTheQueue().apply(placeholders);
+            shard.engineBehindTheQueue().refresh();
+        }
     }
 
     private void checkNotIndexed(SortRequest request, List<Integer> expected, IndexShard shard)
@@ -2080,14 +2110,102 @@ public class SortSearchTest extends CQLTester
         assertThat(answer(countRequest("{}", TokenIntervals.ALL, false, nowInSec + 2000)).count).isEqualTo(ROWS - 3);
     }
 
-    /** No row is read: a document that the index does not know is counted whatever the filter. */
+    /** The rows of the documents that the index does not know are read, those only. */
     @Test
-    public void documentsThatWereNotParsedAreCounted() throws Throwable
+    public void documentsThatWereNotParsedAreReadToCount() throws Throwable
     {
         writeRows();
         write(ROWS, large(1));
+        write(ROWS + 1, large(4));
+        // it is not known to be valid before it is read
+        write(ROWS + 2, large(4) + '}');
         refresh();
-        assertThat(count("{\"filter\": {\"age\": 1000}}")).isEqualTo(1);
+        checkCount("{\"filter\": {\"age\": 1000}}", 0, 3, 0);
+        checkCount("{\"filter\": {\"age\": 4}}", rowsOfAge(4) + 1, 3, 0);
+        checkCount("{}", ROWS + 2, 3, 0);
+        checkCount("{\"filter\": {\"age\": {\"$in\": []}}}", 0, 0, 0);
+
+        settings().max_recheck_bytes = new DataStorageSpec.LongBytesBound(1001);
+        checkCount("{\"filter\": {\"age\": 1000}}", 0, 1, 2);
+    }
+
+    private static long rowsOfAge(int age)
+    {
+        return IntStream.range(0, ROWS).filter(k -> age(k) != null && age(k) == age).count();
+    }
+
+    /** What the index does not have of a document matters only to the filters that ask for it. */
+    @Test
+    public void documentsWithACutValueAreReadToCount() throws Throwable
+    {
+        writeRows();
+        // the elements are indexed down to max_depth
+        write(ROWS, "{\"n\": [\"x\", " + "[".repeat(40) + "]".repeat(40) + "], \"age\": 4}");
+        refresh();
+        checkCount("{\"filter\": {\"age\": 4}}", rowsOfAge(4) + 1, 0, 0);
+        checkCount("{}", ROWS + 1, 0, 0);
+        checkCount("{\"filter\": {\"n\": \"x\"}}", 1, 0, 0);
+        checkCount("{\"filter\": {\"n\": {\"$ne\": \"x\"}}}", ROWS, 0, 0);
+        checkCount("{\"filter\": {\"n\": \"y\"}}", 0, 1, 0);
+        checkCount("{\"filter\": {\"n\": {\"$ne\": \"y\"}}}", ROWS + 1, 1, 0);
+        checkCount("{\"filter\": {\"$or\": [{\"n\": \"y\"}, {\"age\": 4}]}}", rowsOfAge(4) + 1, 0, 0);
+        checkCount("{\"filter\": {\"n\": \"y\", \"age\": 5}}", 0, 0, 0);
+    }
+
+    /** Whatever the document was, the row tells. */
+    @Test
+    public void rowsOfPlaceholdersAreReadToCount() throws Throwable
+    {
+        writeRows();
+        List<Integer> placeholders = allRows(TOKEN).subList(0, 60);
+        long matching = placeholders.stream().filter(k -> age(k) != null && age(k) == 4).count();
+        assertThat(matching).isPositive();
+        int expiring = placeholders.stream().filter(k -> age(k) != null && age(k) == 4).findFirst().orElseThrow();
+        int deleted = placeholders.stream().filter(k -> age(k) != null && age(k) == 5).findFirst().orElseThrow();
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?) USING TTL 1000", expiring, document(expiring));
+        execute("DELETE FROM %s WHERE k = ?", deleted);
+        refresh();
+        assertThat(count("{}")).isEqualTo(ROWS - 1);
+        replaceByPlaceholders(placeholders);
+
+        checkCount("{\"filter\": {\"age\": 1000}}", 0, 60, 0);
+        checkCount("{\"filter\": {\"age\": 4}}", rowsOfAge(4), 60, 0);
+        checkCount("{\"filter\": {\"age\": 5}}", rowsOfAge(5) - 1, 60, 0);
+        checkCount("{}", ROWS - 1, 60, 0);
+        checkCount(countRequest("{\"filter\": {\"age\": 4}}", TokenIntervals.ALL, false,
+                                FBUtilities.nowInSeconds() + 2000), rowsOfAge(4) - 1, 60, 0);
+        TokenIntervals others = TokenIntervals.of(token(placeholders.get(59)) + 1, Long.MAX_VALUE);
+        checkCount(countRequest("{}", others, false, FBUtilities.nowInSeconds()), ROWS - 60, 0, 0);
+    }
+
+    /** They are counted in the proportion of the rows that were read, and the answer says how many they are. */
+    @Test
+    public void tooManyPlaceholdersToCount() throws Throwable
+    {
+        writeRows();
+        replaceByPlaceholders(allRows(TOKEN));
+        checkCount("{}", ROWS, ROWS, 0);
+        settings().max_recheck_rows = 40;
+        checkCount("{}", ROWS, 40, ROWS - 40);
+        checkCount("{\"filter\": {\"age\": 1000}}", 0, 40, ROWS - 40);
+        long sample = allRows(TOKEN).subList(0, 40).stream().filter(k -> age(k) != null && age(k) < 5).count();
+        assertThat(sample).isBetween(5L, 35L);
+        checkCount("{\"filter\": {\"age\": {\"$lt\": 5}}}", sample * (ROWS / 40), 40, ROWS - 40);
+        settings().max_recheck_rows = 0;
+        checkCount("{}", 0, 0, ROWS);
+    }
+
+    /** Nothing more is read once the maximum is reached, and what is left does not matter then. */
+    @Test
+    public void maximumOfACountWithPlaceholders() throws Throwable
+    {
+        writeRows();
+        replaceByPlaceholders(allRows(TOKEN).subList(0, 60));
+        settings().max_recheck_rows = 10;
+        checkCount("{\"max_count\": 7}", 7, 0, 0);
+        checkCount("{\"max_count\": " + (ROWS - 60 + 3) + '}', ROWS - 60 + 3, 3, 0);
+        checkCount("{\"max_count\": " + (ROWS - 60 + 10) + '}', ROWS - 60 + 10, 10, 0);
+        checkCount("{\"max_count\": " + (ROWS - 60 + 11) + '}', ROWS - 60 + 11, 10, 50);
     }
 
     @Test
@@ -2233,7 +2351,9 @@ public class SortSearchTest extends CQLTester
         read = (SortRequest) received(Message.out(Verb.JSON_INDEX_SEARCH_REQ, count)).payload;
         assertThat(read).usingRecursiveComparison().isEqualTo(count);
 
-        for (SortAnswer answer : List.of(new SortAnswer(1L << 40, excluded, incomplete, SortAnswer.Counters.NONE),
+        for (SortAnswer answer : List.of(new SortAnswer(1L << 40, excluded, incomplete,
+                                                        Map.of(UNDECIDED_DOCUMENTS, 1L << 33),
+                                                        SortAnswer.Counters.NONE),
                                          new SortAnswer(List.of(new SortAnswer.Entry(before, false),
                                                                 new SortAnswer.Entry(position, true)), position,
                                                         excluded, incomplete, Map.of(UNSORTED_DOCUMENTS_LEFT_OUT, 300L),

@@ -61,6 +61,8 @@ import org.apache.cassandra.index.json.query.Operator;
  * not be indexed, by their marks; a negation takes every valid document but those that a field present shows to be
  * accepted by the operator. The documents that every query must look at are added once, at the root.
  * <p>
+ * Some candidates are {@link PreparedQuery#bindUndecided undecided}: only the row tells whether they match.
+ * <p>
  * A filter is prepared once, then bound to each shard: what does not depend on the shard is computed once.
  * <p>
  * Immutable, and safe to share.
@@ -87,18 +89,24 @@ public final class QueryBuilder
     /** Those that a filter can match and that are none of {@link #DOCUMENTS_WITHOUT_ID}. */
     static final QueryDescription DOCUMENTS_WITH_ID = VALID_DOCUMENTS;
 
+    private static final Bytes CUT_AT_ROOT = cut(Cut.AT_ROOT);
+
     static
     {
-        Bytes atRoot = Bytes.wrap(Encodings.cutTerm(Cut.AT_ROOT));
-        QueryDescription notParsed = QueryDescription.term(Fields.CUTS, atRoot);
+        QueryDescription notParsed = QueryDescription.term(Fields.CUTS, CUT_AT_ROOT);
         UNSORTED_DOCUMENTS = QueryDescription.or(List.of(notParsed, DOCUMENTS_WITHOUT_ID));
         SORTABLE_DOCUMENTS = QueryDescription.andNot(VALID_DOCUMENTS, notParsed);
     }
+
+    /** Whatever their other fields say. */
+    private static final QueryDescription NEVER_DECIDED =
+    QueryDescription.or(List.of(RECHECKED_DOCUMENTS, QueryDescription.term(Fields.CUTS, CUT_AT_ROOT)));
 
     /** The ways a shard can hold the values of a path, as indexes of {@link PathNode#queries}. */
     private static final int CATCH_ALL = 0;
     private static final int DEDICATED = 1;
     private static final int BOTH = 2;
+    private static final int WAYS = 3;
 
     private final int maxExactBytes;
     private final int maxDepth;
@@ -134,12 +142,15 @@ public final class QueryBuilder
      * <p>
      * It lives for one execution of a query on one replica, and is never cached across queries: it keeps the query of
      * each condition for each way a shard holds its path, up to about 21 MB for the largest legal filter bound to the
-     * three kinds of shard.
+     * three kinds of shard, and twice as much once {@link #bindUndecided} is used.
      */
     public static final class PreparedQuery
     {
         private final Node filter;
         private final boolean withRechecked;
+        /** The documents with a mark that can make them undecided; null until it is needed. */
+        @Nullable
+        private volatile QueryDescription marked;
 
         private PreparedQuery(Node filter, boolean withRechecked)
         {
@@ -152,8 +163,34 @@ public final class QueryBuilder
          */
         public QueryDescription bind(DedicatedPaths paths)
         {
-            QueryDescription accepted = filter.bind(paths);
+            QueryDescription accepted = filter.bind(paths, true);
             return withRechecked ? QueryDescription.or(List.of(accepted, RECHECKED_DOCUMENTS)) : accepted;
+        }
+
+        /**
+         * The documents of {@link #bind} for which the index does not have what the filter asks: those that every query
+         * must look at, those that were not parsed, and those that match or not by a value that was cut. The matcher
+         * can also reject other candidates, as two long strings can have one term.
+         *
+         * @param paths as for {@link #bind}
+         */
+        public QueryDescription bindUndecided(DedicatedPaths paths)
+        {
+            if (!withRechecked)
+                return QueryDescription.noDocument();
+            QueryDescription marked = this.marked;
+            if (marked == null)
+            {
+                Set<Bytes> cuts = new LinkedHashSet<>();
+                cuts.add(CUT_AT_ROOT);
+                filter.addCuts(cuts);
+                marked = QueryDescription.or(List.of(RECHECKED_DOCUMENTS, QueryDescription.terms(Fields.CUTS, cuts)));
+                this.marked = marked;
+            }
+            // few documents have a mark, so the search starts from them
+            QueryDescription candidates = QueryDescription.and(List.of(marked, bind(paths)));
+            QueryDescription decided = QueryDescription.andNot(filter.bind(paths, false), NEVER_DECIDED);
+            return QueryDescription.andNot(candidates, decided);
         }
     }
 
@@ -251,7 +288,14 @@ public final class QueryBuilder
 
     private abstract static class Node
     {
-        abstract QueryDescription bind(DedicatedPaths paths);
+        /**
+         * @param withUndecided whether the documents in which a value that the filter asks for may not be indexed are
+         * among them
+         */
+        abstract QueryDescription bind(DedicatedPaths paths, boolean withUndecided);
+
+        /** Adds the marks of those documents. */
+        abstract void addCuts(Set<Bytes> cuts);
     }
 
     /**
@@ -267,9 +311,14 @@ public final class QueryBuilder
         }
 
         @Override
-        QueryDescription bind(DedicatedPaths paths)
+        QueryDescription bind(DedicatedPaths paths, boolean withUndecided)
         {
             return query;
+        }
+
+        @Override
+        void addCuts(Set<Bytes> cuts)
+        {
         }
     }
 
@@ -285,12 +334,19 @@ public final class QueryBuilder
         }
 
         @Override
-        QueryDescription bind(DedicatedPaths paths)
+        QueryDescription bind(DedicatedPaths paths, boolean withUndecided)
         {
             List<QueryDescription> queries = new ArrayList<>(members.size());
             for (Node member : members)
-                queries.add(member.bind(paths));
+                queries.add(member.bind(paths, withUndecided));
             return isAnd ? QueryDescription.and(queries) : QueryDescription.or(queries);
+        }
+
+        @Override
+        void addCuts(Set<Bytes> cuts)
+        {
+            for (Node member : members)
+                member.addCuts(cuts);
         }
     }
 
@@ -307,10 +363,9 @@ public final class QueryBuilder
         private final List<Filter.Condition> conditions;
         /** Whether a shard can have the path among its dedicated ones. */
         private final boolean mayBeDedicated;
-        /** {@code null} when the operator reads no mark. */
-        @Nullable
-        private final QueryDescription cuts;
-        private final AtomicReferenceArray<QueryDescription> queries = new AtomicReferenceArray<>(3);
+        private final List<Bytes> cuts;
+        /** Then the same without the undecided documents. */
+        private final AtomicReferenceArray<QueryDescription> queries = new AtomicReferenceArray<>(2 * WAYS);
         private volatile byte[] hash;
 
         private PathNode(List<Filter.Condition> conditions)
@@ -323,14 +378,21 @@ public final class QueryBuilder
         }
 
         @Override
-        QueryDescription bind(DedicatedPaths paths)
+        void addCuts(Set<Bytes> cuts)
+        {
+            cuts.addAll(this.cuts);
+        }
+
+        @Override
+        QueryDescription bind(DedicatedPaths paths, boolean withUndecided)
         {
             DedicatedPath dedicated = mayBeDedicated ? paths.find(condition.path()) : null;
-            int way = dedicated == null ? CATCH_ALL : dedicated.isBoth() ? BOTH : DEDICATED;
+            int way = (dedicated == null ? CATCH_ALL : dedicated.isBoth() ? BOTH : DEDICATED)
+                      + (withUndecided ? 0 : WAYS);
             QueryDescription query = queries.get(way);
             if (query == null)
             {
-                query = condition(new Target(this, dedicated));
+                query = condition(new Target(this, dedicated, withUndecided));
                 // the copy of another thread may have been kept first
                 if (!queries.compareAndSet(way, null, query))
                     query = queries.get(way);
@@ -362,9 +424,11 @@ public final class QueryBuilder
         @Nullable
         private final DedicatedPath dedicated;
         private final boolean isCatchAll;
+        private final boolean withUndecided;
 
-        private Target(PathNode node, @Nullable DedicatedPath dedicated)
+        private Target(PathNode node, @Nullable DedicatedPath dedicated, boolean withUndecided)
         {
+            this.withUndecided = withUndecided;
             this.node = node;
             this.condition = node.condition;
             this.path = condition.path();
@@ -379,7 +443,35 @@ public final class QueryBuilder
 
         private QueryDescription cuts()
         {
-            return node.cuts;
+            return QueryDescription.terms(Fields.CUTS, node.cuts);
+        }
+
+        private void addCuts(Union union)
+        {
+            if (withUndecided)
+                union.add(cuts());
+        }
+
+        /** The documents that a positive operator accepts. */
+        private QueryDescription accepted(QueryDescription shown)
+        {
+            return withUndecided ? QueryDescription.or(List.of(shown, cuts())) : shown;
+        }
+
+        /** The documents that a negation accepts: it needs no mark to take those that may not have the value. */
+        private QueryDescription validExcept(QueryDescription excluded)
+        {
+            return withoutCut(QueryDescription.andNot(VALID_DOCUMENTS, excluded));
+        }
+
+        private QueryDescription validDocuments()
+        {
+            return withoutCut(VALID_DOCUMENTS);
+        }
+
+        private QueryDescription withoutCut(QueryDescription valid)
+        {
+            return withUndecided ? valid : QueryDescription.andNot(valid, cuts());
         }
     }
 
@@ -393,7 +485,7 @@ public final class QueryBuilder
             {
                 Union union = new Union();
                 addEquality(union, target, literals.get(0), false);
-                union.add(target.cuts());
+                target.addCuts(union);
                 return union.build();
             }
             case IN:
@@ -401,11 +493,11 @@ public final class QueryBuilder
                 Union union = new Union();
                 for (JsonValue literal : literals)
                     addEquality(union, target, literal, true);
-                union.add(target.cuts());
+                target.addCuts(union);
                 return union.build();
             }
             case ALL:
-                return QueryDescription.or(List.of(all(target, literals), target.cuts()));
+                return target.accepted(all(target, literals));
             case GT:
             case GTE:
             case LT:
@@ -414,28 +506,28 @@ public final class QueryBuilder
                 Union union = new Union();
                 if (!addRange(union, target, target.node.conditions))
                     return QueryDescription.noDocument();
-                union.add(target.cuts());
+                target.addCuts(union);
                 return union.build();
             }
             case EXISTS:
-                return QueryDescription.or(List.of(exists(target), target.cuts()));
+                return target.accepted(exists(target));
             case SIZE:
             {
                 if (condition.size() > Integer.MAX_VALUE)
                     return QueryDescription.noDocument();
                 Union union = new Union();
                 addLength(union, target, (int) condition.size());
-                union.add(target.cuts());
+                target.addCuts(union);
                 return union.build();
             }
             case NE:
             {
                 JsonValue literal = literals.get(0);
                 if (isCapped(literal))
-                    return VALID_DOCUMENTS;
+                    return target.validDocuments();
                 Union union = new Union();
                 addEquality(union, target, literal, false);
-                return validExcept(union.build());
+                return target.validExcept(union.build());
             }
             case NOT_IN:
             {
@@ -446,24 +538,24 @@ public final class QueryBuilder
                     if (!isCapped(literal))
                         addEquality(union, target, literal, true);
                 }
-                return union.isEmpty() ? VALID_DOCUMENTS : validExcept(union.build());
+                return union.isEmpty() ? target.validDocuments() : target.validExcept(union.build());
             }
             case NOT_ALL:
                 for (JsonValue literal : literals)
                 {
                     if (isCapped(literal))
-                        return VALID_DOCUMENTS;
+                        return target.validDocuments();
                 }
-                return validExcept(all(target, literals));
+                return target.validExcept(all(target, literals));
             case NOT_EXISTS:
-                return validExcept(exists(target));
+                return target.validExcept(exists(target));
             case NOT_SIZE:
             {
                 if (condition.size() > Integer.MAX_VALUE)
-                    return VALID_DOCUMENTS;
+                    return target.validDocuments();
                 Union union = new Union();
                 addLength(union, target, (int) condition.size());
-                return validExcept(union.build());
+                return target.validExcept(union.build());
             }
             default:
                 throw new IllegalArgumentException("Unknown operator " + condition.operator());
@@ -674,22 +766,23 @@ public final class QueryBuilder
     }
 
     /**
-     * The marks of the documents in which the value at the path may not be indexed, for the operator of the condition.
-     *
-     * @return {@code null} when the operator reads none
+     * The marks of the documents in which the value at the path may not be indexed, for the operator of the condition
+     * or the one that it negates.
      */
-    @Nullable
-    private QueryDescription cuts(Filter.Condition condition)
+    private List<Bytes> cuts(Filter.Condition condition)
     {
         boolean withBelow;
         switch (condition.operator())
         {
             case EQ:
+            case NE:
                 // the elements of the array at the path are read too
                 withBelow = isScalar(condition.literals().get(0));
                 break;
             case IN:
+            case NOT_IN:
             case ALL:
+            case NOT_ALL:
                 withBelow = true;
                 break;
             case GT:
@@ -697,11 +790,13 @@ public final class QueryBuilder
             case LT:
             case LTE:
             case EXISTS:
+            case NOT_EXISTS:
             case SIZE:
+            case NOT_SIZE:
                 withBelow = false;
                 break;
             default:
-                return null;
+                throw new IllegalArgumentException("Unknown operator " + condition.operator());
         }
         List<String> segments = condition.segments();
         // the walk visits no value of more segments, so no mark names a longer path
@@ -725,7 +820,7 @@ public final class QueryBuilder
             if (withBelow)
                 terms.add(cut(Cut.below(condition.path())));
         }
-        return QueryDescription.terms(Fields.CUTS, terms);
+        return terms;
     }
 
     private QueryDescription idCondition(Filter.Condition condition, IdConditions ids)

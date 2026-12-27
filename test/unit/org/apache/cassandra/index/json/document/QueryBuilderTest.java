@@ -40,6 +40,7 @@ import org.apache.cassandra.index.json.model.DocumentParser;
 import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
+import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.model.TypedValueEncoder;
 import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.IdFormat;
@@ -750,6 +751,33 @@ public class QueryBuilderTest
                                                                                   : Kind.DEDICATED));
             }
         }
+    }
+
+    /**
+     * Every document with a vector has the mark of a cut there, which leaves nothing to tell but on what is inside.
+     */
+    @Test
+    public void testUndecidedVectors() throws Exception
+    {
+        DocumentSettings settings = DocumentSettings.builder().vectorPaths(PathTree.of(List.of("v"))).build();
+        DocumentBuilder builder = new DocumentBuilder(settings, paths(Kind.CATCH_ALL));
+        DocumentDescription document = RandomQueriesTest.document(builder, "k", 1, "{\"v\":[1,2],\"a\":1}");
+        assertThat(DescriptionMatcher.has(document, Fields.CUTS)).isTrue();
+        assertThat(isUndecided("{}", settings, document)).isFalse();
+        assertThat(isUndecided("{\"a\":1}", settings, document)).isFalse();
+        assertThat(isUndecided("{\"v\":{\"$exists\":true}}", settings, document)).isFalse();
+        assertThat(isUndecided("{\"v\":{\"$exists\":false}}", settings, document)).isFalse();
+        assertThat(isUndecided("{\"v\":{\"$size\":2}}", settings, document)).isTrue();
+        assertThat(isUndecided("{\"v\":{\"$ne\":1}}", settings, document)).isTrue();
+    }
+
+    private static boolean isUndecided(String filter, DocumentSettings settings, DocumentDescription document)
+    throws Exception
+    {
+        QueryExpression expression = parse(filter);
+        QueryDescription undecided = new QueryBuilder(settings).prepare(expression.filter(), ids(expression))
+                                                               .bindUndecided(paths(Kind.CATCH_ALL));
+        return DescriptionMatcher.matches(undecided, document);
     }
 
     /**

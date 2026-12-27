@@ -75,9 +75,9 @@ final class SortAnswer
     }
 
     /** The answer to a count. */
-    SortAnswer(long count, List<Report> excluded, List<Report> incomplete, Counters counters)
+    SortAnswer(long count, List<Report> excluded, List<Report> incomplete, Map<Note, Long> notes, Counters counters)
     {
-        this(List.of(), null, excluded, incomplete, Map.of(), counters, count);
+        this(List.of(), null, excluded, incomplete, notes, counters, count);
     }
 
     private SortAnswer(List<Entry> entries,
@@ -135,7 +135,12 @@ final class SortAnswer
     enum Note
     {
         /** The index cannot sort them, and they were too many to read their rows. */
-        UNSORTED_DOCUMENTS_LEFT_OUT
+        UNSORTED_DOCUMENTS_LEFT_OUT,
+        /**
+         * The index cannot tell whether they match, and they were too many to read their rows: the count is off by as
+         * many at most.
+         */
+        UNDECIDED_DOCUMENTS
     }
 
     /** The work of the search, for tracing and metrics. */

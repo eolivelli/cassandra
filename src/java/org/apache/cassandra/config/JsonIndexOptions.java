@@ -264,7 +264,7 @@ public class JsonIndexOptions
     /** Rows that one request to a replica reads again from the base table. */
     public volatile int max_recheck_rows = 1000;
 
-    /** Size of the documents that one request of a sorted query to a replica reads again from the base table. */
+    /** Size of the documents that one request of a sort or a count to a replica reads again from the base table. */
     public volatile DataStorageSpec.LongBytesBound max_recheck_bytes = bytes(64 * MIB);
 
     /** Matching rows read by an aggregate. */

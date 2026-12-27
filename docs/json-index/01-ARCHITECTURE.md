@@ -343,7 +343,7 @@ vector use the report.
 | Sorted query | never in a page. Across pages, when the row's sort value moved past the cursor after it was returned | never in a page: the order is computed from the rows fetched. A row whose indexed value is stale can appear on a later page than its value deserves, or not at all. Strings that share their first `sort_key_bytes` bytes are ordered by token, then key |
 | BM25 | never: one page | scores use the statistics of the node that is searched ([section 14.1](07-SEARCH.md)) and the indexed version of the document, so the order of close scores differs between replicas and runs |
 | Vector | never: duplicates of a key are removed | the similarity is recomputed from the fetched row; only the choice of the K rows is approximate |
-| `json_index_count`, aggregations | never: each range is counted by one attempt on one replica | they are approximate: stale and late entries count until corrected; expired rows do not count ([section 11](06-READ-PATH.md)) |
+| `json_index_count`, aggregations | never: each range is counted by one attempt on one replica | they are approximate: stale and late entries count until corrected, and a count estimates the documents that its index cannot decide on beyond `max_recheck_rows`, with a warning; expired rows do not count ([section 11](06-READ-PATH.md)) |
 
 Pages are not a snapshot. Filter queries do no read repair, because their range reads are grouped by replica
 ([section 10.3](06-READ-PATH.md)).

@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.read;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -30,6 +31,17 @@ import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.ReadExecutionController;
+import org.apache.cassandra.db.RegularAndStaticColumns;
+import org.apache.cassandra.db.SinglePartitionReadCommand;
+import org.apache.cassandra.db.Slices;
+import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
+import org.apache.cassandra.db.filter.ColumnFilter;
+import org.apache.cassandra.db.partitions.ImmutableBTreePartition;
+import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
@@ -55,6 +67,9 @@ abstract class ReplicaSearch implements AutoCloseable
 {
     private static final Logger logger = LoggerFactory.getLogger(ReplicaSearch.class);
 
+    static final ClusteringIndexSliceFilter WHOLE_PARTITION = new ClusteringIndexSliceFilter(Slices.ALL, false);
+
+    private final ColumnFamilyStore store;
     final TableMetadata table;
     final SortRequest request;
     final JsonExpression expression;
@@ -92,7 +107,7 @@ abstract class ReplicaSearch implements AutoCloseable
      * @param kind of the query in the registry
      * @param stopped whether nobody waits for the answer any more
      */
-    ReplicaSearch(TableMetadata table,
+    ReplicaSearch(ColumnFamilyStore store,
                   SortRequest request,
                   JsonExpression expression,
                   ReadShards shards,
@@ -101,7 +116,8 @@ abstract class ReplicaSearch implements AutoCloseable
                   String kind,
                   BooleanSupplier stopped)
     {
-        this.table = table;
+        this.store = store;
+        this.table = store.metadata();
         this.request = request;
         this.expression = expression;
         this.query = new QueryBuilder(shards.documentSettings()).prepare(expression.ids().expression().filter(),
@@ -258,6 +274,14 @@ abstract class ReplicaSearch implements AutoCloseable
         return QueryDescription.and(List.of(query.bind(part.shard.dedicatedPaths()), notExpired));
     }
 
+    /**
+     * As {@link #matches}, only those that match or not by what the index does not have.
+     */
+    final QueryDescription undecided(Part part)
+    {
+        return QueryDescription.and(List.of(query.bindUndecided(part.shard.dedicatedPaths()), notExpired));
+    }
+
     final void searchesSegments(Part part)
     {
         segments.add(part.shard.engine().statistics().segments());
@@ -288,6 +312,25 @@ abstract class ReplicaSearch implements AutoCloseable
         catch (IllegalStateException e)
         {
             throw IndexReads.unavailable(table, "the shard " + shard + " is closed");
+        }
+    }
+
+    /**
+     * @return the document of the key on this node, null when it has none
+     */
+    @Nullable
+    final ByteBuffer read(DecoratedKey key)
+    {
+        if (stopped.getAsBoolean())
+            throw new OperationStoppedException();
+        ColumnFilter columns = ColumnFilter.selection(RegularAndStaticColumns.of(expression.documentColumn()));
+        SinglePartitionReadCommand read = SinglePartitionReadCommand.create(table, request.nowInSec, key, columns,
+                                                                            WHOLE_PARTITION);
+        try (ReadExecutionController controller = read.executionController();
+             UnfilteredRowIterator partition = read.queryMemtableAndDisk(store, controller))
+        {
+            return expression.document(ImmutableBTreePartition.create(partition).getRow(Clustering.EMPTY),
+                                       request.nowInSec);
         }
     }
 

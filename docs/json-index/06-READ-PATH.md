@@ -26,7 +26,7 @@ Two paths reach the index:
 | Path | Used by | Replicas | Rows come from |
 | :--- | :--- | :--- | :--- |
 | **Range read** with the custom expression | unsorted filter queries, `SELECT count(*)` with `expr` | the replicas of the consistency level, per range | the replicas that searched |
-| **Search verb**: search, then fetch | sorted queries, BM25, vector search, `json_index_count`, aggregations | one replica per range | point reads by key at the requested consistency level; counts and aggregations read no row |
+| **Search verb**: search, then fetch | sorted queries, BM25, vector search, `json_index_count`, aggregations | one replica per range | point reads by key at the requested consistency level; aggregations read no row, and a count only those that its index cannot decide on ([section 11](#11-counts-and-aggregations)) |
 
 What bounds the cost of each query shape is in section 10.7.
 
@@ -455,7 +455,8 @@ then its key bytes. Positions are total: two entries never tie.
 
 **No member is left to the matcher.** The index answers the whole filter of a search verb request: a pattern is never
 left out of a segment, as a range read may do ([sections 5.6, 5.7](03-CQL.md)). A sort would verify and reject every
-such entry, and a count reads no row.
+such entry, and a count reads only the rows of the documents that the index cannot decide on ([section
+11](#11-counts-and-aggregations)).
 
 **Merge, continue, verify.** Let `K = LIMIT` and `W = K + skip + margin` (`fetch_margin`: 10% of K, at least 10).
 
@@ -942,9 +943,12 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   - It **counts in excess** entries whose row has changed or is gone: until the next refresh after a write or a delete,
     until they are corrected when they are stale or `_late`, and without a bound for the documents of rows that
     vanished without a trace ([section 12](05-BUILDS-LIFECYCLE.md)).
-  - It counts the **candidates that the matcher would reject**: a string longer than `max_exact_bytes` matches on its
-    indexed prefix, and a document that was cut, or not parsed for its size, whenever the part that is not indexed
-    could match.
+  - It counts the **candidates that share a term with a match**: a string of `max_exact_bytes` or more matches on its
+    indexed prefix, a negation of such a literal excludes nothing, and a range with an integer of magnitude 2^53 or more
+    as its bound takes the ones with the same nearest `double`. Without a bound and without a warning: the index does
+    not know that they are wrong.
+  - It is **off either way** by the documents that the index cannot decide on, beyond those whose rows it reads
+    ([section 11](#11-counts-and-aggregations)): at most by the number that the client warning gives.
   - Rows that have expired are not counted.
 - **Until the fetch from the supplier exists** a sort is refused at `ONE`, `LOCAL_ONE`, `TWO` and `THREE` when a range
   has several replicas: the row could be read from replicas that do not have it.
@@ -1162,7 +1166,7 @@ round trip, not included below.
 | `skip` | as a sort with `LIMIT + skip`, the reads of the skipped rows included | |
 | `count(*)` | as its filter, at most `count_max_rows` rows | |
 | `json_index_count` without a filter | per-segment statistics | milliseconds |
-| `json_index_count` with a filter, aggregations | the matches, on `aggregation_threads`; `aggregation_timeout` | 1 billion matches: at least 15 s of CPU, 2 s on 8 threads; reading values costs more |
+| `json_index_count` with a filter, aggregations | the matches, and for a count at most `max_recheck_rows` rows of a replica, on `aggregation_threads`; `aggregation_timeout` | 1 billion matches: at least 15 s of CPU, 2 s on 8 threads; reading values costs more |
 | BM25, vector | [section 14](07-SEARCH.md) | |
 
 Above that density only the shapes bounded by the page, the keys or a selective filter keep these costs.
@@ -1220,13 +1224,29 @@ it, every valid document), an optional `token()` range. Rejected: other selected
 **Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match the
 filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries ([section
 7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject (lossy strings,
-those of a pattern on exact strings included, `_trunc` documents, placeholders, and the numbers with the same nearest
+those of a pattern on exact strings included, and the numbers with the same nearest
 `double` as the bound of a range, when that is an integer of magnitude 2^53 or more within the `long` range, or 2^63:
-[section 4.4](02-DOCUMENT-MODEL.md)). A text over `max_document_bytes` or `max_parsed_values` is counted even when it is
-not valid JSON, since it is not parsed. `SELECT count(*)` is checked against the base rows and bounded
+[section 4.4](02-DOCUMENT-MODEL.md)). `SELECT count(*)` is checked against the base rows and bounded
 ([section 5.2](03-CQL.md)); it is still subject to guarantee 2. Deleted rows are out of the count with the refresh that
 follows the delete, and rows that have expired at once: the search has the condition `_ldt` above the time of the
 statement. What a count can miss or count in excess is listed in [section 10.5](#105-consistency-levels).
+
+**Documents that the index cannot decide on.** The replica reads their rows and applies the matcher. They are:
+
+- the **placeholders** ([section 6.5](04-WRITE-PATH.md)), for every filter;
+- the documents that the engine **rejected**, for every filter;
+- those whose value has an **invalid deletion time** ([section 7](04-WRITE-PATH.md)), for every filter;
+- those that were **not parsed**, over `max_document_bytes` or `max_parsed_values`, and those cut at the root, for every
+  filter with which they can match, `{}` included: they may not be valid JSON;
+- those with a **cut value**, only when the filter, negations included, matches them or not by what was cut.
+
+They are counted apart, by their marks, so without any of them a count reads no row. A request of a count to a replica
+reads at most `max_recheck_rows` rows and `max_recheck_bytes` of documents, one at a time, after it has counted the
+others, and stops at `max_count`. The rows are read as they are then, on this replica only. Those left are counted **in
+the proportion of the ones read that match**: these come first in the order of the tokens, which is that of a hash of
+the keys. The answer gives their number, and the client gets a warning with the sum, by which the count can be off at most,
+either way; none when `max_count` is reached without them. No range is reported as not indexed, unlike for a sort: the
+count does not look for a replica without placeholders.
 
 **First release of the count.** It needs `expr`: `expr(idx, '{}')` counts every valid document. It refuses a `token()`
 range, a restriction on the partition key or `_id`, `"verify"`, `SERIAL`, `LOCAL_SERIAL` and `NODE_LOCAL`. A count

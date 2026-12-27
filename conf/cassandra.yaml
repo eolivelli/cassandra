@@ -1942,7 +1942,7 @@ transparent_data_encryption_options:
   # max_docs_visited: 10000000
   # max_rejected_candidates: 10000
   # max_recheck_rows: 1000
-  ## Size of the documents that one request of a sorted query to a replica reads again from the base table.
+  ## Size of the documents that one request of a sort or a count to a replica reads again from the base table.
   # max_recheck_bytes: 64MiB
   ## Matching rows read by an aggregate.
   # count_max_rows: 1000

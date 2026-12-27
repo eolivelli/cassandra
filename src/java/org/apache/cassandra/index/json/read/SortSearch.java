@@ -36,23 +36,13 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
-import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
-import org.apache.cassandra.db.ReadExecutionController;
-import org.apache.cassandra.db.RegularAndStaticColumns;
-import org.apache.cassandra.db.SinglePartitionReadCommand;
-import org.apache.cassandra.db.Slices;
-import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
-import org.apache.cassandra.db.filter.ColumnFilter;
-import org.apache.cassandra.db.partitions.ImmutableBTreePartition;
-import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.engine.BestEntries;
 import org.apache.cassandra.index.json.engine.MissingSortKeyException;
-import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.SearchCursor;
 import org.apache.cassandra.index.json.engine.SearchRequest;
@@ -83,8 +73,6 @@ final class SortSearch extends ReplicaSearch
     /** The kind of query in the registry. */
     static final String KIND = "sort";
 
-    static final ClusteringIndexSliceFilter WHOLE_PARTITION = new ClusteringIndexSliceFilter(Slices.ALL, false);
-
     private static final QueryDescription PLACEHOLDERS = QueryDescription.marked(Fields.REINDEX);
 
     /** An entry is expected to take less; when the entries take more the answer has fewer of them. */
@@ -96,7 +84,6 @@ final class SortSearch extends ReplicaSearch
     /** The matches a window of the engine aims at when it gives the documents to read apart, which are few. */
     private static final int UNSORTED_WINDOW_MATCHES = 128;
 
-    private final ColumnFamilyStore store;
     private final DocumentSort sort;
     /** The entries of the index and the documents that it cannot sort are given after it, null for all. */
     @Nullable
@@ -153,8 +140,7 @@ final class SortSearch extends ReplicaSearch
                int maxTasks,
                BooleanSupplier stopped)
     {
-        super(store.metadata(), request, expression, shards, replicated, queries, KIND, stopped);
-        this.store = store;
+        super(store, request, expression, shards, replicated, queries, KIND, stopped);
         this.sort = sort;
         this.start = searchStart();
         this.space = space;
@@ -500,25 +486,6 @@ final class SortSearch extends ReplicaSearch
             return null;
         boolean isAfterStart = request.pageStart == null || sort.order().compare(position, request.pageStart) > 0;
         return isAfterStart ? position : null;
-    }
-
-    /**
-     * @return the document of the key on this node, null when it has none
-     */
-    @Nullable
-    private ByteBuffer read(DecoratedKey key)
-    {
-        if (stopped.getAsBoolean())
-            throw new OperationStoppedException();
-        ColumnFilter columns = ColumnFilter.selection(RegularAndStaticColumns.of(expression.documentColumn()));
-        SinglePartitionReadCommand read = SinglePartitionReadCommand.create(table, request.nowInSec, key, columns,
-                                                                            WHOLE_PARTITION);
-        try (ReadExecutionController controller = read.executionController();
-             UnfilteredRowIterator partition = read.queryMemtableAndDisk(store, controller))
-        {
-            return expression.document(ImmutableBTreePartition.create(partition).getRow(Clustering.EMPTY),
-                                       request.nowInSec);
-        }
     }
 
     @Override

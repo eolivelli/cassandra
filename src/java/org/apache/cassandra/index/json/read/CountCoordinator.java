@@ -54,6 +54,8 @@ final class CountCoordinator implements SortReplicas.Transport
     private final ReplicaRequests requests;
     /** By the answers used so far. */
     private long counted;
+    /** How many of the documents behind these answers may have been counted wrongly. */
+    private long undecided;
 
     /**
      * @param range the read of all the rows that match the expression
@@ -82,7 +84,11 @@ final class CountCoordinator implements SortReplicas.Transport
             ClientRequestsMetricsProvider.instance.metrics(range.metadata().keyspace).rangeMetrics;
         try (Closeable statement = SortStatements.counts().start())
         {
-            return requests.search(null, false, this, deadline, this::count);
+            long count = requests.search(null, false, this, deadline, this::count);
+            // a maximum that is reached without them is certain
+            if (undecided > 0 && counted - undecided < expression.maxCount())
+                expression.warnUndecided(undecided);
+            return count;
         }
         catch (UnavailableException e)
         {
@@ -113,6 +119,7 @@ final class CountCoordinator implements SortReplicas.Transport
     private long count(SortReplicas replicas)
     {
         counted = 0;
+        undecided = 0;
         int asked = 0;
         int known = replicas.start().size();
         while (asked < known)
@@ -123,21 +130,33 @@ final class CountCoordinator implements SortReplicas.Transport
             SortMerge.Answers received = replicas.search(next);
             if (received == null)
                 return expression.maxCount();
-            counted += sum(received.answers);
+            add(received.answers);
             known += received.added.size();
         }
         return Math.min(counted, expression.maxCount());
     }
 
-    private static long sum(List<SortAnswer> answers)
+    private void add(List<SortAnswer> answers)
     {
-        long count = 0;
         for (SortAnswer answer : answers)
         {
-            if (answer != null)
-                count += answer.count;
+            if (answer == null)
+                continue;
+            counted += answer.count;
+            undecided += answer.notes.getOrDefault(SortAnswer.Note.UNDECIDED_DOCUMENTS, 0L);
         }
-        return count;
+    }
+
+    /** Uses the answers so far when they have the maximum, whatever the others would say. */
+    private boolean isMaximumReached(List<SortAnswer> answers)
+    {
+        long count = counted;
+        for (SortAnswer answer : answers)
+            count += answer.count;
+        if (count < expression.maxCount())
+            return false;
+        add(answers);
+        return true;
     }
 
     @Override
@@ -145,8 +164,7 @@ final class CountCoordinator implements SortReplicas.Transport
     public List<SortReplicas.Answer> search(List<SortReplicas.Request> asked,
                                             SortReplicas.Replacements replacements)
     {
-        return requests.send(asked, this::message, replacements, deadline,
-                             answers -> counted + sum(answers) >= expression.maxCount());
+        return requests.send(asked, this::message, replacements, deadline, this::isMaximumReached);
     }
 
     private SortRequest message(SortReplicas.Request request, int parts)

@@ -238,6 +238,17 @@ final class JsonExpression extends RowFilter.CustomExpression
             warn("unplaced", start + "up to " + unplaced + " rows whose documents the sort cannot place");
     }
 
+    /**
+     * Tells the client of the documents of a count that the index cannot decide on, and whose rows were not read.
+     */
+    void warnUndecided(long documents)
+    {
+        metrics.incompleteAnswers.mark();
+        warn("undecided", "The answer of the JSON index " + getTargetIndex().name + " can be off by up to " +
+                          documents + " rows: the index cannot tell whether they match, and they are too many to be " +
+                          "read");
+    }
+
     /** @param cause each one of each index is logged on its own */
     private void warn(String cause, String warning)
     {

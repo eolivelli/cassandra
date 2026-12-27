@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 import com.google.common.base.Strings;
@@ -112,6 +113,9 @@ public class RandomQueriesTest
                                               "2.5e-3" };
     private static final String[] DATES = { "{\"$date\":0}", "{\"$date\":5}", "{\"$date\":-5}",
                                             "{\"$date\":9223372036854775807}", "{\"$date\":-9223372036854775808}" };
+    /** The strings, the keys and the numbers below that can be too long for their term, or for a double. */
+    private static final Pattern LOSSY_LITERAL =
+    Pattern.compile("s{7}|k{1024}|0123456789abcdef|89ab-cdef|[0-9]{16}|1e19", Pattern.CASE_INSENSITIVE);
     private static final String[] RANGES = { "$gt", "$gte", "$lt", "$lte" };
     private static final String[] OTHERS = { "true", "false", "null" };
     private static final String[] CONTAINERS = { "[]", "{}", "[1]", "[5,\"x\"]", "[null]", "[[1]]", "{\"x\":1}",
@@ -161,8 +165,12 @@ public class RandomQueriesTest
                     assertThat(query).as("seed %d: %s", seed, text)
                                      .isEqualTo(index.builder.prepare(parsed.filter, parsed.ids)
                                                              .bind(shard.queryPaths));
+                    QueryDescription undecided = prepared.bindUndecided(shard.queryPaths);
                     for (Row row : shard.rows)
+                    {
                         check(seed, text, parsed, query, row, coverage);
+                        checkUndecided(seed, text, parsed, query, undecided, row, coverage);
+                    }
                 }
             }
         }
@@ -194,15 +202,18 @@ public class RandomQueriesTest
                         Parsed parsed = Parsed.of(text, index.keyType);
                         if (parsed == null)
                             continue;
-                        QueryDescription query = index.builder.prepare(parsed.filter, parsed.ids)
-                                                              .bind(shard.queryPaths);
-                        Set<Bytes> expected = new TreeSet<>();
-                        for (Row row : shard.rows)
+                        QueryBuilder.PreparedQuery prepared = index.builder.prepare(parsed.filter, parsed.ids);
+                        for (QueryDescription query : List.of(prepared.bind(shard.queryPaths),
+                                                              prepared.bindUndecided(shard.queryPaths)))
                         {
-                            if (DescriptionMatcher.matches(query, row.document))
-                                expected.add(row.document.key().key());
+                            Set<Bytes> expected = new TreeSet<>();
+                            for (Row row : shard.rows)
+                            {
+                                if (DescriptionMatcher.matches(query, row.document))
+                                    expected.add(row.document.key().key());
+                            }
+                            assertThat(search(reader, query)).as("seed %d: %s", seed, text).isEqualTo(expected);
                         }
-                        assertThat(search(reader, query)).as("seed %d: %s", seed, text).isEqualTo(expected);
                         compared++;
                     }
                 }
@@ -252,6 +263,31 @@ public class RandomQueriesTest
         }
         if (DescriptionMatcher.has(row.document, Fields.CUTS))
             coverage.cut++;
+    }
+
+    /** The undecided documents are candidates, and the others are accepted but for the literals that lose something. */
+    private static void checkUndecided(int seed, String text, Parsed parsed, QueryDescription query,
+                                       QueryDescription undecided, Row row, Coverage coverage)
+    {
+        String description = "seed " + seed + ": " + text + " on " + row.description;
+        boolean isCandidate = DescriptionMatcher.matches(query, row.document);
+        boolean isUndecided = DescriptionMatcher.matches(undecided, row.document);
+        if (!isCandidate || row.kind == RowKind.RECHECKED)
+        {
+            assertThat(isUndecided).as(description).isEqualTo(isCandidate);
+            return;
+        }
+        if (isUndecided)
+        {
+            assertThat(DescriptionMatcher.has(row.document, Fields.CUTS)).as(description).isTrue();
+            coverage.undecided++;
+        }
+        else if (!FilterSemantics.accepts(parsed.filter, parsed.ids, row.root, row.key))
+        {
+            // the index has the value, and others have the same term or the same nearest double
+            assertThat(LOSSY_LITERAL.matcher(text).find()).as(description).isTrue();
+            coverage.lossy++;
+        }
     }
 
     private static Set<Bytes> search(ShardReader reader, QueryDescription query) throws IOException
@@ -805,6 +841,8 @@ public class RandomQueriesTest
         private int accepted;
         private int candidates;
         private int cut;
+        private int undecided;
+        private int lossy;
 
         private void check()
         {
@@ -812,6 +850,8 @@ public class RandomQueriesTest
             assertThat(accepted).isGreaterThan(filters);
             assertThat(candidates).isGreaterThan(filters / 10);
             assertThat(cut).isGreaterThan(filters);
+            assertThat(undecided).isGreaterThan(filters / 10);
+            assertThat(lossy).isPositive();
         }
     }
 

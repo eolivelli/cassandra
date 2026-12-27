@@ -241,7 +241,7 @@ public class CountQueryTest extends CQLTester
 
         void answer(long count, SortAnswer.Report... excluded)
         {
-            answers.add(reply -> reply.answer(new SortAnswer(count, List.of(excluded), List.of(),
+            answers.add(reply -> reply.answer(new SortAnswer(count, List.of(excluded), List.of(), Map.of(),
                                                              SortAnswer.Counters.NONE)));
         }
 
@@ -291,7 +291,7 @@ public class CountQueryTest extends CQLTester
         SortAnswer.Report report = report(1, 5, SortAnswer.Reason.INCOMPLETE);
         searches.answer(30, report);
         searches.answers.add(reply -> reply.answer(new SortAnswer(4, List.of(), List.of(report),
-                                                                  SortAnswer.Counters.NONE)));
+                                                                  Map.of(), SortAnswer.Counters.NONE)));
         ClientWarn.instance.captureWarnings();
         try
         {
@@ -313,6 +313,37 @@ public class CountQueryTest extends CQLTester
         assertThat(limited.count("{\"max_count\": 32}")).isEqualTo(32);
     }
 
+    /** The client is told, unless what the replicas are sure of reaches the maximum. */
+    @Test
+    public void testRowsThatWereTooManyToRead()
+    {
+        SortAnswer answer = new SortAnswer(30, List.of(), List.of(),
+                                           Map.of(SortAnswer.Note.UNDECIDED_DOCUMENTS, 10L), SortAnswer.Counters.NONE);
+        String warning = "The answer of the JSON index " + indexName() + " can be off by up to 10 rows: the index " +
+                         "cannot tell whether they match, and they are too many to be read";
+        checkWarnings("{}", 30, answer, warning);
+        checkWarnings("{\"max_count\": 30}", 30, answer, warning);
+        checkWarnings("{\"max_count\": 21}", 21, answer, warning);
+        checkWarnings("{\"max_count\": 20}", 20, answer);
+    }
+
+    private void checkWarnings(String expression, long count, SortAnswer answer, String... warnings)
+    {
+        FakeSearches searches = new FakeSearches();
+        searches.answers.add(reply -> reply.answer(answer));
+        ClientWarn.instance.captureWarnings();
+        try
+        {
+            assertThat(searches.count(expression)).isEqualTo(count);
+            List<String> given = ClientWarn.instance.getWarnings();
+            assertThat(given == null ? List.of() : given).isEqualTo(List.of(warnings));
+        }
+        finally
+        {
+            ClientWarn.instance.resetWarnings();
+        }
+    }
+
     /** The nodes of the first count may not have had all the rows: nothing of it is kept. */
     @Test
     public void testRingThatChangesDuringTheCount() throws Exception
@@ -323,7 +354,7 @@ public class CountQueryTest extends CQLTester
         searches.answers.add(reply -> {
             ring.updateNormalToken(new Murmur3Partitioner.LongToken(77), other);
             ring.removeEndpoint(other);
-            reply.answer(new SortAnswer(100, List.of(), List.of(), SortAnswer.Counters.NONE));
+            reply.answer(new SortAnswer(100, List.of(), List.of(), Map.of(), SortAnswer.Counters.NONE));
         });
         searches.answer(7);
         assertThat(searches.count("{}")).isEqualTo(7);

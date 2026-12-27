@@ -696,7 +696,7 @@ public final class IndexReads
         TableMetadata metadata = table.metadata();
         JsonExpression expression = (JsonExpression) customExpressionForReplica(metadata, request.expression);
         TokenIntervals tokens = replicatedAndQueryable(table, expression);
-        return new CountSearch(metadata, request, expression, openShards(metadata), tokens, queries, stopped);
+        return new CountSearch(table, request, expression, openShards(metadata), tokens, queries, stopped);
     }
 
     /**
