@@ -189,15 +189,24 @@ the shares only guarantee a minimum to each side.
 
 For a slice that is not indexed the guaranteed share of indexer time is 50% ([section 6.3](04-WRITE-PATH.md)), not 20%.
 
-**Until the journal exists**, the shards of a table start empty at each start of the node, and the index refuses its
-queries until a build has read every row. That build waits for the writes that found no open queue, flushes the table,
+**Until the startup reads the journal**, the shards of a table start empty at each start of the node, and the index
+refuses its queries until a build has read every row. That build waits for the writes that found no open queue, flushes the table,
 then scans its live sstables once per shard, merged, on the pool of `build_threads` (`JsonIndexBuild`), and queues the
 rows in the build lane: it waits while the shard is full or under pressure, so alone it makes no client write refused.
 The sstables that a stream or an import adds are scanned the same way, each under a reference from the moment it enters
 the table; when the references pass `build_threads` × `build_window_bytes` they are given back and the whole table is
 scanned, which does not see a deletion that a compaction purged meanwhile: the document it deleted stays in the shard,
-and the read of the base row leaves it out of the answers. One build of a table runs at a time. There are no windows, no
-commit by the build and no resume where it ended.
+and the read of the base row leaves it out of the answers. One build of a table runs at a time. There are no windows and
+no resume where it ended.
+
+**What a build records.** When the rows that a scan read are applied, the build commits the shard as a flush does, waits
+for that commit, and only then writes the `built` record of the slice: a source scan of the sstables read that are
+pending and, for a build of the whole table, a range build. It does not wait for the record. A crash between the commit
+and the record, or before the record is durable, leaves the slice pending, so its rows are built again: nothing is lost,
+and the version rules skip the rows that the shard has. A build of this kind reads no document of the shards, so it
+leaves out the ranges that have a checked entry, which stay pending. A build of the whole table also reads the pending
+sstables that a compaction has replaced and that are still referenced. A table found without a row when its shards open
+has nothing to read: its range build is recorded at once.
 
 - **Cost.** A scan selects the sstables that meet the slice of its shard and references them until it ends, so those
   compacted meanwhile stay on disk. It takes the bytes it reads from the limit of the compactions
@@ -916,9 +925,10 @@ so it always covers them, with no separate record. Nothing about vector ids or s
    newest file: checkpoint, then records in sequence. If its checkpoint is damaged, start from the previous file and
    continue with the records of the newest. The sequences must then be contiguous, up to that of the lost checkpoint,
    which the header gives, and beyond: a newest file opened after a failed write holds in its checkpoint records that
-   are nowhere else, so a hole, or an unreadable header, means that the copy is **damaged**. Take the copy with the
-   highest pair (boot counter of the header, last sequence): a copy that was absent for a restart may have the higher
-   sequence, and is stale.
+   are nowhere else, so a hole, or an unreadable header, means that the copy is **damaged**. So does a previous file of
+   another boot, which may be that of a stale copy and end at that sequence by chance. A copy whose newest file has
+   another nonce or definition hash is not used. Take the copy with the highest pair (boot counter of the header, last
+   sequence): a copy that was absent for a restart may have the higher sequence, and is stale.
    - *A torn tail* is normal: at the first invalid record, if no later valid record says that its sequence was
      durable, the file ends there. The unsynced records of a batch may have reached the disk in any order.
    - If a later record proves it was durable, the copy is **damaged**.
@@ -1011,8 +1021,8 @@ record explains: the ranges are not indexed until a build of about the whole nod
 
 **Before the startup is built.** The creation of an index writes its journal, whose first checkpoint names its shards,
 of generation 1, that generation as *building* and the whole ring as pending; it then records the flushes and the other
-changes of the sstables. Until it records the builds too, this is not enough for a restart: opening the index deletes
-the `json_index/<nonce>/` left by an earlier start, its journal included, and creates empty shards. The startup removes
+changes of the sstables and the builds. Until the startup reads it, opening the index deletes the
+`json_index/<nonce>/` left by an earlier start, its journal included, and creates empty shards. The startup removes
 that deletion: a shard directory that no journal record names is deleted, never adopted. Whether the index is queryable
 does not depend on the state of the generation in the journal: the index of an empty table is, once its shards are open
 and the writes that started before have ended. While the journal is unavailable the index is reported as failed, and it
