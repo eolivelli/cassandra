@@ -1296,7 +1296,8 @@ public class QueryBuilderTest
     {
         for (Kind kind : Kind.values())
         {
-            for (String literal : List.of("", "ab", "abcdefg", "abcdefgh", "abcdefghij", "abcdef\u20ac"))
+            for (String literal : List.of("", "ab", "abcdefg", "abcdefgh", "abcde\u20ac", "abcdefghij",
+                                          "abcdef\u20ac"))
             {
                 String filter = "{\"a\":{\"$wildcard\":\"" + literal + "*\"}}";
                 List<QueryDescription> expected = prefixes(kind, literal);
