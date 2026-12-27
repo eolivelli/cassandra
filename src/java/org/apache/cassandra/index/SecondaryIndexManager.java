@@ -346,7 +346,6 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         return buildIndex(index);
     }
 
-    @VisibleForTesting
     public Future<Void> buildIndex(final Index index)
     {
         FutureTask<?> initialBuildTask = new FutureTask<>(() -> null);
