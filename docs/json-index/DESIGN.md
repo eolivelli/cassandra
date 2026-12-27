@@ -17,9 +17,11 @@ limitations under the License.
 # JSON index: design overview (draft 13)
 
 Status: **draft 13, implementation of the first milestones in progress**. On the implementation branch an index can be
-created behind the setting `json_index.allow_create`, and it answers filters through CQL. It is not usable beyond tests
-yet: there is no journal, so every start of a node builds the index again from all the rows of the table ([section
-9.1](05-BUILDS-LIFECYCLE.md)), and there is no sort, count or aggregation. Draft 13 is
+created behind the setting `json_index.allow_create`. Through CQL it answers filters, sorts on declared paths (on
+several nodes and while nodes join or leave), and counts with `json_index_count`; a path index adds a sort path to an
+existing index. It is not usable beyond tests yet: the journal records what the shards hold, but a start of a node
+still builds the index again from all the rows of the table ([section 9.1](05-BUILDS-LIFECYCLE.md)), and there is no
+aggregation, purge, operator command or kill switch. Draft 13 is
 draft 12 with what the implementation and its reviews changed so far. The design is written against the goal of
 **billions of documents in one table**. Every number in it is an estimate until the measurements of [section
 6.7](04-WRITE-PATH.md) exist, except where it says "measured": those come from small test programs on Lucene 9.8 and

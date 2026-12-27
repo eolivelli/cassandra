@@ -515,7 +515,8 @@ such entry, and a count reads only the rows of the documents that the index cann
     another count at that moment. So copies wait in no queue, and do not push the first requests out of it. The time
     that a replica has a count in its queue is not known to the coordinator, and makes it slow. A replica that refused a
     copy is asked for the same ranges once more, with a request that waits for a place: at once when no other answer is
-    to come, and after the time of another slow attempt when the replica that it helps has still not answered. This
+    to come, and after the time of another slow attempt when the replica that it helps has still not answered, but not
+    before `search_move_after`: a count that waits its turn for a moment must not fill the queues of the others. This
     comes before a replica whose ranges are incomplete.
   - When several replicas search each range and one of them fails, the last replica left for its ranges can be a copy
     that helps a slow one, or a slow one that its copy has beaten, for this request or an earlier one of the page. It is
@@ -648,7 +649,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | Admission on the replica | `search_max_concurrent` slots; a request costs the part of the node's ranges it covers, at least an eighth of a slot. A request without a slot or a thread `search_queue_timeout` (default 250 ms) after it came is answered with `INDEX_OVERLOADED`. A vector request takes no slot: it is admitted by its estimated cost ([section 14.2](07-SEARCH.md)) |
 | Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once**: when a replica that took such a range is overloaded too, the statement fails with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which a driver retries on another coordinator when the statement is marked idempotent. A filter or a sort whose coordinator cannot make its first reservation in `search_space`, and a statement refused by the limits below, get that error instead: another coordinator may have room (section 10.3) |
 | Admission at the coordinator | a statement holds a thread of the native request stage until it ends, so their number is limited: `search_max_statements` (default a quarter of `native_transport_max_threads`, 32) sorted, BM25 and vector statements, and `aggregation_max_statements` (default 8, at most an eighth of those threads and at least 1) counts and aggregations. Beyond, the statement fails at once with the protocol's overloaded error, which names the setting. The sum of the two is at most half of `native_transport_max_threads`: at startup larger values are lowered to fit, neither below 1, with a warning; `nodetool json_index set` refuses them |
-| Slow attempts | the rule of section 10.3, with the same `search_max_moved`; the first replica of a range is also slow after `search_move_after` (default 3 s) when no replica has answered the statement yet and a third of its timeout is longer; the unit of choice is the whole attempt: either its own answer or those of all its substitutes, whichever is complete first |
+| Slow attempts | the rule of section 10.3, with the same `search_max_moved`; the first replica of a range is also slow after `search_move_after` (default 3 s) when no replica has answered the statement yet and a third of its timeout is longer; whatever the answers took, a replica is slow at the latest after a third of the time that the statement had left when it sent the requests, so that another one still has time (its own work is not given up for that); the unit of choice is the whole attempt: either its own answer or those of all its substitutes, whichever is complete first |
 | Not supported | `NODE_LOCAL`, `SERIAL` and `LOCAL_SERIAL`, transient replicas: rejected |
 | Metrics | per kind: statements, attempts, continuations, moved attempts, overloaded answers, entries received and dropped, rows fetched, incomplete ranges used, latency of search and fetch, time queued, stale entries of a supplier that read repair will not correct |
 
@@ -949,12 +950,13 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   - It **counts in excess** entries whose row has changed or is gone: until the next refresh after a write or a delete,
     until they are corrected when they are stale or `_late`, and without a bound for the documents of rows that
     vanished without a trace ([section 12](05-BUILDS-LIFECYCLE.md)).
-  - It counts the **candidates that share a term with a match**: a string of `max_exact_bytes` or more matches on its
-    indexed prefix, a negation of such a literal excludes nothing, and a range with an integer of magnitude 2^53 or more
-    as its bound takes the ones with the same nearest `double`. Without a bound and without a warning: the index does
-    not know that they are wrong.
   - It is **off either way** by the documents that the index cannot decide on, beyond those whose rows it reads
-    ([section 11](#11-counts-and-aggregations)): at most by the number that the client warning gives.
+    ([section 11](#11-counts-and-aggregations)): at most by the number that the client warning gives. **An equality with
+    a string of `max_exact_bytes` or more that very many documents have pays for this**: the index has only the first
+    bytes, so each document that has them is undecided, also when all of them match. The count then reads as many rows
+    as it may, is an estimate, and has a warning with nearly all the documents in it.
+  - It counts in excess the numbers and dates of a path that is not dedicated and whose hash starts as that of the path
+    of a range ([section 5.3](03-CQL.md)). Without a warning; two such paths are not met by chance.
   - Rows that have expired are not counted.
 - **Until the fetch from the supplier exists** a sort is refused at `ONE`, `LOCAL_ONE`, `TWO` and `THREE` when a range
   has several replicas: the row could be read from replicas that do not have it.
@@ -1229,13 +1231,10 @@ it, every valid document), an optional `token()` range. Rejected: other selected
 
 **Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match the
 filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries ([section
-7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject (lossy strings,
-those of a pattern on exact strings included, and the numbers with the same nearest
-`double` as the bound of a range, when that is an integer of magnitude 2^53 or more within the `long` range, or 2^63:
-[section 4.4](02-DOCUMENT-MODEL.md)). `SELECT count(*)` is checked against the base rows and bounded
-([section 5.2](03-CQL.md)); it is still subject to guarantee 2. Deleted rows are out of the count with the refresh that
-follows the delete, and rows that have expired at once: the search has the condition `_ldt` above the time of the
-statement. What a count can miss or count in excess is listed in [section 10.5](#105-consistency-levels).
+7](04-WRITE-PATH.md)), and the one replica read per range. `SELECT count(*)` is checked against the base rows and
+bounded ([section 5.2](03-CQL.md)); it is still subject to guarantee 2. Deleted rows are out of the count with the
+refresh that follows the delete, and rows that have expired at once: the search has the condition `_ldt` above the time
+of the statement. What a count can miss or count in excess is listed in [section 10.5](#105-consistency-levels).
 
 **Documents that the index cannot decide on.** The replica reads their rows and applies the matcher. They are:
 
@@ -1244,15 +1243,18 @@ statement. What a count can miss or count in excess is listed in [section 10.5](
 - those whose value has an **invalid deletion time** ([section 7](04-WRITE-PATH.md)), for every filter;
 - those that were **not parsed**, over `max_document_bytes` or `max_parsed_values`, and those cut at the root, for every
   filter with which they can match, `{}` included: they may not be valid JSON;
-- those with a **cut value**, only when the filter, negations included, matches them or not by what was cut.
+- those with a **cut value**, only when the filter, negations included, matches them or not by what was cut;
+- those with the first `max_exact_bytes` bytes of a **string in the filter** that is as long or longer, only when they
+  match or not by it: the index has no more of a string ([section 4.7](02-DOCUMENT-MODEL.md)). A range has only its
+  bounds of this length in doubt. A shorter string is decided, also against longer ones.
 
-They are counted apart, by their marks, so without any of them a count reads no row. A request of a count to a replica
-reads at most `max_recheck_rows` rows and `max_recheck_bytes` of documents, one at a time, after it has counted the
-others, and stops at `max_count`. The rows are read as they are then, on this replica only. Those left are counted **in
-the proportion of the ones read that match**: these come first in the order of the tokens, which is that of a hash of
-the keys. The answer gives their number, and the client gets a warning with the sum, by which the count can be off at most,
-either way; none when `max_count` is reached without them. No range is reported as not indexed, unlike for a sort: the
-count does not look for a replica without placeholders.
+They are counted apart, by their marks and by the terms of those strings, so without any of them a count reads no row. A
+request of a count to a replica reads at most `max_recheck_rows` rows and `max_recheck_bytes` of documents, one at a
+time, after it has counted the others, and stops at `max_count`. The rows are read as they are then, on this replica
+only. Those left are counted **in the proportion of the ones read that match**: these come first in the order of the
+tokens, which is that of a hash of the keys. The answer gives their number, and the client gets a warning with the sum,
+by which the count can be off at most, either way; none when `max_count` is reached without them. No range is reported
+as not indexed, unlike for a sort: the count does not look for a replica without placeholders.
 
 **First release of the count.** It needs `expr`: `expr(idx, '{}')` counts every valid document. It refuses a `token()`
 range, a restriction on the partition key or `_id`, `"verify"`, `SERIAL`, `LOCAL_SERIAL` and `NODE_LOCAL`. A count
