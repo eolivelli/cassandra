@@ -42,6 +42,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.statements.schema.CreateIndexStatement;
+import org.apache.cassandra.cql3.statements.schema.DropIndexStatement;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.exceptions.ConfigurationException;
@@ -53,6 +54,8 @@ import org.apache.cassandra.index.internal.CustomCassandraIndex;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.schema.Keyspaces;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.ClientWarn;
@@ -259,6 +262,25 @@ public class CreateIndexStatementTest extends CQLTester
         DefinitionIndex.refuse = true;
         execute("DROP TABLE %s");
         assertThat(DefinitionIndex.staticCalls).containsExactly("validateDrop", "validateDrop", "completeOptions", "validateStatement");
+    }
+
+    @Test
+    public void indexWhoseClassCannotBeLoadedCanBeDropped() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        // not in the schema of the node, which would create the index
+        Map<String, String> options = Map.of("class_name", UnloadableIndex.class.getName(), "target", "v");
+        TableMetadata table = currentTableMetadata();
+        table = table.withSwapped(table.indexes.with(IndexMetadata.fromSchemaMetadata("idx", IndexMetadata.Kind.CUSTOM, options)));
+        KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(KEYSPACE);
+        Keyspaces schema = Keyspaces.of(keyspace.withSwapped(keyspace.tables.withSwapped(table)));
+
+        // the first use of the class fails with another error than the next ones
+        for (int i = 0; i < 2; i++)
+        {
+            Keyspaces dropped = new DropIndexStatement("", KEYSPACE, "idx", false).apply(schema);
+            assertThat(dropped.getNullable(KEYSPACE).getTableOrViewNullable(table.name).indexes).isEmpty();
+        }
     }
 
     @Test
@@ -574,6 +596,20 @@ public class CreateIndexStatementTest extends CQLTester
                 throw new InvalidRequestException("drop refused by the index class");
             assertThat(keyspace.getTableOrViewNullable(table.name)).isSameAs(table);
             assertThat(table.indexes.get(index.name)).contains(index);
+        }
+    }
+
+    public static class UnloadableIndex extends StubIndex
+    {
+        static
+        {
+            if (true)
+                throw new IllegalStateException("not loadable");
+        }
+
+        public UnloadableIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
         }
     }
 

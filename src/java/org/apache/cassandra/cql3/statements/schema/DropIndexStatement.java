@@ -20,6 +20,9 @@ package org.apache.cassandra.cql3.statements.schema;
 import java.lang.reflect.Method;
 import java.util.function.UnaryOperator;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
 import org.apache.cassandra.auth.Permission;
@@ -41,6 +44,8 @@ import org.apache.cassandra.transport.Event.SchemaChange.Target;
 
 public final class DropIndexStatement extends AlterSchemaStatement
 {
+    private static final Logger logger = LoggerFactory.getLogger(DropIndexStatement.class);
+
     private final String indexName;
     private final boolean ifExists;
 
@@ -81,8 +86,19 @@ public final class DropIndexStatement extends AlterSchemaStatement
         if (!DatabaseDescriptor.isDaemonInitialized())
             return;
 
-        Method method = CreateIndexStatement.findStaticMethod(CreateIndexStatement.indexClass(index.getIndexClassName()), "validateDrop",
-                                                              KeyspaceMetadata.class, TableMetadata.class, IndexMetadata.class);
+        Method method;
+        try
+        {
+            method = CreateIndexStatement.findStaticMethod(CreateIndexStatement.indexClass(index.getIndexClassName()), "validateDrop",
+                                                           KeyspaceMetadata.class, TableMetadata.class, IndexMetadata.class);
+        }
+        catch (LinkageError e)
+        {
+            // the drop is the way to get rid of an index whose class cannot be used any more
+            logger.warn("Dropping the index {}.{} without asking its class {}, which cannot be loaded",
+                        keyspace.name, index.name, index.getIndexClassName(), e);
+            return;
+        }
         if (method != null)
             CreateIndexStatement.invokeStatic(method, keyspace, table, index);
     }

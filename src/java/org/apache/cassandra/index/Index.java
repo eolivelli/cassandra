@@ -218,7 +218,7 @@ import org.apache.cassandra.utils.concurrent.ImmediateFuture;
  *
  * Checks whether the index can be dropped, such as when another index of the table needs it, before it is removed from
  * the table. It is not called when the table or the keyspace is dropped, nor outside daemon mode. Without this method
- * every index can be dropped, and so can one whose class is not found.
+ * every index can be dropped, and so can one whose class is not found or cannot be loaded.
  */
 public interface Index
 {
