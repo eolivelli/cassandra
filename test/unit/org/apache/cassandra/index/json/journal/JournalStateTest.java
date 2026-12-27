@@ -635,6 +635,30 @@ public class JournalStateTest
         }
     }
 
+    /** Files restored over the id of an sstable that left the table before its rows were built are another sstable. */
+    @Test
+    public void testIdOfASourceThatIsGone()
+    {
+        JournalState state = new JournalState(checkpoint(), 1);
+        KnownSSTable added = sstable(1, 0, 7);
+        TimeUUID add = transaction();
+        append(state, new JournalRecord.Add(add, CodedValue.of(PendingEntry.Cause.REPAIR),
+                                            List.of(new AddedSSTable(added, List.of(ModelTokens.range(0, 7)),
+                                                                     CodedValue.of(PendingEntry.Report.INCOMPLETE))),
+                                            List.of()));
+        state.sstablesAdded(List.of(added.id()));
+        assertTrue(state.names(added.id()));
+        assertFalse(state.isReplaced(added));
+
+        TimeUUID replace = transaction();
+        append(state, new JournalRecord.Replace(replace, List.of(added.id()), List.of(sstable(2, 0, 7))));
+        state.endTransaction(replace, true, Set.of());
+        assertFalse(state.isKnown(added.id()));
+        assertTrue(state.names(added.id()));
+        assertTrue(state.isReplaced(added));
+        assertFalse(state.names(sstable(3, 0, 7).id()));
+    }
+
     /**
      * The entries of an sstable become ranges to check once a rewrite or a drop has removed it, not while its
      * transaction is open, nor when the sstable can still be read, nor while a switch waits.

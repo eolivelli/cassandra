@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -58,6 +59,7 @@ import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
@@ -87,15 +89,29 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                                     StartupLossTest.SYNC_JOURNAL + "\")"),
                    @BMRule(name = "the publication of the shards that opened",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.IndexLifecycle",
-                           targetMethod = "openShards",
+                           targetMethod = "openUnderLock",
                            targetLocation = "AT INVOKE publish" + FaultPointRule.COMPILE,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
-                                    StartupLossTest.PUBLISH + "\")") })
+                                    StartupLossTest.PUBLISH + "\")"),
+                   @BMRule(name = "the close of shards on a thread of its own",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.IndexLifecycle",
+                           targetMethod = "closeUnpublished",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    StartupLossTest.CLOSE_FILES + "\")"),
+                   @BMRule(name = "the loss of the documents, once the writes see it",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.IndexLifecycle",
+                           targetMethod = "loseRole",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    StartupLossTest.LOSE_ROLE + "\")") })
 public class StartupLossTest extends CQLTester
 {
     static final String WRITE_JOURNAL = "file of a journal";
     static final String SYNC_JOURNAL = "sync of a journal";
     static final String PUBLISH = "publication of the shards";
+    static final String CLOSE_FILES = "close of shards";
+    static final String LOSE_ROLE = "loss of the documents";
     private static final int ROWS = 1000;
 
     @Rule
@@ -240,6 +256,36 @@ public class StartupLossTest extends CQLTester
         }
     }
 
+    /** What changes an sstable in place, or adds a file to it, leaves the same one: a start builds nothing. */
+    @Test
+    public void testSSTableChangedInPlace() throws Throwable
+    {
+        createIndexedRows();
+        add(ROWS, ROWS + 10);
+        // the system tables of the test are those of its own mode
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        compact();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        SSTableReader sstable = table.getLiveSSTables().iterator().next();
+        assertThat(table.getLiveSSTables()).hasSize(1);
+        index.lifecycle().closeShards(false);
+        sstable.mutateLevelAndReload(3);
+        sstable.mutateRepairedAndReload(1000, ActiveRepairService.NO_PENDING_REPAIR, false);
+        Files.write(sstable.descriptor.directory.toPath().resolve("unrelated.txt"), new byte[10]);
+        table.getTracker().removeUnsafe(Set.of(sstable));
+        SSTableReader reopened = SSTableReader.open(table, sstable.descriptor);
+        table.getTracker().addInitialSSTables(List.of(reopened));
+        assertThat(reopened.getSSTableLevel()).isEqualTo(3);
+        assertThat(reopened.isRepaired()).isTrue();
+
+        start();
+        assertThat(opened.startupRebuilds()).isZero();
+        assertThat(opened.pending()).isEmpty();
+        assertThat(opened.builds().isDone()).isTrue();
+        assertThat(documents(opened)).isEqualTo(ROWS + 10);
+    }
+
     /** The queries were refused until its build before the stop. */
     @Test
     public void testSmallImportLeftToBuild() throws Throwable
@@ -273,7 +319,7 @@ public class StartupLossTest extends CQLTester
         assertThat(documents(opened)).isEqualTo(ROWS + 1);
     }
 
-    /** The writes that the index did not take while it was not the document index are not in its shards. */
+    /** An index that loses the documents deletes its files, and is built from the table once it has them again. */
     @Test
     public void testIndexThatLostTheDocumentRole() throws Throwable
     {
@@ -281,11 +327,48 @@ public class StartupLossTest extends CQLTester
         injectIndex(name(false));
         index = awaitInitialized(name(false));
         insert(0, 10);
-        injectIndex(name(true));
+        LiveShards lost = index.lifecycle().shards();
+        try (Fault close = FaultPoints.stop(CLOSE_FILES))
+        {
+            CompletableFuture<Void> injected;
+            try (Fault loss = FaultPoints.stop(LOSE_ROLE))
+            {
+                injected = CompletableFuture.runAsync(() -> injectIndex(name(true)));
+                loss.awaitHit();
+                assertThat(index.lifecycle().view().handlesDocuments()).isFalse();
+                // the node may stop before the files are deleted: a start has to know before the first write left out
+                assertThat(lost.sstableRecords().hasRangesToCheck()).isTrue();
+            }
+            injected.get(1, TimeUnit.MINUTES);
+            assertThat(index.lifecycle().shards()).isNull();
+            close.awaitHit();
+            assertThat(lost.indexDirectories()).allMatch(Files::isDirectory);
+            assertThat(index.status().failure()).contains("drop this index");
+        }
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
+        assertThat(lost.indexDirectories()).noneMatch(Files::exists);
         awaitInitialized(name(true));
         insert(10, 20);
-        dropIndex("DROP INDEX %s." + name(true));
-        assertBuiltAgainAfterTheLoss();
+        assertBuiltOnceItHasTheDocuments();
+    }
+
+    /** The documents come back while the disk holds the files that are deleted: the new shards wait for that. */
+    @Test
+    public void testDocumentsBackDuringTheDeletionOfTheFiles() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        injectIndex(name(false));
+        index = awaitInitialized(name(false));
+        try (Fault close = FaultPoints.stop(CLOSE_FILES))
+        {
+            injectIndex(name(true));
+            close.awaitHit();
+            awaitInitialized(name(true));
+            insert(0, 20);
+            dropIndex("DROP INDEX %s." + name(true));
+            assertThat(index.lifecycle().shards()).isNull();
+        }
+        assertBuiltAndStartedAgain();
     }
 
     @Test
@@ -301,15 +384,65 @@ public class StartupLossTest extends CQLTester
             dropIndex("DROP INDEX %s." + name(true));
         }
         index = awaitInitialized(name(false));
-        assertBuiltAgainAfterTheLoss();
+        assertBuiltAndStartedAgain();
     }
 
-    private void assertBuiltAgainAfterTheLoss() throws Throwable
+    /** The opening ends, and the writes come after it. */
+    @Test
+    public void testWritesAfterTheLossOfTheRoleWhileOpening() throws Throwable
     {
-        assertThat(index.status().failure()).isEqualTo(IndexLifecycle.LOST_DOCUMENT_ROLE);
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        try (Fault publish = FaultPoints.stop(PUBLISH))
+        {
+            injectIndex(name(false));
+            publish.awaitHit();
+            injectIndex(name(true));
+        }
+        index = awaitInitialized(name(false));
+        assertThat(index.lifecycle().shards()).isNull();
+        assertThat(LiveShards.hasFiles(getCurrentColumnFamilyStore(), index.lifecycle().view().nonce())).isFalse();
+        awaitInitialized(name(true));
+        insert(0, 20);
+        assertBuiltOnceItHasTheDocuments();
+    }
+
+    /** A truncate builds nothing in the index that lost the documents. */
+    @Test
+    public void testTruncateAfterTheLossOfTheRole() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        injectIndex(name(false));
+        index = awaitInitialized(name(false));
+        injectIndex(name(true));
+        awaitInitialized(name(true));
+        execute("TRUNCATE %s");
+        assertThat(index.lifecycle().shards()).isNull();
+        insert(0, 20);
+        assertBuiltOnceItHasTheDocuments();
+    }
+
+    /** @see #assertBuiltAndStartedAgain */
+    private void assertBuiltOnceItHasTheDocuments() throws Throwable
+    {
+        dropIndex("DROP INDEX %s." + name(true));
+        // in the memtable that has the rows that the index did not take
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 19, "{\"a\":19}");
+        assertBuiltAndStartedAgain();
+    }
+
+    /** The index has the 20 rows of the table, and still after a start, which builds nothing from nothing. */
+    private void assertBuiltAndStartedAgain() throws Throwable
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index));
+        LiveShards shards = index.lifecycle().shards();
         flush();
+        assertThat(documents(shards)).isEqualTo(20);
+        assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
         index.lifecycle().closeShards(false);
         start();
+        assertThat(opened.startupRebuilds()).isZero();
+        assertRefusedOrWhole(20);
         build();
         assertThat(documents(opened)).isEqualTo(20);
     }

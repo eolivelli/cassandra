@@ -1048,8 +1048,9 @@ answers as soon as nothing is pending that it waits for.
   entry is waited for as a note. While the journal is unavailable it stays in memory, and the first files written again
   have it. A crash before that loses it: the start then judges by the sstables that came and went, which shows a rewrite,
   a drop, a stream and an import, and by the epochs that no record ended.
-- *An index that stops being the document index* takes no write from then on. The same entry is in the journal before the
-  first write it does not take, so before the record of the flush of that write.
+- *An index that stops being the document index* takes no write from then on: its shards close and their files are
+  deleted, and it is built from the table if it becomes the document index again. The same entry is in the journal before
+  the first write it does not take, for a node that stops before the files are deleted. No build ends that entry.
 - *Shards emptied without a record.* `nodetool rebuild_index` fails, and empties nothing, while the journal cannot record
   it. A truncate empties the shards all the same, and their commits, that one and the later ones, name the sequence of
   its record: a journal that lacks it is older than the shards, so the whole table is built.

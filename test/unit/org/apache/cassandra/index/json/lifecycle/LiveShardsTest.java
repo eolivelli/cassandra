@@ -349,11 +349,11 @@ public class LiveShardsTest extends CQLTester
     }
 
     /**
-     * An index whose shards are open and that loses the document role to an index created at once with a lower id
-     * queues nothing meanwhile: when the winner is dropped, it fails for good instead of being built again.
+     * An index whose shards are open and that loses the document role to an index created at once with a lower id closes
+     * them and queues nothing: when the winner is dropped, it is built from the table.
      */
     @Test
-    public void testIndexThatLosesTheDocumentRoleFailsForGood() throws Throwable
+    public void testIndexThatLosesTheDocumentRole() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         // the id of an index is made from its name
@@ -367,14 +367,18 @@ public class LiveShardsTest extends CQLTester
         injectIndex(low);
         awaitInitialized(low);
         assertThat(first.lifecycle().view().handlesDocuments()).isFalse();
+        assertThat(first.lifecycle().shards()).isNull();
         assertThat(first.isQueryable(Index.Status.BUILD_SUCCEEDED)).isFalse();
         assertThat(first.isQueryable(Index.Status.UNKNOWN)).isFalse();
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
 
         dropIndex("DROP INDEX %s." + low);
         assertThat(first.lifecycle().view().handlesDocuments()).isTrue();
-        assertThat(first.lifecycle().shards()).isNotNull();
-        assertNotQueryable(first, IndexLifecycle.LOST_DOCUMENT_ROLE);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> gossiped(high) == Index.Status.BUILD_SUCCEEDED);
+        assertQueryable(first);
+        refresh();
+        assertThat(count(first)).isEqualTo(1);
     }
 
     @Test

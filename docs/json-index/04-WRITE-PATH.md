@@ -843,8 +843,8 @@ parked write does not end the wait of a flush.
 - **If the `flush` record cannot be written** on any copy, or no copy has synced it in that time, the journal is
   unavailable and the table's JSON indexes are not queryable until it works again
   ([section 9.3](05-BUILDS-LIFECYCLE.md)). E is not confirmed before that. After a crash in this state the documents
-  of E become placeholders, and its sstable is unknown to the journal, so it is built, and its ranges are reported by
-  its size ([section 9.2](05-BUILDS-LIFECYCLE.md)).
+  of E become placeholders, and its sstable is unknown to the journal, so it is built, and the node refuses the
+  index queries until then ([section 9.2](05-BUILDS-LIFECYCLE.md)).
 
 **Startup.** The index registers synchronously when the table is opened, before commit log replay; the sstables are
 already loaded. A failure there marks the index failed and returns; it never stops the node. **Outside the daemon**
@@ -934,7 +934,7 @@ it is durable.
 | Between the steps of opening a closed shard | *opening* was in memory only | the records written meanwhile list the shard; the epochs without a record are replayed |
 | Between the steps of `enable` | the journal still says disabled | the node starts disabled, and every flush record lists every range. `enable` is given again |
 | `enable` while a flush is between its index task and its hook, then a crash | the `flush` record lists every shard, not open or marked | pending for all shards |
-| The journal was unavailable during a flush, or no copy had synced the `flush` record, still queued, when the flush went on | the sstable is live and unknown, the epoch open | documents of the epoch become placeholders; the sstable is pending, reported by its size |
+| The journal was unavailable during a flush, or no copy had synced the `flush` record, still queued, when the flush went on | the sstable is live and unknown, the epoch open | documents of the epoch become placeholders; the sstable is pending, and the node refuses the index queries until it is built |
 | A shard being built beside a serving one had a gap | the record names the shard being built as the target | pending for that shard only; the serving range is not affected |
 | A shard with a gap was split or merged | the ranges of the gap are in the record; before that, both halves, or the merged shard, inherit the marks | pending for the same tokens |
 | A flush failed while a shard had a gap for its epoch | the epoch is open, the gap was in memory | the gap is gone, replay delivers the epoch |

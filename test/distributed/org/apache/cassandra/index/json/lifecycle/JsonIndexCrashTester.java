@@ -124,6 +124,11 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
 
     Cluster start(int nodes, int replicas) throws Exception
     {
+        return start(nodes, replicas, Map.of());
+    }
+
+    Cluster start(int nodes, int replicas, Map<String, Object> settings) throws Exception
+    {
         Path root = NodeCrash.createRoot(disk);
         Cluster cluster = Cluster.build(nodes)
                                  .withRoot(root)
@@ -133,6 +138,7 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
                                            .set("hinted_handoff_enabled", false)
                                            .set("storage_compatibility_mode", "NONE")
                                            .set("json_index", Map.of("allow_create", true));
+                                     settings.forEach(config::set);
                                  })
                                  .withInstanceInitializer(JsonIndexCrashTester::initialize)
                                  .start();
@@ -159,15 +165,15 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
         FaultPointInjector.of("org.apache.cassandra.index.json.journal.JournalCopy")
                           .before("write", JOURNAL + node)
                           .install(loader);
+        FaultPointInjector.of("org.apache.cassandra.index.json.write.PlaceholderRefresh$ShardRounds")
+                          .before("round", PLACEHOLDERS_ROUND + node)
+                          .install(loader);
         new ByteBuddy().redefine(LuceneShards.class)
                        .method(named("openLuceneDirectory"))
                        .intercept(MethodDelegation.to(CrashableDirectories.class))
                        .make()
                        .load(loader, ClassLoadingStrategy.Default.INJECTION);
     }
-        FaultPointInjector.of("org.apache.cassandra.index.json.write.PlaceholderRefresh$ShardRounds")
-                          .before("round", PLACEHOLDERS_ROUND + node)
-                          .install(loader);
 
     /** Lucene cannot map the files of the file system that crashes. */
     public static class CrashableDirectories
@@ -375,12 +381,6 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
         }, answer -> answer != null);
     }
 
-    static JsonIndex index()
-    {
-        return (JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager
-                                   .getIndexByName("docs_index");
-    }
-
     /** Makes the last commit of the shards have the acknowledged writes. */
     static void commitShards(IInvokableInstance node)
     {
@@ -399,6 +399,12 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
     static long placeholders(IInvokableInstance node)
     {
         return node.callOnInstance(() -> index().lifecycle().shards().placeholders());
+    }
+
+    static JsonIndex index()
+    {
+        return (JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager
+                                   .getIndexByName("docs_index");
     }
 
     static void awaitBuilt(Cluster cluster)

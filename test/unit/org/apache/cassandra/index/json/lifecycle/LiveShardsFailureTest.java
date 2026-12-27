@@ -156,7 +156,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                                     LiveShardsFailureTest.DELETE_FILES + "\")"),
                    @BMRule(name = "the publication of the shards that opened",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.IndexLifecycle",
-                           targetMethod = "openShards",
+                           targetMethod = "openUnderLock",
                            targetLocation = "AT INVOKE publish" + FaultPointRule.COMPILE,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.PUBLISH + "\")"),
@@ -1887,7 +1887,7 @@ public class LiveShardsFailureTest extends CQLTester
             dropIndex("DROP INDEX %s.docs");
             delete.awaitHit();
             options.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("100ms");
-            replaceTable(withIndex);
+            assertReturns(delete, () -> replaceTable(withIndex));
             second = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
             assertThatThrownBy(() -> second.lifecycle().initialization().get(1, TimeUnit.MINUTES))
             .isInstanceOf(ExecutionException.class)
@@ -1932,7 +1932,7 @@ public class LiveShardsFailureTest extends CQLTester
             replaceTable(withIndex.unbuild().indexes(Indexes.of(replacement)).build());
             assertThat(first.lifecycle().view().nonce()).isNotEqualTo(shards.nonce());
             dropIndex("DROP INDEX %s.docs");
-            replaceTable(withIndex);
+            assertReturns(apply, () -> replaceTable(withIndex));
             second = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
             awaitOpeningThatWaits(second);
             assertThat(second.lifecycle().initialization().isDone()).isFalse();
@@ -1979,7 +1979,7 @@ public class LiveShardsFailureTest extends CQLTester
             apply.awaitHit();
             options.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("1h");
             dropIndex("DROP INDEX %s.docs");
-            replaceTable(withIndex);
+            assertReturns(apply, () -> replaceTable(withIndex));
             JsonIndex second = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
             awaitOpeningThatWaits(second);
             assertThat(second.lifecycle().initialization().isDone()).isFalse();

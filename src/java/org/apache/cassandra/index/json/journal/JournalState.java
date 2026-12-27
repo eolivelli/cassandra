@@ -1132,16 +1132,27 @@ public final class JournalState
     }
 
     /**
-     * @return whether the sstable is known, or an open transaction adds it
+     * @return whether the sstable is known, an open transaction adds it, or an entry has it as its source
      */
     public boolean names(SSTableId sstable)
     {
-        return known.containsKey(sstable) || openOutputs.containsKey(sstable);
+        return known.containsKey(sstable) || openOutputs.containsKey(sstable) || isPendingSource(sstable);
+    }
+
+    private boolean isPendingSource(SSTableId sstable)
+    {
+        for (Key key : pending.keySet())
+        {
+            if (sstable.equals(key.source))
+                return true;
+        }
+        return false;
     }
 
     /**
      * Whether another sstable has the id of this one in the journal, as files restored over those of the same id leave
-     * when the ids are sequences: the length or the check value is not the one that was recorded.
+     * when the ids are sequences: the length or the check value is not the one that was recorded, or the one recorded
+     * left the table before its rows were built.
      */
     public boolean isReplaced(KnownSSTable found)
     {
@@ -1152,11 +1163,11 @@ public final class JournalState
         {
             for (KnownSSTable output : writtenBy(transaction.record))
             {
-                if (output.id().equals(found.id()) && !isSame(output, found))
-                    return true;
+                if (output.id().equals(found.id()))
+                    return !isSame(output, found);
             }
         }
-        return false;
+        return isPendingSource(found.id());
     }
 
     private static boolean isSame(KnownSSTable recorded, KnownSSTable found)

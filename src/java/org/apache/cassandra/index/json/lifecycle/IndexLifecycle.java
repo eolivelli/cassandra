@@ -107,7 +107,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * other than by a flush, as streaming and imports give, makes it building again until its rows are built, unless a
  * small repair streams it, or a node that leaves or moves: only the tokens of such an sstable are then reported as not
  * indexed by the reads (see {@link TableBuilds#unbuilt}). A shard that fails or a write dropped without being indexed
- * makes it failed. A change of the schema of the table keeps what the index reports.
+ * makes it failed. A change of the schema of the table keeps what the index reports, unless another index gets the
+ * documents: the index then closes its shards and deletes their files as at a drop, as it takes no write from then on,
+ * and opens again, empty, when a later change gives it the documents back.
  * <p>
  * An inert index, outside a running node, registers and does nothing else: it opens nothing, starts nothing, listens
  * to nothing, reports nothing and deletes nothing.
@@ -118,10 +120,6 @@ public final class IndexLifecycle
 
     /** The directory of the table that holds the files of its JSON indexes. */
     public static final String DIRECTORY = Directories.JSON_INDEX_SUBDIR;
-
-    @VisibleForTesting
-    static final String LOST_DOCUMENT_ROLE = "The index stopped being the document index of the table while its " +
-                                             "shards were open, so they miss writes: drop and create it again";
 
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
@@ -177,7 +175,7 @@ public final class IndexLifecycle
     /** The role of the index at the end of its last initialization, null before. Guarded by this. */
     @Nullable
     private IndexView.Role initializedRole;
-    /** Whether the index stopped being the document index since {@link #initializedRole}. Guarded by this. */
+    /** Whether the index stopped being the document index while its shards opened. Guarded by this. */
     private boolean roleLostWhileOpening;
     private final INotificationConsumer sstables = this::handleNotification;
     /**
@@ -347,6 +345,23 @@ public final class IndexLifecycle
     @Nullable
     private Opening openShards(boolean isStart) throws IOException, InterruptedException
     {
+        while (true)
+        {
+            // without the lock, which the close of the shards that this index had before takes
+            if (!awaitCloses(List.of(closing)))
+                return null;
+            synchronized (shardsLock)
+            {
+                if (closing.isDone())
+                    return openUnderLock(isStart);
+            }
+        }
+    }
+
+    /** As {@link #openShards}, with the lock of the shards held. */
+    @Nullable
+    private Opening openUnderLock(boolean isStart) throws IOException, InterruptedException
+    {
         synchronized (shardsLock)
         {
             if (shardsClosed || shards != null)
@@ -366,7 +381,7 @@ public final class IndexLifecycle
                                          this::reportCoverage, this::reportPathIndexes, this::journalChanged);
                 if (!publish(opened))
                 {
-                    opened.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, false);
+                    opened.close(closeTimeoutMillis(), TimeUnit.MILLISECONDS, hasLostRoleWhileOpening());
                     return null;
                 }
             }
@@ -480,6 +495,12 @@ public final class IndexLifecycle
                 return false;
             closes = LiveShards.closes(table, nonce);
         }
+        return awaitCloses(closes);
+    }
+
+    /** As {@link #awaitEarlierCloses}, for these closes. */
+    private boolean awaitCloses(List<Future<?>> closes) throws IOException, InterruptedException
+    {
         long timeout = 2 * closeTimeoutMillis();
         long deadline = nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
         for (Future<?> close : closes)
@@ -499,18 +520,21 @@ public final class IndexLifecycle
     }
 
     /**
-     * @return false when a drop, an unload or the shutdown of the node came while the shards opened: they are not
-     * published
+     * @return false when a drop, an unload, the shutdown of the node or the loss of the documents to another index
+     * came while the shards opened: they are not published
      */
     private synchronized boolean publish(LiveShards opened)
     {
         if (shardsClosed || NodeShutdown.isStopping())
             return false;
+        if (roleLostWhileOpening)
+        {
+            missesWrites(opened);
+            return false;
+        }
         // subscribed before the check, so that an sstable is seen by one of them
         shards = opened;
         // the schema may have changed since the shards started to open
-        if (roleLostWhileOpening)
-            loseRole(opened);
         if (view.handlesDocuments())
             opened.updatePathIndexes(view, table.metadata());
         table.getTracker().subscribe(sstables);
@@ -651,7 +675,8 @@ public final class IndexLifecycle
      */
     private synchronized void checked(LiveShards open, long voids, boolean holdsNoRow)
     {
-        if (voids != this.voids || shards != open)
+        // what failed shards miss is not in the table: no build ends what their journal says of it
+        if (voids != this.voids || shards != open || shardsFailure != null)
             return;
         if (holdsNoRow)
         {
@@ -1111,6 +1136,13 @@ public final class IndexLifecycle
     private synchronized LiveShards unpublish()
     {
         shardsClosed = true;
+        return takeShards();
+    }
+
+    /** Guarded by this. */
+    @Nullable
+    private LiveShards takeShards()
+    {
         NodeShutdown.closed(this);
         LiveShards open = shards;
         if (open == null)
@@ -1191,35 +1223,84 @@ public final class IndexLifecycle
         checkTable(view.metadata());
     }
 
-    /** The next start of the node has to know too: the flushes from now on are recorded as if the shards had them. */
-    private void loseRole(LiveShards open)
+    private synchronized boolean hasLostRoleWhileOpening()
     {
-        SSTableRecords.recordUnknown(open.journal().journal(), table.getPartitioner());
-        voids++;
-        covered = false;
-        if (shardsFailure == null)
-            shardsFailure = LOST_DOCUMENT_ROLE;
+        return roleLostWhileOpening;
     }
 
     /**
-     * An index whose shards are open and that stops being the document index queues no write from then on: its shards
-     * miss writes for good, so it fails, also once it is the document index again.
+     * Records that the shards lack writes from now on, for a start that finds their files: the node may stop before
+     * they are deleted.
      */
-    private synchronized void checkTable(IndexMetadata metadata)
+    private void missesWrites(LiveShards open)
     {
-        IndexView current = IndexView.of(table.metadata(), metadata);
-        if (view.handlesDocuments() && !current.handlesDocuments())
+        // no build that starts later ends the record
+        open.stopBackground();
+        SSTableRecords.recordUnknown(open.journal().journal(), table.getPartitioner());
+    }
+
+    /**
+     * An index that stops being the document index queues no write from then on: its shards are closed and their files
+     * deleted, as at a drop, and it opens again if it becomes the document index later.
+     */
+    private void checkTable(IndexMetadata metadata)
+    {
+        LiveShards lost;
+        AsyncPromise<Void> closed = new AsyncPromise<>();
+        synchronized (this)
         {
-            // before the first write that is not queued: the flush of its memtable is then recorded later
-            if (shards != null)
-                loseRole(shards);
-            else
-                roleLostWhileOpening = true;
+            IndexView current = IndexView.of(table.metadata(), metadata);
+            boolean losesRole = view.handlesDocuments() && !current.handlesDocuments();
+            if (losesRole && shards != null)
+                // before the first write that is not queued
+                missesWrites(shards);
+            view = current;
+            lost = losesRole ? loseRole() : null;
+            if (lost != null)
+                closing = closed;
+            if (shards != null && view.handlesDocuments())
+                shards.updatePathIndexes(view, table.metadata());
+            reportStatus();
         }
-        view = current;
-        if (shards != null && view.handlesDocuments())
-            shards.updatePathIndexes(view, table.metadata());
-        reportStatus();
+        if (lost != null)
+            closeLost(lost, closed);
+    }
+
+    /**
+     * Guarded by this.
+     *
+     * @return the shards to close, null when none is open
+     */
+    @Nullable
+    private LiveShards loseRole()
+    {
+        if (initializedRole != null)
+            initializedRole = view.role();
+        roleLostWhileOpening = true;
+        LiveShards open = takeShards();
+        // those that open next are other ones
+        byRange.clear();
+        earlierWritesEnded = false;
+        checked = false;
+        shardsFailure = null;
+        return open;
+    }
+
+    private void closeLost(LiveShards lost, AsyncPromise<Void> closed)
+    {
+        logger.warn("JSON index {} on {} is not the document index any more: its files are deleted",
+                    view.metadata().name, table.metadata());
+        try
+        {
+            LiveShards.closeLater(table, lost.nonce(), lost,
+                                  () -> closeUnpublished(lost, view, true, closeTimeoutMillis()))
+                      .addListener(() -> closed.trySuccess(null));
+        }
+        catch (Throwable t)
+        {
+            closed.trySuccess(null);
+            throw t;
+        }
     }
 
     /**
