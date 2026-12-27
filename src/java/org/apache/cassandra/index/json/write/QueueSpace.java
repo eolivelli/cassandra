@@ -251,7 +251,14 @@ public final class QueueSpace
                             placed = true;
                         }
                         if (placed && waiters.peekFirst() == place && tryReserve(bytes))
+                        {
+                            // under the same lock, or a reservation made meanwhile would wait though it fits
+                            waiters.removeFirst();
+                            placed = false;
+                            if (!waiters.isEmpty())
+                                changed();
                             return true;
+                        }
                         if (closed || stopped)
                             return false;
                         if (!waits)

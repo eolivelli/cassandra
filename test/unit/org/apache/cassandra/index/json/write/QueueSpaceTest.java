@@ -16,10 +16,14 @@
 
 package org.apache.cassandra.index.json.write;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -255,6 +259,40 @@ public class QueueSpaceTest
         assertThat(share.used()).isEqualTo(100);
         assertThat(space.waiting()).isZero();
         threads.shutdown();
+    }
+
+    /** One that waited for the end of another would hold up all those that follow it. */
+    @Test
+    public void testReservationsThatFitDoNotWaitForEachOther() throws Exception
+    {
+        int threadCount = 16;
+        QueueSpace space = new QueueSpace(threadCount);
+        QueueSpace.Share share = space.register("t", 0);
+        AtomicInteger waits = new AtomicInteger();
+        CyclicBarrier start = new CyclicBarrier(threadCount);
+        ExecutorService threads = Executors.newFixedThreadPool(threadCount);
+        List<Future<?>> done = new ArrayList<>();
+        for (int i = 0; i < threadCount; i++)
+        {
+            done.add(threads.submit(() -> {
+                start.await();
+                for (int j = 0; j < 10_000; j++)
+                {
+                    // stop is only asked when the reservation waits
+                    assertThat(share.reserve(1, () -> true, () -> {
+                        waits.incrementAndGet();
+                        return false;
+                    })).isTrue();
+                    share.release(1);
+                }
+                return null;
+            }));
+        }
+        for (Future<?> thread : done)
+            thread.get(5, TimeUnit.MINUTES);
+        threads.shutdown();
+        assertThat(waits.get()).isZero();
+        assertThat(share.used()).isZero();
     }
 
     private static boolean reserve(QueueSpace.Share share, long bytes)
