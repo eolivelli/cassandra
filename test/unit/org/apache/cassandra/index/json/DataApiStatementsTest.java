@@ -918,7 +918,7 @@ public class DataApiStatementsTest extends CQLTester
         assertRefusedDocument("{\"a\": 1, \"b\": {\"c\": 1, \"c\": 2}}", "Duplicate member name at path 'b.c'");
         assertRefusedDocument("{\"$a\": 1}", "Member name that starts with $ at the root");
         assertRefusedDocument("{\"a\": {\"$b\": 1}}", "Member name that starts with $ at path 'a'");
-        assertRefusedDocument("{\"a\": {\"$date\": \"x\"}}", "Invalid value for $date at path 'a'");
+        assertRefusedDocument("{\"a\": {\"$date\": \"x\"}}", "Object that is not a valid $date value at path 'a'");
         assertRefusedDocument("{\"a\": 1e400}", "Number out of range, or with more than 100 characters at path 'a'");
         assertRefusedDocument("{\"a\": \"\\ud800\"}", "String with a lone surrogate at path 'a'");
         assertRefusedDocument("[1]", "The root of the JSON is not an object");

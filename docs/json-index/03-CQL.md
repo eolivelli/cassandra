@@ -165,7 +165,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
     whole, so the limits bind on all of it.
   - **The limits of [section 4.5](02-DOCUMENT-MODEL.md) do not bind on excluded values**, nor do the rules on `$` names,
     extended values and unrepresentable numbers. Those of the text as a whole do: `max_document_bytes`,
-    `max_parsed_values`, which bounds the memory of the parser, valid JSON, no duplicate member and no lone surrogate.
+    `max_parsed_values`, which bounds the memory of the parser, valid JSON of at most 1,000 nested levels, no duplicate
+    member and no lone surrogate.
   - A path of `sort_paths` or `dedicated_paths`, and the `path` of a path index with `sortable` or `dimension`, must be
     indexed: `CREATE INDEX` refuses it otherwise.
 - `CREATE INDEX` of a path index that needs a generation gives a client warning when the cluster has several

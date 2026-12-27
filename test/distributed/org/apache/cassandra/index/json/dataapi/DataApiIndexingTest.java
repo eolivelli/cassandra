@@ -117,7 +117,7 @@ public class DataApiIndexingTest extends DataApiClusterTester
         String sorted = "{'refresh': 'wait_for', 'sort': {'name': -1}, 'filter': " + STREET + '}';
         assertThat(ids(client.execute(FIND + " LIMIT 10", sorted.replace('\'', '"')))).containsExactly("2", "1");
 
-        // the shards are opened again, and the rows that were not flushed are replayed
+        // the node builds its index again, from the whole table
         cluster.get(1).flush(KEYSPACE);
         assertThat(client.insert("5", "'name': 'e', 'address': {'city': [1], 'street': '3 kiwi street'}")).isTrue();
         clients.remove(2).close();

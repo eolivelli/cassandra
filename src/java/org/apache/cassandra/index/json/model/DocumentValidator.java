@@ -79,7 +79,7 @@ public final class DocumentValidator extends DocumentTraversal<InvalidJsonExcept
         if (!name.startsWith("$"))
             return;
         if (object.size() == 1 && !path.isRoot() && SpecialNames.isExtendedValue(name))
-            throw InvalidJsonException.at(path.escaped(), "Invalid value for " + name);
+            throw InvalidJsonException.at(path.escaped(), "Object that is not a valid " + name + " value");
         throw InvalidJsonException.at(path.escaped(), "Member name that starts with $");
     }
 

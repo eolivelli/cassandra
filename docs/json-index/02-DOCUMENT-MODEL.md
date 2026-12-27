@@ -139,7 +139,8 @@ the hashes and the analyzers need the whole document. Nothing is emitted while p
 **Paths that are not indexed** ([section 5.1](03-CQL.md), `indexed_paths` and `excluded_paths`) are left out of the tree
 too, while the text is parsed: the validation, the walk of section 4.5, the hashes, the sort keys, the path indexes and
 the matcher all use that tree, so they agree without a rule of their own, and an excluded value costs its parsing only.
-What is parsed is checked as a whole: JSON syntax, duplicate members, lone surrogates and the number of values.
+What is parsed is checked as a whole: JSON syntax, 1,000 nested levels, duplicate members, lone surrogates and the
+number of values.
 
 - An excluded member of an object is not in it, also when the object is in an array. The elements of an array keep their
   positions.

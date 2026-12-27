@@ -232,11 +232,11 @@ public class DocumentValidatorTest
     @Test
     public void testInvalidExtendedValues()
     {
-        reject("{\"a\":{\"$date\":1.5}}", "Invalid value for $date at path 'a'");
-        reject("{\"a\":{\"$date\":{\"$date\":5}}}", "Invalid value for $date");
-        reject("{\"a\":[{\"$uuid\":\"x\"}]}", "Invalid value for $uuid at path 'a.0'");
-        reject("{\"a\":{\"$objectId\":\"x\"}}", "Invalid value for $objectId");
-        reject("{\"a\":{\"$binary\":\"x\"}}", "Invalid value for $binary");
+        reject("{\"a\":{\"$date\":1.5}}", "Object that is not a valid $date value at path 'a'");
+        reject("{\"a\":{\"$date\":{\"$date\":5}}}", "Object that is not a valid $date value");
+        reject("{\"a\":[{\"$uuid\":\"x\"}]}", "Object that is not a valid $uuid value at path 'a.0'");
+        reject("{\"a\":{\"$objectId\":\"x\"}}", "Object that is not a valid $objectId value");
+        reject("{\"a\":{\"$binary\":\"x\"}}", "Object that is not a valid $binary value");
     }
 
     @Test
@@ -278,7 +278,7 @@ public class DocumentValidatorTest
     {
         reject("{\"v\":1e400}", "characters at path 'v'");
         reject("{\"v\":[[1e400]]}", "characters at path 'v'");
-        reject("{\"v\":{\"$binary\":\"x\"}}", "Invalid value for $binary at path 'v'");
+        reject("{\"v\":{\"$binary\":\"x\"}}", "Object that is not a valid $binary value at path 'v'");
         reject("{\"v\":[{\"a\":1,\"$x\":1}]}", "starts with $ at path 'v'");
     }
 
@@ -308,6 +308,11 @@ public class DocumentValidatorTest
         for (String text : List.of("{\"a\":{\"x\":{\"b\":1,\"b\":2}}}", "{\"a\":{\"x\":\"\\ud800\"}}"))
             assertThatThrownBy(() -> DocumentValidator.validate(utf8(text), limits, VECTORS, others))
             .as(text).isInstanceOf(InvalidJsonException.class);
+        // the value of $date is valid, the object is not
+        assertThatThrownBy(() -> DocumentValidator.validate(utf8("{\"a\":{\"x\":1,\"$date\":5}}"), limits, VECTORS,
+                                                            others))
+        .isInstanceOf(InvalidJsonException.class)
+        .hasMessageContaining("Object that is not a valid $date value at path 'a'");
         // what bounds the memory of the parser
         assertThatThrownBy(() -> DocumentValidator.validate(utf8("{\"a\":{\"x\":[1,2,3]}}"),
                                                             DocumentLimits.builder().maxParsedValues(4).maxIndexedValues(4)
