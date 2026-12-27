@@ -211,6 +211,14 @@ import org.apache.cassandra.utils.concurrent.ImmediateFuture;
  * always satisfy belongs in {@code validateOptions}, which has not checked the index yet. In a daemon JVM it is called
  * for {@code CQLSSTableWriter} too, with a null {@code state}, as no client runs the statement. Warnings are given
  * through {@link org.apache.cassandra.service.ClientWarn}. Without this method nothing is checked.
+ * </p>
+ * One more optional static method takes part in a DROP INDEX statement, and is found and called as those above:
+ *
+ * <pre>{@code public static void validateDrop(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index) throws InvalidRequestException;}</pre>
+ *
+ * Checks whether the index can be dropped, such as when another index of the table needs it, before it is removed from
+ * the table. It is not called when the table or the keyspace is dropped, nor outside daemon mode. Without this method
+ * every index can be dropped, and so can one whose class is not found.
  */
 public interface Index
 {

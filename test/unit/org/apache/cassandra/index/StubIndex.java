@@ -99,6 +99,10 @@ public class StubIndex implements Index
     {
     }
 
+    public static void validateDrop(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index) throws InvalidRequestException
+    {
+    }
+
     public boolean shouldBuildBlocking()
     {
         return false;

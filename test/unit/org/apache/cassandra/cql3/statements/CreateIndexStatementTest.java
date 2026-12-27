@@ -236,6 +236,32 @@ public class CreateIndexStatementTest extends CQLTester
     }
 
     @Test
+    public void indexClassCanRefuseTheDrop() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        createIndex("CREATE CUSTOM INDEX idx ON %s (v)" + USING_DEFINITION_INDEX);
+        DefinitionIndex.staticCalls.clear();
+
+        DefinitionIndex.refuse = true;
+        assertInvalidThrowMessage("drop refused by the index class",
+                                  InvalidRequestException.class,
+                                  "DROP INDEX " + KEYSPACE + ".idx");
+        assertThat(currentTableMetadata().indexes.get("idx")).isPresent();
+
+        DefinitionIndex.refuse = false;
+        execute("DROP INDEX " + KEYSPACE + ".idx");
+        execute("DROP INDEX IF EXISTS " + KEYSPACE + ".idx");
+        assertThat(currentTableMetadata().indexes.get("idx")).isEmpty();
+        assertThat(DefinitionIndex.staticCalls).containsExactly("validateDrop", "validateDrop");
+
+        // the drop of the table does not ask
+        createIndex("CREATE CUSTOM INDEX idx ON %s (v)" + USING_DEFINITION_INDEX);
+        DefinitionIndex.refuse = true;
+        execute("DROP TABLE %s");
+        assertThat(DefinitionIndex.staticCalls).containsExactly("validateDrop", "validateDrop", "completeOptions", "validateStatement");
+    }
+
+    @Test
     public void describedIndexCanBeCreatedAgain() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
@@ -377,6 +403,7 @@ public class CreateIndexStatementTest extends CQLTester
                                   InvalidRequestException.class,
                                   "CREATE CUSTOM INDEX second" + definition);
         assertThat(currentTableMetadata().indexes).containsExactly(first);
+        execute("DROP INDEX " + KEYSPACE + ".first");
     }
 
     @Test
@@ -401,10 +428,12 @@ public class CreateIndexStatementTest extends CQLTester
         alterTable("ALTER TABLE %s ADD w int");
         alterTable("ALTER TABLE %s WITH comment = 'changed'");
         assertThat(index("idx")).isEqualTo(index);
+        assertThat(DefinitionIndex.staticCalls).isEmpty();
 
+        DefinitionIndex.refuse = false;
         dropIndex("DROP INDEX %s.idx");
         assertThat(currentTableMetadata().indexes).isEmpty();
-        assertThat(DefinitionIndex.staticCalls).isEmpty();
+        assertThat(DefinitionIndex.staticCalls).containsExactly("validateDrop");
     }
 
     private void assertCreationFails(String option, Class<? extends Exception> expected, String message)
@@ -537,6 +566,15 @@ public class CreateIndexStatementTest extends CQLTester
             assertThat(table.indexes.get(index.name)).isEmpty();
             ClientWarn.instance.warn("warning about " + index.name);
         }
+
+        public static void validateDrop(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index) throws InvalidRequestException
+        {
+            staticCalls.add("validateDrop");
+            if (refuse)
+                throw new InvalidRequestException("drop refused by the index class");
+            assertThat(keyspace.getTableOrViewNullable(table.name)).isSameAs(table);
+            assertThat(table.indexes.get(index.name)).contains(index);
+        }
     }
 
     public static class CheckedFailureIndex extends CustomCassandraIndex
@@ -573,6 +611,11 @@ public class CreateIndexStatementTest extends CQLTester
         }
 
         public void validateStatement(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index, @Nullable ClientState state)
+        {
+            throw new AssertionError("not static");
+        }
+
+        public void validateDrop(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index)
         {
             throw new AssertionError("not static");
         }

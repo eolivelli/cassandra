@@ -357,6 +357,7 @@ public class IndexDefaultMethodsTest
         assertStatic(Map.class, StubIndex.class.getMethod("completeOptions", Map.class, List.class, TableMetadata.class));
         assertStatic(boolean.class, StubIndex.class.getMethod("sameDefinition", Map.class, Map.class));
         assertStatic(void.class, StubIndex.class.getMethod("validateStatement", KeyspaceMetadata.class, TableMetadata.class, IndexMetadata.class, ClientState.class));
+        assertStatic(void.class, StubIndex.class.getMethod("validateDrop", KeyspaceMetadata.class, TableMetadata.class, IndexMetadata.class));
     }
 
     private static void assertStatic(Class<?> returnType, Method method)

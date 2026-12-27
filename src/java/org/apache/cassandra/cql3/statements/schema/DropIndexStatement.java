@@ -17,14 +17,17 @@
  */
 package org.apache.cassandra.cql3.statements.schema;
 
+import java.lang.reflect.Method;
 import java.util.function.UnaryOperator;
 
 import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
 import org.apache.cassandra.auth.Permission;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.QualifiedName;
 import org.apache.cassandra.cql3.statements.RawKeyspaceAwareStatement;
 import org.apache.cassandra.schema.Diff;
+import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata.KeyspaceDiff;
 import org.apache.cassandra.schema.Keyspaces;
@@ -65,8 +68,23 @@ public final class DropIndexStatement extends AlterSchemaStatement
             throw ire("Index '%s.%s' doesn't exist'", keyspaceName, indexName);
         }
 
+        IndexMetadata index = table.indexes.get(indexName).get();
+        if (index.isCustom())
+            validateDrop(keyspace, table, index);
+
         TableMetadata newTable = table.withSwapped(table.indexes.without(indexName));
         return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(newTable)));
+    }
+
+    private static void validateDrop(KeyspaceMetadata keyspace, TableMetadata table, IndexMetadata index)
+    {
+        if (!DatabaseDescriptor.isDaemonInitialized())
+            return;
+
+        Method method = CreateIndexStatement.findStaticMethod(CreateIndexStatement.indexClass(index.getIndexClassName()), "validateDrop",
+                                                              KeyspaceMetadata.class, TableMetadata.class, IndexMetadata.class);
+        if (method != null)
+            CreateIndexStatement.invokeStatic(method, keyspace, table, index);
     }
 
     SchemaChange schemaChangeEvent(KeyspacesDiff diff)

@@ -370,13 +370,20 @@ public final class CreateIndexStatement extends AlterSchemaStatement
     @Nullable
     private Class<?> customIndexClass()
     {
-        if (!attrs.isCustom)
-            return null;
+        return attrs.isCustom ? indexClass(IndexMetadata.expandAliases(attrs.customClass)) : null;
+    }
 
+    /**
+     * @param className not an alias
+     * @return the class of a custom index, or null if it is not found
+     */
+    @Nullable
+    static Class<?> indexClass(String className)
+    {
         try
         {
             // mimic what IndexMetadata.validate(..) does
-            return FBUtilities.classForName(IndexMetadata.expandAliases(attrs.customClass), "custom indexer");
+            return FBUtilities.classForName(className, "custom indexer");
         }
         catch (ConfigurationException ex)
         {
@@ -432,7 +439,7 @@ public final class CreateIndexStatement extends AlterSchemaStatement
      * @return the method, or null if the class is not an {@link Index} or has no public static method like this
      */
     @Nullable
-    private static Method findStaticMethod(@Nullable Class<?> indexClass, String name, Class<?>... parameterTypes)
+    static Method findStaticMethod(@Nullable Class<?> indexClass, String name, Class<?>... parameterTypes)
     {
         if (indexClass == null || !Index.class.isAssignableFrom(indexClass))
             return null;
@@ -452,7 +459,7 @@ public final class CreateIndexStatement extends AlterSchemaStatement
      * Calls a static method of an index class. Its unchecked exceptions are thrown as they are, so that the client gets
      * the error the index class chose.
      */
-    private static Object invokeStatic(Method method, Object... arguments)
+    static Object invokeStatic(Method method, Object... arguments)
     {
         try
         {
