@@ -1278,6 +1278,10 @@ public final class IndexLifecycle
             initializedRole = view.role();
         roleLostWhileOpening = true;
         LiveShards open = takeShards();
+        // the document index has the names; this one takes them back with the documents
+        if (metrics != null)
+            metrics.release();
+        metrics = null;
         // those that open next are other ones
         byRange.clear();
         earlierWritesEnded = false;

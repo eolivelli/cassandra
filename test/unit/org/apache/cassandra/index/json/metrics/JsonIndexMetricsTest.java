@@ -51,6 +51,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.WriteOptions;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.model.DocumentLimits;
@@ -283,7 +284,7 @@ public class JsonIndexMetricsTest extends CQLTester
 
     /**
      * Of two document indexes created at once, the one that takes the role has the metrics of the table, whatever
-     * happens to the other.
+     * happens to the other, which has them once it takes the role back.
      */
     @Test
     public void testIndexThatTakesTheDocumentRoleHasTheMetrics() throws Throwable
@@ -307,7 +308,15 @@ public class JsonIndexMetricsTest extends CQLTester
             dropIndex("DROP INDEX %s." + dropped);
             if (dropped.equals(winner))
             {
-                assertThat(registered(table)).isEmpty();
+                assertThat(registered(table)).isEqualTo(TABLE_METRICS);
+                Index back = getCurrentColumnFamilyStore().indexManager.getIndexByName(loser);
+                Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                          .until(() -> getCurrentColumnFamilyStore().indexManager.isIndexQueryable(back));
+                Timer ofBack = (Timer) metric("QueueDelay", table);
+                assertThat(ofBack).isNotSameAs(delay);
+                long before = ofBack.getCount();
+                execute("INSERT INTO %s (k, doc) VALUES (2, '{\"a\": 2}')");
+                Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> ofBack.getCount() == before + 1);
             }
             else
             {
