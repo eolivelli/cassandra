@@ -995,7 +995,8 @@ so it always covers them, with no separate record. Nothing about vector ids or s
 | :--- | :--- |
 | A pending source that is live | its build resumes on the ranges left |
 | A pending source that is gone | a checked range entry for the ranges left, with the same cause and report |
-| A live sstable the journal does not know (restored, copied in, written by an offline tool) | an entry with its ranges, reported by size (section 9.2) |
+| A live sstable the journal does not know (restored, copied in, written by an offline tool) | an entry with its ranges, reported not indexed whatever its size: nothing says that another replica has its rows |
+| A live sstable with the id of a known one and another length or check value | both rows above: the known one is gone, the live one is not known |
 | A known sstable that is gone, with no `replace`, `drop` or truncate marker that names it | a checked range entry from its first to its last token, incomplete |
 
 10. If a truncate marker exists, finish it or clear it (section 12).
@@ -1041,13 +1042,16 @@ answers as soon as nothing is pending that it waits for.
   `StartupRebuilds`; `RowsReadByBuilds` tells how much the builds have read. A restart that resumes a first build, or the
   build of an sstable received, is neither.
 - *Which queries are refused.* As before the stop, but for `nodetool rebuild`: its cause is that of the operations
-  reported by range, so what it left to build is refused by range after a restart.
+  reported by range, so what it left to build is refused by range after a restart. Only the small sstables of a repair
+  are answered without: an import, however small, and an sstable the journal does not know are refused by node.
 - *A change of the table without its record* leaves the whole ring to check: the next start empties every shard.
+- *Several directories of one shard*, as a data directory copied to another one leaves: the one with the highest pair
+  (boot counter, journal sequence) in its commit is opened.
 - *A stop during a compaction* costs no build: its record is durable before it commits, and the live sstables tell
   whether it did. Without the record, as when the disk of the journal does not answer in time or the compaction commits
   after the index has closed, its inputs are gone unexplained: the shards that they meet are emptied.
-- *Directories.* The files of a shard emptied are deleted. Those of a shard that cannot be read, or that the journal does
-  not name, go to `orphaned/`, where nothing deletes them yet.
+- *Directories.* The files of a shard emptied are deleted. Those of a shard that cannot be read, that the journal does
+  not name, or that is an older copy, go to `orphaned/`, where nothing deletes them yet.
 - *Documents of an open epoch whose write the commit log has lost* stay placeholders until the next write of their key.
 - *An index opened on a node that has started* begins from empty files: writes have reached the table without it.
 

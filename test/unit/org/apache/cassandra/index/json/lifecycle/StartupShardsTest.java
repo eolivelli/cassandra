@@ -41,12 +41,14 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.builds.UnbuiltRanges;
+import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.journal.JournalFiles;
 import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.streaming.StreamOperation;
@@ -129,13 +131,18 @@ public class StartupShardsTest extends CQLTester
     /** @return the documents of the shards, those of rows that the table lacks included */
     private long documents() throws IOException
     {
+        return documents(QueryDescription.everyDocument());
+    }
+
+    private long documents(QueryDescription query) throws IOException
+    {
         long documents = 0;
         for (IndexShard shard : opened.shards())
         {
             shard.engine().refresh();
             try (ShardReader reader = shard.engine().acquireReader())
             {
-                documents += reader.count(QueryDescription.everyDocument(), TokenIntervals.ALL, () -> false);
+                documents += reader.count(query, TokenIntervals.ALL, () -> false);
             }
         }
         return documents;
@@ -376,6 +383,77 @@ public class StartupShardsTest extends CQLTester
         assertThat(opened.builds().isDone()).isFalse();
         build();
         assertThat(documents()).isEqualTo(ROWS);
+    }
+
+    /** As a copy of a data directory leaves: the last commit wins, and the other directories are kept aside. */
+    @Test
+    public void testSeveralDirectoriesOfAShard() throws Throwable
+    {
+        Set<Path> directories = directoriesOf(stop());
+        // two of each, as the directories are listed in any order
+        List<Path> stale = new ArrayList<>();
+        for (Path directory : directories)
+        {
+            stale.add(copy(directory, directory.resolveSibling("1000" + directory.getFileName())));
+            stale.add(copy(directory, directory.resolveSibling("2000" + directory.getFileName())));
+        }
+        List<Path> aside = new ArrayList<>();
+        for (Path directory : stale)
+        {
+            aside.add(directory.resolveSibling("." + directory.getFileName()));
+            Files.move(directory, aside.get(aside.size() - 1));
+        }
+        start();
+        for (IndexShard shard : opened.shards())
+            shard.commit(opened.journal().bootCounter(), opened.journal().durableSequence());
+        opened.close(1, TimeUnit.MINUTES, false);
+        for (int i = 0; i < stale.size(); i++)
+            Files.move(aside.get(i), stale.get(i));
+
+        start();
+        assertThat(opened.isResumed()).isTrue();
+        assertThat(opened.startupRebuilds()).isZero();
+        assertThat(documents()).isEqualTo(ROWS);
+        assertThat(directoriesOf(opened)).isEqualTo(directories);
+        for (Path directory : directories)
+        {
+            try (Stream<Path> orphaned = Files.list(directory.getParent().resolveSibling(StartupShards.ORPHANED)))
+            {
+                assertThat(orphaned.filter(path -> path.getFileName().toString()
+                                                       .contains("000" + directory.getFileName() + '-'))
+                                   .count()).isGreaterThanOrEqualTo(2);
+            }
+        }
+    }
+
+    private static Path copy(Path from, Path to) throws IOException
+    {
+        Files.createDirectory(to);
+        try (Stream<Path> files = Files.list(from))
+        {
+            for (Path file : files.collect(Collectors.toList()))
+                Files.copy(file, to.resolve(file.getFileName()));
+        }
+        return to;
+    }
+
+    /** The documents of rows that no sstable has are placeholders, before anything replays the commit log. */
+    @Test
+    public void testDocumentsThatWereNotFlushed() throws Throwable
+    {
+        insert(ROWS, ROWS + 3);
+        LiveShards before = index.lifecycle().shards();
+        for (ShardQueue queue : before.queues().queues())
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> queue.pending() == 0);
+        before.flushes().requestCommits();
+        for (ShardQueue queue : before.queues().queues())
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> queue.committedChanges() == queue.appliedChanges());
+        stop();
+        start();
+        assertThat(opened.startupRebuilds()).isZero();
+        assertThat(documents(QueryDescription.everyDocument())).isEqualTo(ROWS + 3);
+        assertThat(documents(QueryDescription.marked(Fields.REINDEX))).isEqualTo(3);
     }
 
     /** Without a journal nothing says what the shards lack. */

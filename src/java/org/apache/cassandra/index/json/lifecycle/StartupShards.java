@@ -265,12 +265,12 @@ final class StartupShards
             Path target = orphaned.resolve(generation.getFileName() + "-" + directory.getFileName() + '-' +
                                            creation.bootCounter);
             Files.move(directory, target);
-            logger.warn("The journal of the JSON index of {} does not name the shard in {}, which is kept in {}",
+            logger.warn("The journal of the JSON index of {} does not use the shard in {}, which is kept in {}",
                         table.metadata(), directory, target);
         }
         catch (IOException e)
         {
-            logger.warn("The shard in {}, which the journal of the JSON index of {} does not name, is not moved",
+            logger.warn("The shard in {}, which the journal of the JSON index of {} does not use, is not moved",
                         directory, table.metadata(), e);
         }
     }

@@ -30,6 +30,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Directories;
 import org.apache.cassandra.db.lifecycle.SSTableSet;
@@ -40,6 +43,7 @@ import org.apache.cassandra.index.json.engine.EngineFailedException;
 import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.journal.JournalState;
 import org.apache.cassandra.index.json.journal.PendingEntry;
+import org.apache.cassandra.index.json.journal.SSTableIdentity;
 import org.apache.cassandra.index.json.journal.Shard;
 import org.apache.cassandra.index.json.journal.StoredJournal;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
@@ -58,6 +62,8 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
  */
 final class StoredIndex
 {
+    private static final Logger logger = LoggerFactory.getLogger(StoredIndex.class);
+
     enum Status
     {
         /** There is no file of the index. */
@@ -96,6 +102,14 @@ final class StoredIndex
         {
             return commit != null && commit.nonce().equals(nonce) && commit.generation() == shard.generation()
                    && commit.shard() == shard.id() && commit.slice().equals(shard.slice());
+        }
+
+        /** @param other also with a commit that can be read */
+        private boolean isAfter(StoredShard other)
+        {
+            return commit.bootCounter() > other.commit.bootCounter()
+                   || (commit.bootCounter() == other.commit.bootCounter()
+                       && commit.journalSequence() > other.commit.journalSequence());
         }
     }
 
@@ -207,7 +221,7 @@ final class StoredIndex
             return;
         }
         reason = journal.status() == StoredJournal.Status.LOST ? "its journal is lost: " + journal.message()
-                                                                : whyUnusable(table);
+                                                                : whyUnusable(table, view);
         status = reason == null ? Status.USABLE : Status.UNUSABLE;
     }
 
@@ -217,17 +231,24 @@ final class StoredIndex
      * @return null when the journal describes the shards
      */
     @Nullable
-    private String whyUnusable(ColumnFamilyStore table)
+    private String whyUnusable(ColumnFamilyStore table, IndexView view)
     {
         for (StoredShard shard : shards)
         {
             if (shard.commit != null && journal.isBefore(shard.commit.bootCounter(), shard.commit.journalSequence()))
                 return "its journal is a stale copy, older than the last commit of " + shard.directory;
         }
+        JournalState state = journal.state();
         Set<SSTableId> live = new HashSet<>();
         for (SSTableReader sstable : table.getTracker().getView().select(SSTableSet.CANONICAL))
-            live.add(sstable.descriptor.id);
-        JournalState state = journal.state();
+        {
+            // the one that was recorded is gone, and this one is not known
+            if (state.names(sstable.descriptor.id) && state.isReplaced(SSTableIdentity.of(sstable)))
+                logger.warn("The sstable {} is not the one of the same id that the JSON index {} has: its rows are " +
+                            "built", sstable.descriptor, view.metadata().name);
+            else
+                live.add(sstable.descriptor.id);
+        }
         state.resolve(live);
         state.removeGone(live);
         List<Range<Token>> ranges = new ArrayList<>();
@@ -290,16 +311,20 @@ final class StoredIndex
         return journal == null ? 1 : journal.highestFileNumber() + 1;
     }
 
-    /** @return the directory of the shard, in whatever data directory it is now, null when none is readable */
+    /**
+     * @return the directory of the shard, in whatever data directory it is now, null when none is readable; of several,
+     * as copies of a data directory leave, the one with the last commit
+     */
     @Nullable
     StoredShard find(Shard shard)
     {
+        StoredShard last = null;
         for (StoredShard stored : shards)
         {
-            if (stored.isOf(shard, nonce))
-                return stored;
+            if (stored.isOf(shard, nonce) && (last == null || stored.isAfter(last)))
+                last = stored;
         }
-        return null;
+        return last;
     }
 
     List<StoredShard> shards()

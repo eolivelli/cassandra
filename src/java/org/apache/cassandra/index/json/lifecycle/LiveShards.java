@@ -557,7 +557,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 if (coverage == TableBuilds.Coverage.IGNORED)
                     coverage = TableBuilds.Coverage.BY_RANGE;
             }
-            else if (!entry.report().is(PendingEntry.Report.INCOMPLETE))
+            // every replica can lack the rows of an import, and those of an sstable not known are acknowledged writes
+            else if (!entry.cause().is(PendingEntry.Cause.REPAIR)
+                     || !entry.report().is(PendingEntry.Report.INCOMPLETE))
             {
                 coverage = TableBuilds.Coverage.AWAITED;
             }

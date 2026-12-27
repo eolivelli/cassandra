@@ -1132,6 +1132,54 @@ public final class JournalState
     }
 
     /**
+     * @return whether the sstable is known, or an open transaction adds it
+     */
+    public boolean names(SSTableId sstable)
+    {
+        return known.containsKey(sstable) || openOutputs.containsKey(sstable);
+    }
+
+    /**
+     * Whether another sstable has the id of this one in the journal, as files restored over those of the same id leave
+     * when the ids are sequences: the length or the check value is not the one that was recorded.
+     */
+    public boolean isReplaced(KnownSSTable found)
+    {
+        KnownSSTable recorded = known.get(found.id());
+        if (recorded != null)
+            return !isSame(recorded, found);
+        for (Open transaction : open.values())
+        {
+            for (KnownSSTable output : writtenBy(transaction.record))
+            {
+                if (output.id().equals(found.id()) && !isSame(output, found))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSame(KnownSSTable recorded, KnownSSTable found)
+    {
+        return SafeReadings.isSame(recorded, found.id(), found.dataLength(), found.checkKind().known(), found.check());
+    }
+
+    private static List<KnownSSTable> writtenBy(JournalRecord.TransactionRecord record)
+    {
+        if (record instanceof JournalRecord.Flush)
+            return ((JournalRecord.Flush) record).sstables();
+        if (record instanceof JournalRecord.Replace)
+            return ((JournalRecord.Replace) record).outputs();
+        List<KnownSSTable> outputs = new ArrayList<>();
+        if (record instanceof JournalRecord.Add)
+        {
+            for (AddedSSTable added : ((JournalRecord.Add) record).sstables())
+                outputs.add(added.sstable());
+        }
+        return outputs;
+    }
+
+    /**
      * @return the sstables that an entry has as its source
      */
     public Set<SSTableId> pendingSources()
