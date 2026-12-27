@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -50,11 +51,15 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.builds.BuildRecords;
+import org.apache.cassandra.index.json.builds.TableBuilds;
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.document.SortPath;
@@ -67,11 +72,13 @@ import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
+import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.index.json.write.IndexerPool;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -81,6 +88,8 @@ import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.concurrent.AsyncPromise;
+import org.apache.cassandra.utils.concurrent.Refs;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -629,6 +638,98 @@ public class PathIndexesTest extends CQLTester
     @Test
     public void testDocumentsOfPurgedDeletions() throws Throwable
     {
+        createDocumentsOfPurgedDeletions();
+        index("by_a").rebuild().get(1, TimeUnit.MINUTES);
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        assertThat(documents()).isEqualTo(rows.size());
+        assertSorted();
+    }
+
+    /**
+     * What a build does at the end of a scan, for the documents that the scan did not meet, is in the commit that it
+     * waits for.
+     */
+    @Test
+    public void testCommitHasTheEndOfAScan() throws Throwable
+    {
+        createDocumentsOfPurgedDeletions();
+        LiveShards shards = docs.lifecycle().shards();
+        Map<Range<Token>, Long> uncommitted = new ConcurrentHashMap<>();
+        BuildRecords records = new BuildRecords()
+        {
+            @Override
+            public long begin()
+            {
+                return 0;
+            }
+
+            @Override
+            public Refs<SSTableReader> referencePending()
+            {
+                return new Refs<>();
+            }
+
+            @Override
+            public void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, long begun)
+            {
+                for (ShardQueue queue : shards.queues().queues())
+                {
+                    if (queue.slice().equals(slice))
+                        uncommitted.merge(slice, queue.appliedChanges() - queue.committedChanges(), Long::sum);
+                }
+            }
+        };
+        AsyncPromise<Void> ended = new AsyncPromise<>();
+        try (TableBuilds builds = new TableBuilds(getCurrentColumnFamilyStore(), shards.queues(),
+                                                  docs.lifecycle().view().column(), () -> ended.trySuccess(null),
+                                                  shards.flushes(), records, true);
+             Fault end = FaultPoints.stop(END_OF_SCAN))
+        {
+            builds.buildTable();
+            end.awaitHits(shards.shards().size());
+            // the rows are applied, and no commit was asked for: it would leave out what comes next
+            assertThat(uncommitted).isEmpty();
+            end.close();
+            ended.get(1, TimeUnit.MINUTES);
+        }
+        assertThat(documents()).isEqualTo(rows.size());
+        assertThat(uncommitted).hasSize(shards.shards().size());
+        assertThat(uncommitted.values()).containsOnly(0L);
+    }
+
+    /** What the index lacks is told by the builds of the document index only. */
+    @Test
+    public void testBuildLeavesWhatIsPending() throws Throwable
+    {
+        flush();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        LiveShards shards = docs.lifecycle().shards();
+        SSTableReader received = table.getLiveSSTables().iterator().next();
+        SSTableRecords records = shards.sstableRecords();
+        records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, StreamOperation.DECOMMISSION,
+                           List.of(), List.of(received));
+        records.added(List.of(received), false);
+        List<PendingEntry> pending = shards.pending();
+        assertThat(pending).isNotEmpty();
+        assertThat(records.referenced()).containsExactly(received.descriptor.id);
+
+        createPathIndex("by_a", "a");
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        assertSorted();
+        assertThat(shards.pending()).isEqualTo(pending);
+        assertThat(records.referenced()).containsExactly(received.descriptor.id);
+
+        docs.rebuild().get(1, TimeUnit.MINUTES);
+        assertThat(shards.pending()).isEmpty();
+        assertThat(records.referenced()).isEmpty();
+    }
+
+    /**
+     * Leaves 40 documents, 15 of which have no row, and a build of the sort path {@code a} that was stopped before it
+     * looked for the documents that its scan did not meet.
+     */
+    private void createDocumentsOfPurgedDeletions() throws Throwable
+    {
         // the deletions are written before the index is created, and are not told to it
         execute("DROP INDEX " + KEYSPACE + ".docs");
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text) WITH gc_grace_seconds = 0 AND " +
@@ -690,10 +791,6 @@ public class PathIndexesTest extends CQLTester
                   .until(() -> CompactionManager.instance.active.getTableOperations().isEmpty());
         assertSortRefused();
         assertThat(documents()).isEqualTo(40);
-        index("by_a").rebuild().get(1, TimeUnit.MINUTES);
-        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
-        assertThat(documents()).isEqualTo(rows.size());
-        assertSorted();
     }
 
     /** @return the documents that the readers of the shards see, tombstones left out */
