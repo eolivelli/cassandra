@@ -901,11 +901,12 @@ it is durable.
 - **A background task has their rows read again** (section 6.3 creates some too): it goes through the placeholders of
   each shard once the commit log has been replayed, then a minute after the end of each round, and enqueues refresh
   entries at the pace of the indexer. When a round has read every row and leaves more than half of the placeholders, the
-  wait doubles, up to an hour. A shard with too much to do ends the round, which is tried again after a minute.
+  wait doubles, up to an hour. A shard with too much to do ends the round; the next one, after a minute, goes on from
+  there. So does a shard that applies nothing, as on a stuck disk, with a wait that doubles.
 - **How long a placeholder lives**: until the next write of its key, the replay of its write, the emptying of its shard,
   or its background read, whichever is first. `nodetool rebuild_index` starts that read at once in every shard, whatever
-  it has to do, and ends after it. A shard that is not overloaded has each row read once within the first
-  round. After it stay only the placeholders whose read keeps failing, tried again at least once an hour, and those of a
+  it has to do, and ends after it, or fails when a shard takes or applies nothing for minutes. A shard that is not
+  overloaded has each row read once within the first round. After it stay only the placeholders whose read keeps failing, tried again at least once an hour, and those of a
   deletion that the table may purge (rule 7 of section 6.2), until a compaction has purged it. Meanwhile, filters and
   sorts check the row; a count that reads no row counts the placeholder.
 - **They do not count toward `max_rejected_candidates`; they have a bound per request.** Each shard keeps their counts

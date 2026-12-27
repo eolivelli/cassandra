@@ -123,6 +123,8 @@ final class QueueFixture implements AutoCloseable
         volatile Throwable statisticsFailure;
         /** What the engine says of its size when set, as a merge backlog that the test chooses. */
         volatile ShardStatistics statistics;
+        /** The readers of the engine that are open. */
+        final AtomicInteger openReaders = new AtomicInteger();
         /** Runs before each lookup of a reader of the engine, with its key. */
         volatile Consumer<DocumentKey> beforeLookup = key -> {};
         /** Runs before the engine gives its statistics. */
@@ -410,7 +412,11 @@ final class QueueFixture implements AutoCloseable
             if (method.getName().equals("statistics") && shard[0].statistics != null)
                 return shard[0].statistics;
             if (method.getName().equals("acquireReader"))
-                return lookingUp(engine.acquireReader(), shard[0]);
+            {
+                ShardReader reader = engine.acquireReader();
+                shard[0].openReaders.incrementAndGet();
+                return lookingUp(reader, shard[0]);
+            }
             try
             {
                 return method.invoke(engine, args);
@@ -422,13 +428,15 @@ final class QueueFixture implements AutoCloseable
         });
     }
 
-    /** A reader that runs the hook of the shard before each lookup. */
+    /** A reader that runs the hook of the shard before each lookup, and is counted until it is closed. */
     private static ShardReader lookingUp(ShardReader reader, Shard shard)
     {
         return (ShardReader) Proxy.newProxyInstance(ShardReader.class.getClassLoader(),
                                                     new Class<?>[]{ ShardReader.class }, (proxy, method, args) -> {
             if (method.getName().equals("lookup"))
                 shard.beforeLookup.accept((DocumentKey) args[0]);
+            if (method.getName().equals("close"))
+                shard.openReaders.decrementAndGet();
             try
             {
                 return method.invoke(reader, args);

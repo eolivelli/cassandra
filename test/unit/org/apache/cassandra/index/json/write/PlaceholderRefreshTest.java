@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.write;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -37,6 +38,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.document.DocumentSettings;
@@ -49,6 +51,7 @@ import org.apache.cassandra.index.json.engine.StoredDocument;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.concurrent.CountDownLatch;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 
@@ -290,6 +293,86 @@ public class PlaceholderRefreshTest
         assertThat(fixture.rows.reads()).isZero();
         shard.queue.setPressureFloor(0);
         next.run();
+        assertThat(left()).isZero();
+    }
+
+    /**
+     * A read that hangs, as on a stuck disk, gives the thread back to the rounds of the other tables. The next rounds
+     * queue nothing more, and come later and later; one that is asked for fails.
+     */
+    @Test
+    public void testStuckRead() throws Exception
+    {
+        addPlaceholders(1);
+        CountDownLatch disk = CountDownLatch.newCountDownLatch(1);
+        fixture.rows.onRead = key -> disk.awaitUninterruptibly();
+        create(TimeUnit.MILLISECONDS.toNanos(20), Runnable::run);
+        try
+        {
+            refresh.start();
+            next.run();
+            assertThat(waits).containsExactly(2 * FIRST_WAIT_MILLIS, 4 * FIRST_WAIT_MILLIS);
+            assertThat(refresh.refresh().cause()).hasMessageContaining("their reads do not end");
+            assertThat(shard.queue.pending()).isEqualTo(1);
+            assertThat(left()).isEqualTo(1);
+        }
+        finally
+        {
+            disk.decrement();
+        }
+        assertThat(shard.queue.barrier().await(1, TimeUnit.MINUTES)).isTrue();
+        assertThat(refresh.refresh().isSuccess()).isTrue();
+        assertThat(left()).isZero();
+    }
+
+    /** A round that finds the shard busy on its way leaves the rest to the next one, which starts there. */
+    @Test
+    public void testRoundGoesOnWhereTheLastOneEnded() throws Exception
+    {
+        int count = 2500;
+        addPlaceholders(count);
+        List<DecoratedKey> read = Collections.synchronizedList(new ArrayList<>());
+        for (int key = 0; key < count; key++)
+            fixture.rows.fail(decorated(key), new RuntimeException("broken row"));
+        fixture.rows.onRead = key -> {
+            read.add(key);
+            if (read.size() == 1)
+                shard.queue.setPressureFloor(100);
+        };
+        create(TimeUnit.MILLISECONDS.toNanos(500), Runnable::run);
+        // room for more than a page, but not for all of them before the first read
+        long taken = fixture.builds.capacity() - 1500 * QueueEntry.refresh(decorated(0), 0).bytes();
+        QueueSpace.Share others = fixture.builds.register("others", 0);
+        assertThat(others.tryReserve(taken)).isTrue();
+        refresh.start();
+        others.release(taken);
+        assertThat(read).hasSizeBetween(1, 1500);
+        assertThat(waits.removeLast()).isEqualTo(FIRST_WAIT_MILLIS);
+
+        shard.queue.setPressureFloor(0);
+        next.run();
+        assertThat(read).hasSize(count).doesNotHaveDuplicates();
+        // no round has read them all without success
+        assertThat(waits.removeLast()).isEqualTo(FIRST_WAIT_MILLIS);
+        next.run();
+        assertThat(read).hasSize(2 * count);
+        assertThat(waits.removeLast()).isEqualTo(2 * FIRST_WAIT_MILLIS);
+    }
+
+    /** The reader is not held while the shard has too much to do: it keeps the files of the segments merged away. */
+    @Test
+    public void testNoReaderIsHeldWhileARoundWaits() throws Exception
+    {
+        addPlaceholders(2);
+        shard.queue.setPressureFloor(100);
+        AtomicReference<CompletableFuture<Void>> round = new AtomicReference<>();
+        create(TimeUnit.HOURS.toNanos(1), task -> round.set(CompletableFuture.runAsync(task)));
+        refresh.start();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> left() == 2);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.builds.waiting() == 1);
+        assertThat(shard.openReaders.get()).isZero();
+        shard.queue.setPressureFloor(0);
+        round.get().get(1, TimeUnit.MINUTES);
         assertThat(left()).isZero();
     }
 

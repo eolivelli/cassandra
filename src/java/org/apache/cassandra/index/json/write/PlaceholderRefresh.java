@@ -59,7 +59,10 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * one comes {@link #FIRST_WAIT_MILLIS} later, also when there is none, as a write can leave a placeholder too. The wait
  * doubles, up to {@link #MAX_WAIT_MILLIS}, for each round that has read every row and leaves more than half of the
  * placeholders: their reads fail, or find a deletion that the table may purge, whose placeholder has to stay until a
- * compaction does.
+ * compaction does. It doubles also for a round whose reads do not end, as those of a stuck disk.
+ * <p>
+ * The threads of the rounds are those of every table, so a round that waits for its shard ends after a time, and the
+ * next one goes on from there. One that somebody asked for waits longer, and then fails.
  * <p>
  * Thread-safe.
  */
@@ -70,11 +73,14 @@ public final class PlaceholderRefresh implements AutoCloseable
 
     static final long FIRST_WAIT_MILLIS = TimeUnit.MINUTES.toMillis(1);
     static final long MAX_WAIT_MILLIS = TimeUnit.HOURS.toMillis(1);
-    /** A round that can queue nothing for this long ends, so that a busy shard holds no thread. */
+    /** A round that can queue nothing for this long, or whose shard applies nothing, ends and frees its thread. */
     private static final long IDLE_NANOS = TimeUnit.SECONDS.toNanos(10);
+    /** By this, a round is longer than what it can wait at once, and one that was asked for waits longer. */
+    private static final int LONGER = 30;
     private static final long STOP_POLL_MILLIS = 100;
-    /** The placeholders that a round holds at once, about. */
-    private static final int WINDOW_MATCHES = 1000;
+    /** The placeholders, and the bytes of their keys, that a round reads at once, about. */
+    private static final int PAGE_KEYS = 1000;
+    private static final int PAGE_BYTES = 1 << 20;
 
     /** The equal slices of the ring whose placeholders are counted apart. */
     static final int SLICES = 256;
@@ -109,7 +115,7 @@ public final class PlaceholderRefresh implements AutoCloseable
     }
 
     /**
-     * @param idleNanos how long a round waits for room for one entry
+     * @param idleNanos how long a round that nobody asked for waits for room for one entry, or for one to be applied
      * @param executor of the rounds
      * @param timer of the waits between them
      */
@@ -143,7 +149,8 @@ public final class PlaceholderRefresh implements AutoCloseable
      * Has the rows of the placeholders read again now, or once {@link #start} is called, also when a shard has much to
      * do.
      *
-     * @return completed when a round of each shard that starts from now on has ended, or with its failure
+     * @return completed when a round of each shard that starts from now on has read every row, or with its failure:
+     * also when a shard takes or applies nothing for minutes, whose placeholders are left to the next rounds
      */
     public synchronized Future<?> refresh()
     {
@@ -228,7 +235,7 @@ public final class PlaceholderRefresh implements AutoCloseable
     /** The threads of the rounds of the node, created with the first one. */
     private static final class Threads
     {
-        // a stuck disk holds a thread for each of its shards: when it has them all, only placeholders wait for it
+        // a round gives its thread back when its shard is stuck; not so when its own reads of the index are
         static final ExecutorPlus EXECUTOR =
             executorFactory().pooled("JsonIndexPlaceholders", DatabaseDescriptor.getAllDataFileLocations().length + 1);
     }
@@ -264,6 +271,17 @@ public final class PlaceholderRefresh implements AutoCloseable
         }
     }
 
+    /** How a round has ended. */
+    private enum Outcome
+    {
+        /** Every row was read, or could not be; or a truncate removes the placeholders. */
+        DONE,
+        /** The shard had too much to do: the next round goes on from there. */
+        BUSY,
+        /** The shard has not applied what is queued. */
+        STUCK
+    }
+
     /** The rounds of one shard. */
     private final class ShardRounds implements Runnable
     {
@@ -272,6 +290,11 @@ public final class PlaceholderRefresh implements AutoCloseable
         private volatile long[] counts = new long[SLICES];
         /** Before the next round. Read and written by the rounds. */
         private long waitMillis = FIRST_WAIT_MILLIS;
+        /** The first token of the next round that nobody asks for. Read and written by the rounds. */
+        private long firstToken = Long.MIN_VALUE;
+        /** What a round has queued and left, null when it is applied. Read and written by the rounds. */
+        @Nullable
+        private ShardQueue.Barrier left;
         /** Guarded by {@link PlaceholderRefresh}. */
         @Nullable
         private java.util.concurrent.Future<?> next;
@@ -345,15 +368,23 @@ public final class PlaceholderRefresh implements AutoCloseable
             waitMillis = Math.min(2 * waitMillis, MAX_WAIT_MILLIS);
         }
 
-        /** @param isAsked whether somebody waits for the round, which then waits for a shard with much to do */
+        /** @param isAsked whether somebody waits for the round: it reads every row, or fails */
         private void round(boolean isAsked) throws IOException, InterruptedException
         {
             long found = look();
-            boolean readAll = found == 0 || readRows(isAsked);
+            if (isAsked)
+                firstToken = Long.MIN_VALUE;
+            boolean isWhole = firstToken == Long.MIN_VALUE;
+            Outcome outcome = found == 0 ? Outcome.DONE : readRows(isAsked);
             long remain = found == 0 ? 0 : look();
             if (found > 0)
                 logger.debug("{} had {} placeholders, and has {} now", queue, found, remain);
-            if (readAll && remain > found / 2)
+            if (isAsked && outcome != Outcome.DONE && !ends())
+                throw new IllegalStateException("The rows of the placeholders of " + queue +
+                                                " are not all read again: " +
+                                                (outcome == Outcome.BUSY ? "the shard has too much to do"
+                                                                         : "their reads do not end"));
+            if (outcome == Outcome.STUCK || outcome == Outcome.DONE && isWhole && remain > found / 2)
                 waitLonger();
             else
                 waitMillis = FIRST_WAIT_MILLIS;
@@ -365,7 +396,7 @@ public final class PlaceholderRefresh implements AutoCloseable
             long[] found = new long[SLICES];
             long total = 0;
             try (ShardReader reader = queue.shard().engine().acquireReader();
-                 SearchCursor placeholders = search(reader))
+                 SearchCursor placeholders = search(reader, TokenIntervals.ALL))
             {
                 while (placeholders.next())
                 {
@@ -377,42 +408,112 @@ public final class PlaceholderRefresh implements AutoCloseable
             return total;
         }
 
-        private SearchCursor search(ShardReader reader) throws IOException
+        private SearchCursor search(ShardReader reader, TokenIntervals tokens) throws IOException
         {
-            return reader.search(SearchRequest.builder(PLACEHOLDERS, TokenIntervals.ALL, WINDOW_MATCHES)
+            return reader.search(SearchRequest.builder(PLACEHOLDERS, tokens, PAGE_KEYS)
                                               .stopped(this::ends)
                                               .build());
         }
 
         /**
-         * Has the row of each placeholder read again, and makes the documents visible.
-         *
-         * @return whether every row was read, or could not be; false when the shard has too much to do
+         * Has the row of each placeholder from {@link #firstToken} on read again, and makes the documents visible.
          */
-        private boolean readRows(boolean isAsked) throws IOException, InterruptedException
+        private Outcome readRows(boolean isAsked) throws IOException, InterruptedException
         {
+            long started = nanoTime();
             // before the documents are read: a truncate that starts later removes them
             long truncates = queue.startedTruncates();
-            boolean queued = true;
-            try (ShardReader reader = queue.shard().engine().acquireReader();
-                 SearchCursor placeholders = search(reader))
+            // else each round would queue the same keys again
+            if (left != null && !awaitPassed(left, isAsked, started))
+                return Outcome.STUCK;
+            Outcome outcome = queueKeys(isAsked, started, truncates);
+            left = queue.barrier();
+            if (!awaitPassed(left, isAsked, started))
+                return Outcome.STUCK;
+            left = null;
+            queue.refresh();
+            return outcome;
+        }
+
+        private Outcome queueKeys(boolean isAsked, long started, long truncates)
+        throws IOException, InterruptedException
+        {
+            List<DecoratedKey> page = new ArrayList<>();
+            boolean isLast = false;
+            while (!isLast)
             {
-                while (queued && placeholders.next())
+                page.clear();
+                isLast = readPage(page);
+                for (DecoratedKey key : page)
                 {
-                    DecoratedKey key = partitioner.decorateKey(ByteBuffer.wrap(placeholders.key().array()));
                     long since = nanoTime();
-                    queued = queues.enqueueBuild(queue, QueueEntry.refresh(key, 0), truncates,
-                                                 () -> ends() || !isAsked && nanoTime() - since > idleNanos);
+                    if (!queues.enqueueBuild(queue, QueueEntry.refresh(key, 0), truncates,
+                                             () -> ends() || isOver(isAsked, since, started)))
+                    {
+                        if (!isOver(isAsked, since, started))
+                            return Outcome.DONE;
+                        firstToken = key.getToken().getLongValue();
+                        return Outcome.BUSY;
+                    }
+                }
+                if (!isLast)
+                    firstToken = page.get(page.size() - 1).getToken().getLongValue() + 1;
+            }
+            firstToken = Long.MIN_VALUE;
+            return Outcome.DONE;
+        }
+
+        /**
+         * Reads keys of placeholders from {@link #firstToken} on, all those of a token or none. The reader is not held
+         * while they are queued, which can take long: it keeps the files of the segments merged away.
+         *
+         * @return whether there is none after them
+         */
+        private boolean readPage(List<DecoratedKey> page) throws IOException
+        {
+            long bytes = 0;
+            long last = 0;
+            try (ShardReader reader = queue.shard().engine().acquireReader();
+                 SearchCursor placeholders = search(reader, TokenIntervals.of(firstToken, Long.MAX_VALUE)))
+            {
+                while (placeholders.next())
+                {
+                    long token = placeholders.token();
+                    if ((page.size() >= PAGE_KEYS || bytes >= PAGE_BYTES) && token != last)
+                        return false;
+                    byte[] key = placeholders.key().array();
+                    page.add(partitioner.decorateKey(ByteBuffer.wrap(key)));
+                    bytes += key.length;
+                    last = token;
                 }
             }
-            ShardQueue.Barrier barrier = queue.barrier();
+            return true;
+        }
+
+        /** @return whether the round has waited enough since then; one that was asked for has no limit but that one */
+        private boolean isOver(boolean isAsked, long since, long started)
+        {
+            long now = nanoTime();
+            return isAsked ? now - since > LONGER * idleNanos
+                           : now - since > idleNanos || now - started > LONGER * idleNanos;
+        }
+
+        /** @return false when the shard applies nothing for too long, or the rounds end */
+        private boolean awaitPassed(ShardQueue.Barrier barrier, boolean isAsked, long started)
+        throws InterruptedException
+        {
+            int remaining = queue.remaining(barrier);
+            long since = nanoTime();
             while (!barrier.await(STOP_POLL_MILLIS, TimeUnit.MILLISECONDS))
             {
-                if (ends())
+                int now = queue.remaining(barrier);
+                if (now < remaining)
+                    since = nanoTime();
+                remaining = now;
+                if (ends() || isOver(isAsked, since, started))
                     return false;
             }
-            queue.refresh();
-            return queued;
+            return true;
         }
     }
 }

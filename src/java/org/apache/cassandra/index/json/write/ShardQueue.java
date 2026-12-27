@@ -906,6 +906,12 @@ public final class ShardQueue
         return barrier;
     }
 
+    /** @return how many entries the barrier still waits for */
+    synchronized int remaining(Barrier barrier)
+    {
+        return barrier.remaining;
+    }
+
     /** @return the entries queued and in flight */
     public synchronized int pending()
     {
