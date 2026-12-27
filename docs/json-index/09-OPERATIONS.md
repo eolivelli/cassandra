@@ -462,6 +462,8 @@ What an operator has to know, in one place; the runbook is written with the firs
 | `kill -9` under 32,000 to 41,000 writes a second for 30 s, up to 2.7 million documents in the end | 23 to 37 s | 0.3 to 0.6 s | none |
 | the same with documents of 2 KB, 16,000 writes a second, up to 1.7 million documents in the end | 19 to 23 s | 0.2 to 0.5 s | none |
 
+The write rates are those that the index accepted: the client with documents of 2 KB sent the writes refused as overloaded again. The first two rows come from an earlier version of the code, with another load on the machine, so they do not compare with the last two.
+
 Two things make the start after a crash under writes long. The replay writes the documents to the index as well, 29,000 to 39,000 of 330 bytes a second here, or 11,000 to 13,000 of 2 KB: its time grows with what the commit log holds, and a clean stop leaves it nothing to do. When the crash interrupts a flush, the start first replaces the documents that the shards have committed ahead of it, one shard after the other: 14 of the 36 s of one start here, for 552,000 documents. A start that builds the whole index refuses its index queries with `INDEX_BUILD_IN_PROGRESS` once the clients are connected, for 17 to 23 s here; reads by key are answered meanwhile.
 
 **Is an index usable?** One query to any node tells, from what the node has in memory: it reads no file and no table.
