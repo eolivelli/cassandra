@@ -1426,42 +1426,46 @@ public class LiveShardsFailureTest extends CQLTester
     }
 
     /**
-     * A query that waits for the writes before it waits for the rows that a build has queued too: it is refused when
-     * they are not applied in time, while another query is answered.
+     * A query that waits for the writes before it does not wait for the rows that a build has queued: it is answered as
+     * any other query, with the writes made during the build, and refused only while the index is not built.
      */
     @Test
     public void testQueryThatWaitsDuringABuild() throws Throwable
     {
         requireNetwork();
         String query = "SELECT k FROM %s WHERE expr(docs, '{\"filter\": {\"a\": 1}";
-        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
-        int maxInterval = settings.refresh_max_interval_ms;
-        settings.refresh_max_interval_ms = settings.refresh_interval_ms;
-        try
+        JsonIndex index;
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
         {
-            JsonIndex index;
-            try (Fault read = FaultPoints.stop(BUILD_ROW))
-            {
-                index = createIndexOfRows(10);
-                read.awaitHit();
-                assertRefused(query + ", \"refresh\": \"wait_for\"}')", RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
-            }
-            awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
-            try (Fault batch = FaultPoints.stop(APPLY))
-            {
-                Future<?> rebuild = index.rebuild();
-                batch.awaitHit();
-                assertThat(executeNet(query + "}')").all()).hasSize(10);
-                assertRefused(query + ", \"refresh\": \"wait_for\"}')", RequestFailureReason.INDEX_OVERLOADED);
-                batch.close();
-                rebuild.get(1, TimeUnit.MINUTES);
-            }
-            assertThat(executeNet(query + ", \"refresh\": \"wait_for\"}')").all()).hasSize(10);
+            index = createIndexOfRows(10);
+            read.awaitHit();
+            assertRefused(query + ", \"refresh\": \"wait_for\"}')", RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
         }
-        finally
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        String insert = "INSERT INTO %s (k, doc) VALUES (?, '{\"a\":1}')";
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
         {
-            settings.refresh_max_interval_ms = maxInterval;
+            Future<?> rebuild = index.rebuild();
+            read.awaitHit();
+            execute(insert, 11);
+            assertThat(executeNet(query + ", \"refresh\": \"wait_for\"}')").all()).hasSize(11);
+            assertThat(rebuild.isDone()).isFalse();
+            read.close();
+            rebuild.get(1, TimeUnit.MINUTES);
         }
+        // with rows of the build queued
+        try (Fault batch = FaultPoints.stop(APPLY))
+        {
+            Future<?> rebuild = index.rebuild();
+            batch.awaitHit();
+            assertThat(executeNet(query + "}')").all()).hasSize(11);
+            assertThat(executeNet(query + ", \"refresh\": \"wait_for\"}')").all()).hasSize(11);
+            execute(insert, 12);
+            batch.close();
+            assertThat(executeNet(query + ", \"refresh\": \"wait_for\"}')").all()).hasSize(12);
+            rebuild.get(1, TimeUnit.MINUTES);
+        }
+        assertThat(executeNet(query + ", \"refresh\": \"wait_for\"}')").all()).hasSize(12);
     }
 
     private void assertRefused(String query, RequestFailureReason reason)

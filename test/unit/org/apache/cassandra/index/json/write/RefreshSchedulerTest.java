@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.write;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,6 +49,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
@@ -64,6 +67,7 @@ import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.io.FSWriteError;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.concurrent.Future;
 
@@ -418,6 +422,142 @@ public class RefreshSchedulerTest
         assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNotNull();
         applyQueued(shard.queue);
         assertThat(tick(1)).isEqualTo(1);
+    }
+
+    /**
+     * What a build has queued or applied holds no read, and costs a read no refresh: a read waits for the writes only.
+     */
+    @Test
+    public void testReadDoesNotWaitForABuild() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        minBytes = Long.MAX_VALUE;
+        ShardQueue queue = fixture.shards.get(0).queue;
+        queueBuild(row(1));
+        queueBuild(QueueEntry.refresh(row(2).key(), 0));
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNull();
+        // a batch of the build that is being applied
+        int part = queue.claim(1, Long.MAX_VALUE);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(batch).hasSize(2);
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNull();
+        queue.release(part, batch, queue.apply(batch));
+        assertThat(queue.appliedChanges()).isEqualTo(1);
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNull();
+
+        // a write beside what the build has queued since: only the refresh that shows it is waited for
+        change(fixture.shards.get(0));
+        queueBuild(row(3));
+        Future<?> wait = registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE);
+        assertThat(wait).isNotNull();
+        assertThat(tick(1)).isEqualTo(1);
+        assertThat(wait.isSuccess()).isTrue();
+        assertThat(queue.queuedEntries()).hasSize(1);
+    }
+
+    /**
+     * A refresh entry that a build made necessary belongs to no write: no read waits for the row to be read again, as
+     * the placeholder that stands for it is in the answers.
+     */
+    @Test
+    public void testReadDoesNotWaitForTheRowsThatABuildReadsAgain() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        ShardQueue queue = fixture.shards.get(0).queue;
+        fixture.table.enqueueRefresh(row(1).key(), 0);
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNull();
+        // a write that the queued entry stands for from now on
+        fixture.table.enqueueRefresh(row(1).key(), 7);
+        assertThat(queue.queuedEntries()).hasSize(1);
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNotNull();
+    }
+
+    /**
+     * A write that changes nothing, because a build has applied its row before, is visible only once the shard shows
+     * what the build applied.
+     */
+    @Test
+    public void testReadWaitsForAWriteThatABuildHasApplied() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        minBytes = Long.MAX_VALUE;
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        fixture.write(1, "{\"a\":1}");
+        QueueEntry write = shard.queue.queuedEntries().get(0);
+        int part = shard.queue.claim(1, Long.MAX_VALUE);
+        List<QueueEntry> written = shard.queue.take(part, 100, Long.MAX_VALUE);
+        // the build has read the row from the table meanwhile, and another thread applies it first
+        QueueEntry row = row(1, write.timestamp());
+        row.lane = Lane.BUILD;
+        shard.queue.apply(List.of(row));
+        assertThat(shard.queue.appliedChanges()).isEqualTo(1);
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNotNull();
+        shard.queue.release(part, written, shard.queue.apply(written));
+        assertThat(shard.queue.appliedChanges()).as("the write changes nothing").isEqualTo(1);
+
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNotNull();
+        assertThat(tick(1)).isEqualTo(1);
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNull();
+        try (ShardReader reader = shard.shard.engine().acquireReader())
+        {
+            assertThat(reader.lookup(key(1))).isNotNull();
+        }
+    }
+
+    /**
+     * A refresh entry of a build that a write coalesces into while a thread has it taken is of that write from then
+     * on, also once it is queued again: reads wait for it until the shard shows its row.
+     */
+    @Test
+    public void testReadWaitsForAWriteInARefreshEntryOfABuild() throws Exception
+    {
+        register(ShardRole.SERVING, "data1");
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        maxWaits = 3;
+        ShardQueue queue = fixture.shards.get(0).queue;
+        QueueEntry entry = QueueEntry.refresh(row(1).key(), 0);
+        fixture.rows.put(row(1), 7);
+        queueBuild(entry);
+        // queued again, as for the bound of a batch: requests coalesce into it from now on
+        int part = queue.claim(1, Long.MAX_VALUE);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        queue.release(part, batch, List.of(), batch);
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNull();
+
+        part = queue.claim(1, Long.MAX_VALUE);
+        batch = queue.take(part, 100, Long.MAX_VALUE);
+        fixture.table.enqueueRefresh(entry.key(), 7);
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNotNull();
+        queue.release(part, batch, List.of(), batch);
+        assertThat(queue.queuedEntries()).containsExactly(entry);
+        assertThat(entry.lane).isEqualTo(Lane.REFRESH);
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNotNull();
+        applyQueued(queue);
+        assertThat(queue.pending()).isZero();
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNotNull();
+        queue.refresh();
+        assertThat(registered.awaitVisible(any -> true, nanoTime(), NO_DEADLINE)).isNull();
+    }
+
+    private void queueBuild(QueueEntry entry) throws InterruptedException
+    {
+        ShardQueue queue = fixture.shards.get(0).queue;
+        assertThat(fixture.table.enqueueBuild(queue, entry, queue.startedTruncates(), () -> false)).isTrue();
+    }
+
+    private static QueueEntry row(int key)
+    {
+        return row(key, 1);
+    }
+
+    /** @return the entry of a row as a build reads it */
+    private static QueueEntry row(int key, long timestamp)
+    {
+        ByteBuffer value = ByteBufferUtil.bytes("{\"a\":" + key + "}");
+        return QueueEntry.of(QueueFixture.decorated(key), BufferCell.live(QueueFixture.COLUMN, timestamp, value));
     }
 
     @Test

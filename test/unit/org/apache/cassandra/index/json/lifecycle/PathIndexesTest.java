@@ -128,7 +128,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetMethod = "applyChanges",
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
-                                    PathIndexesTest.MADE_DOCUMENTS + "\")") })
+                                    PathIndexesTest.MADE_DOCUMENTS + "\")"),
+                   @BMRule(name = "a batch, taken and not applied",
+                           targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
+                           targetMethod = "readBase",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    PathIndexesTest.TAKEN_BATCH + "\")") })
 public class PathIndexesTest extends CQLTester
 {
     static final String REWRITTEN_ROW = "row read by a build of path indexes";
@@ -136,6 +142,7 @@ public class PathIndexesTest extends CQLTester
     static final String BUILD_ROW = "row read by any build";
     static final String COMMIT = "commit of a shard";
     static final String MADE_DOCUMENTS = "documents made and not applied";
+    static final String TAKEN_BATCH = "batch taken and not applied";
 
     private static final int ROWS = 300;
 
@@ -399,6 +406,48 @@ public class PathIndexesTest extends CQLTester
         writer.join();
         rows.putAll(written);
         assertSorted();
+    }
+
+    /** A read that waits for the writes before it does not wait for what a build has queued, whatever it builds. */
+    @Test
+    public void testReadsThatWaitForAWriteBesideABuild() throws Throwable
+    {
+        flush();
+        try (Fault batch = FaultPoints.stop(TAKEN_BATCH))
+        {
+            createPathIndex("by_a", "a");
+            batch.awaitHit();
+            assertReadsThatWait();
+            assertThat(status("by_a")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        }
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+
+        try (Fault batch = FaultPoints.stop(TAKEN_BATCH))
+        {
+            Future<?> rebuild = docs.rebuild();
+            batch.awaitHit();
+            assertReadsThatWait();
+            assertThat(rebuild.isDone()).isFalse();
+        }
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+
+        try (Fault batch = FaultPoints.stop(TAKEN_BATCH))
+        {
+            // as a small repair gives them, so that the index answers meanwhile
+            List<SSTableReader> received = new ArrayList<>(getCurrentColumnFamilyStore().getLiveSSTables());
+            docs.lifecycle().shards().builds().buildSSTables(received, TableBuilds.Coverage.IGNORED);
+            batch.awaitHit();
+            assertReadsThatWait();
+        }
+        awaitVisible();
+        assertReadsThatWait();
+    }
+
+    private void assertReadsThatWait()
+    {
+        String expression = "SELECT k FROM %s WHERE expr(docs, '{\"refresh\": \"wait_for\"";
+        assertThat(executeNet(expression + "}')").all()).hasSize(ROWS);
+        assertThat(executeNet(expression + ", \"sort\": {\"b\": 1}}') LIMIT 1000").all()).hasSize(ROWS);
     }
 
     /** Only the build of a path index makes the documents again; the one of the document index finds them there. */

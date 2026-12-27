@@ -92,7 +92,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * counts as work in its directory for the detector of stalls of the {@link IndexerPool}. A slow refresh is not started
  * again before it ends: ticks do not pile up.
  * <p>
- * A read can wait until the shards that it reads show what was queued to them before it (see
+ * A read can wait until the shards that it reads show the writes queued to them before it (see
  * {@link Refreshes#awaitVisible}). It wakes the scheduler for its table {@code refresh_wait_delay_ms} later: the shards
  * waited for whose entries are applied are refreshed then, whatever they have pending, and all the reads that wait share
  * that refresh. A shard is refreshed for the reads that wait at most once per delay. While they are not visible, the
@@ -567,13 +567,13 @@ public final class RefreshScheduler
     }
 
     /**
-     * A read that waits until its shards show what was queued to them before it.
+     * A read that waits until its shards show the writes queued to them before it.
      */
     private static final class VisibilityWait
     {
         final List<ShardQueue> shards;
         final long startNanos = nanoTime();
-        /** What was queued before it is waited for. In the time of the watermarks. */
+        /** The writes queued before it are waited for. In the time of the watermarks. */
         final long sinceNanos;
         /** The deadline of the read. */
         final long deadlineNanos;
@@ -597,8 +597,8 @@ public final class RefreshScheduler
         }
 
         /**
-         * An entry queued at the time of the watermark may not be visible yet. True also when the shard dropped an
-         * entry queued before: the caller looks for the failure of the table afterwards.
+         * A write queued at the time of the watermark may not be visible yet. True also when the shard dropped a
+         * write queued before: the caller looks for the failure of the table afterwards.
          */
         static boolean isVisible(ShardQueue shard, long sinceNanos)
         {
@@ -835,8 +835,8 @@ public final class RefreshScheduler
         }
 
         /**
-         * Lets a read wait, without a thread, until the readers of these shards show every entry queued to them before
-         * a time.
+         * Lets a read wait, without a thread, until the readers of these shards show every write queued to them before
+         * a time; what a build queues does not hold it.
          *
          * @param read tells the shards that the read uses
          * @param sinceNanos that time, not after now, in the time of {@code Clock.Global.nanoTime()}

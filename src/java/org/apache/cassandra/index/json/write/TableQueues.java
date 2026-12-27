@@ -545,7 +545,7 @@ public final class TableQueues implements AutoCloseable
     }
 
     /**
-     * @return the time since every entry queued before was visible or dropped, of the shard where it is the longest,
+     * @return the time since every write queued before was visible or dropped, of the shard where it is the longest,
      * in nanoseconds; the failed shards, whose refreshes have stopped, do not count
      */
     public long refreshLagNanos()

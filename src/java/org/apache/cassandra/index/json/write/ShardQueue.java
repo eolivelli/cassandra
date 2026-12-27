@@ -245,6 +245,13 @@ public final class ShardQueue
     private final AtomicLong pendingBytes = new AtomicLong();
     /** {@link #appliedChanges} when the last refresh started. Written under the refresh lock. */
     private volatile long appliedAtRefresh;
+    /**
+     * The batches with an entry that stands for a write (see {@link #standsForWrite}), those that changed nothing
+     * included: what another batch had applied before can be the row of the write.
+     */
+    private final AtomicLong appliedWrites = new AtomicLong();
+    /** {@link #appliedWrites} when the last refresh started. Written under the refresh lock. */
+    private volatile long writesAtRefresh;
     /** See {@link #visibleBefore()}. */
     private final AtomicLong visibleBefore = new AtomicLong(nanoTime());
     /** The queues of the table, which take the refresh entries; set once they open, before the first entry. */
@@ -433,7 +440,7 @@ public final class ShardQueue
 
     /**
      * Queues an entry at the end of its lane: its enqueue time is read under the lock, so that the entries of a lane
-     * are in the order of their enqueue times as well as of their sequences, see {@link #oldestQueuedNanos}.
+     * are in the order of their enqueue times as well as of their sequences, see {@link #oldestWriteNanos}.
      *
      * @return whether the pool is to be signalled. Guarded by this.
      */
@@ -509,20 +516,20 @@ public final class ShardQueue
         }
         pending.setEpoch(epoch);
         Lane lane = laneOf(pending, Lane.REFRESH);
-        if (pending.lane != null && pending.lane != lane && !parked)
-        {
-            int bucket = bucketOf(pending);
-            // queued, not taken: its read would have started
-            if (lane(bucket, pending.lane).removeFirstOccurrence(pending))
-            {
-                // one that leaves the build lane is counted with the refresh entries from now on
-                heldEntries[servedOf(pending).ordinal()]--;
-                pending.lane = lane;
-                heldEntries[servedOf(pending).ordinal()]++;
-                updateDrain();
-                insert(bucket, lane, List.of(pending));
-            }
-        }
+        if (pending.lane == null || pending.lane == lane)
+            return;
+        // one that is taken has only its lane changed, for when it is queued again
+        int bucket = bucketOf(pending);
+        boolean isInLane = !parked && lane(bucket, pending.lane).removeFirstOccurrence(pending);
+        // one that leaves the build lane is counted with the refresh entries from now on
+        if (!parked)
+            heldEntries[servedOf(pending).ordinal()]--;
+        pending.lane = lane;
+        if (!parked)
+            heldEntries[servedOf(pending).ordinal()]++;
+        updateDrain();
+        if (isInLane)
+            insert(bucket, lane, List.of(pending));
     }
 
     /**
@@ -1578,6 +1585,7 @@ public final class ShardQueue
         Map<DocumentKey, Change> changes = new LinkedHashMap<>();
         List<QueueEntry> refreshes = new ArrayList<>();
         long written = 0;
+        boolean hasWrite = false;
         long nowInSeconds = FBUtilities.nowInSeconds();
         long gcBefore = table.rows().gcBefore(nowInSeconds);
         Predicate<DocumentVersion> mayBePurged = version -> VersionRules.mayBePurged(version, nowInSeconds, gcBefore);
@@ -1591,6 +1599,7 @@ public final class ShardQueue
                 if (entry.kind() == QueueEntry.Kind.REFRESH && read == null)
                     continue;
                 entries[servedOf(entry).ordinal()]++;
+                hasWrite |= standsForWrite(entry);
                 written += entry.key().getKey().remaining() + (read != null && read.row != null
                                                                ? read.row.valueBytes()
                                                                : entry.valueBytes());
@@ -1632,6 +1641,9 @@ public final class ShardQueue
             pendingBytes.addAndGet(written);
             appliedChanges.incrementAndGet();
         }
+        // before the entries leave the queue, and so no longer hold the watermark
+        if (hasWrite)
+            appliedWrites.incrementAndGet();
         long now = nanoTime();
         for (QueueEntry entry : batch)
         {
@@ -1815,6 +1827,16 @@ public final class ShardQueue
         if (entry.lane == Lane.BUILD)
             return Served.BUILD;
         return entry.kind() == QueueEntry.Kind.REFRESH ? Served.REFRESH : Served.LIVE;
+    }
+
+    /**
+     * @return whether the entry stands for a write of a client, which holds the visibility watermark until it is
+     * visible, see {@link #visibleBefore()}: any entry but those of a build, and the refresh entries without an epoch,
+     * until whose read the document stored hides no row. None that does is in the build lane.
+     */
+    private static boolean standsForWrite(QueueEntry entry)
+    {
+        return entry.epoch() != 0 || servedOf(entry) == Served.LIVE;
     }
 
     /**
@@ -2057,13 +2079,15 @@ public final class ShardQueue
     {
         // read before the refresh starts: what these count was applied before it, so it is visible after it
         long applied = appliedChanges.get();
-        long oldest = oldestQueuedNanos();
+        long writes = appliedWrites.get();
+        long oldest = oldestWriteNanos();
         long pending = pendingBytes.get();
         versions.beforeRefresh();
         boolean changed = shard.engine().refresh();
         versions.afterRefresh();
         pendingBytes.addAndGet(-pending);
         appliedAtRefresh = applied;
+        writesAtRefresh = writes;
         visibleBefore.accumulateAndGet(oldest, Math::max);
         return changed;
     }
@@ -2091,9 +2115,9 @@ public final class ShardQueue
 
     /**
      * @return the visibility watermark of the shard, in the time of {@code Clock.Global.nanoTime()}: every entry
-     * queued before it was applied before the last refresh, so a reader acquired since shows it, or was
-     * dropped. It never goes back. A dropped entry leaves its shard failed or with a gap, which the watermark does not
-     * tell.
+     * queued before it that stands for a write was applied before the last refresh, so a reader acquired since shows
+     * it, or was dropped. What a build queues does not hold it, and nothing tells when a reader shows that. It never
+     * goes back. A dropped entry leaves its shard failed or with a gap, which the watermark does not tell.
      */
     public long visibleBefore()
     {
@@ -2101,56 +2125,77 @@ public final class ShardQueue
     }
 
     /**
-     * Moves the watermark of a shard that has applied no change since the last refresh to the oldest entry queued, or
-     * to now when there is none, without a refresh: what was applied before is visible already. Never waits for the
-     * engine.
+     * Moves the watermark of a shard that has applied no write since the last refresh, or nothing that changed it, to
+     * the oldest write queued, or to now when there is none, without a refresh: the writes applied before are visible
+     * already. Never waits for the engine.
      */
     public void advanceIdleWatermark()
     {
-        // without the lock of the queue when a batch changed the shard
-        if (appliedChanges.get() != appliedAtRefresh)
+        // without the lock of the queue when a write is not visible
+        if (!showsAppliedWrites())
             return;
-        long oldest = oldestQueuedNanos();
-        // read again after: a batch applied before the oldest entry was read is counted
-        if (appliedChanges.get() == appliedAtRefresh)
+        long oldest = oldestWriteNanos();
+        // read again after: a batch applied before the oldest write was read is counted
+        if (showsAppliedWrites())
             visibleBefore.accumulateAndGet(oldest, Math::max);
     }
 
+    private boolean showsAppliedWrites()
+    {
+        return appliedWrites.get() == writesAtRefresh || appliedChanges.get() == appliedAtRefresh;
+    }
+
     /**
-     * @return whether a refresh that starts now shows every entry queued until this time, in the time of
+     * @return whether a refresh that starts now shows every write queued until this time, in the time of
      * {@code Clock.Global.nanoTime()}: none is left to apply
      */
     boolean hasAppliedUntil(long nanos)
     {
-        return oldestQueuedNanos() > nanos;
+        return oldestWriteNanos() > nanos;
     }
 
     /**
-     * @return the enqueue time of the oldest entry queued, taken or waiting for its read, now when there is none
+     * @return the enqueue time of the oldest entry that stands for a write (see {@link #standsForWrite}), queued,
+     * taken or waiting for its read, now when there is none
      */
-    private synchronized long oldestQueuedNanos()
+    private synchronized long oldestWriteNanos()
     {
         long oldest = nanoTime();
         for (ArrayDeque<QueueEntry>[] lanes : queued)
         {
             if (lanes == null)
                 continue;
-            for (ArrayDeque<QueueEntry> lane : lanes)
+            for (Lane lane : LANES)
             {
-                QueueEntry head = lane == null ? null : lane.peekFirst();
-                if (head != null)
-                    oldest = Math.min(oldest, head.enqueuedNanos);
+                ArrayDeque<QueueEntry> entries = lanes[lane.ordinal()];
+                // the build lane can be long, and has none
+                if (entries == null || lane == Lane.BUILD)
+                    continue;
+                for (QueueEntry entry : entries)
+                {
+                    if (standsForWrite(entry))
+                    {
+                        oldest = Math.min(oldest, entry.enqueuedNanos);
+                        break;
+                    }
+                }
             }
         }
         for (List<QueueEntry> batch : takenEntries)
         {
-            if (batch == null)
-                continue;
-            for (QueueEntry entry : batch)
+            if (batch != null)
+                oldest = oldestWriteNanos(batch, oldest);
+        }
+        return oldestWriteNanos(waitingReads, oldest);
+    }
+
+    private static long oldestWriteNanos(List<QueueEntry> entries, long oldest)
+    {
+        for (QueueEntry entry : entries)
+        {
+            if (standsForWrite(entry))
                 oldest = Math.min(oldest, entry.enqueuedNanos);
         }
-        for (QueueEntry entry : waitingReads)
-            oldest = Math.min(oldest, entry.enqueuedNanos);
         return oldest;
     }
 
