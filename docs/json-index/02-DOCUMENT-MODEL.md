@@ -275,6 +275,9 @@ commit ([section 9.3](05-BUILDS-LIFECYCLE.md)), so it covers the documents of th
 - **"Declared"** is set only when the shard is created, on the declared paths of the definition of its **generation**
   ([section 9.3](05-BUILDS-LIFECYCLE.md)). It is never taken from the schema again: not when a sort path or a
   wildcard index is created, which the next generation has, and not when one is dropped.
+  So the path of a sort path index added in place ([section 9.4](05-BUILDS-LIFECYCLE.md)) is an ordinary path, or a
+  catch-all one, until the shard is created again: only the cost of a filter on it depends on that. Its sort key is
+  read from the whole document, as that of a declared path.
 - A shard is **full** when it has `max_paths` paths or more without the mark "declared". The set never shrinks and that
   mark never changes, so a full shard stays full. Otherwise a new path would become dedicated in a shard that
   already holds it in the catch-all fields, and queries would miss those documents.

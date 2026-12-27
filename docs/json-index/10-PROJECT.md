@@ -460,7 +460,7 @@ names. Rows H are owner decisions; rows K record the choices that complete them.
 | N14 | `nodetool rebuild_index` does the same as `nodetool json_index rebuild` of the whole table. Section [8.2](04-WRITE-PATH.md). |
 | N15 | `builds cancel` stops a generation build and deletes the unfinished generation on every node, beside dropping the path index. Sections [8.2](04-WRITE-PATH.md), [9.4](05-BUILDS-LIFECYCLE.md). `builds resume` after it: K39. |
 | N16 | No Lucene compound files: they would put the per-field files that must stay in memory together with the rest. Section [4.6](02-DOCUMENT-MODEL.md). |
-| N17 | Two path indexes that conflict because they were created concurrently: every node ignores the same one, which is reported and not repaired; the operator drops it. Section [5.1](03-CQL.md). Extended to two document indexes: K15, K98. Refined by K147. |
+| N17 | Two path indexes that conflict because they were created concurrently: every node ignores the same one, which is reported and not repaired; the operator drops it. Section [5.1](03-CQL.md). Extended to two document indexes: K15, K98. Refined by K147. A path index with `sortable` that lost is built once the other is dropped: sections [5.1](03-CQL.md), [9.4](05-BUILDS-LIFECYCLE.md). |
 | N18 | What is not indexed is one pending set by token range and generation, not by shard. Section [9.3](05-BUILDS-LIFECYCLE.md). |
 | N19 | Reconcile is a checked range build: one merged scan of the base beside the documents of the shard, with refresh entries only for documents that differ. Section [9.1](05-BUILDS-LIFECYCLE.md). |
 | N20 | The dedicated paths of a shard are recorded only in the user data of its Lucene commits. Sections [4.5](02-DOCUMENT-MODEL.md), [9.3](05-BUILDS-LIFECYCLE.md). |

@@ -66,7 +66,9 @@ them. A token range of a target is in at most one running range window: the sche
 another of the same target.
 
 The `built` record carries these facts, the ids read and the start sequence, so a replay clears exactly what was cleared
-in memory.
+in memory, but for one thing: no record says that a drop has ended, and in a replay it is still open. So when a build
+ends the last ranges to check, every copy of the journal starts a new file, whose checkpoint has it. A crash before that
+brings these ranges back: they are built again, and nothing is lost.
 
 **A window fails for the slice of a shard** that was not open at some moment between the start of the window and that
 commit (it was closed, opened again, paused, or still *opening*, [section 6.5](04-WRITE-PATH.md)), or that dropped one
@@ -97,7 +99,7 @@ longer has, and costs one sequential scan where the index was right. A concurren
 scan entries are compared by version and refresh entries read the base row when they are applied.
 
 **Building shards.** A build fills empty shards beside the ones that serve: all the shards of a new generation
-(`CREATE INDEX`, a new path index), or the replacements of some shards of the serving generation.
+(`CREATE INDEX`, a new path index other than a sort path), or the replacements of some shards of the serving generation.
 
 1. Create the empty shards (a journal record). From now on live writes for their slices go to them too, and to the
    shards they will replace. The slices enter the pending set as plain range entries of the new target. The outputs of
@@ -197,7 +199,8 @@ The sstables that a stream or an import adds are scanned the same way, each unde
 the table; when the references pass `build_threads` × `build_window_bytes` they are given back and the whole table is
 scanned, which does not see a deletion that a compaction purged meanwhile: the document it deleted stays in the shard,
 and the read of the base row leaves it out of the answers. One build of a table runs at a time. There are no windows and
-no resume where it ended.
+no resume where it ended. A new sort path is built by a second scan of this kind, with its own threads (section 9.4). It
+records nothing, as only the builds of the document index change the pending set, and waits for no commit.
 
 **What a build records.** When the rows that a scan read are applied, the build commits the shard as a flush does, waits
 for that commit, and only then writes the `built` record of the slice: a source scan of the sstables read that are
@@ -207,6 +210,13 @@ and the version rules skip the rows that the shard has. A build of this kind rea
 leaves out the ranges that have a checked entry, which stay pending. A build of the whole table also reads the pending
 sstables that a compaction has replaced and that are still referenced. A table found without a row when its shards open
 has nothing to read: its range build is recorded at once.
+
+**What ends the checked entries until the checked build exists.** When there is one, `nodetool rebuild_index` refuses
+the queries, ends those that run, empties the shards and builds the whole table: the range build then also ends the
+checked entries of before. A truncate empties the shards too. The same rebuild is needed after a change of the table
+went on without its record (an error, not a slow journal): the pending set may then lack what the shards lack, so the
+index answers no query until it. A stream or an import whose hook failed is recorded once the table has its sstables,
+and needs none.
 
 - **Cost.** A scan selects the sstables that meet the slice of its shard and references them until it ends, so those
   compacted meanwhile stay on disk. It takes the bytes it reads from the limit of the compactions
@@ -884,9 +894,9 @@ it cannot tell an index from one dropped and created again.
      that were open in the old journal, and what the hooks reported since the task, are in its first checkpoint. A crash
      before this step is over is the case of the table being opened;
   3. steps 2 to 4 of section 9.1: the write-order barrier, the flush, the build.
-- A path index that is in the schema but, by nonce, not in the serving generation is handled as a new one (section
-  9.4). A vector store with an unknown nonce is deleted, by a release that supports vector indexes; an earlier one
-  leaves `vectors/` alone.
+- A path index that is in the schema but, by nonce, not in the serving generation, or for a sort path not in the
+  commit data of every shard, is handled as a new one (section 9.4). A vector store with an unknown nonce is deleted,
+  by a release that supports vector indexes; an earlier one leaves `vectors/` alone.
 
 **Commit user data.** Every Lucene commit carries: nonce, format version, generation id with the names and nonces of its
 path indexes, shard id, the ids of the shards it was made from or will replace, state (building, serving), token slice,
@@ -1030,12 +1040,12 @@ is built again once a copy is written.
 
 ### 9.4 Path indexes and generations
 
-A Lucene document cannot gain an indexed field in place, so **adding** a path index with an analyzer, `sortable`,
-`wildcard` or `values` builds a new generation; **the current one keeps serving every query that does not use the new
-index**, and every `$wildcard` and `$hasValue`, which work without their index; a `$hasValue` without a matcher waits
-for it: its replica fails with `INDEX_NOT_AVAILABLE` until the generation serves. A vector index is built and dropped
-without a new generation ([section 14.2](07-SEARCH.md)). A codec change is not a generation either
-([section 19](09-OPERATIONS.md)).
+A Lucene document cannot gain an indexed field in place: it has to be written again. A path index with `sortable` has
+that done in the shards that serve (below). **Adding** a path index with an analyzer, `wildcard` or `values` builds a
+new generation; **the current one keeps serving every query that does not use the new index**, and every `$wildcard`
+and `$hasValue`, which work without their index; a `$hasValue` without a matcher waits for it: its replica fails with
+`INDEX_NOT_AVAILABLE` until the generation serves. A vector index is built and dropped without a new generation
+([section 14.2](07-SEARCH.md)). A codec change is not a generation either ([section 19](09-OPERATIONS.md)).
 
 **Dropping needs no build.** When an analyzer or a sort path is dropped, queries that use it are rejected at once;
 when a wildcard index is dropped, patterns are answered from the terms at once, and when value paths are, `$hasValue` by
@@ -1058,8 +1068,68 @@ queryable, with a log line. It is in no generation and never fails the table.
 When the table has a vector index, the shards of the new generation are cut inside the token slices that the data
 directories of the serving one hold, because a shard and its vectors share a directory.
 
-**In groups.** Building on every node at once would slow all the replicas of a range together. The nodes of a
-datacenter are divided into **groups** that build one after the other; each datacenter goes at its own pace.
+**A sort path, in place.** A path index with `sortable` adds the fields of one more sort path and changes no other
+field, so its documents can stand beside those without them, and its build needs no second generation, no build record
+and no switch:
+
+1. The writers of every shard take the new sort path: each document made from now on has its fields. A queue makes the
+   documents of one key in the order of its entries, so an entry of the build, which is queued later, is applied after
+   any document of its key that was made without them.
+2. The table is flushed, and its live sstables are scanned as in section 9.1. An entry of this scan whose version **is
+   the stored one** writes the document again, where that of any other build is skipped; one older than the stored
+   document is skipped, since a write already replaced it. The document keeps its epoch and its marks.
+3. At the end of the scan, once its entries are applied and visible, the shard is searched for the documents that still
+   lack the sort key, and the row of each is read again. The scan has not met them: their row is not in the table any
+   more, as after a compaction that purged a deletion before the index read it (section 9.1). A document without a row
+   is removed, one with a row is made again. These entries wait for room and pressure as those of the scan do. They are
+   found in windows of about 1000 documents, with one reader open meanwhile. The step is not resumed: after a stop or a
+   failure in it, the next build scans the table again from the start.
+4. Once these are applied and visible too, the shard takes the name and the nonce of the index in the
+   `path_indexes` of its commit data, once every shard is done. The index is then queryable on this node. The commit
+   follows and is not waited for: it has the documents that it speaks for, and after a crash before it, or before that
+   of one shard of the node, the index is built again.
+
+- **The commits are the record of what is built.** A path index of the schema whose nonce is missing from the commit
+  data of a shard is not built on this node, and is built once the document index is: one created while the node was
+  down, and one whose build a stop or a crash interrupted, which starts again from the beginning. A commit made during
+  the build does not name it. A nonce that is no longer in the schema is ignored, and is left out of the next commit.
+- **Queries.** The document index stays queryable, with the sorts on its other paths. A sort on the new path is refused
+  by each replica with `INDEX_BUILD_IN_PROGRESS` until its build ends, and the coordinator asks another replica of the
+  range that has it. As with the document index, a level needs as many replicas that have it as it reads: two of three
+  at `QUORUM`, though the sort searches one. The status of each path index is its own.
+- **A second path** added during a build waits for its end, and is built by a scan of its own; paths added while one
+  waits share that scan. A drop starts no build, and ends the one that runs when no other index waits for it.
+- **Rows that arrive after the build**, by a stream, a repair or an import, are indexed with the new path, as those of
+  any write. A row that left the table before the build and comes back, as after a cleanup of tokens that the node lost
+  and got again, finds no older document with the same version: step 3 has removed it.
+- **Not a declared path of the shards yet.** Which paths are always dedicated is decided when a shard is created
+  ([section 4.5](02-DOCUMENT-MODEL.md)). The added path is an ordinary one for the filters on it until then, on the
+  catch-all fields when the shard is full: their results are the same, their cost can be higher. Sorts do not depend
+  on it.
+- **Threads.** These builds run on `build_threads` threads of their own (`JsonIndexRewrite`), so that the sstables
+  that a stream or an import adds meanwhile are indexed without waiting for the end of a scan of the whole table. The
+  refusals by range of section 9.2 are those of the document index and do not change: the received rows are indexed
+  with the new path. The two kinds share the compaction throughput, the build lane and its waits under pressure.
+- **Failures.** A build that fails is tried again, with the back-off of the others. One that the user stopped waits for
+  `nodetool rebuild_index`, with the name of the path index or of the document index, or for the next `CREATE INDEX` of
+  a sort path on the table, which asks for its build and so for this one. The stop or the failure of the build of an
+  index that is dropped holds no other. `rebuild_index` of a path index
+  that is built writes the documents again. When it fails it is tried again too. The drop of the last path index
+  of the table ends a rebuild of the path indexes, running or waiting to be tried again, since nothing is left to build;
+  it never ends one of the document index.
+- **Cost.** All nodes build at once: every replica of a range is slower at the same time. What bounds it is
+  `build_threads`, the compaction throughput and the pressure of the queues, which holds a build before it makes a
+  client write refused. Groups of nodes, as below, can come later. The replaced documents take disk until merges drop
+  them. Measured on one node with 2 build threads and no other load, on 1 million documents of 950 bytes: 62 seconds,
+  as long as the first build of the index; 1.5 GiB of index before, 2.6 at the end of the build, 3.3 at most in the
+  merges after it, and 2.8 once they had ended, since a merge waits for enough replaced documents.
+- **A path that two indexes declare**, created at the same time, belongs to the document index, or to the path index
+  with the lowest id; the other one fails, with a message that names it. Once the winner is dropped the other is
+  built.
+
+**In groups.** What follows is for the path indexes that build a generation. Building on every node at once would slow
+all the replicas of a range together. The nodes of a datacenter are divided into **groups** that build one after the
+other; each datacenter goes at its own pace.
 
 | Datacenter | Groups |
 | :--- | :--- |
@@ -1127,7 +1197,7 @@ fixed codes:
 | Event | Behaviour |
 | :--- | :--- |
 | Drop table, drop the document index | status `DROPPED`; cancel builds; close the shards and stores; delete `json_index/<nonce>/`, and `json_index/` itself only when it is empty, since an index created meanwhile has its files there. An error from a writer or a merge of a dropped generation is ignored. If the node dies first, the next opening of the table deletes the directory (section 9.3). The schema thread only stops the writes, the refreshes and the flushes: the wait for an opening that runs, the other waits, the close and the deletion run on the threads of `JsonIndexCloser`, one more than the data directories: a few closes held by a stuck disk do not hold the next ones; more than that do, until it answers. An index that comes back with its nonce while the node still closes it, as from the schema of another node, opens once that close ends, and fails after twice `flush_wait_timeout`: restart the node once its disks answer, or drop the index and create it again |
-| Add or drop a path index | section 9.4 |
+| Add or drop a path index | section 9.4. The document index cannot be dropped while the table has path indexes |
 | Truncate | see below |
 | Restart | [section 6.5](04-WRITE-PATH.md), then section 9.3 |
 | Snapshot | see below |
