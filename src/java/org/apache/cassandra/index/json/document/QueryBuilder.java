@@ -667,28 +667,14 @@ public final class QueryBuilder
             case NUMBER:
             {
                 NumberRange range = new NumberRange();
-                List<Bytes> excluded = new ArrayList<>();
                 for (Filter.Condition condition : ranges)
-                {
-                    JsonValue literal = condition.literals().get(0);
-                    if (range.restrict(condition.operator(), ((NumberValue) literal).canonical()) && target.isCatchAll)
-                        excluded.add(Bytes.wrap(encoder.catchAllValue(target.hash(), literal)));
-                }
+                    range.restrict(condition.operator(), ((NumberValue) condition.literals().get(0)).canonical());
                 if (range.isEmpty())
                     return false;
                 if (dedicated != null)
                     union.add(range.on(dedicated.numbers, dedicated.largeLongs));
                 if (target.isCatchAll)
-                {
-                    // two paths can have the same prefix: the points of the other are false candidates
-                    byte[] hash = target.hash();
-                    Bytes lower = point(Encodings.numberPoint(hash, range.lower));
-                    Bytes upper = point(Encodings.numberPoint(hash, range.upper));
-                    QueryDescription points = QueryDescription.pointRange(Fields.CATCH_ALL_POINTS, lower, upper);
-                    if (!excluded.isEmpty())
-                        points = QueryDescription.andNot(points, QueryDescription.terms(Fields.CATCH_ALL, excluded));
-                    union.add(points);
-                }
+                    union.add(range.onCatchAll(target.hash()));
                 return true;
             }
             case DATE:
@@ -925,49 +911,140 @@ public final class QueryBuilder
     }
 
     /**
-     * The numbers in one or more ranges, by the bounds of {@link Numbers}: the {@code double} nearest to a bound when
-     * it is exact, else an inclusive bound that loses nothing.
+     * The numbers in one or more ranges. The index has the nearest {@code double} of each, and the large
+     * {@code long}s, which can share it, apart. So a bound that is one of those takes in all that have its nearest
+     * {@code double}, and those outside are left out by their exact value.
      */
     private static final class NumberRange
     {
-        private double lower = Double.NEGATIVE_INFINITY;
-        private double upper = Double.POSITIVE_INFINITY;
-        /** The large {@code long}s that are exclusive bounds: the values equal to them are left out. */
-        private final List<Long> excluded = new ArrayList<>();
-
-        /**
-         * @return whether the values equal to the bound are left out apart, being inside the bounds
-         */
-        private boolean restrict(Operator operator, Number canonical)
+        /** The query of the {@code long}s between two, both included. */
+        private interface Longs
         {
-            double nearest = canonical.doubleValue();
-            boolean isLargeLong = Numbers.isLargeLong(canonical);
+            QueryDescription between(long first, long last);
+        }
+
+        /** The tightest bounds, {@code null} when there is none. */
+        @Nullable
+        private Number lower;
+        private boolean lowerInclusive;
+        @Nullable
+        private Number upper;
+        private boolean upperInclusive;
+
+        private void restrict(Operator operator, Number canonical)
+        {
             boolean isInclusive = operator == Operator.GTE || operator == Operator.LTE;
-            // the 512 largest longs are rounded to 2^63, and a large long to a double that others have too
-            boolean isRounded = isLargeLong || (canonical instanceof Double && nearest == TWO_TO_63);
-            boolean isLower = operator == Operator.GT || operator == Operator.GTE;
-            double atBound = isRounded || isInclusive ? nearest
-                                                      : isLower ? Math.nextUp(nearest) : Math.nextDown(nearest);
-            if (isLower)
-                lower = Math.max(lower, atBound);
+            if (operator == Operator.GT || operator == Operator.GTE)
+            {
+                int order = lower == null ? 1 : Numbers.compare(canonical, lower);
+                lowerInclusive = order > 0 ? isInclusive : lowerInclusive && (isInclusive || order < 0);
+                lower = order > 0 ? canonical : lower;
+            }
             else
-                upper = Math.min(upper, atBound);
-            if (!isLargeLong || isInclusive)
-                return false;
-            excluded.add(canonical.longValue());
-            return true;
+            {
+                int order = upper == null ? -1 : Numbers.compare(canonical, upper);
+                upperInclusive = order < 0 ? isInclusive : upperInclusive && (isInclusive || order > 0);
+                upper = order < 0 ? canonical : upper;
+            }
+        }
+
+        /** The {@code double} of the first values. */
+        private double first()
+        {
+            if (lower == null)
+                return Double.NEGATIVE_INFINITY;
+            double nearest = lower.doubleValue();
+            return lowerInclusive || Numbers.isLargeLong(lower) ? nearest : Math.nextUp(nearest);
+        }
+
+        /** The {@code double} of the last values, but for the {@code long}s that are rounded to 2^63. */
+        private double last()
+        {
+            if (upper == null)
+                return Double.POSITIVE_INFINITY;
+            double nearest = upper.doubleValue();
+            boolean isWhole = (upperInclusive || Numbers.isLargeLong(upper)) && !endsBeforeTwoTo63();
+            return isWhole ? nearest : Math.nextDown(nearest);
+        }
+
+        /** Whether the range ends among the {@code long}s that are rounded to 2^63, or after them and before 2^63. */
+        private boolean endsBeforeTwoTo63()
+        {
+            return upper != null && upper.doubleValue() == TWO_TO_63 && (upper instanceof Long || !upperInclusive);
         }
 
         private boolean isEmpty()
         {
-            return lower > upper;
+            if (lower == null || upper == null)
+                return false;
+            int order = Numbers.compare(lower, upper);
+            return order > 0 || order == 0 && !(lowerInclusive && upperInclusive)
+                   || first() > last() && !endsBeforeTwoTo63();
         }
 
         private QueryDescription on(FieldDescription numbers, FieldDescription largeLongs)
         {
-            QueryDescription range = QueryDescription.doubleRange(numbers, lower, upper);
-            return excluded.isEmpty() ? range
-                                      : QueryDescription.andNot(range, QueryDescription.longs(largeLongs, excluded));
+            return with(first() > last() ? null : QueryDescription.doubleRange(numbers, first(), last()),
+                        (first, last) -> QueryDescription.longRange(largeLongs, first, last));
+        }
+
+        /** Two paths can have the same prefix: the points of the other are false candidates. */
+        private QueryDescription onCatchAll(byte[] hash)
+        {
+            QueryDescription points =
+                first() > last() ? null
+                                 : QueryDescription.pointRange(Fields.CATCH_ALL_POINTS,
+                                                               point(Encodings.numberPoint(hash, first())),
+                                                               point(Encodings.numberPoint(hash, last())));
+            return with(points, (first, last) -> {
+                Bytes firstTerm = Bytes.wrap(TypedValueEncoder.catchAllLong(hash, first));
+                Bytes lastTerm = Bytes.wrap(TypedValueEncoder.catchAllLong(hash, last));
+                return QueryDescription.termRange(Fields.CATCH_ALL, firstTerm, true, lastTerm, true);
+            });
+        }
+
+        /**
+         * @param doubles the query of the nearest {@code double}s, null for none
+         */
+        private QueryDescription with(@Nullable QueryDescription doubles, Longs longs)
+        {
+            Union inside = new Union();
+            if (doubles != null)
+                inside.add(doubles);
+            Union outside = new Union();
+            if (lower != null && (Numbers.isLargeLong(lower) || isTwoTo63(lower) && lowerInclusive))
+            {
+                long first = Numbers.firstRoundedTo(lower.doubleValue());
+                long bound = lower.longValue();
+                if (!lowerInclusive || isTwoTo63(lower))
+                    outside.add(longs.between(first, bound));
+                else if (first < bound)
+                    outside.add(longs.between(first, bound - 1));
+            }
+            if (endsBeforeTwoTo63())
+            {
+                long first = Numbers.firstRoundedTo(TWO_TO_63);
+                long bound = upper.longValue();
+                if (upperInclusive || isTwoTo63(upper))
+                    inside.add(longs.between(first, bound));
+                else if (first < bound)
+                    inside.add(longs.between(first, bound - 1));
+            }
+            else if (upper != null && Numbers.isLargeLong(upper))
+            {
+                long last = Numbers.lastRoundedTo(upper.doubleValue());
+                long bound = upper.longValue();
+                if (!upperInclusive)
+                    outside.add(longs.between(bound, last));
+                else if (bound < last)
+                    outside.add(longs.between(bound + 1, last));
+            }
+            return outside.isEmpty() ? inside.build() : QueryDescription.andNot(inside.build(), outside.build());
+        }
+
+        private static boolean isTwoTo63(Number canonical)
+        {
+            return canonical instanceof Double && canonical.doubleValue() == TWO_TO_63;
         }
     }
 

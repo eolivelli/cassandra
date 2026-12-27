@@ -239,15 +239,16 @@ one, so that hash is never searched.
 | Literal | Equality | Range |
 | :--- | :--- | :--- |
 | `long` of magnitude below 2^53; `double` other than 2^63 | `d:p` equal: exact | `d:p`, bound inclusive or exclusive as written: exact |
-| large `long` L | `l:p` equal: exact | `d:p` with the **inclusive** bound `double(L)`; for `$gt` and `$lt`, minus the documents with `l:p` = L |
-| `double` 2^63 | `d:p` = 2^63, minus the documents that have a large positive `l:p`: exact | `d:p` with the inclusive bound 2^63 |
+| large `long` L | `l:p` equal: exact | `d:p` with the **inclusive** bound `double(L)`, minus the documents with an `l:p` that has the nearest `double` of L and is outside the range: exact. An L rounded to 2^63 is an upper bound as 2^63 is |
+| `double` 2^63 | `d:p` = 2^63, minus the documents that have a large positive `l:p`: exact | `$gt`, `$lte`: `d:p`, bound as written. `$gte`: `d:p` from 2^63, minus the documents with an `l:p` rounded to it. `$lt`: `d:p` below 2^63, or an `l:p` rounded to it. All exact |
 
 - The inclusive bound loses nothing, because rounding to the nearest `double` keeps the order: a value above L is
-  stored at `double(L)` or above. 2^63 needs it because the 512 largest `long`s are rounded to it. The documents
-  between L and the bound (at most a few hundred integers around an identifier near 2^60) are rejected by the matcher.
-- Subtracting the documents equal to L keeps `$gt` from collecting every row that holds a frequent L.
+  stored at `double(L)` or above. The `long`s with one nearest `double` follow each other, up to 257 of them near
+  2^60 and at most about 1,000, so those outside are one short range of `l:p`. 2^63 is apart: the 512
+  largest `long`s are rounded to it, and it is not a `long`.
 - On a catch-all path, equality uses the canonical value in `_any`, exact for every number, and ranges use `_anyn`,
-  which holds the `double`, by the same table. The subtraction uses `_any`.
+  which holds the `double`, by the same table. The ranges of `l:p` are ranges of the terms of `_any`, where the
+  `long`s of a path are in order.
 - `NOT` never subtracts a range: a negated range is the opposite range ([section 5.2](03-CQL.md)).
 - The tests include ±2^53, ±(2^53+1), ±2^63, `Long.MAX_VALUE`, `9223372036854775807.5`, `1e19`, `±1e-400`, `1e400`,
   `1e-99999999999`, `-0`, `5.0`, `9007199254740993.0`.

@@ -126,6 +126,17 @@ public final class TypedValueEncoder
     }
 
     /**
+     * The term of a number that is a {@code long} at a catch-all path, the same as its {@link #catchAllValue}. These
+     * terms are in the order of the numbers.
+     *
+     * @param pathHash the {@link Encodings#pathHash} of the path
+     */
+    public static byte[] catchAllLong(byte[] pathHash, long value)
+    {
+        return withPrefix(taggedLong(LONG, CATCH_ALL_PREFIX_LENGTH, Encodings.sortable(value)), pathHash, KIND_VALUE);
+    }
+
+    /**
      * The start, inclusive, of the terms of all the strings at a catch-all path. The term of a string is the
      * {@link #catchAllValue}.
      *

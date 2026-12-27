@@ -216,6 +216,28 @@ public class NumbersTest
     }
 
     @Test
+    public void testLongsWithOneNearestDouble()
+    {
+        List<Double> nearest = new ArrayList<>(List.of(0x1p53, 0x1p54, 0x1p60, 0x1p62, Math.nextDown(TWO_TO_63),
+                                                       TWO_TO_63));
+        Random random = new Random(1);
+        for (int i = 0; i < 1000; i++)
+            nearest.add((double) ((1L << 53) + (random.nextLong() >>> 2 + random.nextInt(10))));
+        for (double positive : nearest)
+        {
+            for (double value : new double[]{ positive, -positive })
+            {
+                long first = Numbers.firstRoundedTo(value);
+                long last = Numbers.lastRoundedTo(value);
+                assertThat((double) first).isEqualTo(value);
+                assertThat((double) last).isEqualTo(value);
+                assertThat(first == Long.MIN_VALUE || (double) (first - 1) != value).isTrue();
+                assertThat(last == Long.MAX_VALUE || (double) (last + 1) != value).isTrue();
+            }
+        }
+    }
+
+    @Test
     public void testFloorToDouble()
     {
         for (Number number : numbers(5_000))

@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 
 import com.google.common.base.Strings;
 import org.junit.Test;
@@ -299,26 +300,88 @@ public class QueryBuilderTest
                          CUT))
             .check("{\"a\":{\"$lte\":-0.5}}", kind);
 
-            // an inclusive bound, minus the documents with the bound itself
-            long large = 9007199254740993L;
-            expect(anyOf(kind.hasDedicated() ? andNot(doubleRange(A.numbers, (double) large,
-                                                                  Double.POSITIVE_INFINITY),
-                                                      longs(A.largeLongs, List.of(large)))
+            // all that have the nearest double, minus the longs outside; it is that of 2^55 to 2^55 + 4
+            long large = (1L << 55) + 1;
+            expect(anyOf(kind.hasDedicated() ? andNot(doubleRange(A.numbers, 0x1p55, Double.POSITIVE_INFINITY),
+                                                      longRange(A.largeLongs, large - 3, large))
                                              : null,
-                         kind.hasCatchAll() ? andNot(numberPoints((double) large, Double.POSITIVE_INFINITY),
-                                                     term(Fields.CATCH_ALL, value(Long.toString(large))))
+                         kind.hasCatchAll() ? andNot(numberPoints(0x1p55, Double.POSITIVE_INFINITY),
+                                                     longTerms(large - 3, large))
                                             : null,
                          CUT))
             .check("{\"a\":{\"$gt\":" + large + "}}", kind);
-            expect(anyOf(kind.hasDedicated() ? doubleRange(A.numbers, Double.NEGATIVE_INFINITY, (double) large)
+            expect(anyOf(kind.hasDedicated() ? andNot(doubleRange(A.numbers, Double.NEGATIVE_INFINITY, 0x1p55),
+                                                      longRange(A.largeLongs, large + 1, large + 3))
                                              : null,
-                         kind.hasCatchAll() ? numberPoints(Double.NEGATIVE_INFINITY, (double) large) : null,
+                         kind.hasCatchAll() ? andNot(numberPoints(Double.NEGATIVE_INFINITY, 0x1p55),
+                                                     longTerms(large + 1, large + 3))
+                                            : null,
                          CUT))
             .check("{\"a\":{\"$lte\":" + large + "}}", kind);
-            expect(anyOf(kind.hasDedicated() ? doubleRange(A.numbers, Double.NEGATIVE_INFINITY, 0x1p63) : null,
-                         kind.hasCatchAll() ? numberPoints(Double.NEGATIVE_INFINITY, 0x1p63) : null,
+            // the largest longs have the nearest double 2^63, which is above them
+            long first = Long.MAX_VALUE - 511;
+            expect(anyOf(kind.hasDedicated() ? or(List.of(doubleRange(A.numbers, Double.NEGATIVE_INFINITY,
+                                                                      Math.nextDown(0x1p63)),
+                                                          longRange(A.largeLongs, first, Long.MAX_VALUE)))
+                                             : null,
+                         kind.hasCatchAll() ? or(List.of(numberPoints(Double.NEGATIVE_INFINITY, Math.nextDown(0x1p63)),
+                                                         longTerms(first, Long.MAX_VALUE)))
+                                            : null,
                          CUT))
             .check("{\"a\":{\"$lt\":9223372036854775808}}", kind);
+        }
+    }
+
+    private static QueryDescription longTerms(long first, long last)
+    {
+        return termRange(Fields.CATCH_ALL, Bytes.wrap(value(Long.toString(first))), true,
+                         Bytes.wrap(value(Long.toString(last))), true);
+    }
+
+    /**
+     * No large number is a false candidate, or missed, of ranges with one bound or two.
+     */
+    @Test
+    public void testMatchesOfRangesOfLargeNumbers() throws Exception
+    {
+        List<String> numbers = new ArrayList<>(List.of("0.5", "-7", "9223372036854775808", "1e19", "-1e19",
+                                                       "9223372036854777856"));
+        for (long middle : new long[]{ 1L << 53, 1L << 55, 1L << 60, Long.MAX_VALUE - 1023, Long.MAX_VALUE - 511 })
+        {
+            for (long distance : new long[]{ -128, -3, -2, -1, 0, 1, 2, 3, 4, 5, 128, 129 })
+            {
+                numbers.add(Long.toString(middle + distance));
+                numbers.add(Long.toString(-middle - distance));
+            }
+        }
+        numbers.addAll(List.of("9223372036854775807", "9223372036854775806", "-9223372036854775808",
+                               "-9223372036854775807"));
+        String[] operators = { "$gt", "$gte", "$lt", "$lte" };
+        Random random = new Random(1);
+        QueryBuilder builder = new QueryBuilder(settings());
+        for (Kind kind : Kind.values())
+        {
+            DocumentBuilder documents = new DocumentBuilder(settings(), paths(kind));
+            List<DocumentDescription> all = new ArrayList<>();
+            for (String number : numbers)
+                all.add(RandomQueriesTest.document(documents, "k", 1, "{\"a\":" + number + '}'));
+            for (int i = 0; i < 4 * numbers.size() + 1500; i++)
+            {
+                int bound = i / 4;
+                String filter = "{\"a\":{\"" + operators[i % 4] + "\":" + numbers.get(bound % numbers.size()) + "}}";
+                if (bound >= numbers.size())
+                    filter = "{\"$and\":[" + filter + ",{\"a\":{\"" + operators[random.nextInt(4)] + "\":" +
+                             numbers.get(random.nextInt(numbers.size())) + "}}]}";
+                QueryExpression expression = parse(filter);
+                QueryDescription query = builder.prepare(expression.filter(), ids(expression)).bind(paths(kind));
+                for (int n = 0; n < all.size(); n++)
+                {
+                    ObjectValue root = (ObjectValue) literal("{\"a\":" + numbers.get(n) + '}');
+                    assertThat(DescriptionMatcher.matches(query, all.get(n)))
+                    .as("%s on %s, %s", filter, numbers.get(n), kind)
+                    .isEqualTo(FilterSemantics.accepts(expression.filter(), ids(expression), root, utf8Buffer("k")));
+                }
+            }
         }
     }
 
@@ -408,11 +471,12 @@ public class QueryBuilderTest
             // exclusive bounds that are large longs
             long low = 9007199254740993L;
             long high = 9007199254740999L;
-            expect(anyOf(kind.hasDedicated() ? andNot(numbers(kind, low, high), longs(A.largeLongs, List.of(low, high)))
+            expect(anyOf(kind.hasDedicated() ? andNot(numbers(kind, low, high),
+                                                      or(List.of(longRange(A.largeLongs, low - 1, low),
+                                                                 longRange(A.largeLongs, high, high + 2))))
                                              : null,
                          kind.hasCatchAll() ? andNot(numberPoints(low, high),
-                                                     terms(Fields.CATCH_ALL, value(Long.toString(low)),
-                                                           value(Long.toString(high))))
+                                                     or(List.of(longTerms(low - 1, low), longTerms(high, high + 2))))
                                             : null,
                          CUT))
             .check("{\"a\":{\"$gt\":" + low + ",\"$lt\":" + high + "}}", kind);

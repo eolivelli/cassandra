@@ -232,6 +232,33 @@ public final class Numbers
     }
 
     /**
+     * @param nearest the {@code double} nearest to a large {@code long}, 2^63 included
+     * @return the lowest {@code long} that it is the nearest {@code double} of
+     */
+    public static long firstRoundedTo(double nearest)
+    {
+        if (nearest == -TWO_TO_63)
+            return Long.MIN_VALUE;
+        double below = Math.nextDown(nearest);
+        long middle = (long) below + (long) (nearest - below) / 2;
+        // of two doubles as near the even one is taken
+        return (double) middle == nearest ? middle : middle + 1;
+    }
+
+    /**
+     * @param nearest the {@code double} nearest to a large {@code long}, 2^63 included
+     * @return the highest {@code long} that it is the nearest {@code double} of
+     */
+    public static long lastRoundedTo(double nearest)
+    {
+        if (nearest == TWO_TO_63)
+            return Long.MAX_VALUE;
+        double above = Math.nextUp(nearest);
+        long middle = (long) nearest + (long) (above - nearest) / 2;
+        return (double) middle == nearest ? middle : middle - 1;
+    }
+
+    /**
      * @return the largest {@code double} that is not above the canonical value
      */
     public static double floorToDouble(Number canonical)

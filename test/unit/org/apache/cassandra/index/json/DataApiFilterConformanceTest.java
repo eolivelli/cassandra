@@ -679,6 +679,29 @@ public class DataApiFilterConformanceTest extends CQLTester
                    .run();
     }
 
+    /** Those near each other have the same nearest double, the largest ones that of 2^63. */
+    @Test
+    public void testLargeIntegers() throws Throwable
+    {
+        new Cases().doc("id0", "{'n': 1152921504606846976}")
+                   .doc("id1", "{'n': 1152921504606846977}")
+                   .doc("id2", "{'n': 1152921504606846978}")
+                   .doc("minusId1", "{'n': -1152921504606846977}")
+                   .doc("minusId2", "{'n': -1152921504606846978}")
+                   .doc("nearMax", "{'n': 9223372036854775800}")
+                   .doc("max", "{'n': 9223372036854775807}")
+                   .doc("over", "{'n': 9223372036854775808}")
+                   .same("{'n': {'$gt': 1152921504606846977}}", "id2", "nearMax", "max", "over")
+                   .same("{'n': {'$gte': 1152921504606846977, '$lt': 1152921504606846978}}", "id1")
+                   .same("{'n': {'$lt': -1152921504606846977}}", "minusId2")
+                   .same("{'n': {'$gte': -1152921504606846977, '$lte': 1152921504606846976}}", "minusId1", "id0")
+                   .same("{'n': {'$gt': 9223372036854775800}}", "max", "over")
+                   .same("{'n': {'$gte': 9223372036854775808}}", "over")
+                   .same("{'n': {'$lt': 9223372036854775808, '$gt': 9000000000000000000}}", "nearMax", "max")
+                   .same("{'n': {'$lte': 9223372036854775800, '$gt': 9000000000000000000}}", "nearMax")
+                   .run();
+    }
+
     @Test
     public void testStrings() throws Throwable
     {

@@ -950,9 +950,8 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
     until they are corrected when they are stale or `_late`, and without a bound for the documents of rows that
     vanished without a trace ([section 12](05-BUILDS-LIFECYCLE.md)).
   - It counts the **candidates that share a term with a match**: a string of `max_exact_bytes` or more matches on its
-    indexed prefix, a negation of such a literal excludes nothing, and a range with an integer of magnitude 2^53 or more
-    as its bound takes the ones with the same nearest `double`. Without a bound and without a warning: the index does
-    not know that they are wrong.
+    indexed prefix, and a negation of such a literal excludes nothing. Without a bound and without a warning: the index
+    does not know that they are wrong.
   - It is **off either way** by the documents that the index cannot decide on, beyond those whose rows it reads
     ([section 11](#11-counts-and-aggregations)): at most by the number that the client warning gives.
   - Rows that have expired are not counted.
@@ -1230,9 +1229,7 @@ it, every valid document), an optional `token()` range. Rejected: other selected
 **Count.** `SELECT json_index_count(doc) FROM t WHERE expr(...)` returns the number of index documents that match the
 filter, summed over the segments. It is approximate: it reflects the refresh lag, stale and `_late` entries ([section
 7](04-WRITE-PATH.md)), the one replica read per range, and the candidates that the matcher would reject (lossy strings,
-those of a pattern on exact strings included, and the numbers with the same nearest
-`double` as the bound of a range, when that is an integer of magnitude 2^53 or more within the `long` range, or 2^63:
-[section 4.4](02-DOCUMENT-MODEL.md)). `SELECT count(*)` is checked against the base rows and bounded
+those of a pattern on exact strings included). `SELECT count(*)` is checked against the base rows and bounded
 ([section 5.2](03-CQL.md)); it is still subject to guarantee 2. Deleted rows are out of the count with the refresh that
 follows the delete, and rows that have expired at once: the search has the condition `_ldt` above the time of the
 statement. What a count can miss or count in excess is listed in [section 10.5](#105-consistency-levels).
