@@ -68,6 +68,10 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
     private static final int STEPS = 300;
     private static final int QUERIES_PER_CHECK = 25;
 
+    /** A sort key with many documents for each of its values. */
+    private static final FieldDescription FEW_SORT_KEY = FieldDescription.of("o:1f:few", FieldType.SORT_KEY);
+    private static final List<Bytes> FEW_TERMS = List.of(bytes("t10"), bytes("t20"), bytes("t30"));
+
     private static long property(String name, long defaultValue)
     {
         return Long.getLong(name, defaultValue); // checkstyle: suppress nearby 'blockSystemPropertyUsage'
@@ -168,6 +172,8 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
         private final long seed;
         private final Shape shape;
         private final Random random;
+        /** For the sort key with few values. */
+        private final Random fewRandom;
         private final String luceneName;
         private final String referenceName;
         /** The bytes that a search of the Lucene shard keeps. */
@@ -184,6 +190,7 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
             this.seed = seed;
             this.shape = shape;
             this.random = new Random(seed);
+            this.fewRandom = new Random(~seed);
             this.luceneName = "lucene" + seed + "-" + shape.tokens;
             this.referenceName = "reference" + seed + "-" + shape.tokens;
         }
@@ -345,10 +352,16 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
                                TokenIntervals intervals, String description) throws IOException
         {
             List<SortOrder.Field> fields = new ArrayList<>();
-            List<FieldDescription> sorted = random.nextBoolean() ? List.of(SORT_KEY)
-                                                                 : List.of(OTHER_SORT_KEY, SORT_KEY);
+            List<FieldDescription> sorted = new ArrayList<>(random.nextBoolean() ? List.of(SORT_KEY)
+                                                                                 : List.of(OTHER_SORT_KEY, SORT_KEY));
             for (FieldDescription field : sorted)
                 fields.add(random.nextBoolean() ? SortOrder.Field.ascending(field) : SortOrder.Field.descending(field));
+            if (fewRandom.nextBoolean())
+            {
+                sorted.add(0, FEW_SORT_KEY);
+                fields.add(0, fewRandom.nextBoolean() ? SortOrder.Field.ascending(FEW_SORT_KEY)
+                                                      : SortOrder.Field.descending(FEW_SORT_KEY));
+            }
             SortOrder order = SortOrder.of(fields);
             List<SortPosition> all = best(referenceReader, query, intervals,
                                           new BestEntries(order, Integer.MAX_VALUE, Long.MAX_VALUE, null));
@@ -357,8 +370,13 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
             if (random.nextInt(4) != 0)
             {
                 List<Bytes> sortKeys = new ArrayList<>();
-                for (int i = 0; i < fields.size(); i++)
-                    sortKeys.add(random.nextInt(4) == 0 ? bytes("t" + random.nextInt(100)) : randomTerm());
+                for (FieldDescription field : sorted)
+                {
+                    if (field == FEW_SORT_KEY)
+                        sortKeys.add(fewTerm());
+                    else
+                        sortKeys.add(random.nextInt(4) == 0 ? bytes("t" + random.nextInt(100)) : randomTerm());
+                }
                 DocumentKey key = randomKey();
                 after = random.nextBoolean() ? new SortPosition(sortKeys, key.token(), key.key())
                                              : SortPosition.beforeToken(sortKeys, key.token());
@@ -473,6 +491,11 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
             return shape.terms.get((int) (draw * draw * draw * shape.terms.size()));
         }
 
+        private Bytes fewTerm()
+        {
+            return FEW_TERMS.get(fewRandom.nextInt(FEW_TERMS.size()));
+        }
+
         private List<FieldValue> values()
         {
             List<FieldValue> values = new ArrayList<>();
@@ -493,7 +516,12 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
             if (hasOtherSortKey)
                 values.add(FieldValue.ofBytes(OTHER_SORT_KEY, randomTerm()));
             // some have the sort keys too
-            if (!hasSortKey || !hasOtherSortKey || random.nextInt(8) == 0)
+            boolean isUnsorted = !hasSortKey || !hasOtherSortKey || random.nextInt(8) == 0;
+            if (fewRandom.nextInt(12) != 0)
+                values.add(FieldValue.ofBytes(FEW_SORT_KEY, fewTerm()));
+            else
+                isUnsorted = true;
+            if (isUnsorted)
                 values.add(FieldValue.mark(UNSORTED));
             for (int i = random.nextInt(3); i > 0; i--)
                 values.add(FieldValue.ofLong(LONG, pick(shape.longs)));

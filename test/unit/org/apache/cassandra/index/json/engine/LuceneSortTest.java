@@ -68,7 +68,8 @@ public class LuceneSortTest extends LuceneSearchTester
             assertThat(visitedToSort(reader, false, null)).isEqualTo(40);
             // the g of the second segment are better than the e of the first, and nothing is in the third
             assertThat(visitedToSort(reader, true, null)).isEqualTo(40);
-            assertThat(visitedToSort(reader, false, "e")).isEqualTo(20);
+            // the documents of the e only
+            assertThat(visitedToSort(reader, false, "e")).isEqualTo(10);
             assertThat(visitedToSort(reader, true, "a")).isZero();
             assertThat(visitedToSort(reader, false, "z")).isZero();
         }
@@ -142,9 +143,9 @@ public class LuceneSortTest extends LuceneSearchTester
             // the first sort key has 4,000 documents per value
             assertThat(examined(reader, everyDocument(), FEW, UNIQUE)).isLessThan(1000);
             assertThat(examined(reader, everyDocument(), UNIQUE, FEW)).isLessThan(100);
-            // 800 documents have the first values of the two sort keys: the 4,000 of the second one are examined
+            // 800 documents have the first values of the two sort keys, and are read by their terms of the third one
             assertThat(examined(reader, everyDocument(), FEW, SortOrder.Field.descending(THIRD_SORT_KEY), UNIQUE))
-            .isBetween(4000L, 5000L);
+            .isLessThan(1500);
             // 20 documents match: a scan of these
             assertThat(examined(reader, term(ELEMENT, bytes("e7")), UNIQUE)).isEqualTo(20);
             // the first half by the sort key does not match: the walk is given up, then the matches are scanned
@@ -178,6 +179,114 @@ public class LuceneSortTest extends LuceneSearchTester
         LuceneSearch.Memory memory = new LuceneSearch.Memory(BUDGET);
         LuceneSearch.visit(reader, query, tokens, memory, new LuceneSort(scanned, memory, LuceneSort.Way.SCAN));
         return scanned.entries();
+    }
+
+    /**
+     * A sort by a key with few values and another one gives the entries of a scan, from every position.
+     */
+    @Test
+    public void testPagesOfASortWithTies() throws Exception
+    {
+        ShardEngine engine = sorted();
+        List<QueryDescription> queries = List.of(everyDocument(), term(STRING, bytes("odd")),
+                                                 term(ANY, bytes("high")),
+                                                 termRange(ANY, bytes("x00000"), true, bytes("x02000"), false),
+                                                 term(ELEMENT, bytes("e7")));
+        try (LuceneShardReader reader = (LuceneShardReader) engine.acquireReader())
+        {
+            for (QueryDescription query : queries)
+            {
+                for (FieldDescription second : List.of(OTHER_SORT_KEY, THIRD_SORT_KEY))
+                {
+                    for (int directions = 0; directions < 4; directions++)
+                    {
+                        SortOrder order = SortOrder.of(List.of(field(SORT_KEY, (directions & 1) != 0),
+                                                               field(second, (directions & 2) != 0)));
+                        List<SortPosition> all = scanned(reader, query, TokenIntervals.ALL, order, SIZE);
+                        for (int maxEntries : new int[]{ 1, 20, 1000 })
+                        {
+                            for (int from : new int[]{ 0, 1, all.size() / 5 - 1, all.size() / 3, all.size() - 10 })
+                            {
+                                BestEntries best = new BestEntries(order, maxEntries, Long.MAX_VALUE,
+                                                                   from == 0 ? null : all.get(from - 1));
+                                reader.findBest(query, noDocument(), TokenIntervals.ALL, best, () -> false);
+                                assertThat(best.entries())
+                                .as("%d of %s by %s from %d", maxEntries, query, order, from)
+                                .isEqualTo(all.subList(from, Math.min(all.size(), from + maxEntries)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static SortOrder.Field field(FieldDescription field, boolean descending)
+    {
+        return descending ? SortOrder.Field.descending(field) : SortOrder.Field.ascending(field);
+    }
+
+    /**
+     * A tie group with thousands of documents neither ends a walk nor is read whole: 32 entries of two segments of
+     * 64,000 documents, by keys with 10 and 7 values.
+     */
+    @Test
+    public void testATieGroupDoesNotEndAWalk() throws Exception
+    {
+        mergesAllowed = false;
+        int size = 64_000;
+        ShardEngine engine = create(lucene, "shard");
+        for (int segment = 0; segment < 2; segment++)
+        {
+            List<DocumentUpdate> updates = new ArrayList<>();
+            for (int i = segment * size; i < (segment + 1) * size; i++)
+            {
+                Bytes unique = bytes(String.format("%06d", i * 7919L % (2 * size)));
+                updates.add(replace(i, FieldValue.ofBytes(SORT_KEY, bytes("v" + i % 10)),
+                                    FieldValue.ofBytes(THIRD_SORT_KEY, bytes("w" + i % 7)),
+                                    FieldValue.ofBytes(OTHER_SORT_KEY, unique),
+                                    FieldValue.ofBytes(STRING, bytes(i / 70 % 2 == 0 ? "even" : "odd"))));
+            }
+            apply(engine, updates);
+            engine.refresh();
+        }
+        SortOrder.Field sevenValues = SortOrder.Field.descending(THIRD_SORT_KEY);
+        QueryDescription half = term(STRING, bytes("odd"));
+        try (LuceneShardReader reader = (LuceneShardReader) engine.acquireReader())
+        {
+            assertThat(reader.leaves()).hasSize(2);
+            assertThat(examined(reader, everyDocument(), TokenIntervals.ALL, 32, new CountingSignal(), FEW, UNIQUE))
+            .isLessThan(2000);
+            assertThat(examined(reader, half, TokenIntervals.ALL, 32, new CountingSignal(), sevenValues, UNIQUE))
+            .isLessThan(2000);
+        }
+        finally
+        {
+            mergesAllowed = true;
+        }
+    }
+
+    /**
+     * When many entries are wanted from a tie group, the terms of the next sort key would be more work than its
+     * documents.
+     */
+    @Test
+    public void testATieGroupIsReadWholeWhenThatCostsLess() throws Exception
+    {
+        ShardEngine engine = sorted();
+        QueryDescription query = term(STRING, bytes("odd"));
+        SortOrder order = SortOrder.of(List.of(FEW, UNIQUE));
+        try (LuceneShardReader reader = (LuceneShardReader) engine.acquireReader())
+        {
+            assertThat(examined(reader, query, TokenIntervals.ALL, 500, new CountingSignal(), FEW, UNIQUE))
+            .isBetween(4000L, 4100L);
+
+            LuceneSearch.Memory memory = new LuceneSearch.Memory(BUDGET);
+            BestEntries best = new BestEntries(order, 500, Long.MAX_VALUE, null);
+            assertThat(LuceneSearch.visit(reader, query, TokenIntervals.ALL, memory,
+                                          new LuceneSort(best, memory, LuceneSort.Way.WALK)))
+            .isGreaterThan(4500);
+        }
     }
 
     /**

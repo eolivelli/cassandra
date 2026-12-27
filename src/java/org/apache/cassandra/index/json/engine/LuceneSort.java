@@ -49,8 +49,9 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
         SCAN
     }
 
-    /** What finding the documents of a term costs, in documents examined. */
+    /** What finding the documents of a term costs, in documents examined, and those of the term after the last one. */
     private static final int TERM_COST = 32;
+    private static final int NEXT_TERM_COST = 4;
     /** A walk goes on as a scan once it examined this many times its estimate. */
     private static final int MOST_ESTIMATES = 4;
     /** The documents examined in one pass of the query, at first and at most. */
@@ -245,9 +246,6 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
     }
 
     /**
-     * With {@code n} entries wanted and a query that matches a part {@code d} of the documents, a walk examines about
-     * {@code n / d} documents, and finds a term for each group of those with the same sort key.
-     *
      * @return null to scan the segment
      */
     @Nullable
@@ -258,22 +256,26 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
         long documents = 0;
         for (int i = 0; i < segment.ranges.length; i += 2)
             documents += segment.ranges[i + 1] - segment.ranges[i];
-        int values = 0;
         for (int i = 0; i < sortKeys.length; i++)
         {
             if (sortKeys[i] == null || segment.stoppable.terms(fields.get(i).field().name()) == null)
                 return null;
-            values = Math.max(values, sortKeys[i].getValueCount());
         }
         double all = segment.reader.maxDoc();
-        double matches = Math.min(all, segment.plan().cost()) * (documents / all);
-        double documentCost = 1 + TERM_COST * values / all;
-        TermWalk walk = new TermWalk(matches / all, documentCost);
-        return way == Way.CHEAPEST && walk.estimate(1) * documentCost >= matches ? null : walk;
+        TermWalk walk = new TermWalk(Math.min(all, segment.plan().cost()) * (documents / all));
+        return way == Way.CHEAPEST && walk.cost(0, 1) >= walk.matches ? null : walk;
     }
 
     @Override
     public boolean isWanted(int document) throws IOException
+    {
+        return isWanted(document, null);
+    }
+
+    /**
+     * @param walk that reads the document, which must be in its group; null in a scan
+     */
+    private boolean isWanted(int document, @Nullable TermWalk walk) throws IOException
     {
         if ((++scanned & (DOCUMENTS_BETWEEN_BOUNDS - 1)) == 0 && hasSortKeys)
             readBound();
@@ -286,7 +288,7 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
                 return true;
             }
             current[i] = sortKeys[i].ordValue();
-            if (i == 0 && isOutsideByFirstSortKey(last))
+            if (i == 0 && isOutsideByFirstSortKey(last) || walk != null && !walk.isInGroup(i, current[i]))
                 return false;
         }
         missing = null;
@@ -400,11 +402,12 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
      */
     private final class TermWalk
     {
-        /** The part of the documents of the segment that are expected to match. */
-        private final double density;
-        private final double documentCost;
+        /** The documents of the segment that are expected to match, which a scan examines. */
+        private final double matches;
         private final SortedDocValues[] dictionaries = new SortedDocValues[fields.size()];
         private final TermsEnum[] terms = new TermsEnum[fields.size()];
+        /** Whether the terms are enumerated in the order of the walk, each with the next ordinal. */
+        private final boolean[] enumerated = new boolean[fields.size()];
 
         /**
          * Where the walk is: the ordinals of the terms being read, up to that of {@link #level}, and the first
@@ -413,6 +416,7 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
         private final int[] ordinals = new int[fields.size()];
         private int level;
         private int nextDocument;
+        private final boolean allHaveSortKeys;
         /** The part of the documents of the segment that the groups being read have, up to that of each sort key. */
         private final double[] shares = new double[fields.size()];
 
@@ -426,26 +430,10 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
         @Nullable
         private PostingsEnum postings;
 
-        private TermWalk(double density, double documentCost)
+        /** The segment must have terms of every sort key. */
+        private TermWalk(double matches) throws IOException
         {
-            this.density = density;
-            this.documentCost = documentCost;
-        }
-
-        /**
-         * @param share the part of the documents of the segment that a group has
-         * @return the documents to examine to find the entries wanted in the group
-         */
-        private double estimate(double share)
-        {
-            return best.maxEntries() / (density * share);
-        }
-
-        /**
-         * @return false when the documents that it did not read have to be scanned
-         */
-        private boolean run() throws IOException
-        {
+            this.matches = matches;
             boolean allHaveSortKeys = true;
             for (int i = 0; i < terms.length; i++)
             {
@@ -453,8 +441,47 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
                 Terms fieldTerms = segment.stoppable.terms(fields.get(i).field().name());
                 allHaveSortKeys &= fieldTerms.getDocCount() == segment.reader.maxDoc();
                 terms[i] = fieldTerms.iterator();
+                enumerated[i] = !descending[i] && fieldTerms.size() == sortKeys[i].getValueCount();
             }
-            mostExamined = MOST_ESTIMATES * Math.max(MIN_BATCH, estimate(1)) * documentCost;
+            this.allHaveSortKeys = allHaveSortKeys;
+        }
+
+        /**
+         * With {@code n} entries wanted and a query that matches a part {@code d} of the documents, about
+         * {@code n / d} documents are examined, more by the part of them that the group has. They are read by their
+         * terms, and a term that has many is read whole or by the terms of the next sort key.
+         *
+         * @param share the part of the documents of the segment that a group has
+         * @return what finding the entries wanted in the group by the terms of a sort key costs, in documents examined,
+         * when the values of the sort keys and the matches are spread evenly
+         */
+        private double cost(int field, double share)
+        {
+            double all = segment.reader.maxDoc();
+            double documents = best.maxEntries() * all / (matches * share);
+            double documentsPerTerm = documentsPerTerm(field);
+            if (field == fields.size() - 1 || documentsPerTerm <= MIN_BATCH)
+                return documents * (1 + termCost(field) / documentsPerTerm);
+            double groupCost = Math.min(documentsPerTerm, cost(field + 1, share * documentsPerTerm / all));
+            return Math.max(1, documents / documentsPerTerm) * (termCost(field) + groupCost);
+        }
+
+        private int termCost(int field)
+        {
+            return enumerated[field] ? NEXT_TERM_COST : TERM_COST;
+        }
+
+        private double documentsPerTerm(int field)
+        {
+            return (double) segment.reader.maxDoc() / sortKeys[field].getValueCount();
+        }
+
+        /**
+         * @return false when the documents that it did not read have to be scanned
+         */
+        private boolean run() throws IOException
+        {
+            mostExamined = MOST_ESTIMATES * Math.max(MIN_BATCH, cost(0, 1));
             Step step = readTerms(0, after != null);
             if (step == Step.GIVEN_UP)
                 return false;
@@ -515,17 +542,21 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
             int ordinal = descending[field] ? values - 1 : 0;
             if (fromStart)
                 ordinal = after.ordinals[field] - (descending[field] && !after.present[field] ? 1 : 0);
+            boolean isAtPrevious = false;
             for (; ordinal >= 0 && ordinal < values; ordinal += descending[field] ? -1 : 1)
             {
                 moveTo(field, ordinal);
                 if (isAfterBound())
                     return Step.COMPLETE;
-                examined += TERM_COST;
+                examined += isAtPrevious ? NEXT_TERM_COST : TERM_COST;
+                if (isAtPrevious)
+                    terms[field].next();
                 // removed documents can have left a term without documents
-                if (!terms[field].seekExact(dictionaries[field].lookupOrd(ordinal)))
+                else if (!terms[field].seekExact(dictionaries[field].lookupOrd(ordinal)))
                     continue;
+                isAtPrevious = enumerated[field];
                 boolean isStart = fromStart && after.present[field] && ordinal == after.ordinals[field];
-                Step step = isGroupToWalk(field) ? readGroup(field, isStart) : readDocuments(field, isStart);
+                Step step = readTerm(field, isStart);
                 if (step != Step.CONTINUE)
                     return step;
             }
@@ -540,19 +571,42 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
             nextDocument = 0;
         }
 
-        private boolean isGroupToWalk(int field) throws IOException
+        /**
+         * Reads the documents of the current term: all of them, or those that the terms of the next sort key give
+         * first. When a scan of the segment costs less than both, the walk is given up.
+         */
+        private Step readTerm(int field, boolean isStart) throws IOException
         {
-            if (field == fields.size() - 1)
-                return false;
-            int group = terms[field].docFreq();
+            int group = field == fields.size() - 1 ? 0 : terms[field].docFreq();
             if (group <= MIN_BATCH)
-                return false;
+                return readDocuments(field, isStart);
             shares[field] = (field == 0 ? 1 : shares[field - 1]) * group / segment.reader.maxDoc();
-            double estimate = estimate(shares[field]);
-            if (way == Way.CHEAPEST && estimate * documentCost >= group)
-                return false;
-            mostExamined += MOST_ESTIMATES * Math.min(estimate, group) * documentCost;
-            return true;
+            if (way != Way.CHEAPEST)
+                return readGroup(field, isStart);
+            double walkCost = Math.min(cost(field + 1, shares[field]), costToBound(field + 1, isStart));
+            if (Math.min(group, walkCost) >= matches)
+                return examineBatch() == Step.COMPLETE ? Step.COMPLETE : Step.GIVEN_UP;
+            // the values can be spread unevenly: this group was not in the estimate of the walk
+            double most = group <= walkCost ? group : MOST_ESTIMATES * walkCost;
+            mostExamined = Math.max(mostExamined, Math.min(matches, examined + most));
+            return group <= walkCost ? readDocuments(field, isStart) : readGroup(field, isStart);
+        }
+
+        /**
+         * @param field the sort key after that of the current term
+         * @return what reading its terms up to the entries found costs at most, when these have the current terms
+         */
+        private double costToBound(int field, boolean isStart)
+        {
+            int values = dictionaries[field].getValueCount();
+            int first = isStart ? after.ordinals[field] : descending[field] ? values - 1 : 0;
+            int most = values;
+            if (bound != null && compareTo(bound) == 0)
+                most = Math.min(most, Math.abs(bound.ordinals[field] - first) + 1);
+            Entry last = entries.bound();
+            if (last != null && compareTo(last) == 0)
+                most = Math.min(most, Math.abs(last.ordinals[field] - first) + 1);
+            return most * (termCost(field) + documentsPerTerm(field));
         }
 
         /**
@@ -641,7 +695,7 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
                 for (int i = 0; i < batched; i++)
                 {
                     int document = batch[i];
-                    if (!segment.visit(document) || !isWanted(document) || missing == null && !isInGroup())
+                    if (!segment.visit(document) || !isWanted(document, this))
                         continue;
                     if (matcher == null)
                         matcher = segment.plan().open(batched);
@@ -668,17 +722,11 @@ final class LuceneSort implements LuceneSearch.MatchVisitor, LuceneSearch.Segmen
         }
 
         /**
-         * @return whether the document that was last asked for has the current terms of the sort keys before the last
-         * one being read
+         * @return whether an ordinal is that of the current term, for a sort key before the last one being read
          */
-        private boolean isInGroup()
+        private boolean isInGroup(int field, int ordinal)
         {
-            for (int i = 0; i < level; i++)
-            {
-                if (current[i] != ordinals[i])
-                    return false;
-            }
-            return true;
+            return field >= level || ordinal == ordinals[field];
         }
     }
 }

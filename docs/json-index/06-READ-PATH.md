@@ -738,19 +738,40 @@ bytes end the answer, no entry at or after the first one left out is returned, s
 
 With `n` entries wanted and a filter that matches a part `d` of the `N` documents of the segment, the walk examines
 about `n / d` documents and the sort at most `d × N`, where `d` comes from the cost of the leading clause. Finding a
-term costs about as much as 32 documents, so the walk counts more when the sort key has few documents per value. The
-walk is used when it costs less. When filter and sort key are correlated the estimate can be wrong: a walk that has
-examined four times its estimate continues as a sort of the matches, without the documents it has read. One that
-reaches the last term examines the documents of the segment without a sort key, such as tombstones, none of which may
-match.
+term costs about as much as 32 documents, or 4 when it is the one after the last term in the order of the terms, so
+the walk counts more when the sort key has few documents per value. The walk is used when it costs less. When filter
+and sort key are correlated the estimate can be wrong: a walk that has examined four times its estimate continues as a
+sort of the matches, without the documents it has read. One that reaches the last term examines the documents of the
+segment without a sort key, such as tombstones, none of which may match.
 
 The walk verifies the filter on batches of documents. A range, a set or a wildcard on an undeclared path has no values
 per document to look at: its documents are found once for the segment and kept until the segment is read, in the memory
 that a read may take. When they do not fit they are found again for each batch, which counts as documents examined.
 
 **Several sort paths.** The walk runs on the first path. A term with more than 32 documents is a tie group, and the
-same choice is made again inside it: its documents are all examined, or a second walk reads them by the terms of the
-next sort path and leaves out those of other groups. A first key with few distinct values is therefore cheap too.
+cheapest way is chosen again inside it:
+
+- read all its documents, which costs their number;
+- walk the terms of the next sort path, leaving out the documents of other groups. With a group that has a part `g` of
+  the segment this examines about `n / (d × g)` documents, or fewer when the entries found so far have the same first
+  value: the walk ends at the last of them;
+- scan the matches of the filter, when these are fewer than both.
+
+The cost of the group is added to what the walk may examine, up to that of a scan of the matches: a large tie group is
+not a wrong estimate. A first key with few distinct values is therefore cheap, also with a unique second one: this is
+the sort of the Data API, which ends each sort with `_id`. An ascending `_id` is read by enumerating its terms.
+
+Measured with 1 million documents in 21 segments of one node, pages of 20, median time of the statement, on a loaded
+machine. The documents examined are those of a search for 32 entries:
+
+| First key, descending | Filter | Alone | With an ascending `_id` | Documents examined |
+| :--- | :--- | :--- | :--- | :--- |
+| 10 distinct values | none | 4.7 ms | 6.4 ms | 672, 1,459 |
+| 10 distinct values | 1% match | 7.8 ms | 9.0 ms | 9,940, 10,027 |
+| 10 distinct values | 50% match | 4.8 ms | 7.4 ms | 800, 2,780 |
+| nearly unique | none | 5.3 ms | 6.1 ms | 125, 125 |
+| nearly unique | 1% match | 5.1 ms | 5.7 ms | 9,845, 9,845 |
+| nearly unique | 50% match | 4.1 ms | 4.7 ms | 1,160, 1,160 |
 
 **Across segments.** The segments of a node share the bound of the best `n` entries found so far: a walk stops at the
 first term after it. The segments of a shard are read one after the other, so all but the first stop early.
