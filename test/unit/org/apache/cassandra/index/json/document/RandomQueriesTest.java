@@ -952,19 +952,31 @@ public class RandomQueriesTest
         }
 
         /**
-         * A query can name the paths that the list leaves in, but for one with a position whose other reading is
-         * excluded.
+         * A query can name the paths that are in a list of indexed paths, and those of which no reading is in a list of
+         * excluded paths.
          */
         private void checkPaths()
         {
             for (String path : PATHS)
             {
                 List<String> segments = EscapedPaths.split(path);
-                boolean isFound = !indexedPaths().find(segments).isEmpty();
-                boolean hasPosition = segments.stream().skip(1).anyMatch(name -> EscapedPaths.arrayPosition(name) >= 0);
-                if (isFound != hasPath(path))
-                    assertThat(!isFound && !isAllow && hasPosition).as("%s of %s", path, paths).isTrue();
+                boolean isExpected = isAllow ? isListed(segments) : !hasListedReading(List.of(), segments);
+                assertThat(!indexedPaths().find(segments).isEmpty()).as("%s of %s", path, paths).isEqualTo(isExpected);
             }
+        }
+
+        /**
+         * @param read the names of the members on the way: an element of an array is at the path of the array
+         */
+        private boolean hasListedReading(List<String> read, List<String> rest)
+        {
+            if (rest.isEmpty())
+                return isListed(read);
+            List<String> next = rest.subList(1, rest.size());
+            List<String> asMember = new ArrayList<>(read);
+            asMember.add(rest.get(0));
+            boolean canBePosition = !read.isEmpty() && EscapedPaths.arrayPosition(rest.get(0)) >= 0;
+            return hasListedReading(asMember, next) || (canBePosition && hasListedReading(read, next));
         }
 
         private boolean hasPathsOf(Filter filter)

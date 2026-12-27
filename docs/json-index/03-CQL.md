@@ -1850,14 +1850,17 @@ Differences from the Data API:
   - a text with more tokens than `max_analyzed_tokens` is accepted (section 5.5).
 - **`indexing` allow and deny** are the options `indexed_paths` and `excluded_paths` (section 5.1), with the same
   answers: equality and `$in` on a sub-document compare its indexed members, and an array of any length is accepted where
-  it is not indexed. Four differences are left:
-  - a path with a position is refused when it leads to a denied value, `a.0.b` with `a.b` denied; super shredding accepts
-    the filter and finds nothing;
+  it is not indexed. Five differences are left:
+  - a path with a position is refused when one of its readings is denied, `a.0.b` with `a.b` denied, `a.0.1` with `a.1`
+    denied. Super shredding accepts the filter: on `a.0.b` it finds nothing, on `a.0.1` it finds the elements;
   - the Data API counts the depth, the length of the paths and the names that start with `$` in the whole document, the
     index only where it is indexed. The Data API checks a document first, so its clients see no difference;
   - with `a.b` allowed, the Data API bounds the length of an array at `a`, of which the index has nothing;
   - with `a.0` allowed, the Data API accepts a filter on `a.0.b`, but removes the members of the objects in an array
     at `a` before it indexes them, dates included, so that `{"a": [{"b": 1}]}` is not found. The index finds it.
+    This was confirmed on a collection with super shredding: it is a defect of the Data API, not copied here;
+  - with `a.$date` denied, the Data API removes that member before it indexes the date at `a`, which is then not found.
+    For the index the entry changes nothing: a date is one value, without members.
 
 ### 15.1 How the Data API uses the index
 
