@@ -46,6 +46,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.PartitionRangeReadQuery;
 import org.apache.cassandra.db.ReadCommand;
@@ -82,6 +83,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.Future;
@@ -431,9 +433,10 @@ public final class IndexReads
         int maxRows = DatabaseDescriptor.getRawConfig().json_index.count_max_rows;
         return new Index.AggregateBound(maxRows, "The aggregates read more than " + maxRows + " rows that match the " +
                                                  "expression of the JSON index " + index.getIndexMetadata().name +
-                                                 " (count_max_rows). Restrict the filter; a GROUP BY without " +
-                                                 "OFFSET can also read smaller pages, since the bound holds for each " +
-                                                 "page");
+                                                 " (count_max_rows). Restrict the filter; in place of count(*), " +
+                                                 "json_index_count counts any number of rows, approximately; a " +
+                                                 "GROUP BY without OFFSET can also read smaller pages, since the " +
+                                                 "bound holds for each page");
     }
 
     /**
@@ -474,6 +477,17 @@ public final class IndexReads
     {
         return new SortedQuery(range, statementExpression(expression),
                                () -> view.get().documentSettings(range.metadata()));
+    }
+
+    /**
+     * @param expression of a statement, made by {@link #customExpressionFor}, without a sort
+     * @see Index#countRows
+     */
+    public long countRows(RowFilter.CustomExpression expression, PartitionRangeReadQuery range,
+                          ConsistencyLevel consistency, Dispatcher.RequestTime requestTime)
+    {
+        return new CountCoordinator(range, statementExpression(expression), consistency, requestTime,
+                                    NodeSearches.node()).count();
     }
 
     /** @see Index#isAnalyzed() */
@@ -644,9 +658,9 @@ public final class IndexReads
     }
 
     /**
-     * As {@link #readiness}, for a sorted search: it waits for the writes that reached the shards before the statement
-     * started, as far as this node can tell. Only the first request to a replica waits: what it saw, the next ones see
-     * too.
+     * As {@link #readiness}, for a sort or a count: it waits for the writes that reached the shards before the
+     * statement started, as far as this node can tell. Only the first request to a replica waits: what it saw, the
+     * next ones see too.
      *
      * @param table of this index
      * @param deadlineNanos of the request
@@ -672,6 +686,34 @@ public final class IndexReads
 
     /**
      * @param table of this index
+     * @param stopped whether the request was cancelled or its time is over
+     * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression, or if no shard is open
+     * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when the index
+     * is not queryable on this node
+     */
+    CountSearch countSearch(ColumnFamilyStore table, SortRequest request, BooleanSupplier stopped)
+    {
+        TableMetadata metadata = table.metadata();
+        JsonExpression expression = (JsonExpression) customExpressionForReplica(metadata, request.expression);
+        TokenIntervals tokens = replicatedAndQueryable(table, expression);
+        return new CountSearch(metadata, request, expression, openShards(metadata), tokens, queries, stopped);
+    }
+
+    /**
+     * What the index lacks is looked at after the tokens, and before the readers: a node can get some tokens before it
+     * has indexed their rows.
+     *
+     * @return the tokens of the table that this node replicates
+     */
+    private TokenIntervals replicatedAndQueryable(ColumnFamilyStore table, JsonExpression expression)
+    {
+        TokenIntervals tokens = replicated.get(table.keyspace);
+        checkQueryability(table, expression);
+        return tokens;
+    }
+
+    /**
+     * @param table of this index
      * @param space for the memory of the entries
      * @param maxTasks how many tasks of the search run at once at most
      * @param stopped whether the request was cancelled or its time is over
@@ -691,10 +733,7 @@ public final class IndexReads
         if (expression.sort() == null)
             throw unavailable(metadata, "the expression of the index " + index.getIndexMetadata().name +
                                         " has no sort");
-        TokenIntervals tokens = replicated.get(table.keyspace);
-        // what the index lacks is looked at after the tokens, and before the readers: a node can get some tokens before
-        // it has indexed their rows
-        checkQueryability(table, expression);
+        TokenIntervals tokens = replicatedAndQueryable(table, expression);
         ReadShards open = openShards(metadata);
         DocumentSort sort = new DocumentSort(open.documentSettings(), expression.sort());
         return new SortSearch(table, request, expression, sort, open, tokens, queries, space, maxTasks, stopped);

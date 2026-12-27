@@ -1968,12 +1968,21 @@ transparent_data_encryption_options:
   ## Largest sum of the LIMIT and the skip of a sorted query, and largest request to a replica.
   # search_max_limit: 10000
   ## Sorted queries that this node coordinates at once; each holds a thread of the client requests. Default: a quarter
-  ## of native_transport_max_threads, and at most half of them.
+  ## of native_transport_max_threads. With aggregation_max_statements at most half of them.
   # search_max_statements: 32
   ## Searches for a sorted query as many replicas of each row as its consistency level reads, for about that many times
   ## the work. When false one is searched: a query at a quorum level can then miss a row that was acknowledged at quorum
   ## until that replica has it indexed, also when it waits for a refresh.
   # sort_searches_quorum: false
+  ## Time that a json_index_count can take, in place of range_request_timeout. The request timeout of the driver must be
+  ## as long.
+  # aggregation_timeout: 60s
+  ## Statements with json_index_count that this node coordinates at once; each holds a thread of the client requests.
+  ## Default: 8, at most an eighth of native_transport_max_threads.
+  # aggregation_max_statements: 8
+  ## Requests of json_index_count that run at once on this node, and those that wait; more are refused.
+  # aggregation_max_concurrent: 1
+  # aggregation_max_queued: 16
   ## Serve filters from the replicas left when too few of them have a range indexed.
   # degraded_index_reads: false
   ## How long a coordinator remembers a range reported as not indexed or incomplete.

@@ -937,6 +937,13 @@ public abstract class ShardEngineTester
             assertThat(tokens(reader, SearchRequest.builder(everyDocument(), intervals, WINDOW).build()))
             .containsExactly(0L, 3L, 4L, 15L, 16L, 17L, 18L, 19L);
             assertThat(reader.count(everyDocument(), intervals, () -> false)).isEqualTo(8);
+            for (int max = 1; max <= 9; max++)
+            {
+                AtomicLong visited = new AtomicLong();
+                assertThat(reader.count(everyDocument(), intervals, max, visited::addAndGet, () -> false))
+                .isEqualTo(Math.min(max, 8));
+                assertThat(visited.get()).isBetween((long) Math.min(max, 8), 8L);
+            }
             assertThat(tokens(reader, SearchRequest.builder(everyDocument(), TokenIntervals.NONE, WINDOW).build()))
             .isEmpty();
             assertThat(reader.count(everyDocument(), TokenIntervals.NONE, () -> false)).isZero();

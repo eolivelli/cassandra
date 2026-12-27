@@ -218,6 +218,7 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 | `sort` | object or array | rows | below | 4 |
 | `after` | array | `sort` on paths | cursor ([section 10.4](06-READ-PATH.md)); not with `skip` | 4 |
 | `skip` | integer | `sort` on paths | [section 10.4](06-READ-PATH.md) | 4 |
+| `max_count` | integer, 1 to 2147483647 | `json_index_count` | the answer is the lower of the count and this value, and each replica stops there ([section 11](06-READ-PATH.md)). An error with `sort`; no effect on any other statement | 4 |
 | `route` | string | `sort` on paths | `"new"`, or a value returned before ([section 10.4](06-READ-PATH.md)) | 4 |
 | `rerank_factor` | number, 0.5 to 10 | vector sort | multiplies the candidates that are scored exactly ([section 14.2](07-SEARCH.md)) | 6 |
 | `aggs`, `verify` | object, boolean | `json_index_aggs` | [section 11](06-READ-PATH.md) | 5 |
@@ -410,8 +411,8 @@ too few are left for the level. The search verb is never sent to a node that doe
 | `PER PARTITION LIMIT` | no effect |
 | `SELECT DISTINCT` | rejected with `expr` |
 | `expr` under a CQL `OR`, at any depth and at every consistency level; CQL `ORDER BY` with `expr` | rejected: the index would select the rows of one branch only. `$or` in the filter is the way to write it |
-| `SELECT count(*)` and every other aggregate, `GROUP BY`, user-defined aggregates | computed on the row path over at most `count_max_rows` (default 1000) matching rows, in the whole statement; for a paged `GROUP BY` without `OFFSET`, on each client page, so smaller pages get past the bound. The read asks for one more, and the query fails beyond it; once `json_index_count` exists ([section 11](06-READ-PATH.md)) the message points to it for a plain count, which it can replace, not for a `GROUP BY`. Rejected with `sort`. Point reads, the reads of the keys of `_id` included, are not bounded |
-| `json_index_count(doc)`, `json_index_aggs(doc)` | [section 11](06-READ-PATH.md) |
+| `SELECT count(*)` and every other aggregate, `GROUP BY`, user-defined aggregates | computed on the row path over at most `count_max_rows` (default 1000) matching rows, in the whole statement; for a paged `GROUP BY` without `OFFSET`, on each client page, so smaller pages get past the bound. The read asks for one more, and the query fails beyond it; the message points to `json_index_count` ([section 11](06-READ-PATH.md)) in place of `count(*)`, and to smaller pages for a `GROUP BY`. Rejected with `sort`. Point reads, the reads of the keys of `_id` included, are not bounded |
+| `json_index_count(doc)`, `json_index_aggs(doc)` | [section 11](06-READ-PATH.md). An exact count is `SELECT count(*)` with the expression: the rows are checked, at most `count_max_rows` of them. `"verify"` is not accepted with `json_index_count` yet. A user function `json_index_count(text)` of the keyspace is used in its place for a column; with a literal as argument the call is ambiguous |
 | `json_index_similarity(doc)`, `json_index_score(doc)` | a `float` per row, beside any other selected column: the similarity of a vector sort, the score of a BM25 sort ([section 14](07-SEARCH.md)). An error with any other query, and on any column but the indexed one. Phase 6 |
 | any projection | allowed: the expression adds the JSON column to the columns the replicas read |
 
@@ -1722,8 +1723,8 @@ Lucene 9.8, one shared machine):
 | `_id`: `$eq`, `$in` | partition key; a point read (section 5.4) |
 | `_id`: `$ne`, `$nin`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, sort | the key too, by the value it holds, with the option `id_format` (section 5.4) |
 | sort on several paths, `skip`, limit, `findOne` with sort | [section 10.4](06-READ-PATH.md), on declared sort paths |
-| `countDocuments` with `upperBound` | `SELECT count(*)`, bounded by `count_max_rows`: it fails past the bound. The answer of the Data API, 1,000 with `moreData`, is obtained with a `SELECT` of the key and `LIMIT 1001`: with 1,001 rows the count is 1,000 and there is more |
-| `estimatedDocumentCount` | `json_index_count` without a filter, read from per-segment statistics ([section 11](06-READ-PATH.md)) |
+| `countDocuments` with `upperBound` | `json_index_count` with `"max_count"` one above the bound, approximate; or `SELECT count(*)`, bounded by `count_max_rows`: it fails past the bound. The answer of the Data API, 1,000 with `moreData`, is obtained with a `SELECT` of the key and `LIMIT 1001`: with 1,001 rows the count is 1,000 and there is more |
+| `estimatedDocumentCount` | `json_index_count` without a filter ([section 11](06-READ-PATH.md)); later read from per-segment statistics |
 | `$lexical`, `$match`, `$vector` with `$binary` | [section 14](07-SEARCH.md) |
 | `includeSimilarity`, `includeScores`, `includeSortVector` | `json_index_similarity(doc)`, `json_index_score(doc)` (section 5.2), phase 6; the sort vector is the one the client sent |
 | document limits | rejected at validation ([section 4.5](02-DOCUMENT-MODEL.md)), with the definitions and the defaults of the Data API but for the size of a document, in bytes, and the limits that only the index has; differences below |

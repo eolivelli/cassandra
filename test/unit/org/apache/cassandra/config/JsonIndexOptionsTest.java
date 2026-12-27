@@ -60,7 +60,7 @@ public class JsonIndexOptionsTest
     private static final Pattern NOT_IN_THIS_RELEASE =
         Pattern.compile("generation_build_.*|search_(?!space$|merge_space$|max_moved$|move_after$|queue_timeout$|" +
                         "threads$|max_concurrent$|max_limit$|max_statements$).*|fetch_margin|fetch_min_time|" +
-                        "aggregation_.*|verify_max_rows|" +
+                        "aggregation_(?!timeout$|max_statements$|max_concurrent$|max_queued$).*|verify_max_rows|" +
                         "vector_.*|" +
                         // patterns: the parser refuses them until their settings exist
                         "max_pattern_bytes|max_filter_patterns|max_pattern_terms");
@@ -112,6 +112,8 @@ public class JsonIndexOptionsTest
         described("search_threads", "cores / 2, at least 2, at most 32", 4, 8, 32);
         described("search_max_concurrent", "2 × `search_threads`", 8, 16, 64);
         described("search_max_statements", "a quarter of `native_transport_max_threads` (32), at least 1", 32, 32, 32);
+        described("aggregation_max_statements",
+                  "8, at most an eighth of `native_transport_max_threads`, at least 1", 8, 8, 8);
         described("search_space", "1/32 of the heap", 128 * MIB, 992 * MIB, 992 * MIB);
         described("search_merge_space", "64 MiB, at most a quarter of `search_space`", 32 * MIB, 64 * MIB, 64 * MIB);
         DESCRIBED.put(MIN_FREE_SPACE, new Default("5% of the disk but at most 100 GiB, and never less than `max_segment_size` × `merge_threads`", null));
@@ -299,6 +301,43 @@ public class JsonIndexOptionsTest
                           .extracting(ILoggingEvent::getFormattedMessage).containsExactly(warnings);
     }
 
+    @Test
+    public void statementsHoldHalfOfTheClientThreadsAtMost()
+    {
+        assertMaxStatements(128, null, null, 32, 8);
+        assertMaxStatements(128, 56, 8, 56, 8);
+        assertMaxStatements(128, 32, 32, 32, 32);
+        assertMaxStatements(32, null, null, 8, 4);
+        assertMaxStatements(4, null, null, 1, 1);
+        assertMaxStatements(128, 100, null, 56, 8, "100 and aggregation_max_statements of 8", "56 and 8");
+        assertMaxStatements(128, null, 60, 32, 16, "32 and aggregation_max_statements of 60", "32 and 16");
+        // the node starts all the same
+        assertMaxStatements(2, null, null, 1, 1, "1 and aggregation_max_statements of 1", "1 and 1");
+        assertMaxStatements(1, 5, 5, 1, 1, "5 and aggregation_max_statements of 5", "1 and 1");
+    }
+
+    /**
+     * @param warning the values before and after, none when they stay
+     */
+    private static void assertMaxStatements(int threads, Integer searches, Integer aggregations,
+                                            int expectedSearches, int expectedAggregations, String... warning)
+    {
+        Config config = config(1);
+        config.native_transport_max_threads = threads;
+        config.json_index.search_max_statements = searches;
+        config.json_index.aggregation_max_statements = aggregations;
+        List<ILoggingEvent> events = logged(JsonIndexOptions.class,
+                                            () -> config.json_index.applyDefaults(config, 4 * GIB, 8));
+        config.json_index.validate();
+        assertThat(config.json_index.search_max_statements).isEqualTo(expectedSearches);
+        assertThat(config.json_index.aggregation_max_statements).isEqualTo(expectedAggregations);
+        List<String> expected = warning.length == 0
+                                ? List.of()
+                                : List.of("json_index.search_max_statements of " + warning[0] + " are more than half " +
+                                          "of native_transport_max_threads (" + threads + "), using " + warning[1]);
+        assertThat(events).extracting(ILoggingEvent::getFormattedMessage).isEqualTo(expected);
+    }
+
     private static List<ILoggingEvent> logged(Class<?> loggerClass, Runnable action)
     {
         Logger logger = (Logger) LoggerFactory.getLogger(loggerClass);
@@ -336,6 +375,12 @@ public class JsonIndexOptionsTest
         assertInvalid("search_max_concurrent", 0, "json_index.search_max_concurrent must be at least 1, but was 0");
         assertInvalid("search_max_limit", 0, "json_index.search_max_limit must be at least 1, but was 0");
         assertInvalid("search_max_statements", 0, "json_index.search_max_statements must be at least 1, but was 0");
+        assertInvalid("aggregation_timeout", "0s", "json_index.aggregation_timeout must be at least 1ms, but was 0s");
+        assertInvalid("aggregation_max_statements", 0,
+                      "json_index.aggregation_max_statements must be at least 1, but was 0");
+        assertInvalid("aggregation_max_concurrent", 0,
+                      "json_index.aggregation_max_concurrent must be at least 1, but was 0");
+        assertInvalid("aggregation_max_queued", -1, "json_index.aggregation_max_queued must be at least 0, but was -1");
         assertInvalid("indexer_threads", 0, "json_index.indexer_threads must be at least 1, but was 0");
         assertInvalid("queue_space", "0MiB", "json_index.queue_space must be positive, but was 0MiB");
         assertInvalid("search_space", "63KiB", "json_index.search_space must be at least 64KiB, but was 63KiB");

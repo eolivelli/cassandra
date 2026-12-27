@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 import java.util.function.UnaryOperator;
 import javax.annotation.Nullable;
 
@@ -212,9 +213,10 @@ final class LuceneShardReader implements ShardReader
     }
 
     @Override
-    public long count(QueryDescription query, TokenIntervals intervals, BooleanSupplier stopped) throws IOException
+    public long count(QueryDescription query, TokenIntervals intervals, long max, LongConsumer visited,
+                      BooleanSupplier stopped) throws IOException
     {
-        return read(query, stopped, memory -> LuceneSearch.count(this, query, intervals, memory));
+        return read(query, stopped, memory -> LuceneSearch.count(this, query, intervals, max, visited, memory));
     }
 
     @Override

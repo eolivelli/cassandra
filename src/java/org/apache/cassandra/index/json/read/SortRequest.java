@@ -40,9 +40,19 @@ final class SortRequest
 {
     static final Serializer serializer = new Serializer();
 
+    /** What the replica answers. Written by its ordinal. */
+    enum Kind
+    {
+        /** The entries of a sort. */
+        SORT,
+        /** The number of rows that match, up to the maximum of the expression. */
+        COUNT
+    }
+
     /** Of this request alone, to cancel it: not used again for a continuation. */
     final TimeUUID id;
     final TableId table;
+    final Kind kind;
     /** The value of the expression as the replicas get it in a read. */
     final ByteBuffer expression;
     /** In a continuation, without those that the first answer {@link SortAnswer#excluded excluded}. */
@@ -83,11 +93,41 @@ final class SortRequest
                 long nowInSec,
                 long elapsedNanos)
     {
+        this(id, table, Kind.SORT, expression, tokens, pageStart, continueAfter, maxEntries, maxBytes,
+             acceptIncomplete, nowInSec, elapsedNanos);
         Preconditions.checkArgument(maxEntries > 0, "A request for %s entries", maxEntries);
         Preconditions.checkArgument(maxBytes > 0, "A request for %s bytes", maxBytes);
+    }
+
+    static SortRequest count(TimeUUID id,
+                             TableId table,
+                             ByteBuffer expression,
+                             TokenIntervals tokens,
+                             boolean acceptIncomplete,
+                             long nowInSec,
+                             long elapsedNanos)
+    {
+        return new SortRequest(id, table, Kind.COUNT, expression, tokens, null, null, 0, 0, acceptIncomplete, nowInSec,
+                               elapsedNanos);
+    }
+
+    private SortRequest(TimeUUID id,
+                        TableId table,
+                        Kind kind,
+                        ByteBuffer expression,
+                        TokenIntervals tokens,
+                        @Nullable SortPosition pageStart,
+                        @Nullable SortPosition continueAfter,
+                        int maxEntries,
+                        long maxBytes,
+                        boolean acceptIncomplete,
+                        long nowInSec,
+                        long elapsedNanos)
+    {
         Preconditions.checkArgument(elapsedNanos >= 0, "A request sent %s ns after its statement", elapsedNanos);
         this.id = id;
         this.table = table;
+        this.kind = kind;
         this.expression = expression;
         this.tokens = tokens;
         this.pageStart = pageStart;
@@ -101,6 +141,8 @@ final class SortRequest
 
     static final class Serializer implements IVersionedSerializer<SortRequest>
     {
+        private static final Kind[] KINDS = Kind.values();
+
         private Serializer()
         {
         }
@@ -111,6 +153,7 @@ final class SortRequest
             out.writeByte(SortMessages.VERSION);
             request.id.serialize(out);
             request.table.serialize(out);
+            out.writeByte(request.kind.ordinal());
             ByteBufferUtil.writeWithVIntLength(request.expression, out);
             SortMessages.writeTokens(request.tokens, out);
             SortMessages.writePosition(request.pageStart, out);
@@ -128,6 +171,7 @@ final class SortRequest
             SortMessages.checkVersion(in.readByte());
             return new SortRequest(TimeUUID.deserialize(in),
                                    TableId.deserialize(in),
+                                   SortMessages.readEnum(in, KINDS),
                                    ByteBuffer.wrap(SortMessages.readBytes(in, SortMessages.maxBytes())),
                                    SortMessages.readTokens(in),
                                    SortMessages.readPosition(in),
@@ -145,6 +189,7 @@ final class SortRequest
             return 1
                    + TimeUUID.Serializer.instance.serializedSize(request.id, version)
                    + request.table.serializedSize()
+                   + 1
                    + ByteBufferUtil.serializedSizeWithVIntLength(request.expression)
                    + SortMessages.tokensSize(request.tokens)
                    + SortMessages.positionSize(request.pageStart)

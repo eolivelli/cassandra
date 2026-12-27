@@ -204,9 +204,11 @@ Every limit and budget is configurable, except the constants listed near the end
 - The section is shipped commented out: an older release refuses to start when it finds it.
 - A test checks that every setting of the code is in these tables, with the same default.
 - **A setting arrives with the phase that reads it** ([section 16](10-PROJECT.md)): `generation_build_*` with phase 3;
-  `search_*`, `fetch_margin`, `fetch_min_time` and `max_recheck_bytes` with phase 4; `aggregation_*` and
-  `verify_max_rows` with phase 5; the vector table with phase 6. The rest is in the first release, with `search_space`,
-  `search_merge_space`, `search_queue_timeout`, `search_max_moved` and `fetch_window`, which filter queries use too.
+  `search_*`, `fetch_margin`, `fetch_min_time` and `max_recheck_bytes` with phase 4, as those of the count
+  (`aggregation_timeout`, `aggregation_max_statements`, `aggregation_max_concurrent`, `aggregation_max_queued`); the
+  other `aggregation_*` and `verify_max_rows` with phase 5; the vector table with phase 6. The rest is in the first
+  release, with `search_space`, `search_merge_space`, `search_queue_timeout`,
+  `search_max_moved` and `fetch_window`, which filter queries use too.
 
 **Frozen in the index options**
 

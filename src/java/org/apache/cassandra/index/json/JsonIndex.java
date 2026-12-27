@@ -591,11 +591,11 @@ public class JsonIndex implements Index
         return reads.orderedQuery(expression, range);
     }
 
-    /** Not supported yet. */
+    @Override
     public long countRows(RowFilter.CustomExpression expression, PartitionRangeReadQuery range,
                           ConsistencyLevel consistency, ClientState state, Dispatcher.RequestTime requestTime)
     {
-        throw new InvalidRequestException("The index " + getIndexMetadata().name + " does not count rows");
+        return reads.countRows(expression, range, consistency, requestTime);
     }
 
     @Override

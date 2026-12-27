@@ -39,6 +39,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import javax.annotation.Nullable;
 
 import ch.qos.logback.classic.Logger;
@@ -352,6 +353,29 @@ public class SortSearchTest extends CQLTester
                                 .getValue();
         return new SortRequest(TimeUUID.Generator.nextTimeUUID(), currentTableMetadata().id, value, TokenIntervals.ALL,
                                pageStart, continueAfter, maxEntries, maxBytes, false, FBUtilities.nowInSeconds(), 0);
+    }
+
+    private SortRequest countRequest(String expression, TokenIntervals tokens, boolean acceptIncomplete, long nowInSec)
+    {
+        ByteBuffer value = index.reads()
+                                .customExpressionFor(currentTableMetadata(), ByteBufferUtil.bytes(expression))
+                                .getValue();
+        return SortRequest.count(TimeUUID.Generator.nextTimeUUID(), currentTableMetadata().id, value, tokens,
+                                 acceptIncomplete, nowInSec, 0);
+    }
+
+    private SortRequest countRequest(String expression)
+    {
+        return countRequest(expression, TokenIntervals.ALL, false, FBUtilities.nowInSeconds());
+    }
+
+    private long count(String expression)
+    {
+        SortAnswer answer = answer(countRequest(expression));
+        assertThat(answer.excluded).isEmpty();
+        assertThat(answer.incomplete).isEmpty();
+        assertThat(answer.counters.rowsRead).isZero();
+        return answer.count;
     }
 
     private static SortRequest with(SortRequest request, TableId table, TokenIntervals tokens, long nowInSec)
@@ -2002,6 +2026,153 @@ public class SortSearchTest extends CQLTester
         }
     }
 
+    // counts
+
+    @Test
+    public void matchesAreCounted() throws Throwable
+    {
+        writeRows();
+        long even = IntStream.range(0, ROWS).filter(k -> age(k) != null && age(k) == 4).count();
+        assertThat(count("{}")).isEqualTo(ROWS);
+        assertThat(count("{\"filter\": {\"age\": 4}}")).isEqualTo(even).isPositive();
+        assertThat(count("{\"filter\": {\"age\": {\"$in\": []}}}")).isZero();
+        assertThat(count("{\"max_count\": 7}")).isEqualTo(7);
+        assertThat(count("{\"max_count\": " + ROWS + '}')).isEqualTo(ROWS);
+        assertThat(count("{\"max_count\": " + (ROWS + 1) + '}')).isEqualTo(ROWS);
+
+        TokenIntervals half = TokenIntervals.of(0, Long.MAX_VALUE);
+        long inHalf = IntStream.range(0, ROWS).filter(k -> token(k) >= 0).count();
+        assertThat(answer(countRequest("{}", half, false, FBUtilities.nowInSeconds())).count).isEqualTo(inHalf);
+
+        SortRequest waiting = countRequest("{\"refresh\": \"wait_for\"}");
+        write(ROWS, document(ROWS));
+        Outcome parked = start(waiting);
+        runAll();
+        assertThat(parked.calls).isZero();
+        refresh();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !started.isEmpty());
+        runAll();
+        assertThat(parked.answer.count).isEqualTo(ROWS + 1);
+    }
+
+    /** A row is gone from the count with the refresh that shows its deletion, and an expired one at once. */
+    @Test
+    public void deletedAndExpiredRowsAreNotCounted() throws Throwable
+    {
+        writeRows();
+        execute("DELETE FROM %s WHERE k = 1");
+        execute("DELETE doc FROM %s WHERE k = 2");
+        assertThat(count("{}")).isEqualTo(ROWS);
+        refresh();
+        assertThat(count("{}")).isEqualTo(ROWS - 2);
+
+        execute("INSERT INTO %s (k, doc) VALUES (3, ?) USING TTL 1000", document(3));
+        refresh();
+        long nowInSec = FBUtilities.nowInSeconds();
+        assertThat(answer(countRequest("{}", TokenIntervals.ALL, false, nowInSec)).count).isEqualTo(ROWS - 2);
+        assertThat(answer(countRequest("{}", TokenIntervals.ALL, false, nowInSec + 2000)).count).isEqualTo(ROWS - 3);
+    }
+
+    /** No row is read: a document that the index does not know is counted whatever the filter. */
+    @Test
+    public void documentsThatWereNotParsedAreCounted() throws Throwable
+    {
+        writeRows();
+        write(ROWS, large(1));
+        refresh();
+        assertThat(count("{\"filter\": {\"age\": 1000}}")).isEqualTo(1);
+    }
+
+    @Test
+    public void tokensThatAreNotCountedAreReported() throws Throwable
+    {
+        writeRows();
+        flush();
+        TokenIntervals lacking = TokenIntervals.of(0, 1L << 62);
+        long counted = IntStream.range(0, ROWS).filter(k -> !lacking.contains(token(k))).count();
+        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
+        UnbuiltRanges unbuilt = index.lifecycle().shards().builds().unbuilt();
+        unbuilt.add(Map.of(sstable, lacking));
+        SortAnswer answer = answer(countRequest("{}"));
+        assertThat(answer.count).isEqualTo(counted).isLessThan(ROWS);
+        checkReport(answer.excluded, lacking, NOT_INDEXED, ALL_QUERIES);
+        unbuilt.remove(List.of(sstable));
+
+        unbuilt.addIncomplete(Map.of(sstable, lacking));
+        answer = answer(countRequest("{}"));
+        assertThat(answer.count).isEqualTo(counted);
+        checkReport(answer.excluded, lacking, INCOMPLETE, ALL_QUERIES);
+        answer = answer(countRequest("{}", TokenIntervals.ALL, true, FBUtilities.nowInSeconds()));
+        assertThat(answer.count).isEqualTo(ROWS);
+        assertThat(answer.excluded).isEmpty();
+        checkReport(answer.incomplete, lacking, INCOMPLETE, ALL_QUERIES);
+        unbuilt.remove(List.of(sstable));
+        assertThat(count("{}")).isEqualTo(ROWS);
+
+        getCurrentColumnFamilyStore().indexManager.reportIndexBuilding(index);
+        assertThat(failure(countRequest("{}"))).isEqualTo(RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
+        getCurrentColumnFamilyStore().indexManager.reportIndexBuilt(index);
+    }
+
+    /** They wait longer than search_queue_timeout, and one that is cancelled leaves its place. */
+    @Test
+    public void countsRunOneAfterTheOther() throws Throwable
+    {
+        writeRows();
+        settings().search_queue_timeout = new DurationSpec.LongMillisecondsBound("1ms");
+        int maxQueued = settings().aggregation_max_queued;
+        settings().aggregation_max_queued = 2;
+        try
+        {
+            Outcome running = start(countRequest("{}"));
+            // its first task finds that it can run, the next one prepares it again
+            started.poll().run();
+            SortRequest cancelled = countRequest("{}");
+            Outcome cancelledOutcome = start(cancelled);
+            Outcome second = start(countRequest("{}"));
+            Outcome refused = start(countRequest("{}"));
+            Runnable preparation = started.poll();
+            for (int i = 0; i < 3; i++)
+                started.poll().run();
+            assertThat(started).isEmpty();
+            assertThat(refused.failure).isEqualTo(RequestFailureReason.INDEX_OVERLOADED);
+            // a sort does not wait for them
+            assertThat(answer(request("{\"sort\": {\"_id\": 1}}", null, null, 10, MIB)).entries).hasSize(10);
+            searches.cancel(cancelled.id);
+            Outcome third = start(countRequest("{}"));
+            runAll();
+            assertThat(List.of(running.calls, second.calls, third.calls, cancelledOutcome.calls)).containsOnly(0);
+
+            preparation.run();
+            runAll();
+            for (Outcome outcome : List.of(running, second, third))
+                assertThat(outcome.answer.count).isEqualTo(ROWS);
+            assertThat(cancelledOutcome.calls).isZero();
+        }
+        finally
+        {
+            settings().aggregation_max_queued = maxQueued;
+        }
+    }
+
+    /** Its coordinator can be gone: it does not keep a place for ever. */
+    @Test
+    public void countThatWaitsEndsAtItsDeadline() throws Throwable
+    {
+        writeRows();
+        Outcome running = start(countRequest("{}"));
+        started.poll().run();
+        Runnable preparation = started.poll();
+        Outcome waiting = start(countRequest("{}"), approxTime.now() + TimeUnit.MILLISECONDS.toNanos(200));
+        while (!started.isEmpty())
+            started.poll().run();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> searches.size() == 1);
+        preparation.run();
+        runAll();
+        assertThat(running.answer.count).isEqualTo(ROWS);
+        assertThat(waiting.calls).isZero();
+    }
+
     // messages
 
     @SuppressWarnings("unchecked")
@@ -2034,7 +2205,13 @@ public class SortSearchTest extends CQLTester
         List<SortAnswer.Report> excluded = List.of(new SortAnswer.Report(tokens, NOT_OWNED, ALL_QUERIES),
                                                    new SortAnswer.Report(tokens, NOT_INDEXED, ALL_QUERIES));
         List<SortAnswer.Report> incomplete = List.of(new SortAnswer.Report(tokens, INCOMPLETE, SORTS_BY_PATH));
-        for (SortAnswer answer : List.of(new SortAnswer(List.of(new SortAnswer.Entry(before, false),
+        SortRequest count = SortRequest.count(TimeUUID.Generator.nextTimeUUID(), TableId.generate(),
+                                              ByteBufferUtil.bytes("expression"), tokens, true, 77, 1_000_000);
+        read = (SortRequest) received(Message.out(Verb.JSON_INDEX_SEARCH_REQ, count)).payload;
+        assertThat(read).usingRecursiveComparison().isEqualTo(count);
+
+        for (SortAnswer answer : List.of(new SortAnswer(1L << 40, excluded, incomplete, SortAnswer.Counters.NONE),
+                                         new SortAnswer(List.of(new SortAnswer.Entry(before, false),
                                                                 new SortAnswer.Entry(position, true)), position,
                                                         excluded, incomplete, Map.of(UNSORTED_DOCUMENTS_LEFT_OUT, 300L),
                                                         new SortAnswer.Counters(1, 200, 3, 4_000_000_000L, 5)),
@@ -2083,6 +2260,7 @@ public class SortSearchTest extends CQLTester
             out.writeByte(SortMessages.VERSION);
             TimeUUID.Generator.nextTimeUUID().serialize(out);
             TableId.generate().serialize(out);
+            out.writeByte(SortRequest.Kind.COUNT.ordinal());
             out.writeUnsignedVInt32(Integer.MAX_VALUE);
             DataInputBuffer in = new DataInputBuffer(out.toByteArray());
             assertThatThrownBy(() -> SortRequest.serializer.deserialize(in, MessagingService.current_version))

@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.engine;
 import java.io.IOException;
 import java.util.OptionalLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 import javax.annotation.Nullable;
 
 /**
@@ -49,12 +50,27 @@ public interface ShardReader extends AutoCloseable
     SearchCursor search(SearchRequest request) throws IOException;
 
     /**
-     * Counts the documents that match, without the tombstones.
+     * Counts all the documents that match, without the tombstones.
      *
+     * @see #count(QueryDescription, TokenIntervals, long, LongConsumer, BooleanSupplier)
+     */
+    default long count(QueryDescription query, TokenIntervals intervals, BooleanSupplier stopped) throws IOException
+    {
+        return count(query, intervals, Long.MAX_VALUE, documents -> {}, stopped);
+    }
+
+    /**
+     * Counts the documents that match, without the tombstones, up to {@code max}: then it examines no more of them.
+     * Every member of the query is checked, none is left to the caller.
+     *
+     * @param max at least 1
+     * @param visited told how many documents were examined, several times in a long count
      * @param stopped as {@link SearchRequest#stopped}
+     * @return the number of matches, {@code max} when there are more
      * @throws OperationStoppedException when {@code stopped} answers true
      */
-    long count(QueryDescription query, TokenIntervals intervals, BooleanSupplier stopped) throws IOException;
+    long count(QueryDescription query, TokenIntervals intervals, long max, LongConsumer visited,
+               BooleanSupplier stopped) throws IOException;
 
     /**
      * Finds the entries of a sorted search: adds to {@code best} the documents that match and are among its best ones.

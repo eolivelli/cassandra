@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.Test;
 
@@ -333,6 +334,11 @@ public class LuceneRandomSearchTest extends LuceneSearchTester
             .as(description).isEqualTo(expected);
             long count = referenceReader.count(query, intervals, () -> false);
             assertThat(luceneReader.count(query, intervals, () -> false)).as(description).isEqualTo(count);
+            long max = Math.max(1, count + checks % 3 - 1);
+            AtomicLong visited = new AtomicLong();
+            assertThat(luceneReader.count(query, intervals, max, visited::addAndGet, () -> false))
+            .as(description).isEqualTo(Math.min(count, max));
+            assertThat(visited.get()).as(description).isGreaterThanOrEqualTo(Math.min(count, max));
             LuceneSearch.Memory memory = new LuceneSearch.Memory(budget);
             assertThat(LuceneSearch.count((LuceneShardReader) luceneReader, query, intervals, memory))
             .as(description).isEqualTo(count);

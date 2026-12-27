@@ -55,6 +55,15 @@ public class QueryExpressionParserTest
         assertInvalid("{\"filter\": []}", "Not an object with conditions, at path 'filter'");
         assertInvalid("{\"filter\": null}", "Not an object with conditions, at path 'filter'");
         assertInvalid("{\"filter\": {\"$date\": 5}}", "Not an object with conditions, at path 'filter'");
+        assertThat(expression.maxCount()).isNull();
+        assertThat(parse("{\"max_count\": 1}").maxCount()).isEqualTo(1);
+        assertThat(parseReplica("{\"max_count\": 2147483647}").maxCount()).isEqualTo(Integer.MAX_VALUE);
+        assertThat(parse("{\"max_count\": 5, \"sort\": {}}").maxCount()).isEqualTo(5);
+        assertInvalid("{\"max_count\": 0}", "Not an integer from 1 to 2147483647, at path 'max_count'");
+        assertInvalid("{\"max_count\": 2147483648}", "Not an integer from 1 to 2147483647, at path 'max_count'");
+        assertInvalid("{\"max_count\": 1.5}", "Not an integer of 0 or more, at path 'max_count'");
+        assertInvalid("{\"max_count\": \"1\"}", "Not an integer of 0 or more, at path 'max_count'");
+        assertInvalid("{\"max_count\": 5, \"sort\": {\"a\": 1}}", "Not accepted with a sort, at path 'max_count'");
         assertInvalid("{\"refresh\": true}", "The only value is \"wait_for\", at path 'refresh'");
         assertInvalid("{\"refresh\": \"now\"}", "The only value is \"wait_for\", at path 'refresh'");
         assertInvalid("{\"Filter\": {}}", "Unknown key, at path 'Filter'");

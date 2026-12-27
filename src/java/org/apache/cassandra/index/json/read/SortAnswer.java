@@ -60,7 +60,10 @@ final class SortAnswer
      */
     final Map<Note, Long> notes;
     final Counters counters;
+    /** Of a request that counts, at most the maximum of its expression; else 0. */
+    final long count;
 
+    /** The answer to a sort. */
     SortAnswer(List<Entry> entries,
                @Nullable SortPosition bound,
                List<Report> excluded,
@@ -68,12 +71,30 @@ final class SortAnswer
                Map<Note, Long> notes,
                Counters counters)
     {
+        this(entries, bound, excluded, incomplete, notes, counters, 0);
+    }
+
+    /** The answer to a count. */
+    SortAnswer(long count, List<Report> excluded, List<Report> incomplete, Counters counters)
+    {
+        this(List.of(), null, excluded, incomplete, Map.of(), counters, count);
+    }
+
+    private SortAnswer(List<Entry> entries,
+                       @Nullable SortPosition bound,
+                       List<Report> excluded,
+                       List<Report> incomplete,
+                       Map<Note, Long> notes,
+                       Counters counters,
+                       long count)
+    {
         this.entries = Collections.unmodifiableList(entries);
         this.bound = bound;
         this.excluded = Collections.unmodifiableList(excluded);
         this.incomplete = Collections.unmodifiableList(incomplete);
         this.notes = Collections.unmodifiableMap(notes);
         this.counters = counters;
+        this.count = count;
     }
 
     /** Written by its ordinal. */
@@ -190,6 +211,7 @@ final class SortAnswer
             out.writeUnsignedVInt(counters.rowsRead);
             out.writeUnsignedVInt(counters.queuedNanos);
             out.writeUnsignedVInt(counters.searchedNanos);
+            out.writeUnsignedVInt(answer.count);
         }
 
         private static void writeReports(List<Report> reports, DataOutputPlus out) throws IOException
@@ -244,7 +266,7 @@ final class SortAnswer
                                              in.readUnsignedVInt(),
                                              in.readUnsignedVInt(),
                                              in.readUnsignedVInt());
-            return new SortAnswer(entries, bound, excluded, incomplete, notes, counters);
+            return new SortAnswer(entries, bound, excluded, incomplete, notes, counters, in.readUnsignedVInt());
         }
 
         @Override
@@ -265,7 +287,8 @@ final class SortAnswer
                    + TypeSizes.sizeofUnsignedVInt(counters.documentsVisited)
                    + TypeSizes.sizeofUnsignedVInt(counters.rowsRead)
                    + TypeSizes.sizeofUnsignedVInt(counters.queuedNanos)
-                   + TypeSizes.sizeofUnsignedVInt(counters.searchedNanos);
+                   + TypeSizes.sizeofUnsignedVInt(counters.searchedNanos)
+                   + TypeSizes.sizeofUnsignedVInt(answer.count);
         }
     }
 }

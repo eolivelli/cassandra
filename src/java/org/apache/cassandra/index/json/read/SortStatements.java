@@ -25,21 +25,29 @@ import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.utils.Closeable;
 
 /**
- * Counts the pages of sorted queries that this node coordinates at the same time. Each holds a thread of the client
- * requests until it ends, so beyond a number they are refused.
+ * Counts the statements of a kind, the pages of sorted queries or the counts, that this node coordinates at the same
+ * time. Each holds a thread of the client requests until it ends, so beyond a number they are refused.
  */
 final class SortStatements
 {
     private static final SortStatements NODE =
-        new SortStatements(() -> DatabaseDescriptor.getRawConfig().json_index.search_max_statements);
+        new SortStatements("sorted queries", "search_max_statements",
+                           () -> DatabaseDescriptor.getRawConfig().json_index.search_max_statements);
+    private static final SortStatements COUNTS =
+        new SortStatements("counts", "aggregation_max_statements",
+                           () -> DatabaseDescriptor.getRawConfig().json_index.aggregation_max_statements);
 
+    private final String kind;
+    private final String setting;
     private final IntSupplier max;
     /** Guarded by this. */
     private int running;
 
     @VisibleForTesting
-    SortStatements(IntSupplier max)
+    SortStatements(String kind, String setting, IntSupplier max)
     {
+        this.kind = kind;
+        this.setting = setting;
         this.max = max;
     }
 
@@ -48,16 +56,21 @@ final class SortStatements
         return NODE;
     }
 
+    static SortStatements counts()
+    {
+        return COUNTS;
+    }
+
     /**
-     * @return closed once, when the page is read
+     * @return closed once, when the statement ends
      * @throws OverloadedException if there are too many
      */
     synchronized Closeable start()
     {
         int allowed = max.getAsInt();
         if (running >= allowed)
-            throw new OverloadedException("The coordinator runs json_index.search_max_statements (" + allowed +
-                                          ") sorted queries already");
+            throw new OverloadedException("The coordinator runs json_index." + setting + " (" + allowed + ") " + kind +
+                                          " already");
         running++;
         return this::end;
     }

@@ -96,6 +96,8 @@ public class DataApiFilterConformanceTest extends CQLTester
         final String filter;
         /** The keys selected, or null when the filter is refused. */
         final Set<String> keys;
+        /** What json_index_count answers, or -1 for the number of keys. */
+        long count = -1;
         /** A part of the message of the refusal. */
         final String error;
         /** What the Data API does, or why the index fails. */
@@ -154,6 +156,13 @@ public class DataApiFilterConformanceTest extends CQLTester
             return this;
         }
 
+        /** The last filter matches this many documents in the index alone, which no row corrects. */
+        Cases counted(long count)
+        {
+            cases.get(cases.size() - 1).count = count;
+            return this;
+        }
+
         /** The answer is expected, and the index does not give it. */
         Cases gap(String reason, String filter, String... keys)
         {
@@ -209,8 +218,27 @@ public class DataApiFilterConformanceTest extends CQLTester
             {
                 return e.toString();
             }
-            return keys.equals(test.keys) ? null : keys + " instead of " + (test.keys == null ? test.error : test.keys);
+            if (!keys.equals(test.keys))
+                return keys + " instead of " + (test.keys == null ? test.error : test.keys);
+            return checkCount(test);
         }
+    }
+
+    /** The index alone counts the rows that the query returns, but for what it cannot tell apart. */
+    private String checkCount(Case test)
+    {
+        String query = "SELECT json_index_count(doc) FROM %s WHERE expr(" + indexName + ", ?)";
+        long count;
+        try
+        {
+            count = executeNet(query, filter(test.filter)).one().getLong(0);
+        }
+        catch (InvalidQueryException e)
+        {
+            return e.getMessage().contains("restricts the partition key") ? null : e.toString();
+        }
+        long expected = test.count >= 0 ? test.count : test.keys.size();
+        return count == expected ? null : count + " counted instead of " + expected;
     }
 
     @BeforeClass
@@ -666,16 +694,18 @@ public class DataApiFilterConformanceTest extends CQLTester
                    .doc("escaped", "{'s': 'a\\\"b\\\\c\\n'}")
                    .doc("nul", "{'s': 'a\\u0000b'}")
                    .doc("space", "{'s': ' a '}")
-                   .same("{'s': '" + LONG + "a'}", "longA", "inArray")
-                   .same("{'s': '" + LONG + "'}", "prefix")
-                   .same("{'s': {'$in': ['" + LONG + "b', 'q']}}", "longB", "inArray")
+                   // the index counts the long strings by their first bytes
+                   .same("{'s': '" + LONG + "a'}", "longA", "inArray").counted(4)
+                   .same("{'s': '" + LONG + "'}", "prefix").counted(4)
+                   .same("{'s': {'$in': ['" + LONG + "b', 'q']}}", "longB", "inArray").counted(4)
                    .same("{'s': {'$all': ['" + LONG + "a', 'q']}}", "inArray")
-                   .same("{'s': {'$gt': '" + LONG + "a', '$lt': 'y'}}", "longB")
-                   .same("{'s': {'$gte': '" + LONG + "a', '$lt': 'y'}}", "longA", "longB")
-                   .same("{'s': {'$gte': 'x', '$lt': '" + LONG + "a'}}", "prefix")
+                   .same("{'s': {'$gt': '" + LONG + "a', '$lt': 'y'}}", "longB").counted(3)
+                   .same("{'s': {'$gte': '" + LONG + "a', '$lt': 'y'}}", "longA", "longB").counted(3)
+                   .same("{'s': {'$gte': 'x', '$lt': '" + LONG + "a'}}", "prefix").counted(3)
                    .same("{'s': {'$eq': ['" + LONG + "a', 'q']}}", "inArray")
-                   .sameAllBut("{'s': {'$ne': '" + LONG + "a'}}", "longA", "inArray")
+                   .sameAllBut("{'s': {'$ne': '" + LONG + "a'}}", "longA", "inArray").counted(12)
                    .sameAllBut("{'s': {'$nin': ['" + LONG + "a', '" + LONG + "']}}", "longA", "inArray", "prefix")
+                   .counted(12)
                    .same("{'s': 'caf\u00e9'}", "composed")
                    .same("{'s': 'caf\\u00e9'}", "composed")
                    .same("{'s': 'cafe\u0301'}", "decomposed")
@@ -1082,7 +1112,7 @@ public class DataApiFilterConformanceTest extends CQLTester
         assertRefused("{\"sort\": {\"$lexical\": \"shoes\"}}", " LIMIT 5", "does not support text search in a sort",
                       "sort.$lexical");
         assertRefused("{\"aggs\": {}}", "", "This release does not support", "aggs");
-        for (String function : new String[]{ "json_index_count", "json_index_aggs", "json_index_similarity" })
+        for (String function : new String[]{ "json_index_aggs", "json_index_similarity" })
         {
             assertThatThrownBy(() -> execute(select(function + "(doc)"), filter))
             .isInstanceOf(InvalidRequestException.class)

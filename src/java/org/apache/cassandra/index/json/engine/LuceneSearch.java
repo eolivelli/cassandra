@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -919,6 +920,14 @@ final class LuceneSearch implements SearchCursor
         }
 
         void match(int document) throws IOException;
+
+        /**
+         * @return true once no other match is wanted
+         */
+        default boolean isDone()
+        {
+            return false;
+        }
     }
 
     interface SegmentVisitor
@@ -997,7 +1006,7 @@ final class LuceneSearch implements SearchCursor
             {
                 Candidates candidates = new Candidates(matcher, ranges);
                 int document = candidates.moveTo(0);
-                while (document != SegmentMatcher.END)
+                while (document != SegmentMatcher.END && !visitor.isDone())
                 {
                     boolean wanted = visit(document) && visitor.isWanted(document);
                     int next = candidates.next(document, wanted, matched);
@@ -1049,15 +1058,56 @@ final class LuceneSearch implements SearchCursor
         return visited;
     }
 
-    /**
-     * Counts the matches without the tombstones.
-     */
+    @VisibleForTesting
     static long count(LuceneShardReader reader, QueryDescription query, TokenIntervals intervals, Memory memory)
     throws IOException
     {
-        long[] count = new long[1];
-        visit(reader, query, intervals, memory, segment -> segment.scan(document -> count[0]++));
-        return count[0];
+        return count(reader, query, intervals, Long.MAX_VALUE, documents -> {}, memory);
+    }
+
+    /**
+     * Counts the matches without the tombstones, up to {@code max}.
+     */
+    static long count(LuceneShardReader reader, QueryDescription query, TokenIntervals intervals, long max,
+                      LongConsumer visited, Memory memory) throws IOException
+    {
+        MatchCount count = new MatchCount(max, visited);
+        visit(reader, query, intervals, memory, count);
+        return count.count;
+    }
+
+    private static final class MatchCount implements MatchVisitor, SegmentVisitor
+    {
+        private final long max;
+        private final LongConsumer visited;
+        private long count;
+
+        private MatchCount(long max, LongConsumer visited)
+        {
+            this.max = max;
+            this.visited = visited;
+        }
+
+        @Override
+        public void visit(SegmentRead segment) throws IOException
+        {
+            if (isDone())
+                return;
+            segment.scan(this);
+            visited.accept(segment.visited);
+        }
+
+        @Override
+        public void match(int document)
+        {
+            count++;
+        }
+
+        @Override
+        public boolean isDone()
+        {
+            return count >= max;
+        }
     }
 
     @VisibleForTesting

@@ -26,7 +26,7 @@ import org.apache.cassandra.index.json.space.SearchSpace;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * What the sorted queries hold on the nodes of a cluster.
+ * What the sorted queries and the counts hold on the nodes of a cluster.
  */
 public final class SortsInProgress
 {
@@ -48,7 +48,7 @@ public final class SortsInProgress
 
     private static String onThisNode()
     {
-        return SortStatements.node().running() + " statements, " + NodeSearches.node().size() + " searches, " +
-               SearchSpace.node().reserved() + " bytes";
+        return SortStatements.node().running() + SortStatements.counts().running() + " statements, " +
+               NodeSearches.node().size() + " searches, " + SearchSpace.node().reserved() + " bytes";
     }
 }

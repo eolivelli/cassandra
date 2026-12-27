@@ -53,6 +53,8 @@ public final class QueryExpressionParser
 {
     private static final int VERSION = 1;
 
+    private static final String MAX_COUNT = "max_count";
+
     private static final String AND = "$and";
     private static final String OR = "$or";
     private static final String NOT = "$not";
@@ -155,6 +157,7 @@ public final class QueryExpressionParser
         Filter filter = Filter.EVERY_DOCUMENT;
         boolean waitsForRefresh = false;
         List<Sort.Key> sortKeys = List.of();
+        Long maxCount = null;
         for (int i = 0; i < root.size(); i++)
         {
             String key = root.name(i);
@@ -175,6 +178,11 @@ public final class QueryExpressionParser
                 case Sort.SORT:
                     sortKeys = parseSort(value, path);
                     break;
+                case MAX_COUNT:
+                    maxCount = integerValue(value, path);
+                    if (maxCount < 1 || maxCount > Integer.MAX_VALUE)
+                        throw InvalidExpressionException.at(path, "Not an integer from 1 to " + Integer.MAX_VALUE);
+                    break;
                 // they depend on the sort
                 case Sort.AFTER:
                 case Sort.SKIP:
@@ -185,8 +193,10 @@ public final class QueryExpressionParser
                     throw InvalidExpressionException.at(path, "Unknown key");
             }
         }
+        if (maxCount != null && !sortKeys.isEmpty())
+            throw InvalidExpressionException.at(ValuePath.ROOT.member(MAX_COUNT), "Not accepted with a sort");
         return new QueryExpression(filter, waitsForRefresh, idPath, idConditions, idConditionPaths, maxNumberLength,
-                                   parsePage(sortKeys, root.get(Sort.AFTER), root.get(Sort.SKIP)));
+                                   parsePage(sortKeys, root.get(Sort.AFTER), root.get(Sort.SKIP)), maxCount);
     }
 
     /**

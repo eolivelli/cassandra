@@ -24,6 +24,7 @@ import java.util.NavigableMap;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 import java.util.function.LongPredicate;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
@@ -69,12 +70,14 @@ class InMemoryShardReader implements ShardReader
     }
 
     @Override
-    public long count(QueryDescription query, TokenIntervals intervals, BooleanSupplier stopped)
+    public long count(QueryDescription query, TokenIntervals intervals, long max, LongConsumer visited,
+                      BooleanSupplier stopped)
     {
         long count = 0;
         Cursor cursor = new Cursor(SearchRequest.builder(query, intervals, 1).stopped(stopped).build());
-        while (cursor.next())
+        while (count < max && cursor.next())
             count++;
+        visited.accept(cursor.visited());
         return count;
     }
 
@@ -82,7 +85,7 @@ class InMemoryShardReader implements ShardReader
     public long findBest(QueryDescription query, QueryDescription sortable, TokenIntervals intervals, BestEntries best,
                          BooleanSupplier stopped)
     {
-        if (count(QueryDescription.andNot(query, sortable), intervals, stopped) > 0)
+        if (count(QueryDescription.andNot(query, sortable), intervals, 1, documents -> {}, stopped) > 0)
             throw new IllegalArgumentException("The query matches a document that is not sortable");
         Cursor cursor = new Cursor(SearchRequest.builder(query, intervals, 1).stopped(stopped).build());
         while (cursor.next())

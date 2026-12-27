@@ -43,11 +43,11 @@ import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.locator.InetAddressAndPort;
 
 /**
- * Which replica of a sorted query searches which tokens. Each token of the ring is given to as many replicas as its
- * range asks for. When one fails, or says that some of its tokens are not indexed, those tokens go to other replicas,
- * never to one that had them before; when none is left the query fails, with the reason of each replica that failed.
- * Those that a replica left out since its index may lack a few of their rows are the exception: when no other replica
- * is left, it searches them.
+ * Which replica of a sorted query or of a count searches which tokens. Each token of the ring is given to as many
+ * replicas as its range asks for. When one fails, or says that some of its tokens are not indexed, those tokens go to
+ * other replicas, never to one that had them before; when none is left the query fails, with the reason of each replica
+ * that failed. Those that a replica left out since its index may lack a few of their rows are the exception: when no
+ * other replica is left, it searches them.
  */
 final class SortReplicas implements SortMerge.Replicas
 {
@@ -246,6 +246,7 @@ final class SortReplicas implements SortMerge.Replicas
     }
 
     private final List<RingRange> ranges;
+    @Nullable
     private final SortOrder order;
     private final ConsistencyLevel consistency;
     private final Transport transport;
@@ -262,12 +263,13 @@ final class SortReplicas implements SortMerge.Replicas
 
     /**
      * @param ranges the whole ring
+     * @param order null when no request is continued
      * @param self this node, preferred to the others
      * @param isNear whether a replica that searches some tokens is worth more tokens, before those that the order of
      * the candidates prefers
      */
     SortReplicas(List<RingRange> ranges,
-                 SortOrder order,
+                 @Nullable SortOrder order,
                  ConsistencyLevel consistency,
                  InetAddressAndPort self,
                  Predicate<InetAddressAndPort> isNear,

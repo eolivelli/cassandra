@@ -34,6 +34,7 @@ import org.slf4j.LoggerFactory;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import org.apache.cassandra.concurrent.ImmediateExecutor;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
@@ -62,9 +63,11 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 
 /**
- * The searches that this node runs for the coordinators of sorted queries, by any table. The thread that receives a
- * message only hands the search over. A search of a query that waits for a refresh holds no thread and no slot
- * meanwhile.
+ * The searches that this node runs for the coordinators of sorted queries and counts, by any table. The thread that
+ * receives a message only hands the search over. A search of a query that waits for a refresh holds no thread and no
+ * slot meanwhile.
+ * <p>
+ * A count takes no slot, as few of them run at once; the others wait until their deadline, without a thread.
  */
 public final class NodeSearches implements ReplicaRequests.Searches
 {
@@ -79,13 +82,16 @@ public final class NodeSearches implements ReplicaRequests.Searches
     private final Function<ColumnFamilyStore, IndexReads> indexes;
     private final SearchSpace space;
     private final LongSupplier clock;
+    private final CountQueue counts =
+        new CountQueue(() -> DatabaseDescriptor.getRawConfig().json_index.aggregation_max_concurrent,
+                       () -> DatabaseDescriptor.getRawConfig().json_index.aggregation_max_queued);
     private volatile boolean stopped;
     private final Map<TimeUUID, Search> searches = new ConcurrentHashMap<>();
     /** The last searches cancelled, until no request of theirs can come any more. */
     private final Cache<TimeUUID, Boolean> cancelled =
         Caffeine.newBuilder()
                 .maximumSize(MAX_CANCELLED)
-                .expireAfterWrite(JSON_INDEX_SEARCH_REQ.expiresAfterNanos(), TimeUnit.NANOSECONDS)
+                .expireAfter(new OldestRequest())
                 .executor(ImmediateExecutor.INSTANCE)
                 .build();
 
@@ -104,6 +110,29 @@ public final class NodeSearches implements ReplicaRequests.Searches
         this.indexes = indexes;
         this.space = space;
         this.clock = clock;
+    }
+
+    /** How long a request can come after its cancellation, by the timeouts at that time. */
+    private static final class OldestRequest implements Expiry<TimeUUID, Boolean>
+    {
+        @Override
+        public long expireAfterCreate(TimeUUID id, Boolean value, long now)
+        {
+            long count = DatabaseDescriptor.getRawConfig().json_index.aggregation_timeout.to(TimeUnit.NANOSECONDS);
+            return Math.max(JSON_INDEX_SEARCH_REQ.expiresAfterNanos(), count);
+        }
+
+        @Override
+        public long expireAfterUpdate(TimeUUID id, Boolean value, long now, long left)
+        {
+            return expireAfterCreate(id, value, now);
+        }
+
+        @Override
+        public long expireAfterRead(TimeUUID id, Boolean value, long now, long left)
+        {
+            return left;
+        }
     }
 
     /**
@@ -247,10 +276,15 @@ public final class NodeSearches implements ReplicaRequests.Searches
         private volatile ScheduledFuture<?> timeout;
         /** Set by the thread that prepares it. */
         @Nullable
-        private volatile SortSearch search;
+        private volatile ReplicaSearch search;
         /** What it waits for: its preparation, then its tasks. */
         @Nullable
         private volatile SearchExecutor.Request submitted;
+        /** Runs a count, in {@link #counts}; null for a sort. */
+        @Nullable
+        private final Runnable count;
+        /** Whether it is one of the counts that run. Used by the threads that prepare it, in turn. */
+        private boolean isAdmitted;
         /** Whether the search waited for what the query wants to see. Used by the threads that prepare it, in turn. */
         private boolean isReady;
         /** The refresh that it waits for, without a thread; null when it does not. Guarded by this. */
@@ -262,6 +296,7 @@ public final class NodeSearches implements ReplicaRequests.Searches
             this.request = request;
             this.deadline = deadline;
             this.reply = reply;
+            this.count = request.kind == SortRequest.Kind.COUNT ? this::startAdmitted : null;
         }
 
         private boolean isStopped()
@@ -272,8 +307,28 @@ public final class NodeSearches implements ReplicaRequests.Searches
         void start()
         {
             submittedNanos = nanoTime();
-            long wait = DatabaseDescriptor.getRawConfig().json_index.search_queue_timeout.toMilliseconds();
-            timeout = scheduledFastTasks.schedule(this::refuse, wait, TimeUnit.MILLISECONDS);
+            if (count == null)
+            {
+                long wait = DatabaseDescriptor.getRawConfig().json_index.search_queue_timeout.toMilliseconds();
+                timeout = scheduledFastTasks.schedule(this::refuse, wait, TimeUnit.MILLISECONDS);
+            }
+            else
+            {
+                // it leaves its place to another one, also when its coordinator is gone
+                timeout = scheduledFastTasks.schedule(this::cancel, Math.max(0, deadline - clock.getAsLong()),
+                                                      TimeUnit.NANOSECONDS);
+            }
+            submitPreparation();
+        }
+
+        private void startAdmitted()
+        {
+            isAdmitted = true;
+            submitPreparation();
+        }
+
+        private void submitPreparation()
+        {
             // it takes no slot until its cost is known
             submit(0, List.of(this::prepare), refused -> {
                 if (refused != null)
@@ -326,8 +381,15 @@ public final class NodeSearches implements ReplicaRequests.Searches
                         return;
                     }
                 }
-                SortSearch prepared = index.sortSearch(table, request, space, executor.maxActivePerRequest(),
-                                                       this::isStopped);
+                if (count != null && !isAdmitted)
+                {
+                    awaitOtherCounts();
+                    return;
+                }
+                ReplicaSearch prepared = count != null
+                                         ? index.countSearch(table, request, this::isStopped)
+                                         : index.sortSearch(table, request, space, executor.maxActivePerRequest(),
+                                                            this::isStopped);
                 search = prepared;
                 List<Runnable> tasks = prepared.tasks(this::add);
                 if (tasks.isEmpty())
@@ -335,7 +397,9 @@ public final class NodeSearches implements ReplicaRequests.Searches
                     finish(null);
                     return;
                 }
-                long cost = Math.max(MIN_COST, Math.round(prepared.shareOfNode() * SearchExecutor.SLOT));
+                long cost = count != null
+                            ? 0
+                            : Math.max(MIN_COST, Math.round(prepared.shareOfNode() * SearchExecutor.SLOT));
                 submit(cost, tasks, this::finish);
                 // one that has a thread sees it by itself
                 prepared.onEnd(() -> withdraw(prepared.ended()));
@@ -344,6 +408,26 @@ public final class NodeSearches implements ReplicaRequests.Searches
             {
                 end(t);
             }
+        }
+
+        /**
+         * Gives the thread back until few enough other counts run, then prepares again: what the index lacks can have
+         * changed.
+         */
+        private void awaitOtherCounts()
+        {
+            if (!counts.enter(count))
+                throw new IndexOverloadedException("The node has json_index.aggregation_max_queued counts that wait " +
+                                                   "already");
+            // what came before did not find it there
+            if (isCancelled)
+                endWaiting();
+        }
+
+        private void endWaiting()
+        {
+            if (count != null && counts.withdraw(count))
+                end(new OperationStoppedException());
         }
 
         /**
@@ -415,6 +499,7 @@ public final class NodeSearches implements ReplicaRequests.Searches
             isCancelled = true;
             withdraw(new OperationStoppedException());
             endParked();
+            endWaiting();
         }
 
         /**
@@ -470,6 +555,8 @@ public final class NodeSearches implements ReplicaRequests.Searches
                 timeout.cancel(false);
             if (search != null)
                 search.close();
+            if (count != null)
+                counts.leave(count);
             if (failure != null && !(failure instanceof OperationStoppedException))
                 fail(failure);
         }
@@ -487,7 +574,7 @@ public final class NodeSearches implements ReplicaRequests.Searches
                 JVMStabilityInspector.inspectThrowable(failure);
                 String place = search == null ? "the table " + request.table : search.place();
                 NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, place, 1, TimeUnit.MINUTES,
-                                 "A sorted search of the JSON index failed in {}", place, failure);
+                                 "A search of the JSON index failed in {}", place, failure);
             }
             if (!isStopped())
                 reply.failure(RequestFailureReason.forException(failure));

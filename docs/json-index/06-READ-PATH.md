@@ -919,6 +919,17 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   10.4](#104-search-verb-search-then-fetch)): a row acknowledged at a level that overlaps it is then in the index of one
   of them, after the refresh. `"refresh": "wait_for"` with a sort gives read-your-writes only on one node or with this
   setting on.
+- **`json_index_count` counts on one replica per range at every level**, `ONE` included, and does not use
+  `sort_searches_quorum`: to add up two copies would count the rows twice. A higher level does not make it exact.
+  - It **misses** a row that the replica asked lacks, or has not made visible yet (`"refresh": "wait_for"` covers the
+    writes that the replica has received), and, with a warning, rows of ranges reported incomplete.
+  - It **counts in excess** entries whose row has changed or is gone: until the next refresh after a write or a delete,
+    until they are corrected when they are stale or `_late`, and without a bound for the documents of rows that
+    vanished without a trace ([section 12](05-BUILDS-LIFECYCLE.md)).
+  - It counts the **candidates that the matcher would reject**: a string longer than `max_exact_bytes` matches on its
+    indexed prefix, and a document that was cut, or not parsed for its size, whenever the part that is not indexed
+    could match.
+  - Rows that have expired are not counted.
 - **Until the fetch from the supplier exists** a sort is refused at `ONE`, `LOCAL_ONE`, `TWO` and `THREE` when a range
   has several replicas: the row could be read from replicas that do not have it.
 - **A sort needs as many replicas that can sort as its level reads**, though without `sort_searches_quorum` it searches
@@ -1168,6 +1179,8 @@ it, every valid document), an optional `token()` range. Rejected: other selected
 - **Time.** `aggregation_timeout` (default 60 s) replaces the range timeout for these two functions. The statement
   computes its own deadline, which `native_transport_timeout` (12 s by default) does not shorten; the client's request
   timeout must be raised to match, and the error of a timeout says so.
+- **`max_count`**, for a count: a client that only needs to know whether there are more than `n` matches asks for
+  `n + 1`, and each replica stops there.
 - **Concurrency.** At most `aggregation_max_concurrent` (default 1; 2 is the largest value recommended) such
   requests run on a node, apart from the slots of the other searches, on at most `aggregation_threads` (default half
   of `search_threads`) threads of the search executor. Up to `aggregation_max_queued` (default 16) more wait, until
@@ -1195,7 +1208,14 @@ those of a pattern on exact strings included, `_trunc` documents, placeholders, 
 `double` as the bound of a range, when that is an integer of magnitude 2^53 or more within the `long` range, or 2^63:
 [section 4.4](02-DOCUMENT-MODEL.md)). A text over `max_document_bytes` or `max_parsed_values` is counted even when it is
 not valid JSON, since it is not parsed. `SELECT count(*)` is checked against the base rows and bounded
-([section 5.2](03-CQL.md)); it is still subject to guarantee 2.
+([section 5.2](03-CQL.md)); it is still subject to guarantee 2. Deleted rows are out of the count with the refresh that
+follows the delete, and rows that have expired at once: the search has the condition `_ldt` above the time of the
+statement. What a count can miss or count in excess is listed in [section 10.5](#105-consistency-levels).
+
+**First release of the count.** It needs `expr`: `expr(idx, '{}')` counts every valid document. It refuses a `token()`
+range, a restriction on the partition key or `_id`, `"verify"`, `SERIAL`, `LOCAL_SERIAL` and `NODE_LOCAL`. A count
+without a filter is a pass over the matches as any other, with the same answer. There is no `aggregation_threads` yet: a
+count uses at most half of `search_threads`, as every request.
 
 - **Without a filter no posting is read**: per segment, the live documents inside the request's doc-id intervals are
   counted from the live-document bits, or from the segment's counters when it lies wholly inside. Only a segment that

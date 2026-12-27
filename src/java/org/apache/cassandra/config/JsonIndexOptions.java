@@ -316,7 +316,7 @@ public class JsonIndexOptions
 
     /**
      * Sorted queries that this node coordinates at once; each holds a thread of the client requests. Default: a quarter
-     * of {@link Config#native_transport_max_threads}, and at most half of them.
+     * of {@link Config#native_transport_max_threads}. With {@link #aggregation_max_statements} at most half of them.
      */
     @Nullable
     public volatile Integer search_max_statements;
@@ -327,6 +327,27 @@ public class JsonIndexOptions
      * at quorum until that replica has it indexed, also when it waits for a refresh.
      */
     public volatile boolean sort_searches_quorum = false;
+
+    /**
+     * Time that a {@code json_index_count} can take, in place of the timeout of a range read. That of the driver must
+     * be as long.
+     */
+    public volatile DurationSpec.LongMillisecondsBound aggregation_timeout =
+        new DurationSpec.LongMillisecondsBound("60s");
+
+    /**
+     * Statements with {@code json_index_count} that this node coordinates at once; each holds a thread of the client
+     * requests. Default: 8, at most an eighth of {@link Config#native_transport_max_threads}. With
+     * {@link #search_max_statements} at most half of these threads.
+     */
+    @Nullable
+    public volatile Integer aggregation_max_statements;
+
+    /** Requests of {@code json_index_count} that run at once, apart from {@link #search_max_concurrent}. */
+    public volatile int aggregation_max_concurrent = 1;
+
+    /** Requests of {@code json_index_count} that wait for {@link #aggregation_max_concurrent}; more are refused. */
+    public volatile int aggregation_max_queued = 16;
 
     /** Serves filters from the replicas left when too few of them have a range indexed. */
     public volatile boolean degraded_index_reads = false;
@@ -397,7 +418,9 @@ public class JsonIndexOptions
 
         if (search_max_statements == null)
             search_max_statements = Math.max(1, conf.native_transport_max_threads / 4);
-        lowerMaxStatements(Math.max(1, conf.native_transport_max_threads / 2));
+        if (aggregation_max_statements == null)
+            aggregation_max_statements = clamp(conf.native_transport_max_threads / 8, 1, 8);
+        lowerMaxStatements(conf.native_transport_max_threads);
 
         if (filter_max_concurrent == null)
             filter_max_concurrent = conf.concurrent_reads / 2;
@@ -484,6 +507,10 @@ public class JsonIndexOptions
         checkRange("search_max_concurrent", search_max_concurrent, 1, Integer.MAX_VALUE);
         checkRange("search_max_limit", search_max_limit, 1, Integer.MAX_VALUE);
         checkRange("search_max_statements", search_max_statements, 1, Integer.MAX_VALUE);
+        checkPositive("aggregation_timeout", aggregation_timeout);
+        checkRange("aggregation_max_statements", aggregation_max_statements, 1, Integer.MAX_VALUE);
+        checkRange("aggregation_max_concurrent", aggregation_max_concurrent, 1, Integer.MAX_VALUE);
+        checkRange("aggregation_max_queued", aggregation_max_queued, 0, Integer.MAX_VALUE);
         checkRange("gossip_status_max_bytes", gossip_status_max_bytes, 0, Short.MAX_VALUE);
     }
 
@@ -521,13 +548,21 @@ public class JsonIndexOptions
         min_free_space = raised;
     }
 
-    private void lowerMaxStatements(int max)
+    /**
+     * Each statement holds one of the threads, and half of them are for the other requests.
+     */
+    private void lowerMaxStatements(int threads)
     {
-        if (search_max_statements <= max)
+        if ((long) search_max_statements + aggregation_max_statements <= threads / 2)
             return;
-        logger.warn("json_index.search_max_statements of {} is more than half of native_transport_max_threads, using {}",
-                    search_max_statements, max);
-        search_max_statements = max;
+        // not below 1, though both are too many on a node with few threads
+        int aggregations = Math.min(aggregation_max_statements, Math.max(1, threads / 8));
+        int searches = Math.min(search_max_statements, Math.max(1, threads / 2 - aggregations));
+        logger.warn("json_index.search_max_statements of {} and aggregation_max_statements of {} are more than half " +
+                    "of native_transport_max_threads ({}), using {} and {}",
+                    search_max_statements, aggregation_max_statements, threads, searches, aggregations);
+        search_max_statements = searches;
+        aggregation_max_statements = aggregations;
     }
 
     private static int clamp(int value, int min, int max)

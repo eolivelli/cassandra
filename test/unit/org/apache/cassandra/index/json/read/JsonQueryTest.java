@@ -862,7 +862,8 @@ public class JsonQueryTest extends CQLTester
             assertThatThrownBy(() -> execute(select("count(*)"), filter))
             .isInstanceOf(InvalidRequestException.class)
             .hasMessage("The aggregates read more than " + (matching - 1) + " rows that match the expression of the " +
-                        "JSON index " + indexName + " (count_max_rows). Restrict the filter; a GROUP BY without " +
+                        "JSON index " + indexName + " (count_max_rows). Restrict the filter; in place of " +
+                        "count(*), json_index_count counts any number of rows, approximately; a GROUP BY without " +
                         "OFFSET can also read smaller pages, since the bound holds for each page");
             assertThat(keys(execute(select("k"), filter))).hasSize(matching);
             // reads by key are not bounded

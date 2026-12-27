@@ -144,6 +144,15 @@ final class JsonExpression extends RowFilter.CustomExpression
         return sort;
     }
 
+    /**
+     * @return the rows beyond which a count does not go on, at least 1
+     */
+    long maxCount()
+    {
+        Long max = ids.expression().maxCount();
+        return max == null ? Long.MAX_VALUE : max;
+    }
+
     @Override
     public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
     {

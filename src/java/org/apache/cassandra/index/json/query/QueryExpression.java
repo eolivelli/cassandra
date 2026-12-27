@@ -36,6 +36,8 @@ public final class QueryExpression
     private final int maxNumberLength;
     @Nullable
     private final Sort sort;
+    @Nullable
+    private final Long maxCount;
 
     /**
      * @param idPath the first place in the expression where {@code _id} is, or {@code null}
@@ -43,6 +45,7 @@ public final class QueryExpression
      * @param idConditionPaths the place of the operand of each of them; kept, and must not change
      * @param maxNumberLength the characters above which a number is unrepresentable, with which it was parsed
      * @param sort {@code null} when the rows are not sorted
+     * @param maxCount {@code null} when a count has no maximum
      */
     QueryExpression(Filter filter,
                     boolean waitsForRefresh,
@@ -50,7 +53,8 @@ public final class QueryExpression
                     List<Filter.Condition> idConditions,
                     List<ValuePath> idConditionPaths,
                     int maxNumberLength,
-                    @Nullable Sort sort)
+                    @Nullable Sort sort,
+                    @Nullable Long maxCount)
     {
         this.filter = filter;
         this.waitsForRefresh = waitsForRefresh;
@@ -59,6 +63,7 @@ public final class QueryExpression
         this.idConditionPaths = idConditionPaths;
         this.maxNumberLength = maxNumberLength;
         this.sort = sort;
+        this.maxCount = maxCount;
     }
 
     public Filter filter()
@@ -100,6 +105,15 @@ public final class QueryExpression
     public int maxNumberLength()
     {
         return maxNumberLength;
+    }
+
+    /**
+     * @return the rows beyond which a count need not go on, at least 1, or {@code null} to count all
+     */
+    @Nullable
+    public Long maxCount()
+    {
+        return maxCount;
     }
 
     /**
