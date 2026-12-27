@@ -1594,6 +1594,30 @@ public class LuceneSearchTest extends LuceneSearchTester
         return (mayLeaveMembersOut ? request.mayLeaveMembersOut() : request).build();
     }
 
+    /**
+     * The other members of a conjunction are checked for the document whose check leaves out the first one.
+     */
+    @Test
+    public void testFirstMemberLeftOutWhileItVerifies() throws Exception
+    {
+        BitSet first = new BitSet();
+        first.set(0);
+        BitSet second = new BitSet();
+        second.set(1);
+        WildcardPattern pattern = WildcardPattern.builder().literal(bytes("s00").array()).anyString()
+                                                 .literal((byte) '5').build();
+        // it does not have the string of the document
+        QueryDescription range = termRange(STRING, bytes("s1000"), true, bytes("s1199"), true);
+        QueryDescription nested = and(List.of(wildcard(STRING, Bytes.wrap(), pattern, 100, false), range), first);
+        QueryDescription query = and(List.of(term(ANY, bytes("own7")), nested), second);
+        try (ShardReader reader = oneSegment().acquireReader())
+        {
+            PatternTerms patterns = new PatternTerms(10_000, 1);
+            assertThat(matches(search(reader, request(query, 10, true), patterns, BUDGET))).isZero();
+            assertThat(patterns.read()).isPositive();
+        }
+    }
+
     /** 2,000 documents, each with a string of its own; the broad term is in all of them. */
     private ShardEngine oneSegment() throws IOException
     {

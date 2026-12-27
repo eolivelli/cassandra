@@ -1289,19 +1289,21 @@ abstract class SegmentMatcher
                 int candidate = advance(document);
                 return candidate == document ? confirm() : candidate;
             }
-            return next == document ? checkOthers(document) : next;
+            return next == document ? checkFrom(position + 1, document) : next;
         }
 
         @Override
         int check(int document) throws IOException
         {
-            int next = check(lead, document);
-            return next == document ? checkOthers(document) : next;
+            return checkFrom(lead, document);
         }
 
-        private int checkOthers(int document) throws IOException
+        /**
+         * Another member leads after a check that leaves the first one out.
+         */
+        private int checkFrom(int position, int document) throws IOException
         {
-            for (int i = lead + 1; i < members.length; i++)
+            for (int i = position; i < members.length; i++)
             {
                 int next = check(i, document);
                 if (next != document)
