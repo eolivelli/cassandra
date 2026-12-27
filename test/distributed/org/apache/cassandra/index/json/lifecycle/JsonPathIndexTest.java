@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicIntegerArray;
@@ -135,6 +136,15 @@ public class JsonPathIndexTest extends TestBaseImpl
                                                  .isIndexQueryable(index));
     }
 
+    /** @return the state of the path index on each node, as this one tells it to a client */
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> states(IInvokableInstance node)
+    {
+        Object[][] rows = node.executeInternal("SELECT nodes FROM system_views.json_index_status WHERE keyspace_name = " +
+                                               "? AND table_name = 'docs' AND index_name = 'by_a'", KEYSPACE);
+        return (Map<String, String>) rows[0][0];
+    }
+
     private static void awaitQueryable(IInvokableInstance node, String index)
     {
         Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> isQueryable(node, index));
@@ -197,6 +207,8 @@ public class JsonPathIndexTest extends TestBaseImpl
             cluster.schemaChange(CREATE);
             awaitKnownBuilds(cluster);
             assertRefused(cluster);
+            for (IInvokableInstance node : cluster)
+                assertThat(states(node)).hasSize(3).allSatisfy((other, state) -> assertThat(state).isEqualTo("building"));
             for (int coordinator = 1; coordinator <= 3; coordinator++)
             {
                 assertThat(keys(cluster, coordinator, FILTERED, ALL)).hasSize(ROWS);
@@ -220,6 +232,11 @@ public class JsonPathIndexTest extends TestBaseImpl
                     assertThat(keys(cluster, from, sorted("a"), QUORUM)).isEqualTo(expected(ROWS));
             }
             assertThat(isQueryable(cluster.get(3), "by_a")).isFalse();
+            // any node tells which replicas have the path
+            for (IInvokableInstance node : cluster)
+                Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                          .until(() -> List.copyOf(new TreeMap<>(states(node)).values())
+                                           .equals(List.of("built", "built", "building")));
             for (IInvokableInstance node : cluster)
                 holdBuilds(node, false);
             for (IInvokableInstance node : cluster)
