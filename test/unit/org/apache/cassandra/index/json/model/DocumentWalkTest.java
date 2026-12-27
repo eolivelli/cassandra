@@ -353,11 +353,27 @@ public class DocumentWalkTest
         assertThat(visitor.visited).containsExactly("a", "a.0", "o", "o.a", "o.a.0");
     }
 
+    /** The limits do not see them, also in a document that was not validated. */
+    @Test
+    public void testExcludedValues() throws Exception
+    {
+        limits.maxIndexedValues(2).maxDepth(2);
+        String text = "{\"a\":{\"x\":[[1,2,3]],\"b\":1},\"c\":[1,2]}";
+        assertThat(walk(text, IndexedPaths.EVERYTHING)).isNotEmpty();
+        assertThat(walk(text, IndexedPaths.allBut(List.of("a.x", "c")))).isEmpty();
+        assertThat(visitor.visited).containsExactly("a", "a.b");
+    }
+
     private Set<Cut> walk(String text) throws InvalidJsonException
+    {
+        return walk(text, IndexedPaths.EVERYTHING);
+    }
+
+    private Set<Cut> walk(String text, IndexedPaths indexedPaths) throws InvalidJsonException
     {
         visitor = new RecordingVisitor();
         return DocumentWalk.walk(ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8)), limits.build(),
-                                 PathTree.of(vectors), PathTree.of(declared), visitor);
+                                 PathTree.of(vectors), indexedPaths, PathTree.of(declared), visitor);
     }
 
     private static String members(int count)

@@ -64,6 +64,7 @@ import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.TextToken;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentVersion;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.serializers.MarshalException;
@@ -142,6 +143,48 @@ public class DocumentBuilderTest
     private static String hex(double value)
     {
         return hex(Double.doubleToLongBits(value));
+    }
+
+    /** A document has the fields of one without the values that are not indexed. */
+    @Test
+    public void testExcludedValues()
+    {
+        String text = "{\"a\": {\"x\": [1, \"y\"], \"b\": 5}, \"c\": \"z\", \"l\": [{\"n\": 1, \"m\": 2}], " +
+                      "\"0\": {\"q\": 1}}";
+        assertSameFields(text, IndexedPaths.allBut(List.of("a.x", "c", "l.n", "0")),
+                         "{\"a\": {\"b\": 5}, \"l\": [{\"m\": 2}]}");
+        assertSameFields(text, IndexedPaths.allBut(List.of("a", "c", "l", "0")), "{}");
+        assertSameFields(text, IndexedPaths.only(List.of()), "{}");
+        assertSameFields(text, IndexedPaths.only(List.of("c", "l")), "{\"c\": \"z\", \"l\": [{\"n\": 1, \"m\": 2}]}");
+        // nothing of the object on the way
+        settings.indexedPaths(IndexedPaths.only(List.of("a.b")));
+        DocumentDescription document = document(text);
+        assertThat(values(document, "_exists")).hasSize(1);
+        assertThat(fields(document)).containsExactly("d:a.b");
+        assertThat(paths.findOrAdd("a.b")).isNotNull();
+    }
+
+    private void assertSameFields(String text, IndexedPaths indexedPaths, String projected)
+    {
+        paths = DedicatedPaths.create(MAX_PATHS, List.of());
+        settings.sortPaths(List.of(new SortPath("ab".repeat(16), "a.b"))).indexedPaths(indexedPaths);
+        List<String> fields = descriptions(document(text));
+        settings.indexedPaths(IndexedPaths.EVERYTHING);
+        paths = DedicatedPaths.create(MAX_PATHS, List.of());
+        assertThat(fields).isEqualTo(descriptions(document(projected)));
+        settings.sortPaths(List.of());
+    }
+
+    private static List<String> descriptions(DocumentDescription document)
+    {
+        List<String> descriptions = new ArrayList<>();
+        for (FieldValue value : document.values())
+        {
+            // it has the hash of the text
+            if (!value.field().name().equals("_ver"))
+                descriptions.add(value.field().name() + ' ' + value);
+        }
+        return descriptions;
     }
 
     @Test

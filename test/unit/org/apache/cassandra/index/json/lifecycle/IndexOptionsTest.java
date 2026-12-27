@@ -24,6 +24,8 @@ import org.junit.Test;
 
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.model.EscapedPaths;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.query.IdFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -325,6 +327,61 @@ public class IndexOptionsTest
             .isInstanceOf(InvalidRequestException.class).hasMessageContaining("id_format");
         assertThatThrownBy(() -> complete(options("path", "a", "id_format", "data_api"), DEFAULTS))
         .isInstanceOf(InvalidRequestException.class).hasMessageContaining("id_format");
+    }
+
+    @Test
+    public void testIndexedAndExcludedPaths()
+    {
+        Map<String, String> none = complete(options(), DEFAULTS);
+        assertThat(none).doesNotContainKeys("indexed_paths", "excluded_paths");
+        assertThat(IndexOptions.validate(none).indexedPaths()).isSameAs(IndexedPaths.EVERYTHING);
+        // the default, in the form of the Data API
+        Map<String, String> every = complete(options("indexed_paths", "*"), DEFAULTS);
+        assertThat(every).doesNotContainKeys("indexed_paths", "excluded_paths");
+        assertThat(IndexOptions.sameDefinition(none, every)).isTrue();
+
+        Map<String, String> some = complete(options("indexed_paths", "_id,b.c, a", "sort_paths", "b.c.d",
+                                                    "dedicated_paths", "a.x"), DEFAULTS);
+        assertThat(some).containsEntry("indexed_paths", "_id, b.c, a");
+        assertThat(isIndexed(some, "b.c.d")).isTrue();
+        assertThat(isIndexed(some, "b")).isFalse();
+        assertThat(IndexOptions.sameDefinition(some, none)).isFalse();
+        assertThat(IndexOptions.sameDefinition(some, complete(options("indexed_paths", "a, b.c, _id", "sort_paths",
+                                                                      "b.c.d", "dedicated_paths", "a.x"), DEFAULTS)))
+        .isTrue();
+
+        // a sort path may have excluded members
+        Map<String, String> others = complete(options("excluded_paths", "b.c, a", "sort_paths", "b"), DEFAULTS);
+        assertThat(others).containsEntry("excluded_paths", "b.c, a");
+        assertThat(isIndexed(others, "b.c.d")).isFalse();
+        assertThat(isIndexed(others, "b")).isTrue();
+        assertThat(IndexOptions.sameDefinition(complete(options("excluded_paths", "a"), DEFAULTS),
+                                               complete(options("indexed_paths", "a"), DEFAULTS))).isFalse();
+
+        Map<String, String> nothing = complete(options("excluded_paths", "*"), DEFAULTS);
+        assertThat(nothing).containsEntry("excluded_paths", "*");
+        assertThat(isIndexed(nothing, "a")).isFalse();
+        assertThat(isIndexed(nothing, "_id")).isTrue();
+        assertThat(isIndexed(nothing, "$vector")).isTrue();
+
+        assertRefused(options("indexed_paths", "a", "excluded_paths", "b"),
+                      "An index has the option indexed_paths or the option excluded_paths, not both");
+        assertRefused(options("indexed_paths", "*", "excluded_paths", "b"),
+                      "An index has the option indexed_paths or the option excluded_paths, not both");
+        assertRefused(options("indexed_paths", ""), "The option indexed_paths has an empty entry");
+        assertRefused(options("excluded_paths", "a", "sort_paths", "b, a.c"),
+                      "The option sort_paths has the path 'a.c', which the option excluded_paths leaves out of the " +
+                      "index");
+        assertRefused(options("indexed_paths", "a.b", "dedicated_paths", "a"),
+                      "The option dedicated_paths has the path 'a', which the option indexed_paths leaves out of the " +
+                      "index");
+        assertRefused(options("path", "a", "sortable", "true", "excluded_paths", "b"),
+                      "The option excluded_paths is an option of the document index, not of a path index");
+    }
+
+    private static boolean isIndexed(Map<String, String> options, String path)
+    {
+        return !IndexOptions.validate(options).indexedPaths().find(EscapedPaths.split(path)).isEmpty();
     }
 
     @Test

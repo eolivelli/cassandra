@@ -1035,6 +1035,9 @@ Estimates per document, to be measured:
 | Refresh entry | the same, plus a base read through every overlapping sstable: 0.1–0.5 ms from the page cache, several disk reads otherwise |
 | Merges, in the background | bytes written by merges per byte flushed, estimated, to be measured: 2.0–3.8 for inserts, 2.5–4.2 with half updates, 3.0–5.3 for uniform updates at a constant size, 3.1–5.0 with a third deletes, 5.7–9.3 with half updates and half deletes, purge included; the higher figures with flushes of 2 MiB |
 
+- **A value that is not indexed** ([section 5.1](03-CQL.md)) costs its parsing only. Documents of 1.3 KB with 100 numbers
+  and strings, 90 of them excluded, took 35 µs instead of 212 µs each to parse, build and write in a shard, and 207
+  bytes of index instead of 1,554 (measured, one thread, no Cassandra write).
 - 20,000 documents per second per node of the second reference need 6 to 10 indexer threads.
 - **Ceiling per shard**: one thread applies about 7,000 to 16,000 reference documents per second, or 2,000 to 3,000
   wide ones; two threads twice that. A token range that receives more is refused by its coordinators, whatever the

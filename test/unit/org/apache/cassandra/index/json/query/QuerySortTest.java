@@ -43,6 +43,7 @@ import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.index.json.model.DocumentParser;
 import org.apache.cassandra.index.json.model.Encodings;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.schema.TableMetadata;
@@ -327,7 +328,9 @@ public class QuerySortTest
         for (int i = 0; i < types.length; i++)
             table.addPartitionKeyColumn("k" + i, types[i]);
         QueryExpression parsed = QueryExpressionParser.parseStatement(utf8(expression), MAX_NUMBER_LENGTH,
-                                                                      PathTree.EMPTY, FilterLimits.builder().build());
+                                                                      PathTree.EMPTY,
+                                                                      IndexedPaths.EVERYTHING,
+                                                                      FilterLimits.builder().build());
         return QuerySort.of(parsed, table.build(), SORT_PATHS, SORT_KEY_BYTES, format);
     }
 

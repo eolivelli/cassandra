@@ -91,6 +91,7 @@ import org.apache.cassandra.index.json.engine.StoredDocument;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.model.Encodings;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.JsonValue.NumberValue;
 import org.apache.cassandra.index.json.model.PathTree;
@@ -762,6 +763,7 @@ public class LiveShardsTest extends CQLTester
         int maxNumberLength = index.lifecycle().view().limits().maxNumberLength;
         ByteBuffer text = ByteBufferUtil.bytes("{\"filter\":" + filter + '}');
         QueryExpression expression = QueryExpressionParser.parseStatement(text, maxNumberLength, PathTree.EMPTY,
+                                                                          IndexedPaths.EVERYTHING,
                                                                           FilterLimits.builder().build());
         IdConditions ids = new IdConditions(expression, new IdType(Int32Type.instance, maxNumberLength));
         QueryBuilder.PreparedQuery prepared = new QueryBuilder(shards.documentSettings()).prepare(expression.filter(),

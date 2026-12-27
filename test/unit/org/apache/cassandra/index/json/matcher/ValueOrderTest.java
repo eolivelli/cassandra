@@ -24,6 +24,7 @@ import java.util.Random;
 import org.junit.Test;
 
 import org.apache.cassandra.index.json.model.DocumentParser;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.JsonValue.ArrayValue;
 import org.apache.cassandra.index.json.model.TypedValueEncoder;
@@ -150,7 +151,8 @@ public class ValueOrderTest
     {
         String document = "{\"a\":[" + withScalars(String.join(",", values)) + "]}";
         return (ArrayValue) DocumentParser.parse(Matchers.utf8(document), Matchers.MAX_NUMBER_LENGTH,
-                                                 DocumentParser.UNLIMITED_VALUES).root().get("a");
+                                                 DocumentParser.UNLIMITED_VALUES,
+                                                 IndexedPaths.EVERYTHING).root().get("a");
     }
 
     private static String text(Random random, int depth)

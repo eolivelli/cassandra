@@ -30,6 +30,7 @@ import java.util.Set;
 
 import org.junit.Test;
 
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.PathTree;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -130,13 +131,15 @@ public class RandomFiltersTest
     private static Filter parse(String text) throws InvalidExpressionException
     {
         FilterLimits limits = FilterLimits.builder().maxProperties(MAX_OPERATORS).maxObjects(1_000).build();
-        return QueryExpressionParser.parseStatement(utf8(text), 100, PathTree.of(List.of(VECTOR)), limits).filter();
+        return QueryExpressionParser.parseStatement(utf8(text), 100, PathTree.of(List.of(VECTOR)),
+                                                    IndexedPaths.EVERYTHING, limits).filter();
     }
 
     private static Filter parseReplica(String text) throws InvalidExpressionException
     {
         ByteBuffer value = ReplicaExpression.encode(NONCE, List.of(), utf8(text));
-        return QueryExpressionParser.parseReplica(ReplicaExpression.decode(value), 100).filter();
+        return QueryExpressionParser.parseReplica(ReplicaExpression.decode(value), 100,
+                                                  IndexedPaths.EVERYTHING).filter();
     }
 
     private static ByteBuffer utf8(String text)

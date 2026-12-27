@@ -290,6 +290,41 @@ public class DocumentValidatorTest
         .hasMessageEndingWith("at path '" + name.substring(0, 200) + "...'");
     }
 
+    @Test
+    public void testLimitsDoNotApplyToExcludedValues() throws Exception
+    {
+        DocumentLimits limits = DocumentLimits.builder().maxArrayLength(2).maxDepth(3).maxIndexedValues(3)
+                                              .maxProperties(3).maxPathLength(5).maxNumberLength(5)
+                                              .build();
+        IndexedPaths others = IndexedPaths.allBut(List.of("a.x"));
+        for (String value : List.of("[1,2,3,4]", "[[[[[]]]]]", "{\"b\":1,\"c\":2,\"d\":3,\"e\":4}", "{\"long name\":1}",
+                                    "1234567", "1e400", "{\"$y\":1}", "{\"$date\":\"\"}"))
+        {
+            DocumentValidator.validate(utf8("{\"a\":{\"x\":" + value + "}}"), limits, VECTORS, others);
+            assertThatThrownBy(() -> DocumentValidator.validate(utf8("{\"a\":{\"y\":" + value + "}}"), limits, VECTORS,
+                                                                others))
+            .as(value).isInstanceOf(InvalidJsonException.class);
+        }
+        for (String text : List.of("{\"a\":{\"x\":{\"b\":1,\"b\":2}}}", "{\"a\":{\"x\":\"\\ud800\"}}"))
+            assertThatThrownBy(() -> DocumentValidator.validate(utf8(text), limits, VECTORS, others))
+            .as(text).isInstanceOf(InvalidJsonException.class);
+        // what bounds the memory of the parser
+        assertThatThrownBy(() -> DocumentValidator.validate(utf8("{\"a\":{\"x\":[1,2,3]}}"),
+                                                            DocumentLimits.builder().maxParsedValues(4).maxIndexedValues(4)
+                                                                          .maxArrayLength(4).build(),
+                                                            VECTORS, others))
+        .isInstanceOf(TooManyValuesException.class);
+        assertThatThrownBy(() -> DocumentValidator.validate(utf8("{\"a\":{\"x\":[1,2,3]}}"),
+                                                            DocumentLimits.builder().maxDocumentBytes(10).build(),
+                                                            VECTORS, others))
+        .hasMessage("The document has 19 bytes, more than 10");
+    }
+
+    private static ByteBuffer utf8(String text)
+    {
+        return ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8));
+    }
+
     private static void accept(String text) throws InvalidJsonException
     {
         accept(text, DocumentLimits.builder());
@@ -297,7 +332,8 @@ public class DocumentValidatorTest
 
     private static void accept(String text, DocumentLimits.Builder limits) throws InvalidJsonException
     {
-        DocumentValidator.validate(ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8)), limits.build(), VECTORS);
+        DocumentValidator.validate(ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8)), limits.build(), VECTORS,
+                                   IndexedPaths.EVERYTHING);
     }
 
     private static void reject(String text, String message)

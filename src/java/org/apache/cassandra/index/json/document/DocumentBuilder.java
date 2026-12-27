@@ -104,8 +104,8 @@ public final class DocumentBuilder
         Set<Cut> cuts;
         try
         {
-            cuts = DocumentWalk.walk(json, settings.limits, settings.vectorPaths, dedicatedPaths.declaredPaths(),
-                                     collector);
+            cuts = DocumentWalk.walk(json, settings.limits, settings.vectorPaths, settings.indexedPaths,
+                                     dedicatedPaths.declaredPaths(), collector);
         }
         catch (InvalidJsonException e)
         {
@@ -332,6 +332,9 @@ public final class DocumentBuilder
         @Override
         public void onValue(ValuePath path, JsonValue value)
         {
+            // no query can name it
+            if (value.kind() == Kind.OBJECT && settings.indexedPaths.isOnTheWay(path))
+                return;
             Bytes pathTerm = Bytes.wrap(Encodings.pathTerm(path));
             values.add(FieldValue.ofBytes(Fields.EXISTS, pathTerm));
             // it has no field of its own, so its path takes no place among the dedicated ones

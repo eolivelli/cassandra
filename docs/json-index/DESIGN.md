@@ -130,7 +130,8 @@ INSERT INTO shop.products (id, doc) VALUES (5b6962dd-3f90-4c93-8f61-eabfa4a803e2
   "createdAt": {"$date": 1766400000000}, "$vector": [0.12, 0.07, ...] }') USING TTL 2592000;
 ```
 
-**Filters**: Data API operators, on any path, nested members and array elements included.
+**Filters**: Data API operators, on any path that the index does not leave out (`indexed_paths`, `excluded_paths`),
+nested members and array elements included.
 
 ```sql
 -- equality on a nested path and a range, combined (implicit $and)

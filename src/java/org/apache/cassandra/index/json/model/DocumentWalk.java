@@ -89,6 +89,7 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
      *
      * @param utf8 the stored text
      * @param vectorPaths the paths of all the vector indexes of the table
+     * @param indexedPaths the paths whose values are visited, with the objects on the way to them
      * @param declaredPaths paths to visit before the rest of the document, without {@code _id}
      * @return the marks on what is not indexed; only on the paths of vector indexes when the document is within the
      * limits
@@ -97,6 +98,7 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
     public static Set<Cut> walk(ByteBuffer utf8,
                                 DocumentLimits limits,
                                 PathTree vectorPaths,
+                                IndexedPaths indexedPaths,
                                 PathTree declaredPaths,
                                 Visitor visitor) throws InvalidJsonException
     {
@@ -106,7 +108,7 @@ public final class DocumentWalk extends DocumentTraversal<RuntimeException>
         ParsedDocument document;
         try
         {
-            document = DocumentParser.parse(utf8, limits.maxNumberLength, limits.maxParsedValues);
+            document = DocumentParser.parse(utf8, limits.maxNumberLength, limits.maxParsedValues, indexedPaths);
         }
         catch (TooManyValuesException e)
         {

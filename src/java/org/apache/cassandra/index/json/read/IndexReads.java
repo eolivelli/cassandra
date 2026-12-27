@@ -233,6 +233,7 @@ public final class IndexReads
             QueryExpression expression = QueryExpressionParser.parseStatement(value,
                                                                               current.limits().maxNumberLength,
                                                                               current.vectorPaths(),
+                                                                              current.options().indexedPaths(),
                                                                               filterLimits());
             IdConditions ids = new IdConditions(expression, idType(table, current));
             QuerySort sort = querySort(expression, table, current);
@@ -312,7 +313,8 @@ public final class IndexReads
             throw unavailable(table, "the expression uses another definition of the index " + name);
         try
         {
-            QueryExpression expression = QueryExpressionParser.parseReplica(received, current.limits().maxNumberLength);
+            QueryExpression expression = QueryExpressionParser.parseReplica(received, current.limits().maxNumberLength,
+                                                                            current.options().indexedPaths());
             IdConditions ids = new IdConditions(expression, idType(table, current));
             QuerySort sort = querySort(expression, table, current);
             if (!received.pathIndexNonces().containsAll(pathIndexNonces(sort, current.nonce())))

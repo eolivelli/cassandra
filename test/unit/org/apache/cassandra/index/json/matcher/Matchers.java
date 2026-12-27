@@ -23,6 +23,7 @@ import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.query.FilterLimits;
 import org.apache.cassandra.index.json.query.IdConditions;
@@ -61,7 +62,8 @@ final class Matchers
     throws InvalidExpressionException
     {
         ByteBuffer text = expression(filter);
-        return matcher(QueryExpressionParser.parseStatement(text, maxNumberLength, PathTree.EMPTY, LIMITS), keyType);
+        return matcher(QueryExpressionParser.parseStatement(text, maxNumberLength, PathTree.EMPTY,
+                                                            IndexedPaths.EVERYTHING, LIMITS), keyType);
     }
 
     static JsonMatcher onReplica(String filter, @Nullable AbstractType<?> keyType) throws InvalidExpressionException
@@ -73,7 +75,8 @@ final class Matchers
     throws InvalidExpressionException
     {
         ByteBuffer value = ReplicaExpression.encode(NONCE, List.of(), expression(filter));
-        return matcher(QueryExpressionParser.parseReplica(ReplicaExpression.decode(value), maxNumberLength), keyType);
+        return matcher(QueryExpressionParser.parseReplica(ReplicaExpression.decode(value), maxNumberLength,
+                                                          IndexedPaths.EVERYTHING), keyType);
     }
 
     private static JsonMatcher matcher(QueryExpression expression, @Nullable AbstractType<?> keyType)

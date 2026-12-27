@@ -39,6 +39,7 @@ import org.apache.cassandra.index.json.model.Cut;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentParser;
 import org.apache.cassandra.index.json.model.Encodings;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
 import org.apache.cassandra.index.json.model.PathTree;
@@ -734,7 +735,8 @@ public class QueryBuilderTest
         QueryDescription query = build(new QueryBuilder(settings()), filter, DedicatedPaths.create(0, List.of()));
         assertThat(DescriptionMatcher.matches(query, document)).as(filter).isTrue();
         QueryExpression expression = parse(filter);
-        ObjectValue root = DocumentParser.parse(utf8Buffer(json), MAX_NUMBER_LENGTH, DocumentParser.UNLIMITED_VALUES)
+        ObjectValue root = DocumentParser.parse(utf8Buffer(json), MAX_NUMBER_LENGTH, DocumentParser.UNLIMITED_VALUES,
+                                                IndexedPaths.EVERYTHING)
                                          .root();
         assertThat(FilterSemantics.accepts(expression.filter(), ids(expression), root, utf8Buffer("k"))).isFalse();
     }
@@ -1080,7 +1082,8 @@ public class QueryBuilderTest
     private static QueryExpression parse(String filter) throws Exception
     {
         ByteBuffer encoded = ReplicaExpression.encode(NONCE, List.of(), utf8Buffer("{\"filter\":" + filter + '}'));
-        return QueryExpressionParser.parseReplica(ReplicaExpression.decode(encoded), MAX_NUMBER_LENGTH);
+        return QueryExpressionParser.parseReplica(ReplicaExpression.decode(encoded), MAX_NUMBER_LENGTH,
+                                                  IndexedPaths.EVERYTHING);
     }
 
     private static IdConditions ids(QueryExpression expression) throws Exception

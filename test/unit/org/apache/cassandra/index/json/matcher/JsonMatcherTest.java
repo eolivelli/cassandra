@@ -41,6 +41,7 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.model.DocumentParser;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.query.FilterLimits;
 import org.apache.cassandra.index.json.query.IdConditions;
@@ -603,6 +604,7 @@ public class JsonMatcherTest
     private static QueryExpression parse(String text) throws Exception
     {
         return QueryExpressionParser.parseStatement(Matchers.utf8(text), Matchers.MAX_NUMBER_LENGTH, PathTree.EMPTY,
+                                                    IndexedPaths.EVERYTHING,
                                                     FilterLimits.builder().build());
     }
 

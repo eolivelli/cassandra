@@ -107,8 +107,8 @@ public final class DocumentSort
      */
     public SortPosition position(ByteBuffer key, long token, ByteBuffer json) throws InvalidJsonException
     {
-        ObjectValue root = DocumentParser.parse(json, settings.limits.maxNumberLength, DocumentParser.UNLIMITED_VALUES)
-                                         .root();
+        ObjectValue root = DocumentParser.parse(json, settings.limits.maxNumberLength, DocumentParser.UNLIMITED_VALUES,
+                                                settings.indexedPaths).root();
         List<Bytes> sortKeys = new ArrayList<>(paths.size());
         for (SortPath path : paths)
             sortKeys.add(path == null ? Bytes.wrap(settings.idType.value(key).sortKey(settings.sortKeyBytes))

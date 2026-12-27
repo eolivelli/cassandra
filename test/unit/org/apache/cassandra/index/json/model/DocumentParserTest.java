@@ -215,9 +215,10 @@ public class DocumentParserTest
             try
             {
                 for (String nested : List.of(text, nested(99)))
-                    DocumentWalk.walk(utf8(nested), limits, PathTree.EMPTY, PathTree.EMPTY, new RecordingVisitor());
-                DocumentValidator.validate(utf8(text), limits, PathTree.of(List.of("a")));
-                DocumentValidator.validate(utf8(nested(99)), limits, PathTree.EMPTY);
+                    DocumentWalk.walk(utf8(nested), limits, PathTree.EMPTY, IndexedPaths.EVERYTHING, PathTree.EMPTY,
+                                      new RecordingVisitor());
+                DocumentValidator.validate(utf8(text), limits, PathTree.of(List.of("a")), IndexedPaths.EVERYTHING);
+                DocumentValidator.validate(utf8(nested(99)), limits, PathTree.EMPTY, IndexedPaths.EVERYTHING);
             }
             catch (Throwable t)
             {
@@ -398,6 +399,50 @@ public class DocumentParserTest
         assertThat(ObjectSizes.measureDeep(document)).isLessThan(200);
     }
 
+    @Test
+    public void testValuesThatAreNotIndexed() throws Exception
+    {
+        IndexedPaths others = IndexedPaths.allBut(List.of("a.b", "c"));
+        assertProjected(others, "{\"a\":{\"b\":1,\"x\":2},\"c\":[1,{\"y\":[]}],\"d\":3}", "{\"a\":{\"x\":2},\"d\":3}");
+        // also in the elements of an array, which keep their places
+        assertProjected(others, "{\"a\":[{\"b\":1},5,[{\"b\":{\"y\":1},\"z\":2}]]}", "{\"a\":[{},5,[{\"z\":2}]]}");
+        assertProjected(others, "{\"a\":{\"b\":{\"$date\":5},\"x\":{\"$date\":5}}}", "{\"a\":{\"x\":{\"$date\":5}}}");
+        // the last of two members with one name counts
+        assertProjected(others, "{\"a\":{\"x\":1,\"b\":1,\"x\":2,\"b\":2}}", "{\"a\":{\"x\":2}}");
+
+        IndexedPaths some = IndexedPaths.only(List.of("a.b", "c"));
+        assertProjected(some, "{\"a\":{\"b\":{\"y\":[1]},\"x\":2},\"c\":[{\"y\":1}],\"d\":3,\"$vector\":[1]}",
+                        "{\"a\":{\"b\":{\"y\":[1]}},\"c\":[{\"y\":1}],\"$vector\":[1]}");
+        // no path of a query leads through an array on the way
+        assertProjected(some, "{\"a\":[{\"b\":1}]}", "{}");
+        assertProjected(some, "{\"a\":5}", "{}");
+        assertProjected(some, "{\"a\":{\"$date\":5}}", "{\"a\":{}}");
+        assertProjected(some, "{\"a\":{\"b\":1},\"a\":5}", "{}");
+        assertProjected(IndexedPaths.only(List.of()), "{\"a\":{\"b\":1},\"$lexical\":\"x\"}", "{\"$lexical\":\"x\"}");
+
+        // whether an object is an extended value does not depend on the paths
+        ObjectValue root = parse(utf8("{\"a\":{\"b\":1,\"$date\":5}}"), others).root();
+        assertThat(root.get("a").kind()).isEqualTo(JsonValue.Kind.OBJECT);
+        // the text is checked as a whole
+        assertThat(parse(utf8("{\"c\":[{\"y\":1,\"y\":2}]}"), others).duplicateMember()).isEqualTo("c.0.y");
+        assertThat(parse(utf8("{\"c\":\"\\ud800\"}"), others).loneSurrogate()).isEqualTo("c");
+        assertThatThrownBy(() -> parse(utf8("{\"c\":01}"), others)).isInstanceOf(InvalidJsonException.class);
+        assertThatThrownBy(() -> DocumentParser.parse(utf8("{\"c\":[1,2,3]}"), MAX_NUMBER_LENGTH, 3, others))
+        .isInstanceOf(TooManyValuesException.class);
+    }
+
+    private static ParsedDocument parse(ByteBuffer utf8, IndexedPaths indexedPaths) throws InvalidJsonException
+    {
+        return DocumentParser.parse(utf8, MAX_NUMBER_LENGTH, DocumentParser.UNLIMITED_VALUES, indexedPaths);
+    }
+
+    private static void assertProjected(IndexedPaths indexedPaths, String text, String projected) throws Exception
+    {
+        TypedValueEncoder encoder = new TypedValueEncoder(100);
+        assertThat(encoder.typedValue(parse(utf8(text), indexedPaths).root()))
+        .as(text).isEqualTo(encoder.typedValue(parse(utf8(projected), IndexedPaths.EVERYTHING).root()));
+    }
+
     private static double treeFactor(String element) throws InvalidJsonException
     {
         String text = "{\"a\":[" + Strings.repeat(element + ',', 20_000 / element.length()) + "0]}";
@@ -528,12 +573,12 @@ public class DocumentParserTest
     private static ParsedDocument parse(String text) throws InvalidJsonException
     {
         return DocumentParser.parse(CharBuffer.wrap(text.toCharArray()), MAX_NUMBER_LENGTH,
-                                    DocumentParser.UNLIMITED_VALUES, true);
+                                    DocumentParser.UNLIMITED_VALUES, IndexedPaths.EVERYTHING, true);
     }
 
     private static ParsedDocument parse(ByteBuffer utf8, int maxParsedValues) throws InvalidJsonException
     {
-        return DocumentParser.parse(utf8, MAX_NUMBER_LENGTH, maxParsedValues);
+        return DocumentParser.parse(utf8, MAX_NUMBER_LENGTH, maxParsedValues, IndexedPaths.EVERYTHING);
     }
 
     private static ByteBuffer utf8(String text)

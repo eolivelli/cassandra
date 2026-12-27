@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import javax.annotation.Nullable;
 
 import com.fasterxml.jackson.core.JsonFactory;
@@ -77,6 +78,7 @@ public final class DocumentParser
     private final JsonParser parser;
     private final int maxNumberLength;
     private final int maxParsedValues;
+    private final IndexedPaths indexedPaths;
     private final boolean keepsId;
     /** The numbers of one digit: the text of an array of them is much smaller than one object for each. */
     private final NumberValue[] digits = new NumberValue[10];
@@ -87,11 +89,13 @@ public final class DocumentParser
     private DocumentParser(JsonParser parser,
                            int maxNumberLength,
                            int maxParsedValues,
+                           IndexedPaths indexedPaths,
                            boolean keepsId)
     {
         this.parser = parser;
         this.maxNumberLength = maxNumberLength;
         this.maxParsedValues = maxParsedValues;
+        this.indexedPaths = indexedPaths;
         this.keepsId = keepsId;
     }
 
@@ -127,20 +131,23 @@ public final class DocumentParser
 
     /**
      * Parses a stored document. A top-level {@code _id} is checked like the rest of the text, but it is not in the
-     * tree: nothing below it is ever indexed or compared.
+     * tree: nothing below it is ever indexed or compared. Neither is a value that the index does not have; an array or
+     * a scalar at a path that only leads to indexed ones is such a value.
      * <p>
      * The size of the text is not tested here: see {@link DocumentValidator#validate} and {@link DocumentWalk#walk}.
      *
      * @param utf8 the stored text; its position is not changed
      * @param maxNumberLength the characters above which a number is unrepresentable
-     * @param maxParsedValues the number of values above which the parser stops, or {@link #UNLIMITED_VALUES}
+     * @param maxParsedValues the number of values above which the parser stops, or {@link #UNLIMITED_VALUES}; those
+     * that are not in the tree count too
      * @throws TooManyValuesException if the parser stopped at that number
      */
     public static ParsedDocument parse(ByteBuffer utf8,
                                        int maxNumberLength,
-                                       int maxParsedValues) throws InvalidJsonException
+                                       int maxParsedValues,
+                                       IndexedPaths indexedPaths) throws InvalidJsonException
     {
-        return parse(decode(utf8), maxNumberLength, maxParsedValues, false);
+        return parse(decode(utf8), maxNumberLength, maxParsedValues, indexedPaths, false);
     }
 
     private static CharBuffer decode(ByteBuffer utf8) throws InvalidJsonException
@@ -161,9 +168,9 @@ public final class DocumentParser
     }
 
     /**
-     * Accepts and rejects a stored document as {@link #parse(ByteBuffer, int, int)} does, without building its tree or
-     * decoding the whole text at once: it takes no memory proportional to the text but for one member name or one
-     * number. When the text has several faults the exception can be another one, but it is a
+     * Accepts and rejects a stored document as {@link #parse(ByteBuffer, int, int, IndexedPaths)} does, without
+     * building its tree or decoding the whole text at once: it takes no memory proportional to the text but for one
+     * member name or one number. When the text has several faults the exception can be another one, but it is a
      * {@link TooManyValuesException} only if the parser would throw that one too, or find the text not valid UTF-8.
      *
      * @param utf8 the stored text; its position is not changed
@@ -173,7 +180,7 @@ public final class DocumentParser
     {
         try (JsonParser parser = FACTORY.createParser(new Utf8Reader(utf8.duplicate())))
         {
-            new DocumentParser(parser, 0, maxParsedValues, false).check();
+            new DocumentParser(parser, 0, maxParsedValues, IndexedPaths.EVERYTHING, false).check();
         }
         catch (CharacterCodingException e)
         {
@@ -193,18 +200,21 @@ public final class DocumentParser
      */
     public static ParsedDocument parseExpression(ByteBuffer utf8, int maxNumberLength) throws InvalidJsonException
     {
-        return parse(decode(utf8), maxNumberLength, UNLIMITED_VALUES, true);
+        return parse(decode(utf8), maxNumberLength, UNLIMITED_VALUES, IndexedPaths.EVERYTHING, true);
     }
 
     /**
      * @param text backed by an array
      */
-    static ParsedDocument parse(CharBuffer text, int maxNumberLength, int maxParsedValues, boolean keepsId)
-    throws InvalidJsonException
+    static ParsedDocument parse(CharBuffer text,
+                                int maxNumberLength,
+                                int maxParsedValues,
+                                IndexedPaths indexedPaths,
+                                boolean keepsId) throws InvalidJsonException
     {
         try (JsonParser parser = FACTORY.createParser(text.array(), text.arrayOffset(), text.length()))
         {
-            return new DocumentParser(parser, maxNumberLength, maxParsedValues, keepsId).parse();
+            return new DocumentParser(parser, maxNumberLength, maxParsedValues, indexedPaths, keepsId).parse();
         }
         catch (IOException e)
         {
@@ -276,12 +286,14 @@ public final class DocumentParser
      */
     private ObjectValue parseRoot() throws IOException, InvalidJsonException
     {
-        OpenContainer open = new OpenContainer(null, true, true);
+        OpenContainer open = new OpenContainer(null, true, indexedPaths);
         while (true)
         {
             JsonToken token = parser.nextToken();
             if (token.isScalarValue() || token.isStructStart())
                 countValue();
+            boolean isIndexed = token.isScalarValue() && pathsOfNext(open).isIndexed();
+            // null when it does not go into the tree
             JsonValue value;
             switch (token)
             {
@@ -289,20 +301,23 @@ public final class DocumentParser
                     open.name = memberName(parser.currentName());
                     continue;
                 case START_OBJECT:
-                    open = new OpenContainer(open, true, isKept(open));
+                    open = new OpenContainer(open, true, pathsOfNext(open));
                     continue;
                 case START_ARRAY:
-                    open = new OpenContainer(open, false, isKept(open));
+                {
+                    IndexedPaths paths = pathsOfNext(open);
+                    open = new OpenContainer(open, false, paths.isIndexed() ? paths : IndexedPaths.NOTHING);
                     continue;
+                }
                 case END_OBJECT:
                     // the root is never an extended value
                     if (open.parent == null)
-                        return root(open.members);
-                    value = open.isKept ? objectOrExtended(open.members) : NullValue.INSTANCE;
+                        return object(open.members);
+                    value = open.isKept() ? objectOrExtended(open.members) : null;
                     open = open.parent;
                     break;
                 case END_ARRAY:
-                    value = open.isKept ? ArrayValue.of(open.elements) : NullValue.INSTANCE;
+                    value = open.isKept() ? ArrayValue.of(open.elements) : null;
                     open = open.parent;
                     break;
                 case VALUE_STRING:
@@ -310,7 +325,7 @@ public final class DocumentParser
                     break;
                 case VALUE_NUMBER_INT:
                 case VALUE_NUMBER_FLOAT:
-                    value = number(parser.getText());
+                    value = isIndexed ? number(parser.getText()) : null;
                     break;
                 case VALUE_TRUE:
                     value = BooleanValue.TRUE;
@@ -324,6 +339,8 @@ public final class DocumentParser
                 default:
                     throw new IllegalStateException("Unexpected token " + token);
             }
+            if (token.isScalarValue() && !isIndexed)
+                value = null;
             if (open.add(value) && duplicateMember == null)
                 duplicateMember = open.pathOfCurrent();
         }
@@ -337,17 +354,20 @@ public final class DocumentParser
     }
 
     /**
-     * @return whether the value that starts in the container goes into the tree
+     * @return what goes into the tree of the next value of the container
      */
-    private boolean isKept(OpenContainer container)
+    private IndexedPaths pathsOfNext(OpenContainer container)
     {
-        return container.isKept && (keepsId || container.parent != null || !container.name.equals(SpecialNames.ID));
+        if (container.elements != null)
+            return container.paths;
+        if (!keepsId && container.parent == null && container.name.equals(SpecialNames.ID))
+            return IndexedPaths.NOTHING;
+        return container.paths.member(container.name);
     }
 
-    private ObjectValue root(Map<String, JsonValue> members)
+    private static ObjectValue object(Map<String, JsonValue> members)
     {
-        if (!keepsId)
-            members.remove(SpecialNames.ID);
+        members.values().removeIf(Objects::isNull);
         return ObjectValue.of(members);
     }
 
@@ -412,16 +432,19 @@ public final class DocumentParser
         return -1;
     }
 
+    /**
+     * @param members those of the text, a null for one that does not go into the tree
+     */
     private static JsonValue objectOrExtended(Map<String, JsonValue> members)
     {
         if (members.size() == 1)
         {
             Map.Entry<String, JsonValue> member = members.entrySet().iterator().next();
-            JsonValue extended = extended(member.getKey(), member.getValue());
+            JsonValue extended = member.getValue() == null ? null : extended(member.getKey(), member.getValue());
             if (extended != null)
                 return extended;
         }
-        return ObjectValue.of(members);
+        return object(members);
     }
 
     /**
@@ -506,7 +529,7 @@ public final class DocumentParser
 
     /**
      * An array or an object whose end is not read yet. One that is not kept has the names of its members, to find the
-     * duplicates, and the number of its elements.
+     * duplicates, and the number of its elements. A member that does not go into the tree has a null value.
      */
     private static final class OpenContainer
     {
@@ -514,33 +537,40 @@ public final class DocumentParser
         private final OpenContainer parent;
         private final Map<String, JsonValue> members;
         private final List<JsonValue> elements;
-        private final boolean isKept;
+        private final IndexedPaths paths;
         private int size;
         private String name;
 
-        private OpenContainer(@Nullable OpenContainer parent, boolean isObject, boolean isKept)
+        private OpenContainer(@Nullable OpenContainer parent, boolean isObject, IndexedPaths paths)
         {
             this.parent = parent;
-            this.isKept = isKept;
+            this.paths = paths;
             members = isObject ? new LinkedHashMap<>() : null;
             elements = isObject ? null : new ArrayList<>();
+        }
+
+        private boolean isKept()
+        {
+            return paths != IndexedPaths.NOTHING;
         }
 
         /**
          * @return whether the value replaces a member with the same name
          */
-        private boolean add(JsonValue value)
+        private boolean add(@Nullable JsonValue value)
         {
             if (elements != null)
             {
                 size++;
-                if (isKept)
+                if (isKept())
                     elements.add(value);
                 return false;
             }
             // removed first, so that the last member has its own position and not that of the first one
-            boolean isDuplicate = members.remove(name) != null;
-            members.put(name, isKept ? value : NullValue.INSTANCE);
+            boolean isDuplicate = members.containsKey(name);
+            if (isDuplicate)
+                members.remove(name);
+            members.put(name, value);
             return isDuplicate;
         }
 

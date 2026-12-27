@@ -243,7 +243,7 @@ public final class IndexWrites
         }
         try (ParseSpace.Permit taken = permit)
         {
-            DocumentValidator.validate(document, limits, current.vectorPaths());
+            DocumentValidator.validate(document, limits, current.vectorPaths(), current.options().indexedPaths());
         }
         catch (InvalidJsonException e)
         {

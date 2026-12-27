@@ -25,10 +25,11 @@ import java.util.Set;
 
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.json.model.EscapedPaths;
+import org.apache.cassandra.index.json.model.SpecialNames;
 
 /**
- * A list of paths in an index option: {@code sort_paths}, {@code dedicated_paths} or {@code path}. Entries are
- * separated by commas and the spaces around an entry are dropped. An entry is a path in the escaped form of the
+ * A list of paths in an index option, see {@link Kind}. Entries are separated by commas and the spaces around an entry
+ * are dropped. An entry is a path in the escaped form of the
  * expressions, where {@code &.} is a dot and {@code &&} an ampersand, with three more escapes: {@code &,} a comma,
  * {@code &*} a star and {@code & } a space. A segment {@code *} is a wildcard; a star in a longer segment must be
  * escaped. Lists are compared as sets of normalized entries.
@@ -59,6 +60,11 @@ public final class PathList
      */
     enum Kind
     {
+        /**
+         * {@code indexed_paths} and {@code excluded_paths}: a star alone, for every path, or entries that may also be
+         * {@code _id} or a reserved field; a segment of only digits is the name of a member.
+         */
+        SCOPE,
         /** {@code sort_paths} and {@code dedicated_paths}. */
         DECLARED,
         /**
@@ -96,6 +102,8 @@ public final class PathList
                 start = i + 1;
             }
         }
+        if (kind == Kind.SCOPE && entries.size() > 1 && entries.containsKey(WILDCARD_SEGMENT))
+            throw invalid(option, "accepts a star only as its only path");
         if (kind == Kind.PATH_INDEX && entries.size() > 1)
         {
             for (String path : entries.keySet())
@@ -177,16 +185,21 @@ public final class PathList
         String quoted = EscapedPaths.quote(entry.normalized);
         if (kind == Kind.PATH_INDEX && entry.segments.size() == 1 && RESERVED_PATHS.contains(entry.segments.get(0)))
             return;
+        String first = entry.segments.get(0);
+        if (kind == Kind.SCOPE && entry.segments.size() == 1
+            && (entry.hasWildcard || first.equals(SpecialNames.ID) || SpecialNames.isReservedField(first)))
+            return;
         if (entry.hasWildcard && kind != Kind.PATH_INDEX)
             throw invalid(option, "accepts no wildcard, but has %s", quoted);
-        if (entry.segments.get(0).equals("_id"))
-            throw invalid(option, "accepts no path of _id, but has %s", quoted);
+        if (first.equals(SpecialNames.ID))
+            throw invalid(option, kind == Kind.SCOPE ? "accepts no path below _id, but has %s"
+                                                     : "accepts no path of _id, but has %s", quoted);
         for (int i = 0; i < entry.segments.size(); i++)
         {
             if (entry.wildcards.get(i))
                 continue;
             String segment = entry.segments.get(i);
-            if (EscapedPaths.isAllDigits(segment))
+            if (kind != Kind.SCOPE && EscapedPaths.isAllDigits(segment))
                 throw invalid(option, "accepts no all-digit segment, but has %s", quoted);
             if (segment.startsWith("$"))
                 throw invalid(option, "accepts no segment that starts with $, but has %s", quoted);
@@ -225,6 +238,14 @@ public final class PathList
         for (Entry entry : entries.values())
             paths.add(entry.escaped);
         return paths;
+    }
+
+    /**
+     * @return whether the only entry is a star, for every path
+     */
+    boolean isEveryPath()
+    {
+        return entries.size() == 1 && entries.containsKey(WILDCARD_SEGMENT);
     }
 
     public boolean isEmpty()

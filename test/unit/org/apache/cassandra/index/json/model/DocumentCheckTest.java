@@ -150,7 +150,7 @@ public class DocumentCheckTest
     {
         try
         {
-            DocumentParser.parse(ByteBuffer.wrap(text), 100, maxParsedValues);
+            DocumentParser.parse(ByteBuffer.wrap(text), 100, maxParsedValues, IndexedPaths.EVERYTHING);
             return null;
         }
         catch (InvalidJsonException e)

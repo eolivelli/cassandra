@@ -20,6 +20,7 @@ import java.security.SecureRandom;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -30,6 +31,8 @@ import javax.annotation.Nullable;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.model.EscapedPaths;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.utils.Hex;
 
@@ -50,6 +53,9 @@ public final class IndexOptions
 
     public static final String SORT_PATHS = "sort_paths";
     public static final String DEDICATED_PATHS = "dedicated_paths";
+    /** The only paths that are indexed, or the only ones that are not: every path is without them. */
+    public static final String INDEXED_PATHS = "indexed_paths";
+    public static final String EXCLUDED_PATHS = "excluded_paths";
     /** What the partition key holds: absent for a value of its type, else {@link #DATA_API_IDS}. */
     public static final String ID_FORMAT = "id_format";
     private static final String DATA_API_IDS = "data_api";
@@ -107,6 +113,10 @@ public final class IndexOptions
     private final PathList path;
     private final PathList sortPaths;
     private final PathList dedicatedPaths;
+    /** Of the lists of indexed and of excluded paths one at least is empty. */
+    private final PathList indexedList;
+    private final PathList excludedList;
+    private final IndexedPaths indexedPaths;
     private final IdFormat idFormat;
     /** The numbers of {@link #DOCUMENT_NUMBERS}, all of them. */
     private final Map<String, Integer> numbers;
@@ -122,6 +132,8 @@ public final class IndexOptions
                          @Nullable PathList path,
                          PathList sortPaths,
                          PathList dedicatedPaths,
+                         PathList indexedList,
+                         PathList excludedList,
                          IdFormat idFormat,
                          Map<String, Integer> numbers,
                          @Nullable String indexAnalyzer,
@@ -133,12 +145,24 @@ public final class IndexOptions
         this.path = path;
         this.sortPaths = sortPaths;
         this.dedicatedPaths = dedicatedPaths;
+        this.indexedList = indexedList;
+        this.excludedList = excludedList;
+        this.indexedPaths = indexedPaths(indexedList, excludedList);
         this.idFormat = idFormat;
         this.numbers = numbers;
         this.indexAnalyzer = indexAnalyzer;
         this.queryAnalyzer = queryAnalyzer;
         this.sortable = sortable;
         this.vector = vector;
+    }
+
+    private static IndexedPaths indexedPaths(PathList indexed, PathList excluded)
+    {
+        if (!indexed.isEmpty())
+            return IndexedPaths.only(indexed.escaped());
+        if (excluded.isEveryPath())
+            return IndexedPaths.only(List.of());
+        return excluded.isEmpty() ? IndexedPaths.EVERYTHING : IndexedPaths.allBut(excluded.escaped());
     }
 
     private static Map<String, Range> documentNumbers()
@@ -242,6 +266,8 @@ public final class IndexOptions
         return Objects.equals(path, other.path)
                && sortPaths.equals(other.sortPaths)
                && dedicatedPaths.equals(other.dedicatedPaths)
+               && indexedList.equals(other.indexedList)
+               && excludedList.equals(other.excludedList)
                && idFormat == other.idFormat
                && numbers.equals(other.numbers)
                && Objects.equals(indexAnalyzer, other.indexAnalyzer)
@@ -260,6 +286,7 @@ public final class IndexOptions
             {
                 if (!SCHEMA_OPTIONS.contains(name) && !name.equals(NONCE) && !DOCUMENT_NUMBERS.containsKey(name)
                     && !name.equals(SORT_PATHS) && !name.equals(DEDICATED_PATHS) && !name.equals(ID_FORMAT)
+                    && !name.equals(INDEXED_PATHS) && !name.equals(EXCLUDED_PATHS)
                     && !PATH_INDEX_OPTIONS.contains(name))
                     throw new InvalidRequestException("Unknown option of a JSON index: " + name);
             }
@@ -302,8 +329,16 @@ public final class IndexOptions
 
         int maxPathLength = strict ? numbers.get(MAX_PATH_LENGTH) : Integer.MAX_VALUE;
         int maxDepth = strict ? numbers.get(MAX_DEPTH) : Integer.MAX_VALUE;
-        PathList sortPaths = pathList(options, SORT_PATHS, maxPathLength, maxDepth);
-        PathList dedicatedPaths = pathList(options, DEDICATED_PATHS, maxPathLength, maxDepth);
+        PathList sortPaths = pathList(options, SORT_PATHS, PathList.Kind.DECLARED, maxPathLength, maxDepth);
+        PathList dedicatedPaths = pathList(options, DEDICATED_PATHS, PathList.Kind.DECLARED, maxPathLength, maxDepth);
+        if (options.containsKey(INDEXED_PATHS) && options.containsKey(EXCLUDED_PATHS))
+            throw new InvalidRequestException("An index has the option " + INDEXED_PATHS + " or the option " +
+                                              EXCLUDED_PATHS + ", not both");
+        PathList indexedList = pathList(options, INDEXED_PATHS, PathList.Kind.SCOPE, maxPathLength, maxDepth);
+        // what an index without the option has
+        if (indexedList.isEveryPath())
+            indexedList = PathList.EMPTY;
+        PathList excludedList = pathList(options, EXCLUDED_PATHS, PathList.Kind.SCOPE, maxPathLength, maxDepth);
         if (strict)
         {
             if (sortPaths.size() > MAX_SORT_PATHS)
@@ -316,8 +351,15 @@ public final class IndexOptions
                                                       DEDICATED_PATHS + ": a sort path is already dedicated");
             }
         }
-        return new IndexOptions(nonce, null, sortPaths, dedicatedPaths, idFormat(options.get(ID_FORMAT)),
-                                Collections.unmodifiableMap(numbers), null, null, false, Collections.emptyMap());
+        IndexOptions parsed = new IndexOptions(nonce, null, sortPaths, dedicatedPaths, indexedList, excludedList,
+                                               idFormat(options.get(ID_FORMAT)), Collections.unmodifiableMap(numbers),
+                                               null, null, false, Collections.emptyMap());
+        if (strict)
+        {
+            parsed.checkIndexed(SORT_PATHS, sortPaths);
+            parsed.checkIndexed(DEDICATED_PATHS, dedicatedPaths);
+        }
+        return parsed;
     }
 
     private static IndexOptions parsePathIndex(Map<String, String> options,
@@ -331,7 +373,7 @@ public final class IndexOptions
                 throw new InvalidRequestException("The option " + name + " is an option of the document index, " +
                                                   "not of a path index");
         }
-        for (String name : new String[]{ SORT_PATHS, DEDICATED_PATHS, ID_FORMAT })
+        for (String name : new String[]{ SORT_PATHS, DEDICATED_PATHS, INDEXED_PATHS, EXCLUDED_PATHS, ID_FORMAT })
         {
             if (options.containsKey(name))
                 throw new InvalidRequestException("The option " + name + " is an option of the document index, " +
@@ -378,8 +420,9 @@ public final class IndexOptions
             throw new InvalidRequestException("The path $lexical is for a path index with an analyzer");
         if (path.normalized().contains("$vector") && vector.isEmpty())
             throw new InvalidRequestException("The path $vector is for a vector index");
-        return new IndexOptions(nonce, path, PathList.EMPTY, PathList.EMPTY, IdFormat.CQL, Collections.emptyMap(),
-                                indexAnalyzer, queryAnalyzer, sortable, Collections.unmodifiableMap(vector));
+        return new IndexOptions(nonce, path, PathList.EMPTY, PathList.EMPTY, PathList.EMPTY, PathList.EMPTY,
+                                IdFormat.CQL, Collections.emptyMap(), indexAnalyzer, queryAnalyzer, sortable,
+                                Collections.unmodifiableMap(vector));
     }
 
     /**
@@ -421,11 +464,15 @@ public final class IndexOptions
         return IdFormat.DATA_API;
     }
 
-    private static PathList pathList(Map<String, String> options, String name, int maxPathLength, int maxDepth)
+    private static PathList pathList(Map<String, String> options,
+                                     String name,
+                                     PathList.Kind kind,
+                                     int maxPathLength,
+                                     int maxDepth)
     {
         String value = options.get(name);
         return value == null ? PathList.EMPTY
-                             : PathList.parse(name, value, PathList.Kind.DECLARED, maxPathLength, maxDepth);
+                             : PathList.parse(name, value, kind, maxPathLength, maxDepth);
     }
 
     @Nullable
@@ -510,6 +557,10 @@ public final class IndexOptions
                 options.put(SORT_PATHS, sortPaths.toOption());
             if (!dedicatedPaths.isEmpty())
                 options.put(DEDICATED_PATHS, dedicatedPaths.toOption());
+            if (!indexedList.isEmpty())
+                options.put(INDEXED_PATHS, indexedList.toOption());
+            if (!excludedList.isEmpty())
+                options.put(EXCLUDED_PATHS, excludedList.toOption());
             if (idFormat == IdFormat.DATA_API)
                 options.put(ID_FORMAT, DATA_API_IDS);
             return options;
@@ -552,6 +603,33 @@ public final class IndexOptions
     public PathList dedicatedPaths()
     {
         return dedicatedPaths;
+    }
+
+    /**
+     * @return the paths of the documents that a document index has
+     */
+    public IndexedPaths indexedPaths()
+    {
+        return indexedPaths;
+    }
+
+    /**
+     * Checks that a document index has the paths that another of its options, or a path index, needs.
+     *
+     * @param option the name of the option with the paths, for the message
+     * @param paths without wildcards
+     * @throws InvalidRequestException if the index does not have one of them
+     */
+    void checkIndexed(String option, PathList paths)
+    {
+        for (String path : paths.escaped())
+        {
+            if (indexedPaths.find(EscapedPaths.split(path)).isEmpty())
+                throw new InvalidRequestException("The option " + option + " has the path " + EscapedPaths.quote(path) +
+                                                  ", which the option " +
+                                                  (indexedList.isEmpty() ? EXCLUDED_PATHS : INDEXED_PATHS) +
+                                                  " leaves out of the index");
+        }
     }
 
     public IdFormat idFormat()

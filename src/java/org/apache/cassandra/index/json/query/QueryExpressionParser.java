@@ -29,6 +29,7 @@ import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.model.DocumentParser;
 import org.apache.cassandra.index.json.model.EscapedPaths;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.InvalidJsonException;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.JsonValue.ArrayValue;
@@ -83,6 +84,7 @@ public final class QueryExpressionParser
 
     private final int maxNumberLength;
     private final PathTree vectorPaths;
+    private final IndexedPaths indexedPaths;
     private final FilterLimits limits;
     private int properties;
     private int objects;
@@ -91,10 +93,14 @@ public final class QueryExpressionParser
     private final List<Filter.Condition> idConditions = new ArrayList<>();
     private final List<ValuePath> idConditionPaths = new ArrayList<>();
 
-    private QueryExpressionParser(int maxNumberLength, PathTree vectorPaths, FilterLimits limits)
+    private QueryExpressionParser(int maxNumberLength,
+                                  PathTree vectorPaths,
+                                  IndexedPaths indexedPaths,
+                                  FilterLimits limits)
     {
         this.maxNumberLength = maxNumberLength;
         this.vectorPaths = vectorPaths;
+        this.indexedPaths = indexedPaths;
         this.limits = limits;
     }
 
@@ -104,17 +110,19 @@ public final class QueryExpressionParser
      * @param text as the client wrote it; its position is not changed
      * @param maxNumberLength the characters above which a number is unrepresentable
      * @param vectorPaths the paths of all the vector indexes of the table
+     * @param indexedPaths the paths that the document index has: the expression can name no other
      */
     public static QueryExpression parseStatement(ByteBuffer text,
                                                  int maxNumberLength,
                                                  PathTree vectorPaths,
+                                                 IndexedPaths indexedPaths,
                                                  FilterLimits limits) throws InvalidExpressionException
     {
         ReplicaExpression.checkSize(ReplicaExpression.MIN_PREFIX_BYTES, text);
         if (ReplicaExpression.isEncoded(text))
             throw new InvalidExpressionException("The expression starts with the identity of an index, which only a " +
                                                  "node can add: it must be a JSON object");
-        return new QueryExpressionParser(maxNumberLength, vectorPaths, limits).parse(text);
+        return new QueryExpressionParser(maxNumberLength, vectorPaths, indexedPaths, limits).parse(text);
     }
 
     /**
@@ -128,10 +136,12 @@ public final class QueryExpressionParser
      * @throws InvalidExpressionException if the coordinator accepts what this node does not know. The node cannot
      * answer the query, but another one may
      */
-    public static QueryExpression parseReplica(ReplicaExpression expression, int maxNumberLength)
-    throws InvalidExpressionException
+    public static QueryExpression parseReplica(ReplicaExpression expression,
+                                               int maxNumberLength,
+                                               IndexedPaths indexedPaths) throws InvalidExpressionException
     {
-        return new QueryExpressionParser(maxNumberLength, PathTree.EMPTY, FilterLimits.MAXIMA).parse(expression.text());
+        return new QueryExpressionParser(maxNumberLength, PathTree.EMPTY, indexedPaths, FilterLimits.MAXIMA)
+               .parse(expression.text());
     }
 
     private QueryExpression parse(ByteBuffer text) throws InvalidExpressionException
@@ -196,6 +206,7 @@ public final class QueryExpressionParser
         if (maxCount != null && !sortKeys.isEmpty())
             throw InvalidExpressionException.at(ValuePath.ROOT.member(MAX_COUNT), "Not accepted with a sort");
         return new QueryExpression(filter, waitsForRefresh, idPath, idConditions, idConditionPaths, maxNumberLength,
+                                   indexedPaths,
                                    parsePage(sortKeys, root.get(Sort.AFTER), root.get(Sort.SKIP)), maxCount);
     }
 
@@ -462,7 +473,10 @@ public final class QueryExpressionParser
             throw InvalidExpressionException.at(position, "Path below " + first);
         if (isId && idPath == null)
             idPath = position;
-        return new Field(name, segments, isId, isReserved || isVector);
+        List<IndexedPaths> indexed = indexedPaths.find(segments);
+        if (indexed.isEmpty())
+            throw InvalidExpressionException.at(position, "Path that is not indexed");
+        return new Field(name, segments, indexed, isId, isReserved || isVector);
     }
 
     private Filter parseExists(Field field, JsonValue value, ValuePath position, boolean isNegated)
@@ -558,17 +572,21 @@ public final class QueryExpressionParser
 
         Deque<JsonValue> containers = new ArrayDeque<>();
         Deque<ValuePath> positions = new ArrayDeque<>();
+        Deque<List<IndexedPaths>> indexed = new ArrayDeque<>();
         containers.add(literal);
         positions.add(position);
+        indexed.add(field.indexed);
         while (!containers.isEmpty())
         {
             JsonValue container = containers.poll();
             ValuePath containerPosition = positions.poll();
+            List<IndexedPaths> containerIndexed = indexed.poll();
             boolean isArray = container.kind() == Kind.ARRAY;
             for (int i = 0; i < container.size(); i++)
             {
                 JsonValue value;
                 ValuePath valuePosition;
+                List<IndexedPaths> valueIndexed = containerIndexed;
                 if (isArray)
                 {
                     value = ((ArrayValue) container).element(i);
@@ -580,12 +598,17 @@ public final class QueryExpressionParser
                     value = object.value(i);
                     valuePosition = containerPosition.member(object.name(i));
                     checkName(object, object.name(i), valuePosition);
+                    valueIndexed = IndexedPaths.member(containerIndexed, object.name(i));
+                    // the index would compare the documents without it, and find nothing
+                    if (valueIndexed.isEmpty())
+                        throw InvalidExpressionException.at(valuePosition, "Member that is not indexed");
                 }
                 checkScalar(value, valuePosition);
                 if (value.isContainer())
                 {
                     containers.add(value);
                     positions.add(valuePosition);
+                    indexed.add(valueIndexed);
                 }
             }
         }
@@ -614,13 +637,20 @@ public final class QueryExpressionParser
     {
         private final String path;
         private final List<String> segments;
+        /** What is indexed at the path, in each of its readings. */
+        private final List<IndexedPaths> indexed;
         private final boolean isId;
         private final boolean hasOnlyExistence;
 
-        private Field(String path, List<String> segments, boolean isId, boolean hasOnlyExistence)
+        private Field(String path,
+                      List<String> segments,
+                      List<IndexedPaths> indexed,
+                      boolean isId,
+                      boolean hasOnlyExistence)
         {
             this.path = path;
             this.segments = segments;
+            this.indexed = indexed;
             this.isId = isId;
             this.hasOnlyExistence = hasOnlyExistence;
         }

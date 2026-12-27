@@ -17,18 +17,25 @@
 package org.apache.cassandra.index.json.document;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.google.common.base.Strings;
 import org.junit.Rule;
 import org.junit.Test;
@@ -61,6 +68,8 @@ import org.apache.cassandra.index.json.matcher.JsonMatcher;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentParser;
 import org.apache.cassandra.index.json.model.DocumentVersion;
+import org.apache.cassandra.index.json.model.EscapedPaths;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.InvalidJsonException;
 import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
 import org.apache.cassandra.index.json.model.PathTree;
@@ -86,6 +95,7 @@ public class RandomQueriesTest
     private static final Logger logger = LoggerFactory.getLogger(RandomQueriesTest.class);
 
     private static final int INDEXES = 2_000;
+    private static final int INDEXES_WITH_LISTS = 1_000;
     private static final int LUCENE_SHARDS = 100;
     private static final int DOCUMENTS = 20;
     private static final int FILTERS = 30;
@@ -140,17 +150,45 @@ public class RandomQueriesTest
     public void testQueriesSelectEveryAcceptedDocument() throws Exception
     {
         Coverage coverage = new Coverage();
-        for (int seed = 0; seed < INDEXES; seed++)
+        checkRandomQueries(INDEXES, false, coverage);
+        coverage.check();
+    }
+
+    /**
+     * An index with a list of indexed or of excluded paths answers as one of the documents without the other values.
+     */
+    @Test
+    public void testQueriesOfProjectedDocuments() throws Exception
+    {
+        Coverage coverage = new Coverage();
+        checkRandomQueries(INDEXES_WITH_LISTS, true, coverage);
+        logger.info("{} filters accepted {} documents, with {} candidates; {} filters refused", coverage.filters,
+                    coverage.accepted, coverage.candidates, coverage.refused);
+        assertThat(coverage.filters).isGreaterThan(INDEXES_WITH_LISTS * FILTERS / 4);
+        assertThat(coverage.refused).isGreaterThan(INDEXES_WITH_LISTS * FILTERS / 10);
+        assertThat(coverage.accepted).isGreaterThan(coverage.filters);
+        assertThat(coverage.candidates).isGreaterThan(coverage.filters / 10);
+        assertThat(coverage.projected).isGreaterThan(INDEXES_WITH_LISTS);
+    }
+
+    private static void checkRandomQueries(int indexes, boolean hasLists, Coverage coverage)
+    {
+        for (int seed = 0; seed < indexes; seed++)
         {
             Random random = new Random(seed);
-            Index index = Index.random(random);
+            Index index = Index.random(random, hasLists);
+            coverage.projected += index.projectedDocuments();
             for (int i = 0; i < FILTERS; i++)
             {
                 String text = index.filter(random, 3);
-                Parsed parsed = Parsed.of(text, index.keyType);
+                Parsed parsed = Parsed.of(text, index);
                 if (parsed == null)
+                {
+                    coverage.refused++;
                     continue;
+                }
                 coverage.filters++;
+                assertThat(index.projection.hasPathsOf(parsed.filter)).as("seed %d: %s", seed, text).isTrue();
                 // one prepared query for the shards of the index, in any order
                 QueryBuilder.PreparedQuery prepared = index.builder.prepare(parsed.filter, parsed.ids);
                 List<Shard> shards = new ArrayList<>(index.shards);
@@ -170,7 +208,6 @@ public class RandomQueriesTest
                 }
             }
         }
-        coverage.check();
     }
 
     /**
@@ -183,7 +220,7 @@ public class RandomQueriesTest
         for (int seed = 0; seed < LUCENE_SHARDS; seed++)
         {
             Random random = new Random(seed);
-            Index index = Index.random(random);
+            Index index = Index.random(random, false);
             Shard shard = index.shards.get(0);
             try (ShardEngine engine = luceneShard(seed))
             {
@@ -195,7 +232,7 @@ public class RandomQueriesTest
                     for (int i = 0; i < FILTERS; i++)
                     {
                         String text = index.filter(random, 3);
-                        Parsed parsed = Parsed.of(text, index.keyType);
+                        Parsed parsed = Parsed.of(text, index);
                         if (parsed == null)
                             continue;
                         QueryBuilder.PreparedQuery prepared = index.builder.prepare(parsed.filter, parsed.ids);
@@ -366,7 +403,7 @@ public class RandomQueriesTest
         @Nullable
         private final ObjectValue root;
 
-        private Row(RowKind kind, ByteBuffer key, String json, DocumentDescription document)
+        private Row(RowKind kind, ByteBuffer key, String json, DocumentDescription document, Projection projection)
         {
             this.kind = kind;
             this.key = key;
@@ -374,7 +411,8 @@ public class RandomQueriesTest
             this.description = json + " with the key " + (hex.length() > 40 ? hex.substring(0, 40) + "..." : hex);
             this.json = json;
             this.document = document;
-            this.root = parse(json);
+            ObjectValue whole = parse(json);
+            this.root = whole == null ? null : parse(projection.of(json));
         }
 
         @Nullable
@@ -382,7 +420,8 @@ public class RandomQueriesTest
         {
             try
             {
-                return DocumentParser.parse(utf8(json), MAX_NUMBER_LENGTH, DocumentParser.UNLIMITED_VALUES).root();
+                return DocumentParser.parse(utf8(json), MAX_NUMBER_LENGTH, DocumentParser.UNLIMITED_VALUES,
+                                            IndexedPaths.EVERYTHING).root();
             }
             catch (InvalidJsonException e)
             {
@@ -419,15 +458,17 @@ public class RandomQueriesTest
         private static final int SHARDS = 3;
 
         private final QueryBuilder builder;
+        private final Projection projection;
         private final AbstractType<?> keyType;
         private final int maxExactBytes;
         private final String[] strings;
         private final List<String> keyLiterals = new ArrayList<>();
         private final List<Shard> shards = new ArrayList<>();
 
-        private Index(QueryBuilder builder, AbstractType<?> keyType, int maxExactBytes)
+        private Index(QueryBuilder builder, Projection projection, AbstractType<?> keyType, int maxExactBytes)
         {
             this.builder = builder;
+            this.projection = projection;
             this.keyType = keyType;
             this.maxExactBytes = maxExactBytes;
             String prefix = Strings.repeat("s", maxExactBytes - 1);
@@ -439,7 +480,21 @@ public class RandomQueriesTest
                                          "{\"$objectId\":\"0123456789abcdef01234567\"}" };
         }
 
-        private static Index random(Random random)
+        private int projectedDocuments()
+        {
+            int projected = 0;
+            for (Shard shard : shards)
+            {
+                for (Row row : shard.rows)
+                {
+                    if (row.root != null && !projection.of(row.json).equals(Projection.NONE.of(row.json)))
+                        projected++;
+                }
+            }
+            return projected;
+        }
+
+        private static Index random(Random random, boolean hasLists)
         {
             boolean isSmall = random.nextBoolean();
             DocumentLimits limits = isSmall ? DocumentLimits.builder()
@@ -460,7 +515,10 @@ public class RandomQueriesTest
                                                                 .idFormat(format(keyType));
             if (random.nextInt(4) == 0)
                 settings.vectorPaths(PathTree.of(List.of(VECTOR_PATH)));
+            Projection projection = hasLists ? Projection.random(random) : Projection.NONE;
+            settings.indexedPaths(projection.indexedPaths());
             List<String> declared = random.nextInt(3) == 0 ? someOf(random, DEDICATED) : List.of();
+            declared = declared.stream().filter(projection::hasPath).collect(Collectors.toList());
             List<SortPath> sortPaths = new ArrayList<>();
             for (String path : declared)
             {
@@ -470,7 +528,7 @@ public class RandomQueriesTest
             settings.sortPaths(sortPaths);
             DocumentSettings built = settings.build();
 
-            Index index = new Index(new QueryBuilder(built), keyType, maxExactBytes);
+            Index index = new Index(new QueryBuilder(built), projection, keyType, maxExactBytes);
             for (int i = 0; i < SHARDS; i++)
                 index.shards.add(index.shard(random, built, declared, isSmall));
             return index;
@@ -510,18 +568,20 @@ public class RandomQueriesTest
                 if (i == DOCUMENTS)
                 {
                     shard.rows.add(new Row(RowKind.RECHECKED, key, "rejected",
-                                           builder.rejected(DocumentBuilder.key(key, i), stamp(null))));
+                                           builder.rejected(DocumentBuilder.key(key, i), stamp(null)),
+                                           projection));
                 }
                 else if (i == DOCUMENTS + 1)
                 {
                     DocumentDescription placeholder = builder.placeholder(DocumentBuilder.key(key, i), null, false,
                                                                           PathIndexValues.NONE);
-                    shard.rows.add(new Row(RowKind.RECHECKED, key, "placeholder", placeholder));
+                    shard.rows.add(new Row(RowKind.RECHECKED, key, "placeholder", placeholder, projection));
                 }
                 else if (i == DOCUMENTS + 2)
                 {
                     shard.rows.add(new Row(RowKind.TOMBSTONE, key, "tombstone",
-                                           builder.tombstone(DocumentBuilder.key(key, i), stamp(null))));
+                                           builder.tombstone(DocumentBuilder.key(key, i), stamp(null)),
+                                           projection));
                 }
                 else
                 {
@@ -531,7 +591,7 @@ public class RandomQueriesTest
                     // not valid JSON is never rechecked: no filter accepts it
                     RowKind kind = DescriptionMatcher.has(document, Fields.RECHECK) ? RowKind.RECHECKED
                                                                                     : RowKind.INDEXED;
-                    shard.rows.add(new Row(kind, key, json, document));
+                    shard.rows.add(new Row(kind, key, json, document, projection));
                 }
             }
             return shard;
@@ -819,13 +879,15 @@ public class RandomQueriesTest
          * @return {@code null} when the filter is not valid, such as a literal of {@code _id} of another type
          */
         @Nullable
-        private static Parsed of(String text, AbstractType<?> keyType)
+        private static Parsed of(String text, Index index)
         {
+            AbstractType<?> keyType = index.keyType;
             try
             {
                 ByteBuffer encoded = ReplicaExpression.encode(NONCE, List.of(), utf8("{\"filter\":" + text + '}'));
                 QueryExpression expression = QueryExpressionParser.parseReplica(ReplicaExpression.decode(encoded),
-                                                                                MAX_NUMBER_LENGTH);
+                                                                                MAX_NUMBER_LENGTH,
+                                                                                index.projection.indexedPaths());
                 IdType idType = new IdType(keyType, MAX_NUMBER_LENGTH, format(keyType));
                 IdConditions ids = new IdConditions(expression, idType);
                 return new Parsed(expression.filter(), ids);
@@ -833,6 +895,103 @@ public class RandomQueriesTest
             catch (InvalidExpressionException e)
             {
                 return null;
+            }
+        }
+    }
+
+    /**
+     * The lists of the Data API, as it applies them to a document before it indexes it: written on another tree than
+     * that of the index. An entry covers what is below it, and the elements of an array are at the path of the array.
+     */
+    private static final class Projection
+    {
+        private static final Projection NONE = new Projection(false, List.of());
+        private static final ObjectMapper MAPPER = JsonMapper.builder()
+                                                             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                                                             .build();
+
+        private final boolean isAllow;
+        private final List<List<String>> entries = new ArrayList<>();
+        private final List<String> paths;
+
+        private Projection(boolean isAllow, List<String> paths)
+        {
+            this.isAllow = isAllow;
+            this.paths = paths;
+            for (String path : paths)
+                entries.add(EscapedPaths.split(path));
+        }
+
+        private static Projection random(Random random)
+        {
+            boolean isAllow = random.nextBoolean();
+            List<String> paths = new ArrayList<>();
+            int entries = isAllow ? 2 + random.nextInt(8) : random.nextInt(5);
+            for (int i = 0; i < entries; i++)
+                paths.add(PATHS[random.nextInt(PATHS.length)]);
+            return new Projection(isAllow, paths);
+        }
+
+        private IndexedPaths indexedPaths()
+        {
+            return isAllow ? IndexedPaths.only(paths) : IndexedPaths.allBut(paths);
+        }
+
+        private boolean isListed(List<String> path)
+        {
+            return entries.stream().anyMatch(entry -> entry.size() <= path.size()
+                                                      && entry.equals(path.subList(0, entry.size())));
+        }
+
+        private boolean hasPath(String escaped)
+        {
+            return isListed(EscapedPaths.split(escaped)) == isAllow;
+        }
+
+        private boolean hasPathsOf(Filter filter)
+        {
+            if (filter.kind() == Filter.Kind.CONDITION)
+            {
+                String path = ((Filter.Condition) filter).path();
+                return path.equals("_id") || hasPath(path);
+            }
+            return !(filter instanceof Filter.Group)
+                   || ((Filter.Group) filter).members().stream().allMatch(this::hasPathsOf);
+        }
+
+        private String of(String json)
+        {
+            try
+            {
+                JsonNode root = MAPPER.readTree(json);
+                project(root, List.of());
+                return MAPPER.writeValueAsString(root);
+            }
+            catch (IOException e)
+            {
+                throw new UncheckedIOException(e);
+            }
+        }
+
+        private void project(JsonNode node, List<String> path)
+        {
+            if (node.isArray())
+                node.forEach(element -> project(element, path));
+            if (!node.isObject())
+                return;
+            for (Iterator<Map.Entry<String, JsonNode>> members = node.fields(); members.hasNext();)
+            {
+                Map.Entry<String, JsonNode> member = members.next();
+                List<String> memberPath = new ArrayList<>(path);
+                memberPath.add(member.getKey());
+                boolean isListed = isListed(memberPath);
+                boolean isOnTheWay = entries.stream().anyMatch(entry -> entry.size() > memberPath.size()
+                                                                        && entry.subList(0, memberPath.size())
+                                                                                .equals(memberPath));
+                if (isAllow ? !isListed && !(isOnTheWay && member.getValue().isObject()) : isListed)
+                    members.remove();
+                else if (!isListed)
+                    project(member.getValue(), memberPath);
             }
         }
     }
@@ -845,6 +1004,8 @@ public class RandomQueriesTest
         private int cut;
         private int undecided;
         private int undecidedStrings;
+        private int refused;
+        private int projected;
 
         private void check()
         {

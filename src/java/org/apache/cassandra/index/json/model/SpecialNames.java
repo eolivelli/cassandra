@@ -53,4 +53,9 @@ public final class SpecialNames
     {
         return RESERVED_FIELDS.contains(name);
     }
+
+    static Set<String> reservedFields()
+    {
+        return RESERVED_FIELDS;
+    }
 }

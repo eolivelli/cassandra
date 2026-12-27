@@ -137,9 +137,9 @@ public final class StatementRules
     }
 
     /**
-     * Checks a new index against the other JSON indexes of its table: one document index, the column and the number
-     * of the path indexes, the sort and vector paths. {@link #validateCreateIndex} refuses the features of later
-     * releases before it gets here.
+     * Checks a new index against the other JSON indexes of its table: one document index, the column, the number
+     * and the paths of the path indexes, the sort and vector paths. {@link #validateCreateIndex} refuses the features
+     * of later releases before it gets here.
      *
      * @throws InvalidRequestException if a rule refuses the index
      */
@@ -238,6 +238,9 @@ public final class StatementRules
         if (!document.options.get("target").equals(index.options.get("target")))
             throw new InvalidRequestException("A path index must be on the column of the document index " +
                                               document.name);
+        IndexOptions options = IndexOptions.read(index.options);
+        if (options.isSortable() || options.isVectorIndex())
+            existing.options(document).checkIndexed(IndexOptions.PATH, options.path());
         int pathIndexes = existing.pathIndexes().size();
         if (pathIndexes + 1 > settings.max_path_indexes_per_table)
             throw new InvalidRequestException(String.format("The table has %d path indexes: " +

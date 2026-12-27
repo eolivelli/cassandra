@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.List;
 import javax.annotation.Nullable;
 
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.ValuePath;
 
 /**
@@ -34,6 +35,7 @@ public final class QueryExpression
     private final List<Filter.Condition> idConditions;
     private final List<ValuePath> idConditionPaths;
     private final int maxNumberLength;
+    private final IndexedPaths indexedPaths;
     @Nullable
     private final Sort sort;
     @Nullable
@@ -44,6 +46,7 @@ public final class QueryExpression
      * @param idConditions kept, and must not change
      * @param idConditionPaths the place of the operand of each of them; kept, and must not change
      * @param maxNumberLength the characters above which a number is unrepresentable, with which it was parsed
+     * @param indexedPaths those with which it was parsed
      * @param sort {@code null} when the rows are not sorted
      * @param maxCount {@code null} when a count has no maximum
      */
@@ -53,6 +56,7 @@ public final class QueryExpression
                     List<Filter.Condition> idConditions,
                     List<ValuePath> idConditionPaths,
                     int maxNumberLength,
+                    IndexedPaths indexedPaths,
                     @Nullable Sort sort,
                     @Nullable Long maxCount)
     {
@@ -62,6 +66,7 @@ public final class QueryExpression
         this.idConditions = Collections.unmodifiableList(idConditions);
         this.idConditionPaths = idConditionPaths;
         this.maxNumberLength = maxNumberLength;
+        this.indexedPaths = indexedPaths;
         this.sort = sort;
         this.maxCount = maxCount;
     }
@@ -105,6 +110,14 @@ public final class QueryExpression
     public int maxNumberLength()
     {
         return maxNumberLength;
+    }
+
+    /**
+     * @return the paths that the index has; the documents are compared without the values of the others
+     */
+    public IndexedPaths indexedPaths()
+    {
+        return indexedPaths;
     }
 
     /**

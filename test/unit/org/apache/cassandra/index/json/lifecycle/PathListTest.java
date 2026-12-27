@@ -24,6 +24,7 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
 
 import static org.apache.cassandra.index.json.lifecycle.PathList.Kind.DECLARED;
 import static org.apache.cassandra.index.json.lifecycle.PathList.Kind.PATH_INDEX;
+import static org.apache.cassandra.index.json.lifecycle.PathList.Kind.SCOPE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -103,6 +104,25 @@ public class PathListTest
         assertThat(path("$lexical").normalized()).containsExactly("$lexical");
         assertThat(path("$vector").normalized()).containsExactly("$vector");
         assertThat(path(" a.b ").escaped()).containsExactly("a.b");
+    }
+
+    @Test
+    public void testIndexedAndExcludedPaths()
+    {
+        PathList list = PathList.parse("indexed_paths", "_id, $vector, a.12.b, a.12, 0", SCOPE, 1000, 16);
+        assertThat(list.escaped()).containsExactly("_id", "$vector", "a.12.b", "a.12", "0");
+        assertThat(list.isEveryPath()).isFalse();
+        assertThat(PathList.parse("indexed_paths", " * ", SCOPE, 1000, 16).isEveryPath()).isTrue();
+        PathList star = PathList.parse("indexed_paths", "&*", SCOPE, 1000, 16);
+        assertThat(star.isEveryPath()).isFalse();
+        assertThat(star.escaped()).containsExactly("*");
+        assertRefused(SCOPE, "a, *", "accepts a star only as its only path");
+        assertRefused(SCOPE, "a.*", "accepts no wildcard");
+        assertRefused(SCOPE, "a, a", "has the path 'a' twice");
+        assertRefused(SCOPE, "_id.a", "accepts no path below _id");
+        assertRefused(SCOPE, "$vector.a", "accepts no segment that starts with $");
+        assertRefused(SCOPE, "a.$vector", "accepts no segment that starts with $");
+        assertRefused(SCOPE, "$other", "accepts no segment that starts with $");
     }
 
     @Test

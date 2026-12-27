@@ -28,6 +28,7 @@ import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.EscapedPaths;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.index.json.query.IdType;
@@ -45,6 +46,7 @@ public final class DocumentSettings
     @Nullable
     final IdType idType;
     final PathTree vectorPaths;
+    final IndexedPaths indexedPaths;
     final List<SortPath> sortPaths;
     final List<String> vectorIndexes;
     /** Of a document without a vector: a value for each of {@link #vectorIndexes}, in the same order. */
@@ -59,6 +61,7 @@ public final class DocumentSettings
         idType = builder.idType == null ? null : new IdType(builder.idType, limits.maxNumberLength,
                                                                 builder.idFormat);
         vectorPaths = builder.vectorPaths;
+        indexedPaths = builder.indexedPaths;
         sortPaths = List.copyOf(builder.sortPaths);
         vectorIndexes = List.copyOf(builder.vectorIndexes);
         List<FieldValue> values = new ArrayList<>(vectorIndexes.size());
@@ -105,6 +108,7 @@ public final class DocumentSettings
         private AbstractType<?> idType;
         private IdFormat idFormat = IdFormat.CQL;
         private PathTree vectorPaths = PathTree.EMPTY;
+        private IndexedPaths indexedPaths = IndexedPaths.EVERYTHING;
         private List<SortPath> sortPaths = List.of();
         private List<String> vectorIndexes = List.of();
 
@@ -150,6 +154,13 @@ public final class DocumentSettings
         public Builder vectorPaths(PathTree paths)
         {
             vectorPaths = paths;
+            return this;
+        }
+
+        /** The paths that are indexed; the sort paths are among them. */
+        public Builder indexedPaths(IndexedPaths paths)
+        {
+            indexedPaths = paths;
             return this;
         }
 

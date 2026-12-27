@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import com.google.common.base.Strings;
 import org.junit.Test;
 
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.PathTree;
 
@@ -584,6 +585,46 @@ public class QueryExpressionParserTest
     }
 
     @Test
+    public void testPathsThatAreNotIndexed() throws Exception
+    {
+        IndexedPaths others = IndexedPaths.allBut(List.of("a.b", "c"));
+        for (String filter : List.of("{\"a.b\": 1}", "{\"a.b.x\": 1}", "{\"c\": {\"$exists\": true}}",
+                                     "{\"c\": {\"$size\": 0}}", "{\"c\": {\"$in\": []}}", "{\"$or\": [{}, {\"c\": 1}]}",
+                                     "{\"$not\": {\"c\": 1}}",
+                                     "{\"a.0.b\": 1}", "{\"c.0\": 1}"))
+        {
+            assertThatThrownBy(() -> parse(filter, others)).as(filter).isInstanceOf(InvalidExpressionException.class)
+                                                           .hasMessageStartingWith("Path that is not indexed, at ");
+        }
+        for (String filter : List.of("{\"a\": {\"x\": 1}}", "{\"a\": {}}", "{\"a\": {\"$in\": [{\"x\": {\"b\": 1}}]}}",
+                                     "{\"_id\": 1}", "{\"a.x\": {\"b\": 1}}", "{\"x\": {\"c\": 1}}"))
+            assertThat(parse(filter, others).indexedPaths()).isSameAs(others);
+        assertThatThrownBy(() -> parse("{\"a\": {\"$in\": [1, {\"x\": 1, \"b\": 2}]}}", others))
+        .hasMessage("Member that is not indexed, at path 'filter.a.$in.1.b'");
+        assertThatThrownBy(() -> parse("{\"a\": [[{\"b\": 2}]]}", others))
+        .hasMessage("Member that is not indexed, at path 'filter.a.0.0.b'");
+        assertThatThrownBy(() -> parse("{\"a.0\": {\"b\": 2}}", others))
+        .hasMessage("Member that is not indexed, at path 'filter.a&.0.b'");
+
+        IndexedPaths some = IndexedPaths.only(List.of("a.b"));
+        assertThat(parse("{\"a.b\": {\"x\": 1}}", some)).isNotNull();
+        for (String filter : List.of("{\"a\": {\"b\": 1}}", "{\"a\": {\"$exists\": true}}", "{\"x\": 1}",
+                                     "{\"a.0.b\": 1}"))
+            assertThatThrownBy(() -> parse(filter, some)).as(filter).hasMessageStartingWith("Path that is not indexed");
+
+        ByteBuffer sort = utf8("{\"sort\": {\"x\": 1}}");
+        assertThatThrownBy(() -> QueryExpressionParser.parseStatement(sort, MAX_NUMBER_LENGTH, VECTORS, some,
+                                                                      FilterLimits.builder().build()))
+        .hasMessage("Path that is not indexed, at path 'sort.x'");
+    }
+
+    private static QueryExpression parse(String filter, IndexedPaths indexedPaths) throws InvalidExpressionException
+    {
+        return QueryExpressionParser.parseStatement(utf8("{\"filter\": " + filter + '}'), MAX_NUMBER_LENGTH, VECTORS,
+                                                    indexedPaths, FilterLimits.builder().build());
+    }
+
+    @Test
     public void testMaxObjects() throws Exception
     {
         FilterLimits.Builder limits = FilterLimits.builder().maxObjects(3);
@@ -811,7 +852,8 @@ public class QueryExpressionParserTest
     private static QueryExpression parseReplica(String expression) throws InvalidExpressionException
     {
         ByteBuffer value = ReplicaExpression.encode(NONCE, List.of(), utf8(expression));
-        return QueryExpressionParser.parseReplica(ReplicaExpression.decode(value), MAX_NUMBER_LENGTH);
+        return QueryExpressionParser.parseReplica(ReplicaExpression.decode(value), MAX_NUMBER_LENGTH,
+                                                  IndexedPaths.EVERYTHING);
     }
 
     private static QueryExpression parse(String expression) throws InvalidExpressionException
@@ -821,12 +863,13 @@ public class QueryExpressionParserTest
 
     private static QueryExpression parse(String expression, FilterLimits limits) throws InvalidExpressionException
     {
-        return QueryExpressionParser.parseStatement(utf8(expression), MAX_NUMBER_LENGTH, VECTORS, limits);
+        return QueryExpressionParser.parseStatement(utf8(expression), MAX_NUMBER_LENGTH, VECTORS,
+                                                    IndexedPaths.EVERYTHING, limits);
     }
 
     private static QueryExpression parse(ByteBuffer expression) throws InvalidExpressionException
     {
-        return QueryExpressionParser.parseStatement(expression, MAX_NUMBER_LENGTH, VECTORS,
+        return QueryExpressionParser.parseStatement(expression, MAX_NUMBER_LENGTH, VECTORS, IndexedPaths.EVERYTHING,
                                                     FilterLimits.builder().build());
     }
 

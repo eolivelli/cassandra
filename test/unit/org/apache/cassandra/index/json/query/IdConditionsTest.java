@@ -65,6 +65,7 @@ import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UUIDType;
 import org.apache.cassandra.db.marshal.UserType;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.JsonValue.Kind;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -839,7 +840,7 @@ public class IdConditionsTest
     private static QueryExpression parse(String filter) throws InvalidExpressionException
     {
         ByteBuffer text = ByteBuffer.wrap(("{\"filter\":" + filter + '}').getBytes(StandardCharsets.UTF_8));
-        return QueryExpressionParser.parseStatement(text, MAX_NUMBER_LENGTH, PathTree.EMPTY,
+        return QueryExpressionParser.parseStatement(text, MAX_NUMBER_LENGTH, PathTree.EMPTY, IndexedPaths.EVERYTHING,
                                                     FilterLimits.builder().build());
     }
 

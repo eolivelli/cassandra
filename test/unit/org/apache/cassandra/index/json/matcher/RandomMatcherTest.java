@@ -52,6 +52,7 @@ import org.apache.cassandra.db.marshal.TimeUUIDType;
 import org.apache.cassandra.db.marshal.TimestampType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UUIDType;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.JsonValue;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.query.FilterLimits;
@@ -236,7 +237,8 @@ public class RandomMatcherTest
         ByteBuffer text = Matchers.utf8("{\"filter\":{\"_id\":" + literal + "}}");
         FilterLimits limits = FilterLimits.builder().build();
         QueryExpression expression = QueryExpressionParser.parseStatement(text, Matchers.MAX_NUMBER_LENGTH,
-                                                                          PathTree.EMPTY, limits);
+                                                                          PathTree.EMPTY,
+                                                                          IndexedPaths.EVERYTHING, limits);
         IdConditions conditions = new IdConditions(expression, new IdType(type, Matchers.MAX_NUMBER_LENGTH));
         ByteBuffer key = conditions.restriction().iterator().next();
         byte[] bytes = new byte[key.remaining()];

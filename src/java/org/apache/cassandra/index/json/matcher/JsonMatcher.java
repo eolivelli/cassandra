@@ -26,6 +26,7 @@ import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.model.DocumentParser;
+import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.InvalidJsonException;
 import org.apache.cassandra.index.json.model.JsonValue.Kind;
 import org.apache.cassandra.index.json.model.JsonValue.ObjectValue;
@@ -40,9 +41,10 @@ import org.apache.cassandra.index.json.query.Operator;
  * Tells whether a row, as it is stored, satisfies the filter of a query. It defines the result of a query: the index
  * only gives the rows to test.
  * <p>
- * Of the limits of the index only the length of a number has an effect: a stored document over the others is matched as
- * a whole. A row whose document is null or not a valid one matches no filter, whatever the filter says of its key. The
- * text is parsed into a tree only when a condition reads a value of the document.
+ * A value that is excluded from the index is one that the document does not have. Of the limits of the index only the
+ * length of a number has an effect: a stored document over the others is matched as a whole. A row whose document is
+ * null or not a valid one matches no filter, whatever the filter says of its key. The text is parsed into a tree only
+ * when a condition reads a value of the document.
  * <p>
  * Immutable, and safe to share between threads.
  */
@@ -50,15 +52,17 @@ public final class JsonMatcher
 {
     private final Test filter;
     private final int maxNumberLength;
+    private final IndexedPaths indexedPaths;
 
     /**
      * @param idConditions those of the expression to match, which hold it and the type of the partition key; the
-     * numbers of the documents have the length limit of the expression
+     * numbers of the documents have the length limit of the expression, and their values the paths that it has indexed
      */
     public JsonMatcher(IdConditions idConditions)
     {
         this.filter = test(idConditions.expression().filter(), idConditions, idConditions.type());
         this.maxNumberLength = idConditions.expression().maxNumberLength();
+        this.indexedPaths = idConditions.expression().indexedPaths();
     }
 
     /**
@@ -74,7 +78,7 @@ public final class JsonMatcher
     {
         if (document == null)
             return false;
-        Row row = new Row(key, document, maxNumberLength, stopped);
+        Row row = new Row(key, document, maxNumberLength, indexedPaths, stopped);
         // a filter that did not look at the document says nothing of its validity
         return filter.matches(row) && row.isValid();
     }
@@ -134,6 +138,7 @@ public final class JsonMatcher
         private final ByteBuffer key;
         private final ByteBuffer text;
         private final int maxNumberLength;
+        private final IndexedPaths indexedPaths;
         private final BooleanSupplier stopped;
         private boolean isParsed;
         @Nullable
@@ -141,11 +146,16 @@ public final class JsonMatcher
         @Nullable
         private IdValue id;
 
-        private Row(ByteBuffer key, ByteBuffer text, int maxNumberLength, BooleanSupplier stopped)
+        private Row(ByteBuffer key,
+                    ByteBuffer text,
+                    int maxNumberLength,
+                    IndexedPaths indexedPaths,
+                    BooleanSupplier stopped)
         {
             this.key = key;
             this.text = text;
             this.maxNumberLength = maxNumberLength;
+            this.indexedPaths = indexedPaths;
             this.stopped = stopped;
         }
 
@@ -183,7 +193,8 @@ public final class JsonMatcher
                 isParsed = true;
                 try
                 {
-                    document = DocumentParser.parse(text, maxNumberLength, DocumentParser.UNLIMITED_VALUES).root();
+                    document = DocumentParser.parse(text, maxNumberLength, DocumentParser.UNLIMITED_VALUES,
+                                                    indexedPaths).root();
                 }
                 catch (InvalidJsonException e)
                 {
