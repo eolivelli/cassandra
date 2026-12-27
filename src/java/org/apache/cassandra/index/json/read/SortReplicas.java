@@ -74,10 +74,23 @@ final class SortReplicas implements SortMerge.Replicas
         /**
          * The replica is the last choice for other tokens from now on. One that refused a copy gets no other copy, but
          * can be asked for the same tokens once they are needed.
-         *
-         * @param reason null when it did not fail, others were faster
          */
-        void failed(Request request, @Nullable RequestFailureReason reason);
+        void failed(Request request, RequestFailureReason reason);
+
+        /**
+         * Others were faster than the replica, which is the last choice for other tokens from now on.
+         *
+         * @param tokens those that it could still be asked for, with {@link #releaseBeaten}
+         */
+        void beaten(Request request, TokenIntervals tokens);
+
+        /**
+         * Takes back the tokens for which others were faster, in this search or in an earlier one of the query, from
+         * the replicas that can take the place of the one of the request.
+         *
+         * @return whether some replica can be asked for some of the tokens again
+         */
+        boolean releaseBeaten(Request request, TokenIntervals tokens);
 
         /**
          * Tells which tokens the replica left out, and why.
@@ -98,11 +111,18 @@ final class SortReplicas implements SortMerge.Replicas
                               Set<InetAddressAndPort> avoided);
 
         /**
-         * As {@link #replace}, and what is left goes to replicas that said that their index may lack a few rows of it.
+         * As {@link #replace}, some time after replicas refused copies: these are asked too, with requests that wait
+         * until there is room.
          */
         @Nullable
-        List<Request> replaceIncomplete(Request request, TokenIntervals tokens, RequestFailureReason reason,
-                                        boolean areCopies);
+        List<Request> replaceRefused(Request request, TokenIntervals tokens, RequestFailureReason reason);
+
+        /**
+         * As {@link #replaceRefused}, and what is left goes to replicas that said that their index may lack a few rows
+         * of it.
+         */
+        @Nullable
+        List<Request> replaceIncomplete(Request request, TokenIntervals tokens, RequestFailureReason reason);
 
         /**
          * Takes tokens back that the methods above gave to a request, whose answer is not used.
@@ -126,7 +146,7 @@ final class SortReplicas implements SortMerge.Replicas
         final boolean acceptIncomplete;
         /** Whether it takes the place of another one that a {@link Transport} waited for. */
         final boolean isSubstitute;
-        /** Whether it was made while another replica could still answer for its tokens. */
+        /** Whether another replica may still answer for its tokens: one that has no room at once refuses it. */
         final boolean isCopy;
         /** Whether it took the place of a replica that had no room for it. */
         final boolean isAfterOverload;
@@ -212,6 +232,9 @@ final class SortReplicas implements SortMerge.Replicas
         private final Map<InetAddressAndPort, TokenIntervals> incomplete = new HashMap<>();
         /** Those of them that it was asked for again. */
         private final Map<InetAddressAndPort, TokenIntervals> givenIncomplete = new HashMap<>();
+        /** The given tokens that others were faster for. */
+        private final Map<InetAddressAndPort, TokenIntervals> beaten = new HashMap<>();
+        private final Map<InetAddressAndPort, TokenIntervals> beatenIncomplete = new HashMap<>();
 
         /**
          * @param copies how many of the candidates search each token
@@ -689,16 +712,56 @@ final class SortReplicas implements SortMerge.Replicas
         private final Set<InetAddressAndPort> busy = new HashSet<>();
 
         @Override
-        public void failed(Request request, @Nullable RequestFailureReason reason)
+        public void failed(Request request, RequestFailureReason reason)
         {
             failed.add(request.endpoint);
-            if (reason != null)
-                failures.put(request.endpoint, reason);
+            failures.put(request.endpoint, reason);
             if (request.isCopy && reason == RequestFailureReason.INDEX_OVERLOADED)
             {
                 busy.add(request.endpoint);
                 discard(request, request.tokens);
             }
+        }
+
+        @Override
+        public void beaten(Request request, TokenIntervals tokens)
+        {
+            failed.add(request.endpoint);
+            for (RingRange range : rangesOf(request.endpoint))
+            {
+                TokenIntervals part = ReadRanges.intersection(range.tokens, tokens);
+                if (!part.intervals().isEmpty())
+                    (request.acceptIncomplete ? range.beatenIncomplete : range.beaten)
+                    .merge(request.endpoint, part, SortReplicas::union);
+            }
+        }
+
+        @Override
+        public boolean releaseBeaten(Request request, TokenIntervals tokens)
+        {
+            boolean isAnyReleased = false;
+            for (RingRange range : rangesOf(request.endpoint))
+            {
+                TokenIntervals part = ReadRanges.intersection(range.tokens, tokens);
+                isAnyReleased |= release(range.beaten, part, false);
+                isAnyReleased |= release(range.beatenIncomplete, part, true);
+            }
+            return isAnyReleased;
+        }
+
+        private boolean release(Map<InetAddressAndPort, TokenIntervals> beaten, TokenIntervals tokens,
+                                boolean areIncomplete)
+        {
+            boolean isAnyReleased = false;
+            for (InetAddressAndPort endpoint : List.copyOf(beaten.keySet()))
+            {
+                TokenIntervals released = ReadRanges.intersection(beaten.get(endpoint), tokens);
+                if (released.intervals().isEmpty())
+                    continue;
+                takeBack(endpoint, released, areIncomplete);
+                isAnyReleased = true;
+            }
+            return isAnyReleased;
         }
 
         @Override
@@ -717,10 +780,20 @@ final class SortReplicas implements SortMerge.Replicas
 
         @Override
         @Nullable
-        public List<Request> replaceIncomplete(Request request, TokenIntervals tokens, RequestFailureReason reason,
-                                               boolean areCopies)
+        public List<Request> replaceRefused(Request request, TokenIntervals tokens, RequestFailureReason reason)
         {
-            return replace(request, tokens, reason, areCopies, Set.of(), true);
+            List<Request> requests = replace(request, tokens, reason, false, Set.of(), false);
+            // they may have room for the copies that these requests need in turn
+            if (requests != null)
+                busy.clear();
+            return requests;
+        }
+
+        @Override
+        @Nullable
+        public List<Request> replaceIncomplete(Request request, TokenIntervals tokens, RequestFailureReason reason)
+        {
+            return replace(request, tokens, reason, false, Set.of(), true);
         }
 
         @Nullable
@@ -773,6 +846,8 @@ final class SortReplicas implements SortMerge.Replicas
                 TokenIntervals part = ReadRanges.intersection(range.tokens, tokens);
                 (areIncomplete ? range.givenIncomplete : range.given)
                 .computeIfPresent(endpoint, (e, given) -> ReadRanges.difference(given, part));
+                (areIncomplete ? range.beatenIncomplete : range.beaten)
+                .computeIfPresent(endpoint, (e, beaten) -> ReadRanges.difference(beaten, part));
             }
         }
 

@@ -495,7 +495,8 @@ such entry, and a count reads only the rows of the documents that the index cann
   ranges, and the documents that one replica cannot sort differ after a crash or an import, so the coordinator of a sort
   has this rule of its own. When no replica is left the query fails with the reason of each, never with a short page.
   One that failed for other ranges is asked last. As soon as nobody is left for some ranges the query fails, also when
-  another replica is still silent; at the deadline the failure of a replica is reported before the silence of another.
+  another replica is still silent; at the deadline the failure of a replica is reported before the silence of another,
+  so the client of a count is then not told to raise `aggregation_timeout`.
 - **A replica that does not answer or fails**, as built for sorts and counts. When the failure detector marks it down,
   or it fails, others get its ranges at once, while the rest of the statement goes on. When it is only slow, by the
   rule of the table below, others get them too and **it goes on beside them**: what is used is its answer, or those of
@@ -503,18 +504,23 @@ such entry, and a count reads only the rows of the documents that the index cann
   kept. A replica that takes the place of another is replaced by the same rules, while one is left that did not have
   the ranges. The statement holds its thread and its place in `search_max_statements` until its end.
   - An answer of the slow replica that leaves out some ranges is kept aside while the others work. It is used, and only
-    what it leaves out is searched again, once they cannot complete theirs.
-  - When only replicas with incomplete ranges are left beside a silent one, one of them searches these ranges after the
-    time of another slow attempt, and the client is warned.
+    what it leaves out is searched again, once they cannot complete theirs: for some ranges nobody is left, or only a
+    copy that is slow itself and that no other replica can help.
+  - When only replicas with incomplete ranges are left beside a slow one, one of them searches these ranges after the
+    time of another slow attempt, but not before a third of the time that the statement had left, since a replica that
+    has them complete can be a little slow, and not later than two thirds. The client is warned.
   - The ranges of an overloaded replica go at once to one that owes no answer. The others can refuse too, so they get
     them only after `search_queue_timeout`, if they have not answered by then.
   - A request that is a copy, as the replica it helps may still answer, is refused by a node that has no place for
     another count at that moment. So copies wait in no queue, and do not push the first requests out of it. The time
     that a replica has a count in its queue is not known to the coordinator, and makes it slow. A replica that refused a
-    copy can be asked for the same ranges again when no other answer is to come.
+    copy is asked for the same ranges once more, with a request that waits for a place: at once when no other answer is
+    to come, and after the time of another slow attempt when the replica that it helps has still not answered. This
+    comes before a replica whose ranges are incomplete.
   - When several replicas search each range and one of them fails, the last replica left for its ranges can be a copy
-    that helps a slow one, or the slow one that its copy has beaten. It is asked for the ranges of the failed one, and
-    the slow one goes on without its copy.
+    that helps a slow one, or a slow one that its copy has beaten, for this request or an earlier one of the page. It is
+    asked for the ranges of the failed one, and the slow one goes on without its copy. One that was beaten also helps
+    a replica that is only slow. A replica whose ranges are incomplete comes before a copy that is still at work.
   - Each copy may send half as many bytes as the request it helps, so the answers held together stay within what is left
     of `search_merge_space`.
 - **A ring that changes.** The page is read again when the ring that the coordinator knows changed meanwhile, whether the

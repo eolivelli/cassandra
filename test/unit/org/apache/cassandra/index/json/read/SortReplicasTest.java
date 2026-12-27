@@ -385,20 +385,20 @@ public class SortReplicasTest
         TokenIntervals lacking = TokenIntervals.of(3, 5);
         SortAnswer incomplete = answer(List.of(), null, reports(lacking, SortAnswer.Reason.INCOMPLETE), List.of());
         run(replicas(List.of(range(0, 9, 1, A, B)), request -> {
-            assertThat(replacements.replaceIncomplete(request, tokens, TIMEOUT, true))
+            assertThat(replacements.replaceIncomplete(request, tokens, TIMEOUT))
             .extracting(other -> other.acceptIncomplete).containsExactly(false);
             replacements.answered(request, incomplete);
             replacements.answered(request, incomplete);
             assertThat(replacements.replace(request, lacking, INDEX_RANGE_INCOMPLETE, true, Set.of())).isNull();
             List<SortReplicas.Request> again =
-                replacements.replaceIncomplete(request, lacking, INDEX_RANGE_INCOMPLETE, true);
+                replacements.replaceIncomplete(request, lacking, INDEX_RANGE_INCOMPLETE);
             assertThat(again).hasSize(1);
             assertThat(again.get(0).endpoint).isEqualTo(A);
             assertThat(again.get(0).tokens).isEqualTo(lacking);
             assertThat(again.get(0).acceptIncomplete).isTrue();
-            assertThat(replacements.replaceIncomplete(request, lacking, INDEX_RANGE_INCOMPLETE, true)).isNull();
+            assertThat(replacements.replaceIncomplete(request, lacking, INDEX_RANGE_INCOMPLETE)).isNull();
             replacements.discard(again.get(0), lacking);
-            assertThat(replacements.replaceIncomplete(request, lacking, INDEX_RANGE_INCOMPLETE, true)).hasSize(1);
+            assertThat(replacements.replaceIncomplete(request, lacking, INDEX_RANGE_INCOMPLETE)).hasSize(1);
             return null;
         }));
     }

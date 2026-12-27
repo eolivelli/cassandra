@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.read;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
@@ -86,6 +88,8 @@ public class ReplicaRequestsTest extends CQLTester
     private final List<SortReplicas.Request> sent = new CopyOnWriteArrayList<>();
     private final Set<InetAddressAndPort> cancelled = ConcurrentHashMap.newKeySet();
     private final Map<InetAddressAndPort, Long> cancelledAt = new ConcurrentHashMap<>();
+    /** The last answer of each node. */
+    private final Map<InetAddressAndPort, WeakReference<SortAnswer>> answers = new ConcurrentHashMap<>();
     private ScheduledExecutorService executor;
     private StorageCompatibilityMode mode;
     private boolean allowCreate;
@@ -143,13 +147,20 @@ public class ReplicaRequestsTest extends CQLTester
 
     private static final class Node
     {
-        int millis;
+        volatile int millis;
         @Nullable
         RequestFailureReason failure;
         TokenIntervals lacking = TokenIntervals.NONE;
         SortAnswer.Reason reason = SortAnswer.Reason.NOT_INDEXED;
-        boolean refusesCopies;
+        volatile boolean refusesCopies;
         volatile boolean isDown;
+
+        @Override
+        public String toString()
+        {
+            return "after " + millis + " ms, failure " + failure + ", without " + lacking.intervals() + ' ' + reason +
+                   (refusesCopies ? ", refuses copies" : "");
+        }
 
         SortReplicas.Answer answer(SortReplicas.Request request)
         {
@@ -174,7 +185,7 @@ public class ReplicaRequestsTest extends CQLTester
         final long deadline;
         final Map<TimeUUID, SortReplicas.Request> byId = new ConcurrentHashMap<>();
         /** The tokens that each answer has. */
-        final Map<SortAnswer, TokenIntervals> tokens = Collections.synchronizedMap(new HashMap<>());
+        final Map<SortAnswer, TokenIntervals> tokens = Collections.synchronizedMap(new WeakHashMap<>());
         @Nullable
         Predicate<List<SortAnswer>> isEnough;
         /** Of each request. */
@@ -221,6 +232,7 @@ public class ReplicaRequestsTest extends CQLTester
                 tokens.put(answer.answer, answer.answer.excluded.isEmpty()
                                           ? request.tokens
                                           : ReadRanges.difference(request.tokens, node.lacking));
+                answers.put(endpoint, new WeakReference<>(answer.answer));
                 reply.answer(answer.answer);
             };
             if (node.millis == 0 || answer.failure == INDEX_OVERLOADED && node.refusesCopies)
@@ -545,7 +557,8 @@ public class ReplicaRequestsTest extends CQLTester
     @Test
     public void copiesThatAreRefused()
     {
-        nodes.get(A).millis = 800;
+        settings().search_move_after = new DurationSpec.LongMillisecondsBound("600ms");
+        nodes.get(A).millis = 900;
         nodes.get(B).refusesCopies = true;
         nodes.get(C).refusesCopies = true;
         new Statement(10_000).run(range(TokenIntervals.ALL, A, B, C));
@@ -600,59 +613,224 @@ public class ReplicaRequestsTest extends CQLTester
         assertThat(cancelled).containsExactly(C);
     }
 
-    /** Every token once, or an error when no replica of some token can answer. */
+    /** Nobody can help the silent copy: the answer that lacks some tokens is used, and only those are asked again. */
+    @Test
+    public void answerWithoutSomeTokensBesideASilentCopy()
+    {
+        nodes.get(A).millis = 300;
+        nodes.get(A).lacking = TokenIntervals.of(0, 100);
+        nodes.get(B).millis = NEVER;
+        nodes.get(C).lacking = TokenIntervals.of(-100, -1);
+        assertThat(millisOf(() -> new Statement(6000).run(range(TokenIntervals.ALL, A, B, C)))).isLessThan(5000);
+        assertThat(asked()).startsWith(A, B, C).endsWith(C);
+        assertThat(sent.get(sent.size() - 1).tokens).isEqualTo(TokenIntervals.of(0, 100));
+    }
+
+    /** They had no room for a moment: once the first one is late, they are asked again and wait for a place. */
+    @Test
+    public void silentReplicaBesideOnesThatRefuseCopies()
+    {
+        nodes.get(A).millis = NEVER;
+        nodes.get(B).refusesCopies = true;
+        nodes.get(C).refusesCopies = true;
+        assertThat(millisOf(() -> new Statement(6000).run(range(TokenIntervals.ALL, A, B, C)))).isLessThan(5000);
+        assertThat(asked()).containsExactly(A, B, C, B);
+        assertThat(sent.get(3).isCopy).isFalse();
+
+        // the one that lets it wait does not answer: another one gets a copy, then a request that waits
+        sent.clear();
+        settings().search_move_after = new DurationSpec.LongMillisecondsBound("1s");
+        executor.schedule(() -> nodes.get(B).millis = NEVER, 1500, TimeUnit.MILLISECONDS);
+        new Statement(9000).run(range(TokenIntervals.ALL, A, B, C));
+        assertThat(asked()).containsExactly(A, B, C, B, C, C);
+        assertThat(sent).extracting(request -> request.isCopy).containsExactly(false, true, true, false, true, false);
+    }
+
+    /** Its rows are complete, those of the other one are not. */
+    @Test
+    public void refusedCopyBesideAnIncompleteReplica()
+    {
+        nodes.get(A).millis = NEVER;
+        nodes.get(B).refusesCopies = true;
+        nodes.get(C).lacking = TokenIntervals.of(0, 100);
+        nodes.get(C).reason = SortAnswer.Reason.INCOMPLETE;
+        Statement statement = new Statement(6000);
+        statement.run(range(TokenIntervals.ALL, A, B, C));
+        assertThat(statement.lacksRows).isFalse();
+        assertThat(asked()).containsExactly(A, B, C, B);
+    }
+
+    /** By the time of the other answers it is slow at once, but it is worth the wait: the client gets no warning. */
+    @Test
+    public void slowReplicaBesideAnIncompleteOne()
+    {
+        nodes.get(A).millis = 600;
+        nodes.get(B).lacking = TokenIntervals.of(-100, -1);
+        nodes.get(B).reason = SortAnswer.Reason.INCOMPLETE;
+        Statement statement = new Statement(9000);
+        assertThat(millisOf(() -> statement.run(range(LOW, A, B), range(HIGH, D)))).isLessThan(3000);
+        assertThat(statement.lacksRows).isFalse();
+        assertThat(asked()).containsExactly(A, D, B);
+    }
+
+    private static SortReplicas.RingRange twice(TokenIntervals tokens, InetAddressAndPort... candidates)
+    {
+        return new SortReplicas.RingRange(tokens, List.of(candidates), 2);
+    }
+
+    /**
+     * The one that is left helps a replica whose answer lacks some tokens, which is used then. Two replicas search each
+     * token.
+     */
+    @Test
+    public void nodeThatGoesDownBesideAnAnswerWithoutSomeTokens()
+    {
+        nodes.get(B).millis = 500;
+        nodes.get(B).lacking = TokenIntervals.of(-100, -1);
+        nodes.get(C).millis = NEVER;
+        nodes.get(D).millis = 1200;
+        for (SortAnswer.Reason reason : List.of(SortAnswer.Reason.INCOMPLETE, SortAnswer.Reason.NOT_INDEXED))
+        {
+            sent.clear();
+            nodes.get(B).reason = reason;
+            nodes.get(C).isDown = false;
+            executor.schedule(() -> nodes.get(C).isDown = true, 800, TimeUnit.MILLISECONDS);
+            Statement statement = new Statement(60_000);
+            if (reason == SortAnswer.Reason.INCOMPLETE)
+                statement.run(2, twice(TokenIntervals.ALL, B, C, D));
+            else
+                statement.run(2, twice(LOW, B, C, D, A), twice(HIGH, B, C, D));
+            assertThat(statement.lacksRows).isEqualTo(reason == SortAnswer.Reason.INCOMPLETE);
+        }
+    }
+
+    /** The slow one that lost against its copy can still answer in place of the one that is silent. */
+    @Test
+    public void silentReplicaBesideABeatenOne()
+    {
+        nodes.get(B).millis = 250;
+        nodes.get(C).millis = NEVER;
+        assertThat(millisOf(() -> new Statement(6000).run(2, twice(TokenIntervals.ALL, B, C, D)))).isLessThan(5000);
+        assertThat(asked()).containsExactly(B, C, D, B);
+    }
+
+    @Test
+    public void nodeThatGoesDownAfterTheRequestThatAnotherOneLost()
+    {
+        nodes.get(B).millis = 1000;
+        SortReplicas replicas = new SortReplicas(List.of(twice(TokenIntervals.ALL, B, C, D)), null,
+                                                 ConsistencyLevel.ONE, A, e -> true, new Statement(60_000));
+        assertThat(replicas.start()).hasSize(2);
+        assertThat(replicas.search(List.of(SortMerge.Request.whole(0), SortMerge.Request.whole(1))).added).hasSize(1);
+        assertThat(replicas.search(List.of(SortMerge.Request.whole(2))).answers.get(0)).isNotNull();
+        assertThat(asked()).containsExactly(B, C, D);
+        nodes.get(C).isDown = true;
+        nodes.get(C).millis = NEVER;
+        assertThat(replicas.search(List.of(SortMerge.Request.whole(1))).added).hasSize(1);
+        assertThat(asked()).containsExactly(B, C, D, C, B);
+    }
+
+    @Test
+    public void answerThatIsNotUsedIsFreed() throws Exception
+    {
+        nodes.get(A).millis = 400;
+        nodes.get(A).lacking = TokenIntervals.of(-100, -1);
+        nodes.get(B).millis = 700;
+        nodes.get(C).millis = NEVER;
+        settings().search_max_moved = 3;
+        List<InetAddressAndPort> freed = new CopyOnWriteArrayList<>();
+        Statement statement = new Statement(60_000);
+        // the search goes on until the answer of A is freed
+        statement.isEnough = received -> {
+            if (received.isEmpty() || !answers.containsKey(B))
+                return false;
+            System.gc();
+            for (InetAddressAndPort endpoint : List.of(A, B))
+            {
+                if (answers.get(endpoint).get() == null)
+                    freed.add(endpoint);
+            }
+            return !freed.isEmpty();
+        };
+        assertThat(millisOf(() -> statement.run(range(LOW, A, B), range(HIGH, C)))).isLessThan(30_000);
+        assertThat(asked()).startsWith(A, C, B);
+        assertThat(freed).containsExactly(A);
+    }
+
+    /**
+     * Every token as often as it is asked for when the nodes that answer have it, one of them silent or none, and an
+     * error otherwise.
+     */
     @Test
     public void randomNodes()
     {
-        Random random = new Random(1);
-        List<InetAddressAndPort> endpoints = new ArrayList<>(List.of(A, B, C, D));
         settings().search_move_after = new DurationSpec.LongMillisecondsBound("20ms");
-        int complete = 0;
-        for (int i = 0; i < 150; i++)
+        for (int copies = 1; copies <= 2; copies++)
         {
-            for (Node node : nodes.values())
-            {
-                node.millis = random.nextInt(8) == 0 ? NEVER : random.nextInt(3) == 0 ? random.nextInt(250) : 0;
-                node.failure = random.nextInt(5) == 0 ? INDEX_NOT_AVAILABLE : null;
-                long first = random.nextLong();
-                node.lacking = random.nextInt(3) == 0
-                               ? TokenIntervals.of(first, first + (Long.MAX_VALUE - Math.max(0, first)) / 2)
-                               : TokenIntervals.NONE;
-                node.reason = random.nextBoolean() ? SortAnswer.Reason.NOT_INDEXED : SortAnswer.Reason.INCOMPLETE;
-                node.refusesCopies = random.nextInt(4) == 0;
-            }
-            SortReplicas.RingRange[] ring = new SortReplicas.RingRange[4];
-            boolean[] canAnswer = new boolean[]{ true };
-            for (int r = 0; r < ring.length; r++)
-            {
-                Collections.shuffle(endpoints, random);
-                TokenIntervals tokens = TokenIntervals.of(Long.MIN_VALUE + (r * (1L << 62)),
-                                                          Long.MIN_VALUE + (r * (1L << 62)) + (1L << 62) - 1);
-                List<InetAddressAndPort> candidates = new ArrayList<>(endpoints.subList(0, 3));
-                ring[r] = new SortReplicas.RingRange(tokens, candidates, 1);
-                TokenIntervals left = tokens;
-                for (InetAddressAndPort candidate : candidates)
-                {
-                    Node node = nodes.get(candidate);
-                    if (node.failure == null && node.millis != NEVER)
-                        left = node.reason == SortAnswer.Reason.INCOMPLETE
-                               ? TokenIntervals.NONE
-                               : ReadRanges.intersection(left, node.lacking);
-                }
-                canAnswer[0] &= left.intervals().isEmpty();
-            }
-            try
-            {
-                new Statement(1500).run(ring);
-                complete++;
-                assertThat(canAnswer[0]).as("run %d", i).isTrue();
-            }
-            catch (ReadFailureException | ReadTimeoutException e)
-            {
-                boolean isBlocked = nodes.values().stream().filter(node -> node.millis == NEVER).count() > 0;
-                assertThat(!canAnswer[0] || isBlocked).as("run %d", i).isTrue();
-            }
+            Random random = new Random(copies);
+            int complete = 0;
+            for (int i = 0; i < 50; i++)
+                complete += isComplete(random, copies, i) ? 1 : 0;
+            assertThat(complete).isBetween(10, 48);
         }
-        assertThat(complete).isGreaterThan(60);
+    }
+
+    private boolean isComplete(Random random, int copies, int run)
+    {
+        List<InetAddressAndPort> endpoints = new ArrayList<>(List.of(A, B, C, D));
+        for (Node node : nodes.values())
+        {
+            node.millis = random.nextInt(3) == 0 ? random.nextInt(250) : 0;
+            node.failure = random.nextInt(6) == 0 ? INDEX_NOT_AVAILABLE : null;
+            long first = random.nextLong();
+            node.lacking = random.nextInt(3) == 0
+                           ? TokenIntervals.of(first, first + (Long.MAX_VALUE - Math.max(0, first)) / 2)
+                           : TokenIntervals.NONE;
+            node.reason = random.nextBoolean() ? SortAnswer.Reason.NOT_INDEXED : SortAnswer.Reason.INCOMPLETE;
+            node.refusesCopies = random.nextInt(4) == 0;
+        }
+        if (random.nextInt(3) == 0)
+            nodes.get(endpoints.get(random.nextInt(4))).millis = NEVER;
+        SortReplicas.RingRange[] ring = new SortReplicas.RingRange[4];
+        boolean canAnswer = true;
+        for (int r = 0; r < ring.length; r++)
+        {
+            Collections.shuffle(endpoints, random);
+            TokenIntervals tokens = TokenIntervals.of(Long.MIN_VALUE + (r * (1L << 62)),
+                                                      Long.MIN_VALUE + (r * (1L << 62)) + (1L << 62) - 1);
+            List<InetAddressAndPort> candidates = new ArrayList<>(endpoints.subList(0, 3));
+            ring[r] = new SortReplicas.RingRange(tokens, candidates, copies);
+            // the tokens that one of them has, those that two have
+            TokenIntervals[] had = new TokenIntervals[copies];
+            Arrays.fill(had, TokenIntervals.NONE);
+            for (InetAddressAndPort candidate : candidates)
+            {
+                Node node = nodes.get(candidate);
+                if (node.failure != null || node.millis == NEVER)
+                    continue;
+                TokenIntervals more = node.reason == SortAnswer.Reason.INCOMPLETE
+                                      ? tokens
+                                      : ReadRanges.difference(tokens, node.lacking);
+                for (int copy = 0; copy < copies; copy++)
+                {
+                    TokenIntervals before = had[copy];
+                    had[copy] = SortReplicas.union(before, more);
+                    more = ReadRanges.intersection(before, more);
+                }
+            }
+            canAnswer &= ReadRanges.difference(tokens, had[copies - 1]).intervals().isEmpty();
+        }
+        boolean isComplete;
+        try
+        {
+            new Statement(3000).run(copies, ring);
+            isComplete = true;
+        }
+        catch (ReadFailureException | ReadTimeoutException e)
+        {
+            isComplete = false;
+        }
+        assertThat(isComplete).as("run %d with %d copies: %s", run, copies, nodes).isEqualTo(canAnswer);
+        return isComplete;
     }
 }
