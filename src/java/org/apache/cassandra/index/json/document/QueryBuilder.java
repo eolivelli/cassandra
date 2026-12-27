@@ -786,8 +786,8 @@ public final class QueryBuilder
     /**
      * The strings that the pattern of the condition matches, as values and as elements.
      *
-     * @param certain whether to leave out the strings of which a term has only the beginning, rather than to take those
-     * that can match
+     * @param certain whether to leave out the strings of which a term has only the beginning, when it does not tell
+     * whether they match, rather than to take those that can match
      */
     private void addMatches(Union union, Target target, boolean certain)
     {
@@ -817,7 +817,7 @@ public final class QueryBuilder
         }
         // a string that begins with the whole literal matches, also when its term has only its beginning
         Bytes literal = pattern.literalStart();
-        if (!certain || literal.length() < maxExactBytes)
+        if (!certain || literal.length() <= maxExactBytes)
             union.add(stringsFrom(field, prefix, new String(literal.array(), StandardCharsets.UTF_8), maxExactBytes));
     }
 

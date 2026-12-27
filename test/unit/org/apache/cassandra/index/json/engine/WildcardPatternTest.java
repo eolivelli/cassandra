@@ -86,6 +86,17 @@ public class WildcardPatternTest
         return pattern.canMatchAfter(padded(start), 1, start.length);
     }
 
+    private static boolean matchesAllAfter(WildcardPattern pattern, byte[] start)
+    {
+        return pattern.matchesAllAfter(padded(start), 1, start.length, new WildcardPattern.Steps(() -> false));
+    }
+
+    /** The strings of a test have only one of the characters that begin with these bytes. */
+    private static boolean endsInsideCharacter(byte[] start)
+    {
+        return new String(start, StandardCharsets.UTF_8).endsWith("\ufffd");
+    }
+
     private static byte[] padded(byte[] bytes)
     {
         byte[] padded = new byte[bytes.length + 2];
@@ -115,8 +126,8 @@ public class WildcardPatternTest
 
     /**
      * Every short pattern and every short string: the whole string, and its first 1 to 4 bytes, after which the pattern
-     * can match exactly when it matches a string of the test that begins with them. The strings are long enough to hold
-     * four bytes and the whole pattern after them.
+     * can match exactly when it matches a string of the test that begins with them, and matches every string exactly
+     * when it matches all these. The strings are long enough to hold four bytes and the whole pattern after them.
      */
     @Test
     public void testEveryShortPatternAndString()
@@ -131,6 +142,7 @@ public class WildcardPatternTest
             WildcardPattern pattern = pattern(text);
             Set<Bytes> starts = new HashSet<>();
             Set<Bytes> matching = new HashSet<>();
+            Set<Bytes> others = new HashSet<>();
             for (int i = 0; i < encoded.size(); i++)
             {
                 boolean expected = regex.matcher(strings.get(i)).matches();
@@ -141,14 +153,16 @@ public class WildcardPatternTest
                 {
                     Bytes start = Bytes.wrap(Arrays.copyOf(string, length));
                     starts.add(start);
-                    if (expected)
-                        matching.add(start);
+                    (expected ? matching : others).add(start);
                 }
             }
             for (Bytes start : starts)
             {
                 assertThat(canMatchAfter(pattern, start.array())).as("%s after %s", text, start)
                                                                  .isEqualTo(matching.contains(start));
+                boolean matchesAll = matchesAllAfter(pattern, start.array());
+                if (matchesAll || !endsInsideCharacter(start.array()))
+                    assertThat(matchesAll).as("%s after %s", text, start).isEqualTo(!others.contains(start));
             }
         }
     }
@@ -199,6 +213,8 @@ public class WildcardPatternTest
             if (!expected)
                 continue;
             found++;
+            assertThat(matchesAllAfter(pattern, encoded)).as(context)
+                                                           .isEqualTo(text.toString().matches(".*[*][?*]*"));
             for (int length = 0; length <= encoded.length; length++)
                 assertThat(canMatchAfter(pattern, Arrays.copyOf(encoded, length))).as(context).isTrue();
         }

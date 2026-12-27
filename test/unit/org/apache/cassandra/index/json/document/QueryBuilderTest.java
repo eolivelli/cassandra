@@ -1289,7 +1289,7 @@ public class QueryBuilderTest
     }
 
     /**
-     * A pattern that is a prefix is a range, whose strings are certain unless the literal is as long as a term.
+     * A pattern that is a prefix is a range, whose strings are certain unless the literal is longer than a term.
      */
     @Test
     public void testWildcardOfAPrefix() throws Exception
@@ -1301,7 +1301,7 @@ public class QueryBuilderTest
                 String filter = "{\"a\":{\"$wildcard\":\"" + literal + "*\"}}";
                 List<QueryDescription> expected = prefixes(kind, literal);
                 QueryDescription.Or found = (QueryDescription.Or) build("{\"$not\":" + filter + '}', kind);
-                boolean isCut = literal.getBytes(StandardCharsets.UTF_8).length >= MAX_EXACT_BYTES;
+                boolean isCut = literal.getBytes(StandardCharsets.UTF_8).length > MAX_EXACT_BYTES;
                 QueryDescription negation = found.members().get(0);
                 if (isCut)
                     assertThat(negation).as(filter).isEqualTo(VALID);

@@ -128,7 +128,7 @@ final class WildcardPlan extends SegmentMatcher.Plan
             if (!query.accepts(term.bytes, term.offset, term.length, steps))
                 continue;
             postings = range.postings(postings, PostingsEnum.NONE);
-            if (query.isWhole(term.length))
+            if (query.isDecided(term.bytes, term.offset, term.length, steps))
             {
                 if (certain == null)
                     certain = new DocIdSetBuilder(segment.maxDoc(), terms);

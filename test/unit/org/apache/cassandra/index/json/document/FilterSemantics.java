@@ -88,7 +88,8 @@ final class FilterSemantics
 
     /**
      * @return whether a string that a condition looks at has the first bytes of one of the condition, both of them as
-     * long as a term or longer, or whether it looks for a value in an object that is not at one of the value paths
+     * long as a term or longer, or is as long and the pattern of the condition needs more than its first bytes, or
+     * whether it looks for a value in an object that is not at one of the value paths
      */
     static boolean hasLongString(Filter filter, IdConditions ids, ObjectValue root, ByteBuffer key, int maxExactBytes,
                                  Collection<String> valuePaths)
@@ -122,12 +123,19 @@ final class FilterSemantics
             return !valuePaths.contains(condition.path());
         if (condition.operator().isPattern())
         {
+            boolean hasLong = false;
             for (JsonValue string : stringsAt(value))
             {
-                if (utf8(string).length >= maxExactBytes)
-                    return true;
+                byte[] utf8 = utf8(string);
+                boolean isLong = utf8.length >= maxExactBytes;
+                hasLong |= isLong;
+                String start = new String(utf8, 0, Math.min(utf8.length, maxExactBytes), StandardCharsets.UTF_8);
+                Pattern pattern = regex(condition.literals().get(0));
+                // no pattern has the last character, so whatever comes in its place matches too
+                if (pattern.matcher(start).matches() && (!isLong || pattern.matcher(start + '\uffff').matches()))
+                    return false;
             }
-            return false;
+            return hasLong;
         }
         for (JsonValue literal : condition.literals())
         {
@@ -162,7 +170,7 @@ final class FilterSemantics
         return strings;
     }
 
-    private static boolean hasMatch(@Nullable JsonValue value, JsonValue wildcard)
+    private static Pattern regex(JsonValue wildcard)
     {
         String text = ((TextValue) wildcard).text();
         StringBuilder regex = new StringBuilder();
@@ -176,7 +184,12 @@ final class FilterSemantics
             else
                 regex.append(Pattern.quote(String.valueOf(character == '\\' ? text.charAt(++i) : character)));
         }
-        Pattern pattern = Pattern.compile(regex.toString(), Pattern.DOTALL);
+        return Pattern.compile(regex.toString(), Pattern.DOTALL);
+    }
+
+    private static boolean hasMatch(@Nullable JsonValue value, JsonValue wildcard)
+    {
+        Pattern pattern = regex(wildcard);
         for (JsonValue string : stringsAt(value))
         {
             if (pattern.matcher(((TextValue) string).text()).matches())

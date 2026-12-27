@@ -1122,6 +1122,38 @@ public class JsonQueryTest extends CQLTester
         assertThat(executeNet(select("k", infix)).all()).hasSize(rows / 10);
     }
 
+    /**
+     * A string longer than its term is counted without its row when its beginning matches a pattern open at the end.
+     */
+    @Test
+    public void testCountOfLongStrings() throws Throwable
+    {
+        createTableAndIndex();
+        String tail = "p".repeat(1024);
+        for (int k = 0; k < 100; k++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k, "{\"s\": \"l" + k + " 5e " + tail + k % 2 + "\"}");
+        refresh();
+        int maxRows = settings().max_recheck_rows;
+        settings().max_recheck_rows = 5;
+        try
+        {
+            for (String pattern : List.of("*5e*", "l*", "l?*5e*"))
+            {
+                String filter = "{\"s\": {\"$wildcard\": \"" + pattern + "\"}}";
+                ResultSet count = executeNet(select("json_index_count(doc)", filter));
+                assertThat(count.one().getLong(0)).as(pattern).isEqualTo(100);
+                assertThat(count.getExecutionInfo().getWarnings()).as(pattern).isEmpty();
+            }
+            // only the row has the end
+            ResultSet count = executeNet(select("json_index_count(doc)", "{\"s\": {\"$wildcard\": \"*1\"}}"));
+            assertThat(count.getExecutionInfo().getWarnings()).isNotEmpty();
+        }
+        finally
+        {
+            settings().max_recheck_rows = maxRows;
+        }
+    }
+
     private void assertTooManyStrings(String query)
     {
         int reason = RequestFailureReason.INDEX_RESULT_TOO_LARGE.codeForNativeProtocol();

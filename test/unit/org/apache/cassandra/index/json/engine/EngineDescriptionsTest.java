@@ -282,9 +282,8 @@ public class EngineDescriptionsTest
                .range();
     }
 
-    private static boolean accepts(boolean certain, int... term)
+    private static boolean accepts(WildcardPattern pattern, boolean certain, int... term)
     {
-        WildcardPattern pattern = WildcardPattern.builder().literal((byte) 'a').anyString().literal((byte) 'b').build();
         byte[] array = new byte[term.length + 2];
         System.arraycopy(bytes(term).array(), 0, array, 1, term.length);
         return ((QueryDescription.Wildcard) QueryDescription.wildcard(STRING, bytes(0x50), pattern, 3, certain))
@@ -292,21 +291,27 @@ public class EngineDescriptionsTest
     }
 
     /**
-     * A string as long as a term holds may be the beginning of a longer one.
+     * A string as long as a term holds may be the beginning of a longer one, which matters unless the pattern matches
+     * whatever follows.
      */
     @Test
     public void testTermsThatAWildcardAccepts()
     {
+        WildcardPattern pattern = WildcardPattern.builder().literal((byte) 'a').anyString().literal((byte) 'b').build();
+        WildcardPattern open = WildcardPattern.builder().anyString().literal((byte) 'b').anyString().build();
         for (boolean certain : new boolean[]{ false, true })
         {
-            assertThat(accepts(certain, 0x50, 'a', 'b')).isTrue();
-            assertThat(accepts(certain, 0x50, 'a', 'c')).isFalse();
-            assertThat(accepts(certain, 0x51, 'a', 'b')).isFalse();
-            assertThat(accepts(certain, 0x50, 'c', 'a', 'b')).isFalse();
-            assertThat(accepts(certain, 0x50)).isFalse();
-            assertThat(accepts(certain)).isFalse();
-            assertThat(accepts(certain, 0x50, 'a', 'c', 'c')).isEqualTo(!certain);
-            assertThat(accepts(certain, 0x50, 'a', 'c', 'b')).isEqualTo(!certain);
+            assertThat(accepts(pattern, certain, 0x50, 'a', 'b')).isTrue();
+            assertThat(accepts(pattern, certain, 0x50, 'a', 'c')).isFalse();
+            assertThat(accepts(pattern, certain, 0x51, 'a', 'b')).isFalse();
+            assertThat(accepts(pattern, certain, 0x50, 'c', 'a', 'b')).isFalse();
+            assertThat(accepts(pattern, certain, 0x50)).isFalse();
+            assertThat(accepts(pattern, certain)).isFalse();
+            assertThat(accepts(pattern, certain, 0x50, 'a', 'c', 'c')).isEqualTo(!certain);
+            assertThat(accepts(pattern, certain, 0x50, 'a', 'c', 'b')).isEqualTo(!certain);
+            assertThat(accepts(open, certain, 0x50, 'c', 'b', 'c')).isTrue();
+            assertThat(accepts(open, certain, 0x50, 'c', 'c', 'c')).isEqualTo(!certain);
+            assertThat(accepts(open, certain, 0x50, 'c', 'c')).isFalse();
         }
     }
 

@@ -204,8 +204,8 @@ public abstract class QueryDescription
      * @param prefix the bytes before the string in the terms of the strings, empty for none
      * @param maxStringBytes the bytes of a string that a term holds, at least 1: a string of that many bytes in a term
      * may be the beginning of a longer one
-     * @param certain whether to leave out the strings that may be the beginning of a longer one, rather than to take
-     * those of them after which the pattern can match
+     * @param certain whether to leave out the terms that do not decide: the pattern matches some of the strings that
+     * begin with them and not others
      */
     public static QueryDescription wildcard(FieldDescription field, Bytes prefix, WildcardPattern pattern,
                                             int maxStringBytes, boolean certain)
@@ -592,17 +592,16 @@ public abstract class QueryDescription
         /**
          * @param term holds a term of the field at the offset, with that length
          * @return whether the pattern matches the string of the term, or can match one that begins with it when the
-         * term holds only the beginning, unless those are left out
+         * term holds only the beginning, unless the terms that do not decide are left out
          */
         public boolean accepts(byte[] term, int offset, int length)
         {
-            return (!certain || isWhole(length))
-                   && accepts(term, offset, length, new WildcardPattern.Steps(() -> false));
+            WildcardPattern.Steps steps = new WildcardPattern.Steps(() -> false);
+            return accepts(term, offset, length, steps) && (!certain || isDecided(term, offset, length, steps));
         }
 
         /**
-         * As {@link #accepts(byte[], int, int)}, but the strings that may be the beginning of a longer one are never
-         * left out.
+         * As {@link #accepts(byte[], int, int)}, but the terms that do not decide are never left out.
          */
         boolean accepts(byte[] term, int offset, int length, WildcardPattern.Steps steps)
         {
@@ -615,10 +614,20 @@ public abstract class QueryDescription
         }
 
         /**
+         * @return whether the pattern matches the string of an accepted term, also when the term holds only the
+         * beginning
+         */
+        boolean isDecided(byte[] term, int offset, int length, WildcardPattern.Steps steps)
+        {
+            return isWhole(length)
+                   || pattern.matchesAllAfter(term, offset + prefix.length(), length - prefix.length(), steps);
+        }
+
+        /**
          * @param length of a term
          * @return whether it holds a whole string for certain
          */
-        boolean isWhole(int length)
+        private boolean isWhole(int length)
         {
             return length - prefix.length() < maxStringBytes;
         }
@@ -629,7 +638,7 @@ public abstract class QueryDescription
         }
 
         /**
-         * @return whether both accept the same terms, but for those that may be the beginning of a longer string
+         * @return whether both accept the same terms, but for those that do not decide
          */
         boolean hasTermsOf(Wildcard that)
         {

@@ -131,6 +131,17 @@ public final class WildcardPattern
         return position == end;
     }
 
+    /**
+     * @param start as for {@link #canMatchAfter}
+     * @param steps asks whether to stop
+     * @return whether every string that begins with these bytes matches, these bytes included
+     */
+    public boolean matchesAllAfter(byte[] start, int offset, int length, Steps steps)
+    {
+        return pieces.length > 1 && pieces[pieces.length - 1].symbols.length == 0
+               && matches(start, offset, length, steps);
+    }
+
     private static int afterCharacter(byte[] string, int position, int end)
     {
         int next = position + 1;
