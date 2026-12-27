@@ -33,8 +33,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
@@ -990,6 +993,34 @@ public class SecondaryIndexManagerTest extends CQLTester
         dropTable("DROP TABLE %s");
         Assertions.assertThatThrownBy(() -> cfs.indexManager.checkQueryability(other))
                   .isInstanceOf(TableNotFoundException.class);
+    }
+
+    /** The keyspace has dropped its tables, and is still in the schema: the read does not wait until it is gone. */
+    @Test
+    public void readThatMeetsTheDropOfItsKeyspace() throws Throwable
+    {
+        String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = " +
+                                         "{'class': 'SimpleStrategy', 'replication_factor': 1}");
+        createTable(keyspace, "CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        ColumnFamilyStore cfs = getColumnFamilyStore(keyspace, currentTable());
+        String custom = createIndex(keyspace,
+                                    "CREATE CUSTOM INDEX ON %s (c) USING '" + InvalidatedIndex.class.getName() + '\'');
+        String sai = createIndex(keyspace, "CREATE CUSTOM INDEX ON %s (b) USING 'StorageAttachedIndex'");
+        List<Index.QueryPlan> plans = List.of(planOf(cfs, custom), planOf(cfs, sai));
+        for (Index.QueryPlan plan : plans)
+            cfs.indexManager.checkQueryability(plan);
+
+        // as the drop of the keyspace does
+        Schema.instance.maybeRemoveKeyspaceInstance(keyspace, dropped -> {
+            dropped.dropCf(cfs.metadata.id, true);
+            assertNotNull(Schema.instance.getTableMetadata(cfs.metadata.id));
+            for (Index.QueryPlan plan : plans)
+            {
+                Future<?> read = CompletableFuture.runAsync(() -> cfs.indexManager.checkQueryability(plan));
+                Assertions.assertThatThrownBy(() -> read.get(1, TimeUnit.MINUTES))
+                          .hasCauseInstanceOf(TableNotFoundException.class);
+            }
+        });
     }
 
     private static Index.QueryPlan planOf(ColumnFamilyStore cfs, String index)

@@ -454,8 +454,9 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
         if (isIndexQueryable(index))
             return;
 
-        // a drop removes the store of the table before it marks its indexes removed
-        if (ColumnFamilyStore.getIfExists(baseCfs.metadata.id) == null)
+        // a drop removes the store of the table before it marks its indexes removed; opening the keyspace by name would
+        // wait for the end of its drop
+        if (keyspace.getIfExists(baseCfs.metadata.id) == null)
             throw new TableNotFoundException(baseCfs.metadata.id);
 
         Index.Status indexStatus = IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(),
