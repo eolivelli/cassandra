@@ -134,8 +134,7 @@ A joined sub-range can span tokens between the ranges asked of the replica. The 
 report with the ranges it asked of that replica before it uses or remembers it (section 10.6).
 
 A replica sets `INDEX_READ_RESULT` only when the request was sent and its search reached the end of its ranges, "ranges
-complete", or a limit, with the parts that no shard of the node covers. A search closed before its end sets none. Until
-incomplete marks exist, the list of incomplete sub-ranges is empty.
+complete", or a limit, with the parts that no shard of the node covers. A search closed before its end sets none.
 
 Layout. Each value is a version byte (1), the length of the rest as an unsigned vint, then the fields in this order.
 Later versions only append fields; a reader ignores the bytes after those it knows, and accepts more sub-ranges than
@@ -501,6 +500,9 @@ such entry, and a count reads no row.
   again on another one and fails, though the first would have answered in time. The statement holds its thread and its
   place in `search_max_statements` until its end. Row 9.6b of the plan brings the rule of slow attempts of the table
   below, which acts much earlier and leaves the slow attempt open.
+- **A ring that changes.** The page is read again when the ring that the coordinator knows changed meanwhile, whether the
+  search succeeded or failed: a node that joined can have rows that the search did not see, and a replica that lost a
+  range refuses it. When the coordinator learns of the change only after the failure, the query fails.
 - **What a page can miss.** Every row returned matches and is what a read at the level gives.
   - *One replica of each range*, the default: a page has the rows that the index of the replica searched shows. An
     acknowledged write can be missing at any level, `ALL` included, until that replica has it refreshed; when it did not
@@ -510,14 +512,16 @@ such entry, and a count reads no row.
     read once. An acknowledged write is found when the levels of the write and of the read overlap and a replica in the
     overlap has it refreshed. It costs about as many times the searches, and fails when fewer replicas can search a
     range.
+  - For example, a write through a node that does not know yet of a `nodetool removenode` can miss the new replica of
+    its range: one replica of each range can then lack the row until a repair, and several at `LOCAL_QUORUM` find it.
   - *Several, with `"refresh": "wait_for"`*: read-your-writes.
   - *Across pages*, in all these cases: a page starts after the position of the last row of the one before, so a row
     whose index is behind can be missed by both. One that moved before that position between two pages is on none, and
     one that moved after it is missed when the index searched still has it before. An unsorted filter, whose order never
     changes, has no such case.
 - **Incomplete ranges.** The first requests leave them out. Another replica of the range is preferred; when each has
-  left it out, one is asked again and accepts it, and the client gets a warning. A page does not remember what the one
-  before learned.
+  left it out, one is asked again and accepts it, and the client gets a warning ([section 5.2](03-CQL.md)). A page does
+  not remember what the one before learned.
 - **`"refresh": "wait_for"`.** Each replica waits before its first search of a page until its index shows the writes
   that it received before the statement; the request says how long ago that was. One that takes the place of another waits
   too. On one node a sort then sees every write acknowledged before it. On several nodes only with
@@ -942,8 +946,8 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
 - **First version of the incomplete reports, for filters.** The coordinator accepts the answer of an incomplete replica
   as it is and gives the client a warning whenever one was used, at every level: one complete replica is not enough, as
   the incomplete one can have a newer version that matches and that it has not indexed. The warning is given once for
-  each response, and starts with "The answer of the JSON index". Preferring other replicas, and `strict`, come later
-  (row 5.19 of the plan).
+  each response; [section 5.2](03-CQL.md) has the client warnings of the index. Preferring other replicas, and `strict`,
+  come later (row 5.19 of the plan).
 - **A read of one partition** has nothing to report: it reads the base row without the index
   ([section 10.2](06-READ-PATH.md)), so a range not indexed or incomplete does not matter to it.
 - **For one vector index only.** A range can be indexed in Lucene while its vectors are not in the store yet
@@ -960,9 +964,9 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   the rest.
 
 - **Until the journal exists** the only ranges reported are those that a node received because another one left or
-  moved, not indexed until they are built. For a first build, a restart and any other stream or import the index of the
-  node is building, so not queryable, until its rows are built, except for a small repair, during which it answers
-  without them ([section 9.1](05-BUILDS-LIFECYCLE.md)).
+  moved, not indexed until they are built, and those of a small repair, incomplete until then. For a first build, a
+  restart and any other stream or import the index of the node is building, so not queryable, until its rows are built
+  ([section 9.1](05-BUILDS-LIFECYCLE.md)).
 
 **Remembered ranges.** A coordinator remembers the ranges reported by each peer, with their kind, intersected with
 the ranges it asked of that peer (a report may be wider, section 10.3), for `range_status_ttl` (default 10 s), in the JSON index group of the table; at most 10,000 ranges per table, the oldest

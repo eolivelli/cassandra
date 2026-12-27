@@ -242,11 +242,11 @@ commit by the build and no resume where it ended.
 | repair | by size, on the whole table; nothing is reported below the limit | by size in each range: incomplete below `large_repair_percent`, by range above |
 | restart | by node | by node, until the startup reads the journal |
 
-  An import goes on refusing, whatever its size, until an incomplete answer gives the client a warning
-  ([section 10.6](06-READ-PATH.md)): every replica can lack the same rows, which a query then misses at every level,
-  `ALL` included. The reads need three things of the journal: the tokens not indexed and incomplete, kept ready and not
-  copied by each query; a sign that a record was not written, for which the index refuses by node; and the end, by a
-  rebuild that the operator asks for, of the ranges to check of an sstable that was compacted before its build.
+  An import goes on refusing, whatever its size, until the reads take the ranges from the journal: every replica can
+  lack the same rows, which a query then misses at every level, `ALL` included. The reads need three things of the
+  journal: the tokens not indexed and incomplete, kept ready and not copied by each query; a sign that a record was not
+  written, for which the index refuses by node; and the end, by a rebuild that the operator asks for, of the ranges to
+  check of an sstable that was compacted before its build.
 - **Reported by range: the streams of a node that leaves or moves** (`DECOMMISSION`, `REGION_DECOMMISSION`,
   `RESTORE_REPLICA_COUNT`, `RELOCATION`). The nodes that take the ranges of a leaving one do not answer for them without
   their rows: until it leaves the ring the reads go to the leaving node, but it leaves right after the end of the
@@ -263,6 +263,8 @@ commit by the build and no resume where it ended.
     left.
   - `ALL` fails for these ranges, and `QUORUM` when another replica of one is down or building. A `move` in a small
     cluster can give parts of one range to two nodes: `QUORUM` then fails for it until one of them has built its part.
+    A sort searches one replica of each range at every level, so it fails only when no replica that is up has built one;
+    with `sort_searches_quorum` it fails as above.
   - The ranges are not saved: after a restart the node refuses every query until its build ends.
   - Each query pays one more round for them, since a coordinator does not remember what was reported.
 - **The exception: a small repair** (`REPAIR`, `REGION_REPAIR`), of at most `large_repair_percent` of the keys of the
@@ -277,9 +279,13 @@ commit by the build and no resume where it ended.
     version, or none, and return nothing, while a base read finds it.
   - **At `ONE` and `LOCAL_ONE`** a query can miss, until the end of the build, rows that a base read on this replica
     finds, up to all those of the repair.
-  - Nothing reports either case yet: row 5.18 of the plan gives the client a warning, at every level.
-  - A sort has no such completion: until the end of the build it can miss the rows of the repair on the replicas that
-    it searches, as before the repair ([section 10.4](06-READ-PATH.md)). Nothing reports it.
+  - From just before the commit of each sstable until its rows are visible to the readers, the replica reports as
+    incomplete the parts of the ring where the sstable has a key. The client gets a warning, at every level
+    ([section 10.6](06-READ-PATH.md)).
+  - A sort has no such completion. It searches the ranges on another replica, and with a warning on this one when none
+    is complete ([section 10.4](06-READ-PATH.md)).
+  - A repair that fails once the table has its sstables leaves the ranges incomplete until the end of a `nodetool
+    rebuild_index`, a truncate or a restart. The log says when the first ranges become incomplete and when none is left.
 
 ### 9.2 Streaming, repair, import
 
