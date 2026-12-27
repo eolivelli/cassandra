@@ -519,8 +519,7 @@ final class ReplicaRequests
                 replacements.replace(search.request, tokens, RequestFailureReason.TIMEOUT, true, Set.of());
             if (requests == null && isLate)
                 requests = replaceLate(search, tokens, RequestFailureReason.TIMEOUT);
-            // its work is not given up for the lack of time alone
-            long exhaustedAt = search.startedAt + 2 * (usualLimit(search) + refreshDelay());
+            long exhaustedAt = exhaustedAt(search);
             search.isExhausted = requests == null && now >= exhaustedAt;
             if (now < exhaustedAt)
                 wakeUpAt(exhaustedAt);
@@ -535,6 +534,15 @@ final class ReplicaRequests
         private long lateAt(long from, long limit)
         {
             return Math.max(from, Math.min(from + limit, incompleteAtLast));
+        }
+
+        /**
+         * @return until when the work of a search that has not ended is not given up, though nobody can help it: not
+         * sooner because the statement has little time
+         */
+        private long exhaustedAt(Search search)
+        {
+            return search.startedAt + 2 * (usualLimit(search) + refreshDelay());
         }
 
         /** For what a search that has ended does not answer for. */
@@ -719,7 +727,11 @@ final class ReplicaRequests
         {
             for (Search search : searches)
             {
-                if (search.isExhausted || search.substitutes != null && isAnyExhausted(search.substitutes))
+                if (search.isExhausted)
+                    return true;
+                // one that is not late may answer without those that were to help it
+                if (search.substitutes != null && (!search.isPending() || preciseTime.now() >= exhaustedAt(search))
+                    && isAnyExhausted(search.substitutes))
                     return true;
             }
             return false;

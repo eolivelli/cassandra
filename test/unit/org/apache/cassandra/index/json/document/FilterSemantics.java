@@ -83,6 +83,73 @@ final class FilterSemantics
         }
     }
 
+    /**
+     * @return whether a string that a condition looks at has the first bytes of one of the condition, both of them as
+     * long as a term or longer
+     */
+    static boolean hasLongString(Filter filter, IdConditions ids, ObjectValue root, ByteBuffer key, int maxExactBytes)
+    {
+        if (filter instanceof Filter.Group)
+        {
+            for (Filter member : ((Filter.Group) filter).members())
+            {
+                if (hasLongString(member, ids, root, key, maxExactBytes))
+                    return true;
+            }
+            return false;
+        }
+        if (!(filter instanceof Filter.Condition))
+            return false;
+        Filter.Condition condition = (Filter.Condition) filter;
+        List<String> segments = condition.segments();
+        if (segments.size() == 1 && segments.get(0).equals("_id"))
+        {
+            // an equality compares whole keys
+            if (!isRange(condition) || ids.bound(condition).kind() != Kind.STRING)
+                return false;
+            IdValue value = ids.type().value(key);
+            return value.kind() == Kind.STRING
+                   && haveOneTerm(value.utf8(), ids.bound(condition).utf8(), maxExactBytes);
+        }
+        JsonValue value = resolve(root, segments);
+        if (value == null)
+            return false;
+        for (JsonValue literal : condition.literals())
+        {
+            if (kind(literal) != Kind.STRING)
+                continue;
+            if (kind(value) == Kind.STRING && haveOneTerm(utf8(value), utf8(literal), maxExactBytes))
+                return true;
+            for (int i = 0; !isRange(condition) && value.kind() == Kind.ARRAY && i < value.size(); i++)
+            {
+                JsonValue element = ((ArrayValue) value).element(i);
+                if (kind(element) == Kind.STRING && haveOneTerm(utf8(element), utf8(literal), maxExactBytes))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isRange(Filter.Condition condition)
+    {
+        switch (condition.operator())
+        {
+            case GT:
+            case GTE:
+            case LT:
+            case LTE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean haveOneTerm(byte[] left, byte[] right, int maxExactBytes)
+    {
+        return left.length >= maxExactBytes && right.length >= maxExactBytes
+               && Arrays.equals(left, 0, maxExactBytes, right, 0, maxExactBytes);
+    }
+
     private static boolean acceptsKey(Filter.Condition condition, IdConditions ids, ByteBuffer key)
     {
         switch (condition.operator())

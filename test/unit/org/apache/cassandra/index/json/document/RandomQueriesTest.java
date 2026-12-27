@@ -27,7 +27,6 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 import com.google.common.base.Strings;
@@ -113,9 +112,6 @@ public class RandomQueriesTest
                                               "2.5e-3" };
     private static final String[] DATES = { "{\"$date\":0}", "{\"$date\":5}", "{\"$date\":-5}",
                                             "{\"$date\":9223372036854775807}", "{\"$date\":-9223372036854775808}" };
-    /** The strings and the keys below that can be too long for their term. */
-    private static final Pattern LONG_STRING =
-    Pattern.compile("s{7}|k{1024}|0123456789abcdef|89ab-cdef", Pattern.CASE_INSENSITIVE);
     private static final String[] RANGES = { "$gt", "$gte", "$lt", "$lte" };
     private static final String[] OTHERS = { "true", "false", "null" };
     private static final String[] CONTAINERS = { "[]", "{}", "[1]", "[5,\"x\"]", "[null]", "[[1]]", "{\"x\":1}",
@@ -169,7 +165,7 @@ public class RandomQueriesTest
                     for (Row row : shard.rows)
                     {
                         check(seed, text, parsed, query, row, coverage);
-                        checkUndecided(seed, text, parsed, query, undecided, row, coverage);
+                        checkUndecided(seed, text, parsed, query, undecided, row, index.maxExactBytes, coverage);
                     }
                 }
             }
@@ -267,7 +263,7 @@ public class RandomQueriesTest
 
     /** The undecided documents are candidates, and the others are accepted. */
     private static void checkUndecided(int seed, String text, Parsed parsed, QueryDescription query,
-                                       QueryDescription undecided, Row row, Coverage coverage)
+                                       QueryDescription undecided, Row row, int maxExactBytes, Coverage coverage)
     {
         String description = "seed " + seed + ": " + text + " on " + row.description;
         boolean isCandidate = DescriptionMatcher.matches(query, row.document);
@@ -284,7 +280,8 @@ public class RandomQueriesTest
                 coverage.undecided++;
                 return;
             }
-            assertThat(LONG_STRING.matcher(text).find()).as(description).isTrue();
+            assertThat(FilterSemantics.hasLongString(parsed.filter, parsed.ids, row.root, row.key, maxExactBytes))
+            .as(description).isTrue();
             coverage.undecidedStrings++;
         }
         else
@@ -423,6 +420,7 @@ public class RandomQueriesTest
 
         private final QueryBuilder builder;
         private final AbstractType<?> keyType;
+        private final int maxExactBytes;
         private final String[] strings;
         private final List<String> keyLiterals = new ArrayList<>();
         private final List<Shard> shards = new ArrayList<>();
@@ -431,6 +429,7 @@ public class RandomQueriesTest
         {
             this.builder = builder;
             this.keyType = keyType;
+            this.maxExactBytes = maxExactBytes;
             String prefix = Strings.repeat("s", maxExactBytes - 1);
             this.strings = new String[]{ "\"\"", "\"x\"", "\"y\"", "\"xy\"", "\"\u20ac\"", quote(prefix),
                                          quote(prefix + 'a'), quote(prefix + "ab"), quote(prefix + 'b'),

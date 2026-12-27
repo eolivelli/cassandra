@@ -475,6 +475,28 @@ public class ReplicaRequestsTest extends CQLTester
         assertThat(asked()).startsWith(A, B, C).contains(D);
     }
 
+    /** The replica that took its place is at work: it is not asked again because nobody can help it. */
+    @Test
+    public void slowReplicaThatLeavesOutTokensBesideOneThatNobodyCanHelp()
+    {
+        settings().search_move_after = new DurationSpec.LongMillisecondsBound("3s");
+        nodes.get(A).millis = 250;
+        nodes.get(A).lacking = TokenIntervals.of(Long.MIN_VALUE, Long.MIN_VALUE / 2);
+        nodes.get(B).millis = 900;
+        nodes.get(C).refusesCopies = true;
+        new Statement(60_000).run(range(LOW, A, B, C), range(HIGH, D));
+        assertThat(asked()).containsExactlyInAnyOrder(A, D, B, C);
+
+        sent.clear();
+        nodes.get(C).refusesCopies = false;
+        nodes.get(C).lacking = TokenIntervals.ALL;
+        nodes.get(C).reason = SortAnswer.Reason.INCOMPLETE;
+        Statement statement = new Statement(60_000);
+        statement.run(range(LOW, A, B, C), range(HIGH, D));
+        assertThat(asked()).containsExactlyInAnyOrder(A, D, B, C);
+        assertThat(statement.lacksRows).isFalse();
+    }
+
     /** The answer lacks rows, and the client is warned: better than none. */
     @Test
     public void silentReplicaBesideIncompleteOnes()
