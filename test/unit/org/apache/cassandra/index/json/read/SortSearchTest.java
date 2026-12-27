@@ -43,6 +43,7 @@ import javax.annotation.Nullable;
 
 import org.awaitility.Awaitility;
 import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 import org.junit.After;
 import org.junit.Before;
@@ -113,6 +114,11 @@ public class SortSearchTest extends CQLTester
     @Nullable
     private static volatile CountDownLatch rowsWait;
     private static final Semaphore rowsRead = new Semaphore(0);
+    /** What a search looks at after the tokens of the node, null when it is not observed. */
+    @Nullable
+    private static volatile List<String> looks;
+    /** The one of them during which the node gets the tokens of another one. */
+    private static volatile String lookThatGetsTokens;
 
     private static final int ROWS = 200;
     private static final long MIB = 1 << 20;
@@ -1415,6 +1421,62 @@ public class SortSearchTest extends CQLTester
             ring().updateNormalTokens(List.of(new LongToken(0)), FBUtilities.getBroadcastAddressAndPort());
             index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
         }
+    }
+
+    /**
+     * A node can get tokens at any time, and their rows are in its table before that. A search is only right for them
+     * if it saw them first and then looked at what the index lacks.
+     */
+    @Test
+    @BMRules(rules = { @BMRule(name = "status of the index",
+                               targetClass = "org.apache.cassandra.index.SecondaryIndexManager",
+                               targetMethod = "checkQueryability(org.apache.cassandra.index.Index)",
+                               targetLocation = "AT ENTRY",
+                               action = "org.apache.cassandra.index.json.read.SortSearchTest.looksAt(\"status\")"),
+                       @BMRule(name = "tokens that are not built",
+                               targetClass = "org.apache.cassandra.index.json.lifecycle.LiveShards",
+                               targetMethod = "notIndexed",
+                               targetLocation = "AT ENTRY",
+                               action = "org.apache.cassandra.index.json.read.SortSearchTest.looksAt(\"unbuilt\")") })
+    public void tokensThatTheNodeGetsDuringASearchAreNotSearched() throws Throwable
+    {
+        writeRows();
+        List<Integer> negative = allRows(AGE.thenComparing(TOKEN));
+        negative.removeIf(k -> token(k) > 0);
+        InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.2");
+        for (String look : List.of("status", "unbuilt"))
+        {
+            ring().updateNormalToken(new LongToken(Long.MAX_VALUE), other);
+            lookThatGetsTokens = look;
+            looks = new ArrayList<>();
+            try
+            {
+                SortAnswer answer = answer(request(BY_AGE, null, null, 1000, MIB));
+                assertThat(looks).containsExactly("status", "unbuilt");
+                assertThat(ring().isMember(other)).isFalse();
+                assertThat(keys(answer)).as(look).isEqualTo(negative);
+                assertThat(answer.excluded).as(look).hasSize(1);
+                assertThat(answer.excluded.get(0).reason).isEqualTo(NOT_OWNED);
+                assertThat(answer.excluded.get(0).tokens).isEqualTo(TokenIntervals.of(1, Long.MAX_VALUE));
+            }
+            finally
+            {
+                looks = null;
+                ring().removeEndpoint(other);
+                ring().updateNormalTokens(List.of(new LongToken(0)), FBUtilities.getBroadcastAddressAndPort());
+            }
+        }
+    }
+
+    /** Called by Byteman. */
+    public static void looksAt(String what) throws Exception
+    {
+        List<String> current = looks;
+        if (current == null)
+            return;
+        current.add(what);
+        if (what.equals(lookThatGetsTokens))
+            ring().removeEndpoint(InetAddressAndPort.getByName("127.0.0.2"));
     }
 
     /** The ring is the same, and the node replicates more of it. */
