@@ -74,6 +74,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         register("ShardCommitTime", writes.shardCommitTime);
         register("WritesRefusedByCoordinator", writes.writesRefused);
         register("MatchFailures", reads.matchFailures);
+        register("IncompleteAnswers", reads.incompleteAnswers);
         gauge("QueueUsedPercent", open, Shards::queueUsedPercent);
         gauge("Pressure", open, Shards::pressure);
         gauge("RefreshLag", open, Shards::refreshLagMillis);

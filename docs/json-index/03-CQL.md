@@ -352,6 +352,18 @@ three `RequestFailureReason` codes of its own: `INDEX_OVERLOADED`, `INDEX_RESULT
 A search verb that reaches a node which has opened no JSON index fails with `INCOMPATIBLE_SCHEMA`, since the node cannot
 read the message.
 
+**The client warnings of the index.** An answer that can miss rows comes with a warning for each cause, once for each
+response. All start with `The answer of the JSON index `, a **contract** like the two beginnings of the messages below;
+a test pins each whole sentence. `<name>` is the name of the index.
+
+| Warning | When |
+| :--- | :--- |
+| `The answer of the JSON index <name> can miss rows received by an import or a repair until they are indexed` | a replica whose answer was used has received sstables of few rows that its index does not have yet ([section 10.6](06-READ-PATH.md)), at every consistency level; for a sort, only when no other replica has the range complete. Only small repairs give it now: until the reads take their ranges from the journal, an import makes the index of the node refuse every query until it is built |
+| `The answer of the JSON index <name> can miss up to <n> rows whose documents the sort cannot place` | a sort by path, when every replica of a range has more cut or rejected documents than a request may read ([section 10.4](06-READ-PATH.md)). Two replicas can count the same document |
+
+A read by key has no such warning: it does not use the index. The warnings of `CREATE INDEX` and `ALTER TABLE` are not
+about an answer and have their own texts.
+
 **What a client can rely on to tell the errors apart.** The class of the exception, and these two beginnings of the
 message, which are a **contract**: a later release changes neither, and a test pins both. The text after the name of the
 index is for people and can change.

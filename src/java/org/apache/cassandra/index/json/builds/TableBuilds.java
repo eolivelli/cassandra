@@ -97,7 +97,9 @@ public final class TableBuilds implements AutoCloseable
         AWAITED,
         /** Its {@link #unbuilt} tokens, which the reads report as not indexed. */
         BY_RANGE,
-        /** Nothing, unless their build fails or is stopped: they are few. */
+        /**
+         * Nothing, unless their build fails or is stopped: they are few. The reads report their tokens as incomplete.
+         */
         IGNORED
     }
 
@@ -177,8 +179,8 @@ public final class TableBuilds implements AutoCloseable
     }
 
     /**
-     * @return the tokens of the sstables whose ranges alone are refused until they are built. Whoever adds an sstable
-     * there gives it to {@link #buildSSTables} once the table has it, or removes it
+     * @return the tokens of the sstables that the reads report until they are built. Whoever adds an sstable there
+     * gives it to {@link #buildSSTables} once the table has it, or removes it
      */
     public UnbuiltRanges unbuilt()
     {

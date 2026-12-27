@@ -74,7 +74,6 @@ import org.apache.cassandra.net.RequestCallback;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
-import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.transport.Dispatcher.RequestTime;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.TimeUUID;
@@ -180,7 +179,7 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
             // else a node that joined meanwhile can have rows that the search did not see
             if (ring.getRingVersion() == version)
             {
-                warn(replicas);
+                expression.warnIncomplete(replicas.lacksReceivedRows(), replicas.leftOut());
                 return page;
             }
         }
@@ -205,18 +204,6 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
                                            Collections.singletonMap(FBUtilities.getBroadcastAddressAndPort(),
                                                                     e.getReason()));
         }
-    }
-
-    /** Tells the client which rows the page can lack. */
-    private void warn(SortReplicas replicas)
-    {
-        String index = expression.getTargetIndex().name;
-        if (replicas.hasIncomplete())
-            ClientWarn.instance.warn("The JSON index " + index + " may lack a few rows of some token ranges on all " +
-                                     "their replicas: the sorted query can lack them too");
-        if (replicas.leftOut() > 0)
-            ClientWarn.instance.warn("The sorted query leaves out up to " + replicas.leftOut() + " documents that " +
-                                     "the JSON index " + index + " cannot sort");
     }
 
     /** The read failure of a sort that is too large, whose message says why. */

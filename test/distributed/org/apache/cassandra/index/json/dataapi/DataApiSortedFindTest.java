@@ -378,8 +378,9 @@ public class DataApiSortedFindTest extends DataApiClusterTester
         searchQuorum(false);
         List<String> found = find(1, 1, LIMIT);
         assertThat(sorted(clients.get(0), 1)).containsSubsequence(found).hasSizeGreaterThan(found.size());
-        assertThat(warnings(1)).anyMatch(warning -> warning.contains("may lack a few rows"))
-                               .anyMatch(warning -> warning.contains("leaves out up to"));
+        assertThat(warnings(1)).hasSize(1).first().asString()
+                               .matches("The answer of the JSON index " + INDEX + " can miss up to [0-9]+ rows whose " +
+                                        "documents the sort cannot place");
         assertNoErrorLogged(cluster);
     }
 

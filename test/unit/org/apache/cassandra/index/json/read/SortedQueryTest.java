@@ -622,16 +622,25 @@ public class SortedQueryTest extends CQLTester
     public void testIncompleteRanges()
     {
         SortAnswer.Report report = new SortAnswer.Report(TokenIntervals.of(1, 5), SortAnswer.Reason.INCOMPLETE,
-                                                         SortAnswer.Scope.SORTS_BY_PATH);
+                                                         SortAnswer.Scope.ALL_QUERIES);
         FakeSearches searches = new FakeSearches();
         searches.answer(null, report);
-        SortAnswer accepted = SortReplicasTest.answer(List.of(), null, List.of(), List.of(report));
+        SortAnswer.Report unplaced = new SortAnswer.Report(TokenIntervals.of(2, 3), SortAnswer.Reason.INCOMPLETE,
+                                                           SortAnswer.Scope.SORTS_BY_PATH);
+        SortAnswer accepted = new SortAnswer(List.of(), null, List.of(), List.of(report, unplaced),
+                                             Map.of(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, 7L),
+                                             SortAnswer.Counters.NONE);
+        long answers = index.reads().metrics().incompleteAnswers.getCount();
         searches.answers.add(reply -> reply.answer(accepted));
         ClientWarn.instance.captureWarnings();
         try
         {
             searches.execute();
-            assertThat(ClientWarn.instance.getWarnings()).hasSize(1).first().asString().contains("may lack a few rows");
+            String start = "The answer of the JSON index " + index.getIndexMetadata().name + " can miss ";
+            assertThat(ClientWarn.instance.getWarnings())
+            .containsExactly(start + "rows received by an import or a repair until they are indexed",
+                             start + "up to 7 rows whose documents the sort cannot place");
+            assertThat(index.reads().metrics().incompleteAnswers.getCount()).isEqualTo(answers + 1);
         }
         finally
         {

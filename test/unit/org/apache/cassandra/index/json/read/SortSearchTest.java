@@ -64,6 +64,7 @@ import org.apache.cassandra.exceptions.IncompatibleSchemaException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.engine.Bytes;
@@ -463,6 +464,23 @@ public class SortSearchTest extends CQLTester
 
         index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
         assertThat(read(BY_AGE, 1000, MIB)).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
+
+        // those that lack a few rows are searched when the request accepts it
+        index.lifecycle().shards().builds().unbuilt().addIncomplete(Map.of(sstable, unbuilt));
+        answer = answer(request);
+        assertThat(keys(answer)).isEqualTo(expected);
+        checkReport(answer.excluded, unbuilt, INCOMPLETE, ALL_QUERIES);
+        assertThat(answer.incomplete).isEmpty();
+        answer = answer(accepting(request));
+        assertThat(keys(answer)).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
+        assertThat(answer.excluded).isEmpty();
+        checkReport(answer.incomplete, unbuilt, INCOMPLETE, ALL_QUERIES);
+        // a token that is not indexed either is reported once
+        index.lifecycle().shards().builds().unbuilt().add(Map.of(sstable, unbuilt));
+        answer = answer(accepting(request));
+        checkReport(answer.excluded, unbuilt, NOT_INDEXED, ALL_QUERIES);
+        assertThat(answer.incomplete).isEmpty();
+        index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
     }
 
     @Test
@@ -1013,8 +1031,25 @@ public class SortSearchTest extends CQLTester
         checkNotIndexed(request, otherShards, shard);
         checkNotIndexed(accepting(request), otherShards, shard);
         settings().max_recheck_rows = 3;
+        DataStorageSpec.LongBytesBound recheckBytes = settings().max_recheck_bytes;
         settings().max_recheck_bytes = new DataStorageSpec.LongBytesBound(1);
         checkNotIndexed(accepting(request), otherShards, shard);
+
+        // those of a small repair too: only the tokens searched are reported as incomplete
+        settings().max_recheck_bytes = recheckBytes;
+        settings().max_recheck_rows = 2;
+        flush();
+        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
+        UnbuiltRanges unbuilt = index.lifecycle().shards().builds().unbuilt();
+        unbuilt.addIncomplete(Map.of(sstable, tokensOf(shard)));
+        checkNotIndexed(accepting(request), otherShards, shard);
+        unbuilt.addIncomplete(Map.of(sstable, TokenIntervals.ALL));
+        SortAnswer answer = answer(accepting(request));
+        assertThat(keys(answer)).isEqualTo(otherShards);
+        checkReport(answer.excluded, tokensOf(shard), NOT_INDEXED, ALL_QUERIES);
+        checkReport(answer.incomplete, ReadRanges.difference(TokenIntervals.ALL, tokensOf(shard)), INCOMPLETE,
+                    ALL_QUERIES);
+        unbuilt.remove(List.of(sstable));
     }
 
     private void checkNotIndexed(SortRequest request, List<Integer> expected, IndexShard shard)

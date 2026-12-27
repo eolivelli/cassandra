@@ -202,7 +202,7 @@ final class SortReplicas implements SortMerge.Replicas
     private final Map<InetAddressAndPort, RequestFailureReason> failures = new HashMap<>();
     /** Those that did not answer a request. */
     private final Set<InetAddressAndPort> failed = new HashSet<>();
-    private boolean hasIncomplete;
+    private boolean lacksReceivedRows;
 
     /**
      * @param ranges the whole ring
@@ -385,7 +385,8 @@ final class SortReplicas implements SortMerge.Replicas
                 answers.add(null);
                 continue;
             }
-            hasIncomplete |= !answer.incomplete.isEmpty();
+            for (SortAnswer.Report report : answer.incomplete)
+                lacksReceivedRows |= report.scope == SortAnswer.Scope.ALL_QUERIES;
             attempt.leftOut = Math.max(attempt.leftOut,
                                        answer.notes.getOrDefault(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, 0L));
             added.addAll(replaceExcluded(attempt, answer));
@@ -439,11 +440,12 @@ final class SortReplicas implements SortMerge.Replicas
     }
 
     /**
-     * @return whether tokens were searched whose index may lack a few rows, since no replica had them complete
+     * @return whether tokens were searched whose index may lack a few rows that the table has, since no replica had
+     * them complete. The rows that only a sort lacks are {@link #leftOut}
      */
-    boolean hasIncomplete()
+    boolean lacksReceivedRows()
     {
-        return hasIncomplete;
+        return lacksReceivedRows;
     }
 
     /**

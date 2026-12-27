@@ -157,6 +157,8 @@ final class SortSearch implements AutoCloseable
     private final List<SortAnswer.Entry> outOfPlace = new ArrayList<>();
     private final List<SortAnswer.Report> excluded = new ArrayList<>();
     private final List<SortAnswer.Report> incomplete = new ArrayList<>();
+    /** The tokens to search although their index may lack a few rows, since the request accepts it. */
+    private TokenIntervals lackingRows = TokenIntervals.NONE;
     /** The documents that the index cannot sort whose rows were not read. */
     private long leftOut;
     private int rows;
@@ -233,7 +235,8 @@ final class SortSearch implements AutoCloseable
     }
 
     /**
-     * Gives each token to one shard at most, since the slices of two shards can overlap.
+     * Gives each token to one shard at most, since the slices of two shards can overlap. The incomplete tokens are
+     * reported, and searched only if the request accepts them.
      *
      * @return the tokens that are not indexed: no shard has them, or their rows are not built yet
      */
@@ -242,6 +245,16 @@ final class SortSearch implements AutoCloseable
         // before any reader is acquired: a build removes its tokens once new readers show its rows
         TokenIntervals unbuilt = ReadRanges.intersection(tokensToSearch, shards.notIndexed());
         TokenIntervals left = ReadRanges.difference(tokensToSearch, unbuilt);
+        TokenIntervals lacking = ReadRanges.intersection(left, shards.incomplete());
+        if (request.acceptIncomplete)
+        {
+            lackingRows = lacking;
+        }
+        else
+        {
+            exclude(lacking, Reason.INCOMPLETE, Scope.ALL_QUERIES);
+            left = ReadRanges.difference(left, lacking);
+        }
         for (IndexShard shard : shards.shards())
         {
             ShardCommitData commit = shard.lastCommit();
@@ -729,6 +742,12 @@ final class SortSearch implements AutoCloseable
         Map<SortAnswer.Note, Long> notes = leftOut == 0
                                            ? Map.of()
                                            : Map.of(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, leftOut);
+        // the search of a shard can have left out some of them
+        TokenIntervals lacking = lackingRows;
+        for (SortAnswer.Report report : excluded)
+            lacking = ReadRanges.difference(lacking, report.tokens);
+        if (!lacking.intervals().isEmpty())
+            incomplete.add(new SortAnswer.Report(lacking, Reason.INCOMPLETE, Scope.ALL_QUERIES));
         // no task has started when no shard has the tokens
         long started = startedNanos.get() == 0 ? nanoTime() : startedNanos.get();
         SortAnswer.Counters counters = new SortAnswer.Counters(segments.intValue(), visited.sum(), rows + superseded,

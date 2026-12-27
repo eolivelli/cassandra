@@ -34,7 +34,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 
 /**
  * The tokens for which the shards of a table may lack rows that the table has, or is about to have, by the sstable that
- * brings the rows. The reads report them as not indexed.
+ * brings the rows. The reads report them as not indexed, or as incomplete when the sstable brings few rows.
  * <p>
  * An sstable is added before the table has it, and removed once the readers of the shards show its rows. A read that
  * takes the tokens before it acquires its readers so never misses a row without reporting it.
@@ -46,8 +46,12 @@ public final class UnbuiltRanges
     private final String table;
     /** Guarded by this. */
     private final Map<Descriptor, TokenIntervals> bySSTable = new HashMap<>();
-    /** The tokens of all the sstables. Written with this held. */
+    /** The same for the sstables of few rows. Guarded by this. */
+    private final Map<Descriptor, TokenIntervals> incompleteBySSTable = new HashMap<>();
+    /** The tokens of all the sstables but those of few rows. Written with this held. */
     private volatile TokenIntervals tokens = TokenIntervals.NONE;
+    /** Those of the sstables of few rows. Written with this held. */
+    private volatile TokenIntervals incomplete = TokenIntervals.NONE;
 
     /**
      * @param table for the log
@@ -88,9 +92,22 @@ public final class UnbuiltRanges
     public synchronized void add(Map<Descriptor, TokenIntervals> sstables)
     {
         bySSTable.putAll(sstables);
-        update();
+        tokens = union(bySSTable);
         logger.info("The JSON index of {} refuses {} token ranges until the rows of {} sstables received are built",
                     table, tokens.intervals().size(), bySSTable.size());
+    }
+
+    /**
+     * @param sstables which bring few rows
+     */
+    public synchronized void addIncomplete(Map<Descriptor, TokenIntervals> sstables)
+    {
+        boolean isFirst = incompleteBySSTable.isEmpty();
+        incompleteBySSTable.putAll(sstables);
+        incomplete = union(incompleteBySSTable);
+        if (isFirst && !incompleteBySSTable.isEmpty())
+            logger.info("The answers of the JSON index of {} can miss rows of {} token ranges, those of a repair, " +
+                        "until they are built", table, incomplete.intervals().size());
     }
 
     /**
@@ -98,24 +115,36 @@ public final class UnbuiltRanges
      */
     public synchronized void remove(Collection<Descriptor> sstables)
     {
+        if (incompleteBySSTable.keySet().removeAll(sstables))
+        {
+            incomplete = union(incompleteBySSTable);
+            if (incompleteBySSTable.isEmpty())
+                logger.info("The answers of the JSON index of {} miss no row of a repair any more", table);
+        }
         if (!bySSTable.keySet().removeAll(sstables))
             return;
-        update();
+        tokens = union(bySSTable);
         if (bySSTable.isEmpty())
             logger.info("The JSON index of {} refuses no token range any more", table);
     }
 
-    /** Guarded by this. */
-    private void update()
+    private static TokenIntervals union(Map<Descriptor, TokenIntervals> bySSTable)
     {
         List<TokenIntervals.Interval> all = new ArrayList<>();
         for (TokenIntervals intervals : bySSTable.values())
             all.addAll(intervals.intervals());
-        tokens = all.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(all);
+        return all.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(all);
     }
 
+    /** @return the tokens to report as not indexed */
     public TokenIntervals tokens()
     {
         return tokens;
+    }
+
+    /** @return the tokens to report as incomplete, of which {@link #tokens} may have some too */
+    public TokenIntervals incomplete()
+    {
+        return incomplete;
     }
 }

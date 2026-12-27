@@ -29,6 +29,7 @@ import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.db.partitions.PartitionIterators;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
@@ -51,7 +52,8 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.RANGE_READ
  * tokens are Murmur3 by construction, and the index exists only on tables with that partitioner.
  * <p>
  * The coordinator continues each replica from the position where it stopped, and asks another replica for the ranges
- * of one that fails, is slow or has not indexed them.
+ * of one that fails, is slow or has not indexed them. It uses the answer of a replica whose index is incomplete, and
+ * warns the client.
  */
 final class JsonQueryPlan implements Index.QueryPlan
 {
@@ -65,6 +67,10 @@ final class JsonQueryPlan implements Index.QueryPlan
     /** The expression as {@link #readiness} parsed it, for the searcher; null before. */
     @Nullable
     private volatile JsonExpression parsed;
+    /** Whether a replica reported an incomplete range: the threads that receive the answers set it. */
+    private volatile boolean hasIncomplete;
+    /** Whether the client was warned: the plan is the one of all the pages that an aggregation reads. */
+    private boolean isWarned;
 
     /**
      * @param expression of the index, at the first level of {@code filter}, which is a conjunction
@@ -175,6 +181,8 @@ final class JsonQueryPlan implements Index.QueryPlan
     @Nullable
     public RequestFailureReason onReadResult(InetAddressAndPort endpoint, IndexReadResult result)
     {
+        if (!result.incomplete.isEmpty())
+            hasIncomplete = true;
         return null;
     }
 
@@ -244,10 +252,22 @@ final class JsonQueryPlan implements Index.QueryPlan
         return false;
     }
 
+    /**
+     * Once the rows are read, on the thread of the statement, warns the client if the index can lack some.
+     */
     @Override
     public Function<PartitionIterator, PartitionIterator> postProcessor(ReadCommand command)
     {
-        return partitions -> partitions;
+        return partitions -> PartitionIterators.doOnClose(partitions, this::warnIfIncomplete);
+    }
+
+    private void warnIfIncomplete()
+    {
+        if (!hasIncomplete || isWarned)
+            return;
+        isWarned = true;
+        // the coordinator has parsed it
+        ((JsonExpression) expression).warnIncomplete(true, 0);
     }
 
     @Override

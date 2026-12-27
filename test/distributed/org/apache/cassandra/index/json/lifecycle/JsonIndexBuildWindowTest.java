@@ -32,6 +32,7 @@ import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.api.SimpleQueryResult;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.index.json.JsonIndex;
@@ -58,6 +59,9 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
 
     private static final String SORTED = "SELECT k FROM " + TABLE + " WHERE expr(docs_index, " +
                                          "'{\"filter\": {\"a\": 1}, \"sort\": {\"a\": 1}}') LIMIT 1000";
+
+    private static final String INCOMPLETE = "The answer of the JSON index docs_index can miss rows received by an " +
+                                             "import or a repair until they are indexed";
 
     private static final String COUNT = QUERY.replace("SELECT k", "SELECT count(*)");
 
@@ -144,9 +148,18 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
                            .forEachRemaining(row -> paged.add((Integer) row[0]));
                     assertThat(paged).as("coordinator %s, %s", coordinator, level).isEqualTo(expected);
                 }
+                // with the answer of the stale replica the client is warned
+                SimpleQueryResult all = cluster.coordinator(coordinator).executeWithResult(QUERY, ALL);
+                assertThat(all.warnings()).as("coordinator %s", coordinator).containsExactly(INCOMPLETE);
+                // a sort searches one replica, and the others are complete
+                SimpleQueryResult sorted = cluster.coordinator(coordinator).executeWithResult(SORTED, QUORUM);
+                assertThat(keys(sorted.toObjectArrays())).as("coordinator %s", coordinator).isEqualTo(expected);
+                assertThat(sorted.warnings()).as("coordinator %s", coordinator).isEmpty();
             }
             holdBuilds(stale, false);
             awaitLocalRows(stale, expected.size());
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> cluster.coordinator(1).executeWithResult(QUERY, ALL).warnings().isEmpty());
         }
     }
 

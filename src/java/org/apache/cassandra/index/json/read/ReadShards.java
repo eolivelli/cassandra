@@ -46,6 +46,12 @@ public interface ReadShards
     TokenIntervals notIndexed();
 
     /**
+     * @return the tokens for which the shards may lack a few rows that the table has got lately. A read takes them
+     * before it acquires a reader of a shard, and reports those that it searches
+     */
+    TokenIntervals incomplete();
+
+    /**
      * @return what the definition of the index says of the documents of the shards
      */
     DocumentSettings documentSettings();

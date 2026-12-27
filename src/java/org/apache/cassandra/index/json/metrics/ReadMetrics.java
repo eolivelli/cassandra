@@ -25,4 +25,6 @@ public final class ReadMetrics
 {
     /** The rows that a filter could not be tested on, which no answer has. */
     public final Meter matchFailures = new Meter();
+    /** The answers of this coordinator that can miss rows, which the client is told. */
+    public final Meter incompleteAnswers = new Meter();
 }

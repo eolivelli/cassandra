@@ -32,6 +32,7 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import com.codahale.metrics.Meter;
 import com.datastax.driver.core.BoundStatement;
 import com.datastax.driver.core.ConsistencyLevel;
 import com.datastax.driver.core.DataType;
@@ -40,6 +41,7 @@ import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.SimpleStatement;
+import com.datastax.driver.core.Statement;
 import com.datastax.driver.core.TupleValue;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.OverloadedException;
@@ -58,8 +60,11 @@ import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
+import org.apache.cassandra.index.json.builds.UnbuiltRanges;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.transport.CBUtil;
 import org.apache.cassandra.transport.ProtocolVersion;
@@ -1052,6 +1057,70 @@ public class DataApiStatementsTest extends CQLTester
             for (ProtocolVersion version : new ProtocolVersion[]{ ProtocolVersion.V4, ProtocolVersion.V5 })
                 assertEncodedFailure(reason, version);
         }
+    }
+
+    /**
+     * While a node has not indexed the rows of a small repair each response of a search has one warning, whose
+     * beginning the clients know. A read by key does not use the index.
+     */
+    @Test
+    public void testIncompleteAnswers() throws Throwable
+    {
+        createCollection(" WITH OPTIONS = {'sort_paths': 'v'}");
+        for (int i = 0; i < 10; i++)
+            insert("d" + i, "{'_id': 'd" + i + "', 'v': " + i + '}');
+        refresh();
+        flush();
+        String warning = "The answer of the JSON index " + INDEX + " can miss rows received by an import or a repair " +
+                         "until they are indexed";
+        String ofAggregation = "Aggregation query used without partition key";
+        String sorted = FIND + " LIMIT 5";
+        String bySort = json("{'sort': {'v': 1}}");
+        String byKey = "SELECT key FROM %s WHERE key = ? AND " + EXPR;
+        Meter answers = index().reads().metrics().incompleteAnswers;
+        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
+        UnbuiltRanges unbuilt = index().lifecycle().shards().builds().unbuilt();
+        assertThat(warnings(net(FIND, "{}"))).isEmpty();
+        assertThat(warnings(net(sorted, bySort))).isEmpty();
+        assertThat(answers.getCount()).isZero();
+
+        unbuilt.addIncomplete(Map.of(sstable, TokenIntervals.ALL));
+        try
+        {
+            ResultSet found = net(FIND, "{}");
+            assertThat(found.getAvailableWithoutFetching()).isEqualTo(10);
+            assertThat(warnings(found)).containsExactly(warning);
+            assertThat(warnings(net("SELECT COUNT(*) FROM %s WHERE " + EXPR, "{}")))
+            .containsExactly(ofAggregation, warning);
+            // reads several pages for one response
+            Statement count = new SimpleStatement(formatQuery("SELECT COUNT(*) FROM %s WHERE " + EXPR), "{}")
+                              .setFetchSize(3);
+            assertThat(warnings(sessionNet().execute(count))).containsExactly(ofAggregation, warning);
+            Statement paged = new SimpleStatement(formatQuery(FIND), "{}").setFetchSize(4);
+            ResultSet pages = sessionNet().execute(paged);
+            assertThat(pages.all()).hasSize(10);
+            assertThat(pages.getAllExecutionInfo()).hasSize(3)
+                                                   .allSatisfy(page -> assertThat(page.getWarnings())
+                                                                       .containsExactly(warning));
+            ResultSet first = net(sorted, bySort);
+            assertThat(ids(first)).containsExactly("d0", "d1", "d2", "d3", "d4");
+            assertThat(warnings(first)).containsExactly(warning);
+            assertThat(answers.getCount()).isEqualTo(7);
+
+            assertThat(warnings(net(byKey, key("d1"), "{}"))).isEmpty();
+            assertThat(answers.getCount()).isEqualTo(7);
+        }
+        finally
+        {
+            unbuilt.remove(List.of(sstable));
+        }
+        assertThat(warnings(net(FIND, "{}"))).isEmpty();
+        assertThat(warnings(net(sorted, bySort))).isEmpty();
+    }
+
+    private static List<String> warnings(ResultSet result)
+    {
+        return result.getExecutionInfo().getWarnings();
     }
 
     private void assertReadFailure(RequestFailureReason reason) throws Exception

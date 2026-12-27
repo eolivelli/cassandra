@@ -623,13 +623,19 @@ public final class IndexLifecycle
                                     Collection<SSTableReader> inputs,
                                     Collection<SSTableReader> outputs)
     {
-        if (!isRefusedByRange(stream))
+        boolean isRepair = stream == StreamOperation.REPAIR || stream == StreamOperation.REGION_REPAIR;
+        if (!isRepair && !isRefusedByRange(stream))
         {
-            refuseByNode(open, transactionId, operation, stream, inputs, outputs);
+            refuseByNode(transactionId, operation, stream, inputs, outputs);
             return;
         }
         // looks for keys in the sstables, so without the lock
         Map<Descriptor, TokenIntervals> tokens = tokensOf(outputs);
+        if (isRepair)
+        {
+            repairCommitting(open, transactionId, outputs, tokens);
+            return;
+        }
         synchronized (this)
         {
             open.builds().unbuilt().add(tokens);
@@ -661,24 +667,38 @@ public final class IndexLifecycle
     }
 
     /**
-     * Refuses every query until the sstables of a stream or an import are built, except those of a small repair.
+     * Refuses every query until the sstables of a repair are built, or reports their tokens as incomplete if they are
+     * few.
      */
-    private synchronized void refuseByNode(LiveShards open,
-                                           TimeUUID transactionId,
+    private synchronized void repairCommitting(LiveShards open,
+                                               TimeUUID transactionId,
+                                               Collection<SSTableReader> outputs,
+                                               Map<Descriptor, TokenIntervals> tokens)
+    {
+        if (open.builds().isLargeRepair(outputs))
+        {
+            awaited.put(transactionId, descriptors(outputs));
+        }
+        else
+        {
+            open.builds().unbuilt().addIncomplete(tokens);
+            repaired.put(transactionId, descriptors(outputs));
+        }
+        reportCoverage();
+    }
+
+    /**
+     * Refuses every query until the sstables of a stream or an import are built.
+     */
+    private synchronized void refuseByNode(TimeUUID transactionId,
                                            OperationType operation,
                                            @Nullable StreamOperation stream,
                                            Collection<SSTableReader> inputs,
                                            Collection<SSTableReader> outputs)
     {
-        if (stream == StreamOperation.REPAIR || stream == StreamOperation.REGION_REPAIR)
-        {
-            (open.builds().isLargeRepair(outputs) ? awaited : repaired).put(transactionId, descriptors(outputs));
-        }
         // an import has no type of its own, and removes nothing
-        else if (stream != null || (operation == OperationType.UNKNOWN && inputs.isEmpty()))
-        {
+        if (stream != null || (operation == OperationType.UNKNOWN && inputs.isEmpty()))
             awaited.put(transactionId, descriptors(outputs));
-        }
         reportCoverage();
     }
 
@@ -688,11 +708,13 @@ public final class IndexLifecycle
         LiveShards open = shards;
         if (open != null)
             open.records().aborted(transactionId);
-        repaired.remove(transactionId);
         awaited.remove(transactionId);
         Set<Descriptor> refused = byRange.remove(transactionId);
         if (refused != null && open != null)
             open.builds().unbuilt().remove(refused);
+        Set<Descriptor> incomplete = repaired.remove(transactionId);
+        if (incomplete != null && open != null)
+            open.builds().unbuilt().remove(incomplete);
         reportCoverage();
     }
 
@@ -709,7 +731,8 @@ public final class IndexLifecycle
      * queries until then, or those of the tokens of the sstables alone after a stream of
      * {@link #isRefusedByRange}, except for a repair that brings few rows (see {@link TableBuilds#isLargeRepair}): this
      * replica lacked those rows, or had older versions of them, before the repair too, and the index of every replica
-     * that a repair writes to would refuse at once. A failed build ends the exception.
+     * that a repair writes to would refuse at once. Their tokens are reported as incomplete. A failed build ends the
+     * exception.
      */
     private synchronized void sstablesAdded(SSTableAddedNotification notification)
     {
@@ -756,16 +779,22 @@ public final class IndexLifecycle
     }
 
     /**
-     * Before a build of the whole table: gives it the sstables of the streams by range that the table has already,
-     * which the build reads. The others stay refused: their stream runs. One whose notification comes later is built
-     * again. Guarded by this.
+     * Before a build of the whole table: gives it the sstables of the streams whose tokens are reported that the table
+     * has already, which the build reads. The tokens of the others stay reported: their stream runs. One whose
+     * notification comes later is built again. Guarded by this.
      */
     private void findReceived(LiveShards open)
     {
-        if (byRange.isEmpty())
+        if (byRange.isEmpty() && repaired.isEmpty())
             return;
         Set<Descriptor> live = descriptors(table.getLiveSSTables());
-        for (Set<Descriptor> received : byRange.values())
+        findReceived(open, live, byRange.values());
+        findReceived(open, live, repaired.values());
+    }
+
+    private static void findReceived(LiveShards open, Set<Descriptor> live, Collection<Set<Descriptor>> streams)
+    {
+        for (Set<Descriptor> received : streams)
         {
             // the table gets all of them at once, or none
             if (live.containsAll(received))
@@ -774,16 +803,22 @@ public final class IndexLifecycle
     }
 
     /**
-     * Finds the sstables of the streams by range that leave the table, by a compaction or a truncate, without a
-     * notification that it had them.
+     * Finds the sstables of the streams whose tokens are reported that leave the table, by a compaction or a truncate,
+     * without a notification that it had them.
      */
     private synchronized void sstablesRemoved(Collection<SSTableReader> removed)
     {
         LiveShards open = shards;
-        if (byRange.isEmpty() || open == null)
+        if (byRange.isEmpty() && repaired.isEmpty() || open == null)
             return;
         Set<Descriptor> gone = descriptors(removed);
-        for (Iterator<Set<Descriptor>> i = byRange.values().iterator(); i.hasNext(); )
+        sstablesRemoved(open, gone, byRange.values());
+        sstablesRemoved(open, gone, repaired.values());
+    }
+
+    private static void sstablesRemoved(LiveShards open, Set<Descriptor> gone, Collection<Set<Descriptor>> streams)
+    {
+        for (Iterator<Set<Descriptor>> i = streams.iterator(); i.hasNext(); )
         {
             Set<Descriptor> received = i.next();
             if (Collections.disjoint(received, gone))

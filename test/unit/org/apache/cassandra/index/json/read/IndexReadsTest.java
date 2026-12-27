@@ -171,6 +171,7 @@ public class IndexReadsTest extends CQLTester
     private final List<IndexShard> closed = new ArrayList<>();
     private volatile boolean shardsOpen = true;
     private TokenIntervals notIndexed = TokenIntervals.NONE;
+    private TokenIntervals incomplete = TokenIntervals.NONE;
     private volatile long readBytes = 64L << 20;
     private volatile LongSupplier clock = approxTime::now;
     /** The name of the method of the engine that fails with an I/O error. */
@@ -261,6 +262,12 @@ public class IndexReadsTest extends CQLTester
             public TokenIntervals notIndexed()
             {
                 return notIndexed;
+            }
+
+            @Override
+            public TokenIntervals incomplete()
+            {
+                return incomplete;
             }
 
             @Override
@@ -801,6 +808,12 @@ public class IndexReadsTest extends CQLTester
             }
 
             @Override
+            public TokenIntervals incomplete()
+            {
+                return incomplete;
+            }
+
+            @Override
             public DocumentSettings documentSettings()
             {
                 return documents;
@@ -1155,8 +1168,20 @@ public class IndexReadsTest extends CQLTester
         AbstractBounds<PartitionPosition> indexed = new Range<>(new LongToken(-(1L << 62)).maxKeyBound(),
                                                                  new LongToken(0).maxKeyBound());
         search(reads, command("{}").forSubRange(indexed, false), Integer.MAX_VALUE);
-        MessageParams.reset();
+
+        // those that are incomplete are searched
         notIndexed = TokenIntervals.NONE;
+        incomplete = TokenIntervals.of(1, 1L << 61);
+        assertThat(search(reads, received(command("{}")), request, Integer.MAX_VALUE))
+        .isEqualTo(expected(command("{}"), key -> true));
+        result = MessageParams.get(ParamType.INDEX_READ_RESULT);
+        assertThat(result.notIndexed).isEmpty();
+        assertThat(result.incomplete).containsExactly(new Range<>(new LongToken(0), new LongToken(1L << 61)));
+        MessageParams.reset();
+        search(reads, received(command("{}").forSubRange(indexed, false)), request, Integer.MAX_VALUE);
+        assertThat(MessageParams.<IndexReadResult>get(ParamType.INDEX_READ_RESULT).incomplete).isEmpty();
+        MessageParams.reset();
+        incomplete = TokenIntervals.NONE;
     }
 
     @Test

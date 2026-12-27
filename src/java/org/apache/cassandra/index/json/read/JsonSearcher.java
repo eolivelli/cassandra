@@ -94,9 +94,10 @@ import org.apache.cassandra.utils.NoSpamLogger;
  * of the token where it reaches one of them. It sets the {@link IndexReadResult} of the answer: the token up to which
  * it has returned every match, or none when its ranges are complete, and the parts of them that are not indexed: no
  * shard covers them, or rows that this node received for them are not built yet. Without a request nothing reports such
- * a part, and the read fails with {@code INDEX_NOT_AVAILABLE}. Only the rows that also pass the filter after the index
- * count as returned, since the others are not in the answer. A search closed before its end, whose answer lacks rows,
- * sets none.
+ * a part, and the read fails with {@code INDEX_NOT_AVAILABLE}. The result also says which parts are incomplete: they
+ * are searched, and their shards may lack a few rows that this node received. Only the rows that also pass the filter
+ * after the index count as returned, since the others are not in the answer. A search closed before its end, whose
+ * answer lacks rows, sets none.
  */
 final class JsonSearcher implements Index.Searcher
 {
@@ -171,6 +172,7 @@ final class JsonSearcher implements Index.Searcher
             ReadRanges keys = ReadRanges.of(command);
             // before any reader is acquired: a build removes its tokens once new readers show its rows
             TokenIntervals unbuilt = shards.notIndexed();
+            TokenIntervals incomplete = ReadRanges.intersection(keys.intervals(), shards.incomplete());
             TokenIntervals searched = ReadRanges.difference(keys.intervals(), unbuilt);
             List<Part> parts = new ArrayList<>();
             List<TokenIntervals.Interval> covered = new ArrayList<>();
@@ -198,7 +200,7 @@ final class JsonSearcher implements Index.Searcher
             if (request == null && !notIndexed.intervals().isEmpty())
                 throw IndexReads.unavailable(command.metadata(), "its JSON index is not built for a part of the " +
                                                                  "ranges of the read on this node");
-            return new Matches(controller, stop, query, keys, parts, ranges(notIndexed), start);
+            return new Matches(controller, stop, query, keys, parts, ranges(notIndexed), ranges(incomplete), start);
         }
         catch (RuntimeException | Error e)
         {
@@ -269,6 +271,7 @@ final class JsonSearcher implements Index.Searcher
         private final ReadRanges keys;
         private final List<Part> parts;
         private final List<Range<Token>> notIndexed;
+        private final List<Range<Token>> incomplete;
         private final long start;
         private final TableMetadata table;
         private final ColumnFamilyStore store;
@@ -303,6 +306,7 @@ final class JsonSearcher implements Index.Searcher
                 ReadRanges keys,
                 List<Part> parts,
                 List<Range<Token>> notIndexed,
+                List<Range<Token>> incomplete,
                 long start)
         {
             this.controller = controller;
@@ -311,6 +315,7 @@ final class JsonSearcher implements Index.Searcher
             this.keys = keys;
             this.parts = parts;
             this.notIndexed = notIndexed;
+            this.incomplete = incomplete;
             this.start = start;
             this.table = command.metadata();
             this.store = Keyspace.openAndGetStore(table);
@@ -399,7 +404,7 @@ final class JsonSearcher implements Index.Searcher
             long queued = created < 0 ? 0 : TimeUnit.NANOSECONDS.toMillis(Math.max(0, start - created));
             Token stopPosition = wholeRanges ? null : new LongToken(lastToken);
             MessageParams.add(ParamType.INDEX_READ_RESULT,
-                              new IndexReadResult(stopPosition, notIndexed, List.of(), queued));
+                              new IndexReadResult(stopPosition, notIndexed, incomplete, queued));
         }
 
         @Override

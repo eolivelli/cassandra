@@ -800,6 +800,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     @Override
+    public TokenIntervals incomplete()
+    {
+        return builds.unbuilt().incomplete();
+    }
+
+    @Override
     public int unindexedRanges()
     {
         return notIndexed().intervals().size();

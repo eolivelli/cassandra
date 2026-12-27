@@ -793,6 +793,11 @@ public class LiveShardsFailureTest extends CQLTester
         return index.lifecycle().shards().notIndexed();
     }
 
+    private static TokenIntervals incomplete(JsonIndex index)
+    {
+        return index.lifecycle().shards().incomplete();
+    }
+
     /**
      * The index refuses its queries from the commit of a stream or an import until it has built its sstables, except
      * those of a small repair, and those of a node that leaves or moves, whose tokens alone are not indexed.
@@ -818,14 +823,17 @@ public class LiveShardsFailureTest extends CQLTester
                                                               : Index.Status.FULL_REBUILD_STARTED;
                 // the ring has one token at most
                 TokenIntervals refused = isByRange ? TokenIntervals.ALL : TokenIntervals.NONE;
+                TokenIntervals incomplete = isRepair ? TokenIntervals.ALL : TokenIntervals.NONE;
                 table.getTracker().removeUnsafe(sstables);
                 if (stream != null)
                 {
                     TimeUUID aborted = committing(stream, sstables);
                     assertThat(status("docs")).as("%s", stream).isEqualTo(expected);
                     assertThat(unbuilt(index)).as("%s", stream).isEqualTo(refused);
+                    assertThat(incomplete(index)).as("%s", stream).isEqualTo(incomplete);
                     table.indexManager.onTransactionAborted(aborted);
                     assertThat(unbuilt(index)).as("%s", stream).isEqualTo(TokenIntervals.NONE);
+                    assertThat(incomplete(index)).as("%s", stream).isEqualTo(TokenIntervals.NONE);
                     assertThat(status("docs")).as("%s", stream).isEqualTo(Index.Status.BUILD_SUCCEEDED);
                 }
                 try (Fault read = FaultPoints.stop(BUILD_ROW))
@@ -834,6 +842,7 @@ public class LiveShardsFailureTest extends CQLTester
                     read.awaitHit();
                     assertThat(status("docs")).as("%s", stream).isEqualTo(expected);
                     assertThat(unbuilt(index)).as("%s", stream).isEqualTo(refused);
+                    assertThat(incomplete(index)).as("%s", stream).isEqualTo(incomplete);
                 }
                 awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
                 // the end of a build that the index does not wait for
@@ -851,7 +860,8 @@ public class LiveShardsFailureTest extends CQLTester
 
     private static void awaitNothingUnbuilt(JsonIndex index)
     {
-        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> unbuilt(index).equals(TokenIntervals.NONE));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> unbuilt(index).equals(TokenIntervals.NONE)
+                                                                   && incomplete(index).equals(TokenIntervals.NONE));
     }
 
     /** The tokens stay not indexed until the rows are visible in every shard, not only queued, or built in one. */
@@ -932,6 +942,35 @@ public class LiveShardsFailureTest extends CQLTester
         execute("TRUNCATE %s");
         assertThat(unbuilt(index)).isEqualTo(TokenIntervals.NONE);
         assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+    }
+
+    /** The answers of the index are incomplete until a rebuild or a truncate when a small repair fails like that. */
+    @Test
+    public void testRepairThatFailsAfterItsSSTablesAreLive() throws Throwable
+    {
+        JsonIndex index = createIndexOfSSTables(1);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> sstables = smallSSTables().get(0);
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        int percent = settings.large_repair_percent;
+        settings.large_repair_percent = 25;
+        try
+        {
+            committing(StreamOperation.REPAIR, sstables);
+            assertThat(table.getLiveSSTables()).containsAll(sstables);
+            assertThat(incomplete(index)).isEqualTo(TokenIntervals.ALL);
+            ColumnFamilyStore.rebuildSecondaryIndex(KEYSPACE, currentTable(), "docs");
+            assertThat(incomplete(index)).isEqualTo(TokenIntervals.NONE);
+
+            committing(StreamOperation.REPAIR, sstables);
+            assertThat(incomplete(index)).isEqualTo(TokenIntervals.ALL);
+            execute("TRUNCATE %s");
+            assertThat(incomplete(index)).isEqualTo(TokenIntervals.NONE);
+        }
+        finally
+        {
+            settings.large_repair_percent = percent;
+        }
     }
 
     private void failAfterLive(JsonIndex index, Set<SSTableReader> sstables)

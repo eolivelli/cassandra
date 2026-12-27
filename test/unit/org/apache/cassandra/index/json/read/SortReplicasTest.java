@@ -124,7 +124,7 @@ public class SortReplicasTest
     {
         return tokens.intervals().isEmpty()
                ? List.of()
-               : List.of(new SortAnswer.Report(tokens, reason, SortAnswer.Scope.SORTS_BY_PATH));
+               : List.of(new SortAnswer.Report(tokens, reason, SortAnswer.Scope.ALL_QUERIES));
     }
 
     static SortAnswer answer(List<SortAnswer.Entry> entries, @Nullable SortPosition bound,
@@ -411,7 +411,7 @@ public class SortReplicasTest
         assertThat(sent(1)).isEqualTo(Map.of(B, TokenIntervals.of(20, 49)));
         assertThat(sent(2)).isEqualTo(Map.of(A, TokenIntervals.of(30, 49)));
         assertThat(sent.get(2).get(0).acceptIncomplete).isTrue();
-        assertThat(replicas.hasIncomplete()).isTrue();
+        assertThat(replicas.lacksReceivedRows()).isTrue();
     }
 
     /** One that leaves them out again is not asked for ever. */

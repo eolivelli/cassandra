@@ -82,6 +82,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "FailedShards",
                                                             "FlushWaitsExpired",
                                                             "Gaps",
+                                                            "IncompleteAnswers",
                                                             "MatchFailures",
                                                             "Pressure",
                                                             "QueueDelay",
@@ -110,7 +111,7 @@ public class JsonIndexMetricsTest extends CQLTester
                         "OrphanedDirectories|PurgeSuspended|GenerationBuildPaused|Build(Progress|Stalled)|" +
                         "FreeSpaceMargin|BudgetUsedPercent|ReaderStateBytes|LiveDocsBytes|MappedFiles|" +
                         "Queries(Failed)?|DegradedReads|StaleEntriesNotRepaired|Status(EntriesOmitted|NotSent)|" +
-                        "IncompleteAnswers|PatternTermsRead|ActiveSearches|SearchesRefused|" +
+                        "PatternTermsRead|ActiveSearches|SearchesRefused|" +
                         "Search(Messages|Rounds|FetchedRows|Continuations|MovedAttempts|EntriesDropped|" +
                         "IncompleteRanges|Latency|FetchLatency|QueueTime)|Disabled|UnreadableFormat|Vector.*");
 

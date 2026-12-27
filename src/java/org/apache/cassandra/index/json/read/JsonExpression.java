@@ -40,6 +40,7 @@ import org.apache.cassandra.index.json.query.QuerySort;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.utils.NoSpamLogger;
 
 /**
@@ -200,6 +201,34 @@ final class JsonExpression extends RowFilter.CustomExpression
         noSpamLogger.error("A query of the JSON index {} leaves out the row of {}, on which its filter or its sort " +
                            "failed: {}", getTargetIndex().name, partitionKey, e.getClass().getName());
         logger.debug("A filter or a sort failed on a row", e);
+    }
+
+    /**
+     * Tells the client of the statement, once its rows are read, which rows its answer can miss. The start of each
+     * warning is a contract with the clients.
+     *
+     * @param lacksReceived whether a replica searched had received rows that its index lacks
+     * @param unplaced how many documents a sort left out at most, since its index cannot sort them
+     */
+    void warnIncomplete(boolean lacksReceived, long unplaced)
+    {
+        if (!lacksReceived && unplaced == 0)
+            return;
+        metrics.incompleteAnswers.mark();
+        String start = "The answer of the JSON index " + getTargetIndex().name + " can miss ";
+        if (lacksReceived)
+            warn("received", start + "rows received by an import or a repair until they are indexed");
+        if (unplaced > 0)
+            warn("unplaced", start + "up to " + unplaced + " rows whose documents the sort cannot place");
+    }
+
+    /** @param cause each one of each index is logged on its own */
+    private void warn(String cause, String warning)
+    {
+        ClientWarn.instance.warn(warning);
+        String table = column.ksName + '.' + column.cfName;
+        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, table + '.' + getTargetIndex().name + ' ' + cause, 1,
+                         TimeUnit.MINUTES, "{}: {}", table, warning);
     }
 
     /**
