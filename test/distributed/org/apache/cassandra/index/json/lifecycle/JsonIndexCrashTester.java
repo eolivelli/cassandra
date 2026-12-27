@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import com.google.common.base.Throwables;
@@ -46,7 +47,10 @@ import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.engine.FaultDirectory;
 import org.apache.cassandra.index.json.engine.LuceneShards;
+import org.apache.cassandra.index.json.fault.CrashKind;
+import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultPointInjector;
+import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.fault.FaultyFileSystem;
 import org.apache.cassandra.index.json.fault.FileFaults;
@@ -176,7 +180,7 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
             write(cluster, key, key % 2);
     }
 
-    private static String document(int key, int value)
+    static String document(int key, int value)
     {
         return "{\"a\": " + value + ", \"n\": " + -key + ", \"m\": " + key + '}';
     }
@@ -187,7 +191,7 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
     }
 
     /** @param ttl in seconds, 0 for none; a row with one second has expired when a test compares */
-    private void write(Cluster cluster, int key, int value, int ttl)
+    void write(Cluster cluster, int key, int value, int ttl)
     {
         cluster.coordinator(1).execute("INSERT INTO " + TABLE + " (k, doc) VALUES (?, ?) USING TTL " + ttl, ALL, key,
                                        document(key, value));
@@ -221,6 +225,33 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
         cluster.coordinator(1).execute("DELETE FROM " + TABLE + " WHERE k = ?", ALL, key);
         rows.remove(key);
         withoutDocument.remove(key);
+    }
+
+    /** Rows in sstables, and changes of some of them in the commit log only. */
+    void createRows(Cluster cluster, IInvokableInstance node)
+    {
+        cluster.schemaChange(CREATE_INDEX);
+        awaitBuilt(cluster);
+        cluster.forEach(each -> each.nodetoolResult("disableautocompaction", KEYSPACE).asserts().success());
+        insert(cluster, 0, ROWS);
+        writeKinds(cluster, 1000);
+        cluster.forEach(each -> each.flush(KEYSPACE));
+        for (int key = 0; key < ROWS; key += 7)
+            delete(cluster, key);
+        NodeCrash.writeCommitLog(node, true);
+    }
+
+    /** Stops the node where the operation reaches the point. */
+    void crash(Cluster cluster, IInvokableInstance node, String point, CrashKind kind, Runnable operation)
+    throws Exception
+    {
+        try (Fault reached = FaultPoints.stop(point + node.config().num()))
+        {
+            CompletableFuture<Void> running = CompletableFuture.runAsync(operation);
+            reached.awaitHit();
+            NodeCrash.crash(cluster, node, disk, kind, reached);
+            running.handle((result, failure) -> null).get(2, TimeUnit.MINUTES);
+        }
     }
 
     static List<Integer> keys(Object[][] rows)
@@ -271,6 +302,13 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
      */
     void assertAnswers(Cluster cluster, int coordinator, ConsistencyLevel level)
     {
+        assertRows(cluster, coordinator, level);
+        assertCount(cluster, coordinator);
+    }
+
+    /** As {@link #assertAnswers(Cluster, int, ConsistencyLevel)}, but for the count. */
+    void assertRows(Cluster cluster, int coordinator, ConsistencyLevel level)
+    {
         Map<Integer, String> table = documents(cluster.coordinator(coordinator)
                                                       .execute("SELECT k, doc FROM " + TABLE, ALL));
         assertThat(table.keySet()).containsAll(withoutDocument);
@@ -289,7 +327,6 @@ public abstract class JsonIndexCrashTester extends TestBaseImpl
         Collections.reverse(descending);
         assertThat(keys(awaitAnswer(() -> cluster.coordinator(coordinator).execute(SORTED, ALL))))
         .isEqualTo(descending);
-        assertCount(cluster, coordinator);
     }
 
     /**

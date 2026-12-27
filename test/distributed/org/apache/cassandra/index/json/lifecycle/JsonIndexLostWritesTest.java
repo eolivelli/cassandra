@@ -1,0 +1,124 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.lifecycle;
+
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.Test;
+
+import org.awaitility.Awaitility;
+
+import org.apache.cassandra.distributed.Cluster;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.index.json.fault.CrashKind;
+import org.apache.cassandra.index.json.fault.NodeCrash;
+import org.apache.cassandra.index.json.write.ShardQueue;
+
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Rows that the table no longer has after a crash, and that the last commit of the shards has.
+ */
+public class JsonIndexLostWritesTest extends JsonIndexCrashTester
+{
+    private static final int COUNT = 60;
+
+    /** The machine stops with acknowledged writes that neither the commit log nor an sstable has. */
+    @Test
+    public void testMachineCrashThatLosesWrites() throws Throwable
+    {
+        try (Cluster cluster = start(1, 1))
+        {
+            IInvokableInstance node = cluster.get(1);
+            cluster.schemaChange(CREATE_INDEX);
+            awaitBuilt(cluster);
+            insert(cluster, 0, COUNT);
+            node.flush(KEYSPACE);
+            for (int key = 0; key < COUNT; key += 3)
+                write(cluster, key, 1 - key % 2);
+            NodeCrash.writeCommitLog(node, true);
+            Map<Integer, Integer> durable = new TreeMap<>(rows);
+
+            // those are lost: updates, deletions and new rows
+            for (int key = 1; key < COUNT; key += 4)
+                write(cluster, key, 1 - durable.get(key));
+            for (int key = 2; key < COUNT; key += 5)
+                delete(cluster, key);
+            insert(cluster, COUNT, COUNT + 20);
+            commitShards(node);
+            NodeCrash.crash(cluster, node, disk, CrashKind.MACHINE);
+            node.startup();
+            rows.clear();
+            rows.putAll(durable);
+            // not the count: it reads no row, and has the documents of the lost writes
+            assertRows(cluster, 1, ONE);
+            assertNoRebuild(node);
+        }
+    }
+
+    /** Rows of an sstable and of the commit log that expire while the node is down. */
+    @Test
+    public void testRowsThatExpireAcrossTheRestart() throws Throwable
+    {
+        try (Cluster cluster = start(1, 1))
+        {
+            IInvokableInstance node = cluster.get(1);
+            cluster.schemaChange(CREATE_INDEX);
+            awaitBuilt(cluster);
+            insert(cluster, 0, COUNT);
+            int ttl = 20;
+            for (int key = 0; key < COUNT; key += 3)
+                write(cluster, key, 1, ttl);
+            node.flush(KEYSPACE);
+            for (int key = 1; key < COUNT; key += 3)
+                write(cluster, key, 1, ttl);
+            NodeCrash.writeCommitLog(node, true);
+            commitShards(node);
+            assertThat(node.executeInternal("SELECT k FROM " + TABLE)).hasNumberOfRows(COUNT);
+            NodeCrash.crash(cluster, node, disk, CrashKind.PROCESS);
+            node.startup();
+            for (int key = 0; key < COUNT; key++)
+            {
+                if (key % 3 != 2)
+                    rows.remove(key);
+            }
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> cluster.coordinator(1).execute("SELECT k FROM " + TABLE, ALL).length ==
+                                   rows.size());
+            assertAnswers(cluster);
+            assertNoRebuild(node);
+        }
+    }
+
+    private static void commitShards(IInvokableInstance node)
+    {
+        refresh(node);
+        node.runOnInstance(() -> index().lifecycle().shards().flushes().requestCommits());
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> node.callOnInstance(() -> {
+            for (ShardQueue queue : index().lifecycle().shards().queues().queues())
+            {
+                if (queue.committedChanges() < queue.appliedChanges())
+                    return false;
+            }
+            return true;
+        }));
+    }
+}
