@@ -64,6 +64,15 @@ public class IndexedPathsTest
     }
 
     @Test
+    public void testPathsThatNoDocumentHas()
+    {
+        List<String> none = List.of("_id.a", "a.$date", "b.$c.d");
+        assertIndexed(IndexedPaths.allBut(none), "_id", "a", "b", "b.d");
+        assertNotIndexed(IndexedPaths.only(none), "a", "b", "b.d");
+        assertIndexed(IndexedPaths.only(none), "_id", "$vector");
+    }
+
+    @Test
     public void testAllButSomePaths()
     {
         IndexedPaths paths = IndexedPaths.allBut(List.of("a.b", "a.b.c", "d.e", "d", "f.1", "_id", "$vector"));

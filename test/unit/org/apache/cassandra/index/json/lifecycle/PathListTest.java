@@ -117,12 +117,17 @@ public class PathListTest
         assertThat(star.isEveryPath()).isFalse();
         assertThat(star.escaped()).containsExactly("*");
         assertRefused(SCOPE, "a, *", "accepts a star only as its only path");
-        assertRefused(SCOPE, "a.*", "accepts no wildcard");
+        assertRefused(SCOPE, "a.*", "accepts a star only as its only path");
         assertRefused(SCOPE, "a, a", "has the path 'a' twice");
-        assertRefused(SCOPE, "_id.a", "accepts no path below _id");
-        assertRefused(SCOPE, "$vector.a", "accepts no segment that starts with $");
-        assertRefused(SCOPE, "a.$vector", "accepts no segment that starts with $");
-        assertRefused(SCOPE, "$other", "accepts no segment that starts with $");
+        assertRefused(SCOPE, "$vector.a", "accepts no path that starts with $");
+        assertRefused(SCOPE, "$other", "accepts no path that starts with $");
+        // no valid document has them
+        String deep = "a.".repeat(16) + "a";
+        String longPath = "n".repeat(1001);
+        list = PathList.parse("excluded_paths", "_id.a, a.$date, a.$b.c, " + deep + ", " + longPath, SCOPE, 1000, 16);
+        assertThat(list.escaped()).containsExactly("_id.a", "a.$date", "a.$b.c", deep, longPath);
+        // a name of one tab
+        assertThat(PathList.parse("indexed_paths", "\t", SCOPE, 1000, 16).escaped()).containsExactly("\t");
     }
 
     @Test

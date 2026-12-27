@@ -181,10 +181,12 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - `sort_paths`, `dedicated_paths` and `value_paths` accept no all-digit segment, no `_id`, and no segment starting with
   `$`; `path` accepts `$lexical` (analyzer) and `$vector` (vector index) besides. The `path` of a wildcard index, or of
   an index with `values`, follows the rule of `dedicated_paths`. A path of `value_paths` may be in any other list too;
-- `indexed_paths` and `excluded_paths` accept all-digit segments, `_id`, `$vector`, `$vectorize` and `$lexical`, alone in
-  their entry, and no other segment starting with `$`. `*` is accepted as the only entry; `'indexed_paths': '*'` is the
-  default, and the schema does not keep it. An empty list is an error whose text gives the two alternatives: omit the
-  option to index every path, or use `'excluded_paths': '*'` to index none;
+- `indexed_paths` and `excluded_paths` accept all-digit segments, `_id`, and `$vector`, `$vectorize` and `$lexical`
+  alone in their entry; no other entry may start with `$`. They also accept a path that no valid document has, which
+  changes nothing: below `_id`, with a later segment that starts with `$`, or over `max_depth` or `max_path_length`. `*`
+  is accepted as the only entry; `'indexed_paths': '*'` is the default, and the schema does not keep it. An empty list is
+  an error whose text gives the two alternatives: omit the option to index every path, or use `'excluded_paths': '*'` to
+  index none;
 - the schema keeps each list in its **normalized form**: the entries in the order of the statement, separated by a comma
   and a space, escaped where the rules above need it and nowhere else. A list that was not given is absent. This is what
   a client reads, in the map `options` of `system_schema.indexes`, in the metadata of the drivers and in `DESCRIBE`:
@@ -1873,8 +1875,9 @@ document as one JSON column, with one document index, created with the option `'
   option `indexed_paths`, those of `deny` are `excluded_paths`, `["*"]` is `*`. An empty `allow` or
   `deny` means every path there: the option is omitted. The paths of the Data API are already
   escaped for `.` and `&`; a comma, a `*` in a name, and a space at the start or the end of a name need the `&` of
-  section 5.1. The Data API refuses the paths that are not indexed itself, before the index does; `_id` with `$eq` or
-  `$in` is accepted by both also when it is not in the list.
+  section 5.1. `CREATE INDEX` accepts every list that the Data API does. With `sort.paths`, a path that the list leaves
+  out is an error of `CREATE INDEX` (section 5.1). The Data API refuses the paths that are not indexed itself, before
+  the index does; `_id` with `$eq` or `$in` is accepted by both also when it is not in the list.
 - **`countDocuments`** with a limit of n reads the keys of the filter with `LIMIT n + 1`: a row more than n means that
   there is more.
 - **Errors.** It recognises a refused document and a refused filter by the two beginnings of section 5.2. It speaks

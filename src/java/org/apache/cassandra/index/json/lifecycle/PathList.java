@@ -62,7 +62,8 @@ public final class PathList
     {
         /**
          * {@code indexed_paths} and {@code excluded_paths}: a star alone, for every path, or entries that may also be
-         * {@code _id} or a reserved field; a segment of only digits is the name of a member.
+         * {@code _id} or a reserved field; a segment of only digits is a name or a position. An entry that no valid
+         * document has, below {@code _id} or over a limit, is accepted, as in the Data API.
          */
         SCOPE,
         /** {@code sort_paths} and {@code dedicated_paths}. */
@@ -84,7 +85,7 @@ public final class PathList
     static PathList parse(String option, String value, Kind kind, int maxPathLength, int maxDepth)
     {
         // read as every path by the Data API, and as none by others
-        if (kind == Kind.SCOPE && value.isBlank())
+        if (kind == Kind.SCOPE && value.replace(" ", "").isEmpty())
             throw invalid(option, "is empty, which is ambiguous: omit it to index every path, or use '%s': '*' to " +
                                   "index none", IndexOptions.EXCLUDED_PATHS);
 
@@ -101,7 +102,8 @@ public final class PathList
             if (i == value.length() || value.charAt(i) == ENTRY_SEPARATOR)
             {
                 Entry entry = parseEntry(option, value.substring(start, i), kind);
-                checkLimits(option, entry, maxPathLength, maxDepth);
+                if (kind != Kind.SCOPE)
+                    checkLimits(option, entry, maxPathLength, maxDepth);
                 if (entries.put(entry.normalized, entry) != null)
                     throw invalid(option, "has the path %s twice", EscapedPaths.quote(entry.normalized));
                 start = i + 1;
@@ -191,20 +193,24 @@ public final class PathList
         if (kind == Kind.PATH_INDEX && entry.segments.size() == 1 && RESERVED_PATHS.contains(entry.segments.get(0)))
             return;
         String first = entry.segments.get(0);
-        if (kind == Kind.SCOPE && entry.segments.size() == 1
-            && (entry.hasWildcard || first.equals(SpecialNames.ID) || SpecialNames.isReservedField(first)))
+        if (kind == Kind.SCOPE)
+        {
+            if (entry.hasWildcard && entry.segments.size() > 1)
+                throw invalid(option, "accepts a star only as its only path, but has %s", quoted);
+            if (first.startsWith("$") && (entry.segments.size() > 1 || !SpecialNames.isReservedField(first)))
+                throw invalid(option, "accepts no path that starts with $ but the reserved fields, and has %s", quoted);
             return;
+        }
         if (entry.hasWildcard && kind != Kind.PATH_INDEX)
             throw invalid(option, "accepts no wildcard, but has %s", quoted);
         if (first.equals(SpecialNames.ID))
-            throw invalid(option, kind == Kind.SCOPE ? "accepts no path below _id, but has %s"
-                                                     : "accepts no path of _id, but has %s", quoted);
+            throw invalid(option, "accepts no path of _id, but has %s", quoted);
         for (int i = 0; i < entry.segments.size(); i++)
         {
             if (entry.wildcards.get(i))
                 continue;
             String segment = entry.segments.get(i);
-            if (kind != Kind.SCOPE && EscapedPaths.isAllDigits(segment))
+            if (EscapedPaths.isAllDigits(segment))
                 throw invalid(option, "accepts no all-digit segment, but has %s", quoted);
             if (segment.startsWith("$"))
                 throw invalid(option, "accepts no segment that starts with $, but has %s", quoted);

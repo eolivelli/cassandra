@@ -77,6 +77,9 @@ public final class IndexedPaths
             if (segments.isEmpty())
                 throw new IllegalArgumentException("The root is not allowed in a set of paths");
 
+            if (isBelowExtendedValue(segments))
+                continue;
+
             IndexedPaths node = this;
             int last = segments.size() - 1;
             for (int i = 0; i < last && node != leaf; i++)
@@ -90,6 +93,19 @@ public final class IndexedPaths
         // wherever it is in the document, a member with this name at the root is the partition key
         members.put(SpecialNames.ID, EVERYTHING);
         return this;
+    }
+
+    /**
+     * @return whether the path goes through a member of an extended value, which is not an object: no document has it
+     */
+    private static boolean isBelowExtendedValue(List<String> segments)
+    {
+        for (int i = 1; i < segments.size(); i++)
+        {
+            if (segments.get(i).startsWith("$"))
+                return true;
+        }
+        return false;
     }
 
     /**
