@@ -20,8 +20,10 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -176,6 +178,9 @@ public final class TableBuilds implements AutoCloseable
     private Build running;
     /** Whether a failed build waits for its next try. Guarded by this. */
     private boolean waitsToRetry;
+    /** The failure of the last build that failed. Guarded by this. */
+    @Nullable
+    private Throwable lastFailure;
     /** The waits of failed builds so far, which tell the last one from those that were cancelled. Guarded by this. */
     private long waits;
     /** Guarded by this. */
@@ -310,6 +315,12 @@ public final class TableBuilds implements AutoCloseable
         slices.addAll(shards);
         awaited = true;
         startNext();
+    }
+
+    public synchronized BuildProgress progress()
+    {
+        return new BuildProgress(running == null ? null : running.percent(), stopped,
+                                 waitsToRetry ? String.valueOf(lastFailure) : null);
     }
 
     /** @return the rows that the builds have read so far */
@@ -632,6 +643,7 @@ public final class TableBuilds implements AutoCloseable
     private void retryLater(Throwable failure)
     {
         failures++;
+        lastFailure = failure;
         long backoff = DatabaseDescriptor.getRawConfig().json_index.shard_rebuild_backoff.toMilliseconds();
         long millis = backoff;
         for (int i = 0; i < failuresInARow && millis < MAX_BACKOFF_MILLIS; i++)
@@ -729,6 +741,10 @@ public final class TableBuilds implements AutoCloseable
         private Throwable failure;
         /** The scans that have not ended. Guarded by this. */
         private int scans;
+        /** All the scans of the build, 0 until they are known. Guarded by this. */
+        private int allScans;
+        /** Those that read rows, by shard. Guarded by this. */
+        private final Map<ShardQueue, Scan> reading = new HashMap<>();
         /** Given by the records before the build looks at the sstables. Written before the scans start. */
         private long begun;
 
@@ -791,6 +807,7 @@ public final class TableBuilds implements AutoCloseable
             synchronized (this)
             {
                 scans = shards.size();
+                allScans = scans;
             }
             try
             {
@@ -818,6 +835,16 @@ public final class TableBuilds implements AutoCloseable
                 DocumentSettings atStart = settings.get(i);
                 executor().execute(() -> scan(shard, atStart));
             }
+        }
+
+        private synchronized int percent()
+        {
+            if (allScans == 0)
+                return 0;
+            double done = allScans - scans;
+            for (Scan scan : reading.values())
+                done += scan.fractionDone();
+            return (int) (100 * done / allScans);
         }
 
         @Nullable
@@ -851,6 +878,7 @@ public final class TableBuilds implements AutoCloseable
             boolean last;
             synchronized (this)
             {
+                reading.remove(shard);
                 last = --scans == 0;
             }
             if (last)
@@ -948,6 +976,10 @@ public final class TableBuilds implements AutoCloseable
                     bytes += scanner.getLengthInBytes();
                 }
                 Scan scan = new Scan(shard, settings, sstables, scanners, bytes, truncates);
+                synchronized (this)
+                {
+                    reading.put(shard, scan);
+                }
                 try (NonThrowingCloseable tracked = CompactionManager.instance.active.onOperationStart(scan))
                 {
                     if (!scan.run() && !cancelled)

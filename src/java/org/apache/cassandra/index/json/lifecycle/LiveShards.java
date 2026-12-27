@@ -55,6 +55,7 @@ import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.builds.BuildProgress;
 import org.apache.cassandra.index.json.builds.TableBuilds;
 import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.document.DedicatedPath;
@@ -1195,6 +1196,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     public TableBuilds builds()
     {
         return builds;
+    }
+
+    /** @return what the builds of the path indexes of the table do */
+    public BuildProgress pathBuilds()
+    {
+        return pathIndexes.progress();
     }
 
     PathIndexes pathIndexes()

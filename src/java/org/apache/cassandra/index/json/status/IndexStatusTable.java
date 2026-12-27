@@ -1,0 +1,242 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.status;
+
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.TreeMap;
+import javax.annotation.Nullable;
+
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.marshal.BooleanType;
+import org.apache.cassandra.db.marshal.CompositeType;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.LongType;
+import org.apache.cassandra.db.marshal.MapType;
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.virtual.AbstractVirtualTable;
+import org.apache.cassandra.db.virtual.SimpleDataSet;
+import org.apache.cassandra.dht.LocalPartitioner;
+import org.apache.cassandra.gms.EndpointState;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexStatusManager;
+import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.builds.BuildProgress;
+import org.apache.cassandra.index.json.lifecycle.IndexOptions;
+import org.apache.cassandra.index.json.lifecycle.LiveShards;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.FBUtilities;
+
+/**
+ * The virtual table {@code json_index_status}: whether each JSON index can be queried on this node and why not, and
+ * what this node knows of the others. It reads only what the node has in memory.
+ */
+public final class IndexStatusTable extends AbstractVirtualTable
+{
+    public static final String NAME = "json_index_status";
+
+    private static final String KEYSPACE_NAME = "keyspace_name";
+    private static final String TABLE_NAME = "table_name";
+    private static final String INDEX_NAME = "index_name";
+    private static final String KIND = "kind";
+    private static final String PATH = "path";
+    private static final String OPTIONS = "options";
+    private static final String STATE = "state";
+    private static final String REASON = "reason";
+    private static final String QUERYABLE = "queryable";
+    private static final String PROGRESS = "progress";
+    private static final String PENDING_RANGES = "pending_ranges";
+    private static final String PLACEHOLDERS = "placeholders";
+    private static final String NODES = "nodes";
+
+    private static final String BUILT = "built";
+    private static final String BUILDING = "building";
+    private static final String FAILED = "failed";
+    private static final String STOPPED = "stopped";
+    private static final String UNKNOWN = "unknown";
+    private static final String DOWN = "down";
+
+    public IndexStatusTable(String keyspace)
+    {
+        super(TableMetadata.builder(keyspace, NAME)
+                           .comment("JSON indexes: their state on this node, and on the others as this one knows it")
+                           .kind(TableMetadata.Kind.VIRTUAL)
+                           .partitioner(new LocalPartitioner(CompositeType.getInstance(UTF8Type.instance,
+                                                                                       UTF8Type.instance)))
+                           .addPartitionKeyColumn(KEYSPACE_NAME, UTF8Type.instance)
+                           .addPartitionKeyColumn(TABLE_NAME, UTF8Type.instance)
+                           .addClusteringColumn(INDEX_NAME, UTF8Type.instance)
+                           .addRegularColumn(KIND, UTF8Type.instance)
+                           .addRegularColumn(PATH, UTF8Type.instance)
+                           .addRegularColumn(OPTIONS, MapType.getInstance(UTF8Type.instance, UTF8Type.instance, false))
+                           .addRegularColumn(STATE, UTF8Type.instance)
+                           .addRegularColumn(REASON, UTF8Type.instance)
+                           .addRegularColumn(QUERYABLE, BooleanType.instance)
+                           .addRegularColumn(PROGRESS, Int32Type.instance)
+                           .addRegularColumn(PENDING_RANGES, Int32Type.instance)
+                           .addRegularColumn(PLACEHOLDERS, LongType.instance)
+                           .addRegularColumn(NODES, MapType.getInstance(UTF8Type.instance, UTF8Type.instance, false))
+                           .build());
+    }
+
+    @Override
+    public DataSet data()
+    {
+        SimpleDataSet rows = new SimpleDataSet(metadata());
+        for (String name : Schema.instance.getUserKeyspaces())
+        {
+            Keyspace keyspace = Schema.instance.getKeyspaceInstance(name);
+            // null when it is dropped meanwhile
+            if (keyspace == null)
+                continue;
+            for (ColumnFamilyStore table : keyspace.getColumnFamilyStores())
+                addIndexes(rows, table);
+        }
+        return rows;
+    }
+
+    @Override
+    public DataSet data(DecoratedKey partitionKey)
+    {
+        SimpleDataSet rows = new SimpleDataSet(metadata());
+        ByteBuffer[] names = ((CompositeType) metadata().partitionKeyType).split(partitionKey.getKey());
+        TableMetadata table = Schema.instance.getTableMetadata(UTF8Type.instance.compose(names[0]),
+                                                               UTF8Type.instance.compose(names[1]));
+        ColumnFamilyStore store = table == null ? null : ColumnFamilyStore.getIfExists(table.id);
+        if (store != null)
+            addIndexes(rows, store);
+        return rows;
+    }
+
+    private static void addIndexes(SimpleDataSet rows, ColumnFamilyStore table)
+    {
+        JsonIndex documents = null;
+        for (Index index : table.indexManager.listIndexes())
+        {
+            if (index instanceof JsonIndex && ((JsonIndex) index).lifecycle().view().handlesDocuments())
+                documents = (JsonIndex) index;
+        }
+        for (Index index : table.indexManager.listIndexes())
+        {
+            if (index instanceof JsonIndex)
+                addIndex(rows, table, (JsonIndex) index, documents);
+        }
+    }
+
+    /**
+     * @param documents the document index of the table, null when it has none
+     */
+    private static void addIndex(SimpleDataSet rows, ColumnFamilyStore table, JsonIndex index,
+                                 @Nullable JsonIndex documents)
+    {
+        String name = index.getIndexMetadata().name;
+        Map<String, String> options = new HashMap<>(index.getIndexMetadata().options);
+        options.remove(IndexTarget.CUSTOM_INDEX_OPTION_NAME);
+        options.remove(IndexTarget.TARGET_OPTION_NAME);
+        String path = options.get(IndexOptions.PATH);
+        LiveShards shards = documents == null ? null : documents.lifecycle().shards();
+        BuildProgress builds = null;
+        if (shards != null)
+            builds = path == null ? shards.builds().progress() : shards.pathBuilds();
+
+        // read before the reasons: what a status that changes meanwhile leaves is a reason too many, not one too few
+        boolean built = table.indexManager.isIndexQueryable(index);
+        boolean queryable = built && documents != null && table.indexManager.isIndexQueryable(documents);
+        String failure = index.status().failure();
+        String state;
+        String reason = null;
+        if (built)
+            state = BUILT;
+        else if (failure != null)
+            state = FAILED;
+        else if (builds != null && builds.isStopped())
+            state = STOPPED;
+        else if (builds != null && builds.failure() != null)
+            state = FAILED;
+        else
+            state = BUILDING;
+
+        // a build of what a node has received can fail beside an index that is built
+        if (!built && failure != null)
+            reason = failure;
+        else if (path != null && built && !queryable)
+            reason = "The document index of the table cannot be queried";
+        else if (path != null && built)
+            reason = null;
+        else if (builds != null && builds.isStopped())
+            reason = "The build was stopped: nodetool rebuild_index starts it again";
+        else if (builds != null && builds.failure() != null)
+            reason = "The last build failed, and is tried again: " + builds.failure();
+
+        rows.row(table.getKeyspaceName(), table.name, name)
+            .column(KIND, path == null ? "document" : "path")
+            .column(PATH, path)
+            .column(OPTIONS, options)
+            .column(STATE, state)
+            .column(REASON, reason)
+            .column(QUERYABLE, queryable)
+            .column(PROGRESS, builds == null || path != null && built ? null : builds.percent())
+            .column(PENDING_RANGES, shards == null ? null : shards.unindexedRanges())
+            .column(PLACEHOLDERS, shards == null ? null : shards.placeholders())
+            .column(NODES, nodes(table.getKeyspaceName(), name));
+    }
+
+    /**
+     * @return the state of the index on each node of the ring, as they tell it in gossip
+     */
+    private static Map<String, String> nodes(String keyspace, String index)
+    {
+        Map<String, String> states = new TreeMap<>();
+        InetAddressAndPort local = FBUtilities.getBroadcastAddressAndPort();
+        for (InetAddressAndPort node : StorageService.instance.getTokenMetadata().getAllEndpoints())
+        {
+            if (!node.equals(local))
+                states.put(node.getHostAddressAndPort(), isAlive(node) ? state(node, keyspace, index) : DOWN);
+        }
+        states.put(local.getHostAddressAndPort(), state(local, keyspace, index));
+        return states;
+    }
+
+    private static boolean isAlive(InetAddressAndPort node)
+    {
+        EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(node);
+        return state != null && state.isAlive();
+    }
+
+    private static String state(InetAddressAndPort node, String keyspace, String index)
+    {
+        switch (IndexStatusManager.instance.getIndexStatus(node, keyspace, index))
+        {
+            case BUILD_SUCCEEDED:
+                return BUILT;
+            case FULL_REBUILD_STARTED:
+                return BUILDING;
+            case BUILD_FAILED:
+                return FAILED;
+            default:
+                return UNKNOWN;
+        }
+    }
+}

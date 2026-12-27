@@ -22,6 +22,7 @@ import java.util.Set;
 import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.index.json.builds.BuildProgress;
 import org.apache.cassandra.index.json.builds.BuildRecords;
 import org.apache.cassandra.index.json.builds.TableBuilds;
 import org.apache.cassandra.index.json.document.DocumentSettings;
@@ -230,6 +231,11 @@ final class PathIndexes
     long failedBuilds()
     {
         return builds.failures();
+    }
+
+    BuildProgress progress()
+    {
+        return builds.progress();
     }
 
     @VisibleForTesting

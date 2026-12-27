@@ -67,6 +67,13 @@ public abstract class IndexOperation extends AbstractTableOperation
         bytes = new Bytes(completedBytes, totalBytes);
     }
 
+    /** @return the share of the bytes that is processed, from 0 to 1 */
+    double fractionDone()
+    {
+        Bytes current = bytes;
+        return current.total == 0 ? 0 : Math.min(1, (double) current.completed / current.total);
+    }
+
     @Override
     public Progress getProgress()
     {

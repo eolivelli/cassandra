@@ -452,6 +452,26 @@ What an operator has to know, in one place; the runbook is written with the firs
 | Moving the index | `nodetool json_index relocate` |
 | Security | the index adds no permission: `SELECT` on the table is enough for `expr`. `nodetool json_index` needs the JMX permissions of any operator command. The virtual tables show path names, which come from user documents, to whoever may read them. Expressions carry values from documents: the slow query log prints only the name of the index; the audit log and `system_views.json_index_queries` cut them at `logged_expression_max_bytes`; a statement that did not parse or was not valid, a value made by a function or a cast in the audit log, and the full query log, keep them whole. So do, for every statement: `system_traces.sessions`, for a traced request; `system.prepared_statements`, when the value is in the prepared text; and `system_views.queries`, while a `QUERY` or a `PREPARE` runs. Binding the expression keeps its value out of the text in all of them |
 
+**Is an index usable?** One query to any node tells, from what the node has in memory: it reads no file and no table.
+
+`SELECT * FROM system_views.json_index_status WHERE keyspace_name = 'ks' AND table_name = 't'`
+
+| Column | Meaning |
+| :--- | :--- |
+| `index_name` | one row for each JSON index of the table |
+| `kind`, `path`, `options` | `document`, or `path` with the path; the options of the index |
+| `queryable` | whether this node answers the queries of the index, as it decides itself for each of them. False: it refuses them all. A path index also needs the document index. True with `pending_ranges` over 0: it refuses only those ranges |
+| `state`, `reason` | on this node: `built`, `building`, `failed` or `stopped`, and why it is not built or its last build failed. `stopped`: by `nodetool stop`, until `nodetool rebuild_index` |
+| `progress` | percentage of the build that runs, null when none does. A shard counts as much as another |
+| `pending_ranges` | token ranges received and not built yet, null when no shard is open |
+| `placeholders` | documents of the table that wait for their rows to be read again, as the metric `Placeholders`: over `max_recheck_rows`, sorts can be refused |
+| `nodes` | the state on every node of the ring by `address:port`, this one included, as this node knows it from gossip, some seconds late: `built`, `building`, `failed`, `unknown` or `down`. Ranges and stopped builds are not told by gossip |
+
+A client that chooses between a sort in the index and one in memory asks `nodes`: the index can serve `LOCAL_QUORUM`
+when enough replicas are `built`. The answer can be out of date when the query comes, so the client still handles
+`INDEX_NOT_AVAILABLE` and `INDEX_BUILD_IN_PROGRESS`. With an authorizer it needs `SELECT` on the table
+`system_views.json_index_status`.
+
 ### 21.1 Metrics and alerts
 
 Table metrics are under `type=JsonIndex` with keyspace and table; node metrics have no table. A test checks that

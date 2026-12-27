@@ -119,8 +119,9 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   of documents and `Index.validate` also ignore the losing index: its path is not a sort path, or not a vector path. A
   losing vector index does not count for the vector paths when the winner is dropped either, until it is created again.
 - `CREATE INDEX` returns when the schema has propagated, before anything is built. `system_views.json_index_status`
-  (row 3.18 of the plan, not built yet) shows, per index and node, state, generation, format, progress, estimated end
-  and reason, and per index a summary: "usable at `LOCAL_QUORUM` in datacenter X" ([section 8.2](04-WRITE-PATH.md)).
+  shows, per index, its state, progress and reason on the node that answers, and its state on the others as that node
+  knows it ([section 21](09-OPERATIONS.md)). Generation, format, estimated end and a summary, "usable at `LOCAL_QUORUM`
+  in datacenter X", come later ([section 8.2](04-WRITE-PATH.md)).
 - **How a client knows that an index answers.** Not at once, also on an empty table: each node first opens its shards.
   Until a replica is ready, the queries that need it fail with the reason `INDEX_BUILD_IN_PROGRESS`; point reads work.
   A client repeats `SELECT key FROM t WHERE expr(idx, '{}') LIMIT 1` until it does not fail, at `ALL` to know it of

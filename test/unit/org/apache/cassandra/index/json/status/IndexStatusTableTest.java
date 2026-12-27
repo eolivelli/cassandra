@@ -1,0 +1,253 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.status;
+
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import org.awaitility.Awaitility;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.virtual.VirtualKeyspace;
+import org.apache.cassandra.db.virtual.VirtualKeyspaceRegistry;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.fault.Fault;
+import org.apache.cassandra.index.json.fault.FaultPointRule;
+import org.apache.cassandra.index.json.fault.FaultPoints;
+import org.apache.cassandra.index.json.fault.FaultRule;
+import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@RunWith(BMUnitRunner.class)
+@BMRule(name = "a row read by any build",
+        targetClass = "org.apache.cassandra.index.json.write.TableQueues",
+        targetMethod = "enqueueBuild",
+        targetLocation = FaultPointRule.AT_ENTRY,
+        action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" + IndexStatusTableTest.BUILD_ROW + "\")")
+public class IndexStatusTableTest extends CQLTester
+{
+    static final String BUILD_ROW = "row read by any build";
+    private static final String VIEWS = "json_index_test_views";
+
+    @Rule
+    public FaultRule faults = new FaultRule();
+
+    private StorageCompatibilityMode mode;
+    private boolean allowCreate;
+
+    @BeforeClass
+    public static void registerTable()
+    {
+        VirtualKeyspaceRegistry.instance.register(new VirtualKeyspace(VIEWS, List.of(new IndexStatusTable(VIEWS))));
+    }
+
+    @Before
+    public void allowCreate()
+    {
+        mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        allowCreate = DatabaseDescriptor.getRawConfig().json_index.allow_create;
+        DatabaseDescriptor.getRawConfig().json_index.allow_create = true;
+    }
+
+    @After
+    public void restore()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        DatabaseDescriptor.getRawConfig().json_index.allow_create = allowCreate;
+    }
+
+    private void createRows() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        for (int k = 0; k < 300; k++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k, "{\"a\":" + k + '}');
+        flush();
+    }
+
+    private void createDocumentIndex() throws Throwable
+    {
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+    }
+
+    private void createPathIndex() throws Throwable
+    {
+        execute("CREATE CUSTOM INDEX by_a ON %s (doc) USING 'JsonIndex' WITH OPTIONS = " +
+                "{'path': 'a', 'sortable': 'true'}");
+    }
+
+    private UntypedResultSet rows() throws Throwable
+    {
+        return execute("SELECT * FROM " + VIEWS + '.' + IndexStatusTable.NAME +
+                       " WHERE keyspace_name = ? AND table_name = ?", KEYSPACE, currentTable());
+    }
+
+    private UntypedResultSet.Row row(String index) throws Throwable
+    {
+        for (UntypedResultSet.Row row : rows())
+        {
+            if (row.getString("index_name").equals(index))
+                return row;
+        }
+        throw new AssertionError("No row for " + index);
+    }
+
+    private void awaitState(String index, String state)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> state(index).equals(state));
+    }
+
+    private String state(String index) throws Exception
+    {
+        try
+        {
+            return row(index).getString("state");
+        }
+        catch (Throwable t)
+        {
+            throw new Exception(t);
+        }
+    }
+
+    private void assertState(String index, String state, boolean queryable) throws Throwable
+    {
+        UntypedResultSet.Row row = row(index);
+        assertThat(row.getString("state")).isEqualTo(state);
+        assertThat(row.getBoolean("queryable")).isEqualTo(queryable);
+        assertThat(row.getBoolean("queryable"))
+        .isEqualTo(getCurrentColumnFamilyStore().indexManager
+                   .isIndexQueryable(getCurrentColumnFamilyStore().indexManager.getIndexByName(index)));
+    }
+
+    private void rebuild(String index) throws Exception
+    {
+        Index built = getCurrentColumnFamilyStore().indexManager.getIndexByName(index);
+        ((JsonIndex) built).rebuild().get(1, TimeUnit.MINUTES);
+    }
+
+    @Test
+    public void testPathIndexFromItsBuildToItsDrop() throws Throwable
+    {
+        createRows();
+        createDocumentIndex();
+        awaitState("docs", "built");
+        assertState("docs", "built", true);
+        UntypedResultSet.Row docs = row("docs");
+        assertThat(docs.getString("kind")).isEqualTo("document");
+        assertThat(docs.has("path")).isFalse();
+        assertThat(docs.has("reason")).isFalse();
+        assertThat(docs.has("progress")).isFalse();
+        assertThat(docs.getInt("pending_ranges")).isZero();
+        assertThat(docs.getLong("placeholders")).isZero();
+        String local = FBUtilities.getBroadcastAddressAndPort().getHostAddressAndPort();
+        assertThat(docs.getMap("nodes", UTF8Type.instance, UTF8Type.instance)).containsEntry(local, "built");
+
+        try (Fault build = FaultPoints.stop(BUILD_ROW))
+        {
+            createPathIndex();
+            build.awaitHit();
+            assertState("by_a", "building", false);
+            UntypedResultSet.Row path = row("by_a");
+            assertThat(path.getString("kind")).isEqualTo("path");
+            assertThat(path.getString("path")).isEqualTo("a");
+            assertThat(path.getMap("options", UTF8Type.instance, UTF8Type.instance)).containsEntry("sortable", "true")
+                                                                                   .doesNotContainKey("class_name");
+            assertThat(path.getInt("progress")).isBetween(0, 99);
+            assertThat(path.getMap("nodes", UTF8Type.instance, UTF8Type.instance)).containsEntry(local, "building");
+            assertState("docs", "built", true);
+        }
+        awaitState("by_a", "built");
+        assertState("by_a", "built", true);
+        assertThat(row("by_a").has("progress")).isFalse();
+
+        execute("DROP INDEX " + KEYSPACE + ".by_a");
+        assertThat(rows()).hasSize(1);
+        dropIndex("DROP INDEX %s.docs");
+        assertThat(rows()).isEmpty();
+    }
+
+    /** A path index needs the document index, whose build fails. */
+    @Test
+    public void testFailedBuild() throws Throwable
+    {
+        createRows();
+        try (Fault build = FaultPoints.fail(BUILD_ROW, () -> new IllegalStateException("bad row")))
+        {
+            createDocumentIndex();
+            createPathIndex();
+            awaitState("docs", "failed");
+            UntypedResultSet.Row docs = row("docs");
+            assertThat(docs.getBoolean("queryable")).isFalse();
+            assertThat(docs.getString("reason")).contains("is tried again").contains("bad row");
+            assertThat(row("by_a").getBoolean("queryable")).isFalse();
+        }
+        rebuild("docs");
+        awaitState("docs", "built");
+        awaitState("by_a", "built");
+        assertThat(row("docs").has("reason")).isFalse();
+    }
+
+    @Test
+    public void testStoppedBuild() throws Throwable
+    {
+        createRows();
+        try (Fault build = FaultPoints.stop(BUILD_ROW))
+        {
+            createDocumentIndex();
+            build.awaitHit();
+            assertState("docs", "building", false);
+            assertThat(row("docs").has("progress")).isTrue();
+            CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
+        }
+        awaitState("docs", "stopped");
+        assertState("docs", "stopped", false);
+        assertThat(row("docs").getString("reason")).contains("nodetool rebuild_index");
+        rebuild("docs");
+        awaitState("docs", "built");
+    }
+
+    @Test
+    public void testAllTables() throws Throwable
+    {
+        createRows();
+        assertThat(rows()).isEmpty();
+        createDocumentIndex();
+        String table = currentTable();
+        boolean isFound = false;
+        for (UntypedResultSet.Row row : execute("SELECT * FROM " + VIEWS + '.' + IndexStatusTable.NAME))
+            isFound |= row.getString("table_name").equals(table) && row.getString("index_name").equals("docs");
+        assertThat(isFound).isTrue();
+        assertThat(execute("SELECT * FROM " + VIEWS + '.' + IndexStatusTable.NAME +
+                           " WHERE keyspace_name = 'none' AND table_name = 'none'")).isEmpty();
+    }
+}
