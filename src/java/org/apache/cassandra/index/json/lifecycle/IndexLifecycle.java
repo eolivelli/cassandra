@@ -379,7 +379,7 @@ public final class IndexLifecycle
                     return null;
                 // before the writes are queued: a truncate that comes before the shards are published finds none
                 voids = voids();
-                opened = LiveShards.open(table, current, writes.get(), isStart, this::shardsFailed,
+                opened = LiveShards.open(table, current, writes.get(), isStart, this::shardsToldFailed,
                                          this::reportCoverage, this::reportPathIndexes, this::journalChanged);
                 if (!publish(opened))
                 {
@@ -678,8 +678,9 @@ public final class IndexLifecycle
     private synchronized void checked(LiveShards open, long voids, boolean holdsNoRow)
     {
         // what failed shards miss is not in the table: no build ends what their journal says of it
-        if (voids != this.voids || shards != open || shardsFailure != null)
+        if (voids != this.voids || shards != open || open.queues().failure() != null)
             return;
+        endFailure();
         if (holdsNoRow)
         {
             open.builds().tableIsEmpty();
@@ -907,9 +908,9 @@ public final class IndexLifecycle
 
     /**
      * Builds the rows of the table again, and goes on after a build that was stopped, also one of path indexes. When the
-     * shards may hold documents that the table lacks, or miss rows that the journal does not know of, they are emptied
-     * first, and the index refuses its queries until the build ends; they are not, and this fails, while the journal
-     * cannot say so. That of a path index makes every document of the table again.
+     * shards may hold documents that the table lacks, miss rows that the journal does not know of or have dropped
+     * writes, they are emptied first, and the index refuses its queries until the build ends; they are not, and this
+     * fails, while the journal cannot say so. That of a path index makes every document of the table again.
      *
      * @return completed when they are built, or with the reason why they are not
      * @see Index#rebuild()
@@ -934,6 +935,12 @@ public final class IndexLifecycle
         RunningQueries.node().end(table.metadata().id, "The JSON index is built again from empty shards");
         // not under the lock: it waits for the shards
         open.truncate(closeTimeoutMillis(), TimeUnit.MILLISECONDS);
+        return rebuildEmptied(open, voids);
+    }
+
+    /** At once: the index must not be reported as built between the two. */
+    private synchronized Future<?> rebuildEmptied(LiveShards open, long voids)
+    {
         String failure = open.queues().failure();
         if (failure != null)
             shardsFailed(failure);
@@ -942,10 +949,12 @@ public final class IndexLifecycle
         return rebuild(open, true);
     }
 
-    private synchronized void emptied(LiveShards open, long voids)
+    /** Guarded by this. */
+    private void emptied(LiveShards open, long voids)
     {
         if (voids != this.voids || shards != open)
             return;
+        endFailure();
         checked = haveEarlierWritesEnded();
         // the check that ran was voided, and asks for a build of its own
         if (!checked)
@@ -1034,7 +1043,31 @@ public final class IndexLifecycle
     }
 
     /**
-     * The shards miss documents for good: the index fails until it is dropped and created again.
+     * As {@link #shardsFailed}, unless the shards were emptied since they missed something.
+     */
+    private synchronized void shardsToldFailed(String reason)
+    {
+        LiveShards open = shards;
+        if (open == null || open.queues().failure() != null)
+            shardsFailed(reason);
+    }
+
+    /**
+     * The shards were emptied after they missed writes, and what the table holds is built. Guarded by this.
+     */
+    private void endFailure()
+    {
+        if (shardsFailure == null)
+            return;
+        logger.info("JSON index {} on {} was emptied and is built again. It had failed: {}", view.metadata().name,
+                    table.metadata(), shardsFailure);
+        shardsFailure = null;
+        reportStatus();
+    }
+
+    /**
+     * The shards miss documents: the index fails until {@link #rebuild} or a truncate empties the shards or, when one
+     * of them failed, until the node restarts or the index is dropped.
      */
     private synchronized void shardsFailed(String reason)
     {

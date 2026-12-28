@@ -214,7 +214,9 @@ has nothing to read: its range build is recorded at once.
 the queries, ends those that run, empties the shards and builds the whole table: the range build then also ends the
 checked entries of before. A truncate empties the shards too. The same rebuild is needed after a change of the table
 went on without its record (an error, not a slow journal): the pending set may then lack what the shards lack, so the
-index answers no query until it, or until a restart, which does the same. A stream or an import whose hook failed is
+index answers no query until it, or until a restart, which does the same. It is needed too after the shards have dropped
+writes ([section 6.5](04-WRITE-PATH.md)), which makes the index fail; a restart then builds only the sstables of the
+gaps. A stream or an import whose hook failed is
 recorded once the table has its sstables, and needs none.
 
 - **Cost.** A scan selects the sstables that meet the slice of its shard and references them until it ends, so those

@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
@@ -71,6 +72,11 @@ public final class TableQueues implements AutoCloseable
     private final WriteMetrics metrics;
     private final LongAdder dropped = new LongAdder();
     private final LongAdder droppedByGaps = new LongAdder();
+    /** {@link #dropped} and {@link #droppedByGaps} when the shards were last emptied. */
+    private volatile long droppedBefore;
+    private volatile long droppedByGapsBefore;
+    /** Counts the truncates, once each has made the shards forget what they missed. */
+    private final AtomicLong truncates = new AtomicLong();
     /** Set once, by {@link #open}. */
     private volatile ShardRing<ShardQueue> ring;
     /** Guarded by this. */
@@ -171,15 +177,19 @@ public final class TableQueues implements AutoCloseable
     /**
      * Starts a truncate of the table: the entries queued now are dropped, without counting as dropped, and no thread
      * takes an entry of a shard until {@link #truncate} has emptied it. The writes queued meanwhile wait, and are
-     * indexed afterwards. Touches no file.
+     * indexed afterwards. The shards miss no write any more, as the caller indexes the rows that the table still has
+     * from the table. Touches no file.
      *
      * @return for each shard, in the order of {@link #queues}, what passes once the batches that run now have ended
      */
     public List<ShardQueue.Barrier> truncating()
     {
+        droppedByGapsBefore = droppedByGaps();
+        droppedBefore = droppedEntries();
         List<ShardQueue.Barrier> barriers = new ArrayList<>();
         for (ShardQueue queue : queues())
             barriers.add(queue.truncating());
+        truncates.incrementAndGet();
         return barriers;
     }
 
@@ -241,19 +251,39 @@ public final class TableQueues implements AutoCloseable
             if (queue.hasFailed())
                 return "The shard " + queue + " failed and takes no entry any more";
         }
-        long dropped = droppedEntries();
-        long byGaps = droppedByGaps();
-        if (dropped > 0 && byGaps > 0)
-            return dropped + " writes of the table were dropped without being indexed, " + byGaps + " of them " +
-                   "because their shard misses other writes of the same memtable";
-        if (dropped > 0)
-            return dropped + " writes of the table were dropped without being indexed";
         for (ShardQueue queue : queues())
         {
-            if (queue.missesWrites())
-                return "The shard " + queue + " drops writes without indexing them";
+            if (!queue.missesWrites())
+                continue;
+            long byGaps = droppedByGaps() - droppedByGapsBefore;
+            long dropped = droppedEntries() - droppedBefore;
+            if (dropped > 0 && byGaps > 0)
+                return dropped + " writes of the table were dropped without being indexed, " + byGaps + " of them " +
+                       "because their shard misses other writes of the same memtable";
+            if (dropped > 0)
+                return dropped + " writes of the table were dropped without being indexed";
+            return "The shard " + queue + " drops writes without indexing them";
         }
         return null;
+    }
+
+    /** @return whether the shards miss writes, which {@link #truncating} ends, and none has failed */
+    public boolean canRecover()
+    {
+        boolean missesWrites = false;
+        for (ShardQueue queue : queues())
+        {
+            if (queue.hasFailed())
+                return false;
+            missesWrites |= queue.missesWrites();
+        }
+        return missesWrites;
+    }
+
+    /** @return changes once a truncate has ended the {@link #failure} of before, but for that of a failed shard */
+    long truncates()
+    {
+        return truncates.get();
     }
 
     public boolean hasShards()
@@ -493,6 +523,7 @@ public final class TableQueues implements AutoCloseable
      */
     void dropWithGap(QueueEntry entry)
     {
+        queueOf(entry.key()).missWrite();
         drop(entry);
         if (entry.epoch() != 0)
             queueOf(entry.key()).gap(entry.epoch());

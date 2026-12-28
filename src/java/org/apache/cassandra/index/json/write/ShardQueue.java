@@ -225,7 +225,10 @@ public final class ShardQueue
     private boolean closed;
     /** Set while a truncate empties the shard: no thread takes an entry. Guarded by this. */
     private boolean truncating;
-    /** Whether a gap dropped an entry. Written under this, before the entry leaves the queue. */
+    /**
+     * Whether an entry was dropped since the shard was last emptied. Written under this, before the entry leaves the
+     * queue.
+     */
     private volatile boolean missesWrites;
     /** Whether the pool was told of entries that no thread looked at since. Guarded by this. */
     private boolean signalled;
@@ -381,7 +384,10 @@ public final class ShardQueue
             if (failed || closed)
                 return Placement.REFUSED;
             if (entry.epoch() != 0 && gaps.contains(entry.epoch()))
+            {
+                missesWrites = true;
                 return Placement.GAP;
+            }
             if (entry.kind() == QueueEntry.Kind.REFRESH)
             {
                 if (coalesce(entry.key(), entry.epoch(), dropped))
@@ -876,12 +882,18 @@ public final class ShardQueue
     }
 
     /**
-     * @return whether a gap has dropped an entry of the shard, now or before: true before the entry stops holding
-     * {@link #visibleBefore}, and before the table counts it as dropped
+     * @return whether an entry of the shard was dropped since a truncate last emptied it: true before the entry stops
+     * holding {@link #visibleBefore}, and before the table counts it as dropped
      */
     boolean missesWrites()
     {
         return missesWrites;
+    }
+
+    /** An entry of the shard is dropped before it is queued. */
+    synchronized void missWrite()
+    {
+        missesWrites = true;
     }
 
     /**
@@ -2562,8 +2574,9 @@ public final class ShardQueue
         truncating = true;
         startedTruncates++;
         dropQueued();
-        // the rows of the epochs that a flush did not wait for are truncated
+        // the rows of the epochs that a flush did not wait for are truncated, or built from the table
         gaps.clear();
+        missesWrites = false;
         // the segments go too: what is written from now on is not dropped for them
         updateBacklog(pool.backlogLimit());
         return barrier();

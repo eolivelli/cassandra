@@ -51,6 +51,8 @@ import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -513,6 +515,93 @@ public class StartupLossTest extends CQLTester
             KeyspaceMetadata keyspace = schema.getNullable(updated.keyspace);
             return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(updated)));
         }, false);
+    }
+
+    /**
+     * The shards dropped writes, a deletion among them: the index refuses its queries until a rebuild of the user,
+     * which finds every row in the table. It then serves, can fail again, and a start builds nothing.
+     */
+    @Test
+    public void testRebuildAfterDroppedWrites() throws Throwable
+    {
+        createIndexedRows();
+        for (int round = 0; round < 2; round++)
+        {
+            missWrites(round);
+            index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+            assertServes(ROWS);
+        }
+
+        LiveShards shards = index.lifecycle().shards();
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.pending().isEmpty());
+        assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+        index.lifecycle().closeShards(false);
+        start();
+        assertThat(opened.startupRebuilds()).isZero();
+        assertThat(opened.pending()).isEmpty();
+        assertThat(documents(opened)).isEqualTo(ROWS);
+    }
+
+    /** As a rebuild, for the rows that the table still has. */
+    @Test
+    public void testTruncateAfterDroppedWrites() throws Throwable
+    {
+        createIndexedRows();
+        missWrites(0);
+        execute("TRUNCATE %s");
+        assertServes(0);
+        insert(0, 10);
+        assertServes(10);
+    }
+
+    /** No rebuild brings back a shard that failed, and no other shard is emptied for it; a start of the node does. */
+    @Test
+    public void testRebuildAfterAFailedShard() throws Throwable
+    {
+        createIndexedRows();
+        missWrites(0);
+        LiveShards shards = index.lifecycle().shards();
+        long before = documents(shards);
+        ShardQueue failed = shards.queues().queues().get(0);
+        failed.truncating();
+        shards.queues().failTruncate("test");
+        assertThat(failed.hasFailed()).isTrue();
+        assertThatThrownBy(() -> index.lifecycle().rebuild().get()).rootCause()
+                                                                   .hasMessageContaining("cannot be rebuilt");
+        assertThat(documents(shards)).isEqualTo(before).isPositive();
+
+        flush();
+        assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+        index.lifecycle().closeShards(false);
+        start();
+        assertThat(opened.pending()).isNotEmpty();
+        build();
+        assertThat(documents(opened)).isEqualTo(ROWS);
+    }
+
+    /** Gives every shard a gap for the memtable, which drops one new row and one deletion: as many rows as before. */
+    private void missWrites(int round) throws Throwable
+    {
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        TableQueues queues = index.lifecycle().shards().queues();
+        long epoch = queues.epochOf(table.getTracker().getView().getCurrentMemtable());
+        for (ShardQueue queue : queues.queues())
+            queue.gap(epoch);
+        insert(ROWS + round, ROWS + round + 1);
+        execute("DELETE FROM %s WHERE k = ?", round);
+        assertThat(queues.failure()).startsWith("2 writes of the table were dropped");
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> index.status().failure() != null);
+        assertThat(table.indexManager.isIndexQueryable(index)).isFalse();
+    }
+
+    private void assertServes(long rows) throws IOException
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)
+                               && documents(index.lifecycle().shards()) == rows);
+        assertThat(index.status().failure()).isNull();
+        assertThat(index.lifecycle().shards().queues().failure()).isNull();
     }
 
     /** A build from nothing is refused, and the shards keep their documents, while no journal can say so. */

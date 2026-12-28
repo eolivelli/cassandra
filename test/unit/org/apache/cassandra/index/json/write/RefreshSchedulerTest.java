@@ -1167,7 +1167,7 @@ public class RefreshSchedulerTest
         {
             changeAll();
             change(other, other.shards.get(0));
-            other.table.drop(QueueEntry.refresh(QueueFixture.decorated(1), 0));
+            other.table.dropWithGap(QueueEntry.refresh(QueueFixture.decorated(1), 0));
             assertThat(tick(INTERVAL)).isEqualTo(3);
             assertThat(told).isEmpty();
             assertThat(scheduler.failures()).isEqualTo(1);
@@ -1768,15 +1768,23 @@ public class RefreshSchedulerTest
     }
 
     @Test
-    public void testDroppedWriteIsToldOnce() throws Exception
+    public void testDroppedWriteIsToldOnceUntilATruncate() throws Exception
     {
         register();
-        table.drop(QueueEntry.refresh(QueueFixture.decorated(fixture.shards.get(0).key(0)), 0));
+        table.dropWithGap(QueueEntry.refresh(QueueFixture.decorated(fixture.shards.get(0).key(0)), 0));
         tick(INTERVAL);
         assertThat(failed).containsExactly("1 writes of the table were dropped without being indexed");
-        table.drop(QueueEntry.refresh(QueueFixture.decorated(fixture.shards.get(0).key(0)), 0));
+        table.dropWithGap(QueueEntry.refresh(QueueFixture.decorated(fixture.shards.get(0).key(0)), 0));
         tick(2 * INTERVAL);
         assertThat(failed).hasSize(1);
+
+        table.truncate(table.truncating(), 1, TimeUnit.MINUTES, 1, 1);
+        tick(3 * INTERVAL);
+        assertThat(failed).hasSize(1);
+        table.dropWithGap(QueueEntry.refresh(QueueFixture.decorated(fixture.shards.get(0).key(0)), 0));
+        tick(4 * INTERVAL);
+        assertThat(failed).hasSize(2);
+        assertThat(failed.get(1)).startsWith("1 writes of the table were dropped");
     }
 
     @Test

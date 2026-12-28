@@ -226,7 +226,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      * @param view of a document index, whose options can be read
      * @param writes of the index, which queue nothing yet
      * @param isStart whether the node starts, and no write has reached the table yet
-     * @param failed told once, with the reason, when a shard fails or a write is dropped without being indexed
+     * @param failed told, with the reason, when a shard fails or a write is dropped without being indexed: once until
+     * the shards are emptied
      * @param buildEnded told when a build ends
      * @param pathBuildEnded told when a build of path indexes ends
      * @param journalChanged told when {@link #journalFailure} or {@link #unrecordedChange} changes, by a thread that
@@ -819,11 +820,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
 
     /**
      * @return whether a build of the whole table would leave the index unable to answer: the shards may hold documents
-     * that the table lacks, which a build does not remove, or lack what is not known
+     * that the table lacks, which a build does not remove, as after a deletion that they dropped, or lack what is not
+     * known
      */
     boolean needsEmptyShards()
     {
-        return unrecorded.change() != null || sstables.hasRangesToCheck();
+        return unrecorded.change() != null || sstables.hasRangesToCheck() || queues.canRecover();
     }
 
     @Override
@@ -986,7 +988,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                         // a start whose journal lacks that record then takes the shards for newer than it
                         queues.truncate(barriers, timeout, unit, journal.bootCounter(),
                                         Math.max(journal.durableSequence(), recorded));
-                        // no shard has a document of them; an index that failed stays so until it is dropped
+                        // no shard has a document of them; one that failed stays so until the index is dropped
                         if (queues.failure() == null)
                         {
                             records.retire(epochs);

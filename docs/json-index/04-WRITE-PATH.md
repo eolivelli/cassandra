@@ -806,7 +806,9 @@ epoch retired once the shards are empty.
 Until builds of gaps exist, no build covers a gap that the journal holds, so an entry dropped by a gap makes the index
 fail, as any dropped write does; its reason tells how many of them the shard dropped for other writes of the same
 memtable that it misses. That includes a healthy shard whose refresh entry of E waits for a stalled directory. Builds of
-gaps turn this failure into an index that builds and is not queryable. Commit log replay is known by the options of the
+gaps turn this failure into an index that builds and is not queryable. Until then `nodetool rebuild_index` ends it, once
+the load has fallen: it empties the shards, which can hold documents whose deletion they dropped, and builds the whole
+table. A truncate ends it too. Neither brings back a shard that has failed. Commit log replay is known by the options of the
 replayed writes: it runs from the first of them until another write reaches a table with an index, and meanwhile a
 parked write does not end the wait of a flush.
 
