@@ -1014,10 +1014,10 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   cause of the table above are not counted: with 4 shards on a node, or one disk of two lost, the node keeps serving
   the rest.
 
-- **Until the journal exists** the only ranges reported are those that a node received because another one left or
-  moved, not indexed until they are built, and those of a small repair, incomplete until then. For a first build, a
-  restart and any other stream or import the index of the node is building, so not queryable, until its rows are built
-  ([section 9.1](05-BUILDS-LIFECYCLE.md)).
+- **For now** the only ranges reported are those that a node received because another one left or
+  moved, or by `nodetool rebuild`, not indexed until they are built, and those of a small repair, incomplete until
+  then. For a first build, a restart and any other stream or import the index of the node is building, so not queryable,
+  until its rows are built ([section 9.1](05-BUILDS-LIFECYCLE.md)).
 
 **Remembered ranges.** A coordinator remembers the ranges reported by each peer, with their kind, intersected with
 the ranges it asked of that peer (a report may be wider, section 10.3), for `range_status_ttl` (default 10 s), in the JSON index group of the table; at most 10,000 ranges per table, the oldest
@@ -1135,8 +1135,13 @@ The real state and its reason are in `system_views.json_index_status` ([section 
   another says that nothing is sent ([section 21.1](09-OPERATIONS.md)).
 - **A node receiving a datacenter rebuild** (`nodetool rebuild`) reports its JSON indexes as building until the
   operation ends when `rebuild_marks_index_building` is set, so `LOCAL_*` queries fail instead of returning partial
-  results. By default it behaves as base reads do for the ranges not received yet: no traffic before the rebuild
-  completes. The ranges received are reported not indexed until they are built, in both cases.
+  results. **The setting has no effect yet.** By default the node behaves as base reads do for the ranges not received
+  yet, which are answered without their rows and without a warning: no traffic before the rebuild has ended on every
+  node of the datacenter ([section 9.1](05-BUILDS-LIFECYCLE.md)). The ranges received are reported not indexed until
+  they are built, in both cases. A query that finds no other replica for one of them fails with `INDEX_NOT_AVAILABLE`,
+  as for any range that no replica has indexed (section 10.4): the index of the node is queryable, so the reason is not
+  `INDEX_BUILD_IN_PROGRESS`, and `INDEX_RANGE_INCOMPLETE` is for a range that is searched although rows are missing,
+  which `"strict": true` refuses.
 - **Availability arithmetic**, 200 nodes, RF 3, one shard failure per node per month repaired in 30 minutes:
   with per-range reporting a `QUORUM` query fails only when two replicas of the **same shard-sized range** are
   out together, minutes per year; with whole-node status it was about 5 hours a month.

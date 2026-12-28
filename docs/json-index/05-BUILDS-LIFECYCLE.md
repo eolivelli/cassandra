@@ -197,9 +197,11 @@ rows in the build lane: it waits while the shard is full or under pressure, so a
 The sstables that a stream or an import adds are scanned the same way, each under a reference from the moment it enters
 the table; when the references pass `build_threads` × `build_window_bytes` they are given back and the whole table is
 scanned, which does not see a deletion that a compaction purged meanwhile: the document it deleted stays in the shard,
-and the read of the base row leaves it out of the answers. One build of a table runs at a time. There are no windows and
-no resume where it ended. A new sort path is built by a second scan of this kind, with its own threads (section 9.4). It
-records nothing, as only the builds of the document index change the pending set, and waits for no commit.
+and the read of the base row leaves it out of the answers. One build of a table runs at a time: the sstables that come
+during it wait for its slowest shard, and what they refuse stays refused, also in the shards that have ended. There are
+no windows and no resume where it ended. A new sort path is built by a second scan of this kind, with its own threads
+(section 9.4). It records nothing, as only the builds of the document index change the pending set, and waits for no
+commit.
 
 **What a build records.** When the rows that a scan read are applied, the build commits the shard as a flush does, waits
 for that commit, and only then writes the `built` record of the slice: a source scan of the sstables read that are
@@ -235,7 +237,7 @@ recorded once the table has its sstables, and needs none.
 | Operation | Nodes that refuse while they build | Index queries |
 | :--- | :--- | :--- |
 | bootstrap, replace | the new node | served at `QUORUM` with RF 3 when the other replicas are up |
-| `nodetool rebuild` | the node that runs it; every node of a new datacenter when all run it | `LOCAL_QUORUM` fails in that datacenter |
+| `nodetool rebuild` | none: the node that runs it reports the ranges received not indexed | `LOCAL_QUORUM` fails for the ranges received that too few replicas of the datacenter have built. **The ranges not received yet, or left out by a rebuild that failed or was given a part of them, are answered without their rows and without a warning**, as by a read of the table without the index: see the rule below |
 | `decommission` | none: every node that takes a range reports it not indexed | served at `QUORUM` with RF 3 when the other replicas are up |
 | `removenode` | the same | the same |
 | `move` | the same | the same |
@@ -245,37 +247,49 @@ recorded once the table has its sstables, and needs none.
 
   So restart one node at a time, and wait until every JSON index of the cluster is built before the next restart or
   topology operation.
+- **A new datacenter: rebuild, then query.** While its nodes run `nodetool rebuild` they stay queryable, and only what
+  they have received and not built fails: the absence of errors does not show that nothing is missing. Send no `LOCAL_*`
+  query to the datacenter until `nodetool rebuild` has ended without a failure, for all the ranges, on **every** node of
+  it, and `UnindexedRanges` is then 0 on each. `rebuild_marks_index_building`, which is to refuse these queries, has no
+  effect yet ([section 10.6](06-READ-PATH.md)).
 - **Import, then wait for the build.** Bulk loads and imports bring the same rows to every replica, so no replica is
   left for the queries of the ranges they touch, and with random keys these are most of the ring: also once they are
   reported by range (below) a large import fails most queries at every level. Import when the queries can stop, one
   table at a time, and send them again once the log of every node says `Built the JSON index of` the table and
   `nodetool compactionstats` lists no build of it.
-- **Target, once the reads take what is reported from the entries of the journal** (section 9.2), with one rule for each
-  source and none in memory only:
+- **Target**, with one rule for each source. The reads take what is reported from the entries of the journal
+  (section 9.2):
 
-| Source | Until then | Target |
+| Source | Now | Target |
 | :--- | :--- | :--- |
 | bootstrap, replace | by node | by node: nearly all the ranges of the node are missing, and reporting them would only add a round to each query |
-| `nodetool rebuild` | by node | by range; by node above `max_unindexed_percent` |
-| `decommission`, `removenode`, `move` | by range, in memory | by range |
+| `nodetool rebuild` | by range | by range, however large: it does not count toward `max_unindexed_percent` |
+| `decommission`, `removenode`, `move` | by range | by range |
 | `sstableloader`, import | by node | up to `large_import_percent`: the index answers, and reports the ranges incomplete; above: by range |
 | repair | by size, on the whole table; nothing is reported below the limit | by size in each range: incomplete below `large_repair_percent`, by range above |
-| restart | as before the stop; what `nodetool rebuild` left to build by range | the same |
+| restart | as before the stop; by node when an sstable received was compacted before its build | the same |
 
-  An import goes on refusing, whatever its size, until the reads take the ranges from the journal: every replica can
-  lack the same rows, which a query then misses at every level, `ALL` included. The reads need three things of the
-  journal: the tokens not indexed and incomplete, kept ready and not copied by each query; a sign that a record was not
-  written, for which the index refuses by node; and the end, by a rebuild that the operator asks for, of the ranges to
-  check of an sstable that was compacted before its build.
-- **Reported by range: the streams of a node that leaves or moves** (`DECOMMISSION`, `REGION_DECOMMISSION`,
-  `RESTORE_REPLICA_COUNT`, `RELOCATION`). The nodes that take the ranges of a leaving one do not answer for them without
-  their rows: until it leaves the ring the reads go to the leaving node, but it leaves right after the end of the
-  streams, before the end of the builds. At most one replica of each range is new, but for a `move` in a small cluster;
-  together the new ones can be all the replicas of a query without a partition key, which reads every range: a refusal
-  by node would fail it at every level. So the index stays queryable, and from just before the commit of each sstable
-  until its rows are visible to the readers the replica reports as not indexed ([section 10.6](06-READ-PATH.md)) the
-  parts of the ring, cut at the tokens of the nodes, where the sstable has a key. The coordinator reads them from
-  another replica.
+  An import goes on refusing, whatever its size, until it is reported by range: every replica can lack the same rows,
+  which a query then misses at every level, `ALL` included.
+- **What the reads take from the journal.** The tokens not indexed and incomplete are computed again at each change of
+  the pending entries, before the table has the sstables of a stream, and kept ready: a query copies nothing. When the
+  record of a stream or a repair is not written, the index refuses by node until the build, as for an import.
+  - The tokens of an entry go from the first to the last key of its sstable, both included, without the pieces of the
+    ring where it has no key. They are answered for again **shard by shard**, once the rows are visible in the shard.
+  - An sstable that a compaction replaces before the end of its build stays the source of its entry while a build holds
+    it, and from its arrival until the builds take it. When none holds it any more, as when the whole table is built
+    because the sstables received are too large to be held, its entry becomes a range to check. That range is reported
+    until a build of the whole table ends that **began after the table was found to have the sstable**: such a build has
+    read its rows. The entry stays until a build into emptied shards (section 9.3).
+- **Reported by range: the streams of a node that leaves or moves, and of `nodetool rebuild`** (`DECOMMISSION`,
+  `REGION_DECOMMISSION`, `RESTORE_REPLICA_COUNT`, `RELOCATION`, `REBUILD`). The nodes that take the ranges of a leaving
+  one do not answer for them without their rows: until it leaves the ring the reads go to the leaving node, but it
+  leaves right after the end of the streams, before the end of the builds. At most one replica of each range is new, but
+  for a `move` in a small cluster and for a new datacenter whose nodes all run `nodetool rebuild`; together the new ones
+  can be all the replicas of a query without a partition key, which reads every range: a refusal by node would fail it
+  at every level. So the index stays queryable, and from just before the commit of each sstable until its rows are
+  visible to the readers the replica reports as not indexed ([section 10.6](06-READ-PATH.md)) the pieces of the ring,
+  cut at the bounds of its local ranges, where the sstable has a key. The coordinator reads them from another replica.
   - A build that fails, or is stopped, leaves these ranges not indexed, and the index queryable. So does a stream that
     fails once the table has its sstables, for example because their backup fails: nothing builds them. The end of a
     `nodetool rebuild_index`, or a truncate, ends the refusal of these ranges, except for the sstables of a stream that
@@ -285,7 +299,9 @@ recorded once the table has its sstables, and needs none.
     cluster can give parts of one range to two nodes: `QUORUM` then fails for it until one of them has built its part.
     A sort searches one replica of each range at every level, so it fails only when no replica that is up has built one;
     with `sort_searches_quorum` it fails as above.
-  - The ranges are not saved: after a restart the node refuses every query until its build ends.
+  - After a restart the node reports the same ranges, and builds them, while their sstables are in the table. For one
+    that a compaction has replaced the start empties the shards that its range meets, also when a build of the whole
+    table has read its rows since, and the node refuses **every** query until it has built those shards again.
   - Each query pays one more round for them, since a coordinator does not remember what was reported.
 - **The exception: a small repair** (`REPAIR`, `REGION_REPAIR`), of at most `large_repair_percent` of the keys of the
   sstables of the table on that node, counted with the repairs before it that are not built. The index goes on
@@ -821,7 +837,7 @@ the transaction:
 | `ColumnFamilyStore.Flush.flushMemtable`, after `openResult` of the writers and before they commit | `flush` | the memtable (its epoch) and the readers, none when the flush wrote nothing. The flush transaction is an offline one over a dummy tracker and never lists its sstables. A flush that fails after the call while its memtable is still flushing reports the abort, also when its transaction has committed: those sstables are then live after a restart. When a later checkpoint no longer holds the flush, startup step 9 finds its sstables live and unknown and pends them by size; the epoch, never confirmed, is replayed. A flush whose sstables reached the tracker reports no abort |
 | `CassandraStreamReceiver.finished`, before `finishTransaction`, when the stream does not go through the write path | `add` | the readers and `session.streamOperation()`, which the transaction does not know. A stream through the write path (views, CDC) records nothing here: its rows are indexed as writes and its flush records them |
 | `LifecycleTransaction.doCommit`, before `log.commit`, for a real tracker | `replace` | inputs = originals made obsolete, outputs = new readers that are not originals, compared by sstable id. When both are empty nothing is written: early opening and index summary redistribution replace a reader by another of the same sstable. The outputs are already live in the tracker, marked as compacting, and the inputs are already out of the live set. Only the groups that observe the transactions are called |
-| `Tracker.dropSSTables` before its log transaction finishes; `Tracker.addSSTables`, before the sstables enter the view | `drop`; `add` | the sstables. A `drop` is a truncate, a drop of the table or the removal of an unreadable directory; the call of a truncate must not wait for a compaction of the table, which is stopped meanwhile, and that of a drop of the table must not wait for the schema, whose update it runs in. A removal that a failure of the index leads to (an `FSReadError` under `best_effort`) runs once every group has been told of the event, before the operation goes on, and is recorded as any other. Received streams also come through `addSSTables`, which does not record them again; an import or a stream that fails after the call stays an open transaction until a tracker notification or a `replace` names its sstables, or the next start |
+| `Tracker.dropSSTables` before its log transaction finishes; `Tracker.addSSTables`, before the sstables enter the view | `drop`; `add` | the sstables. A `drop` is a truncate, a drop of the table or the removal of an unreadable directory; the call of a truncate must not wait for a compaction of the table, which is stopped meanwhile, and that of a drop of the table must not wait for the schema, whose update it runs in. A removal that a failure of the index leads to (an `FSReadError` under `best_effort`) runs once every group has been told of the event, before the operation goes on, and is recorded as any other. Received streams also come through `addSSTables`, which does not record them again; an import or a stream that fails after the call but before its sstables reach the view is reported as aborted, and one that fails later stays an open transaction until a tracker notification or a `replace` names its sstables, or the next start |
 
 The third site is in the commit and not in the prepare step because a prepared transaction can still abort. When
 `log.commit` throws and the transaction aborts, the abort path calls the index: the inputs keep the state they had, and
@@ -1043,9 +1059,8 @@ answers as soon as nothing is pending that it waits for.
 - *What it says.* Each shard replaced, and an index built again, is a warning in the log with its reason, and counts in
   `StartupRebuilds`; `RowsReadByBuilds` tells how much the builds have read. A restart that resumes a first build, or the
   build of an sstable received, is neither.
-- *Which queries are refused.* As before the stop, but for `nodetool rebuild`: its cause is that of the operations
-  reported by range, so what it left to build is refused by range after a restart. Only the small sstables of a repair
-  are answered without: an import, however small, and an sstable the journal does not know are refused by node.
+- *Which queries are refused.* As before the stop. Only the small sstables of a repair are answered without: an import,
+  however small, and an sstable the journal does not know are refused by node.
 - *A change of the table without its record* leaves the whole ring to check: the next start empties every shard. That
   entry is waited for as a note. While the journal is unavailable it stays in memory, and the first files written again
   have it. A crash before that loses it: the start then judges by the sstables that came and went, which shows a rewrite,
