@@ -39,7 +39,7 @@ import com.datastax.driver.core.ConsistencyLevel;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.SimpleStatement;
-import com.datastax.driver.core.exceptions.ReadFailureException;
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -445,10 +445,12 @@ public class SortedQueryTest extends CQLTester
         refresh();
         assertThat(keys("{\"sort\": {\"_id\": 1}, \"skip\": 85}", " LIMIT 10")).startsWith(85, 86, 87).hasSize(10);
         SimpleStatement all = new SimpleStatement(formatQuery(select("k", "{\"sort\": {\"_id\": 1}}", " LIMIT 100")));
-        assertThatThrownBy(() -> sessionNet(ProtocolVersion.V5).execute(all))
-        .isInstanceOfSatisfying(ReadFailureException.class,
-                                e -> assertThat(e.getFailuresMap().values())
-                                     .containsExactly(RequestFailureReason.INDEX_RESULT_TOO_LARGE.codeForNativeProtocol()));
+        for (ProtocolVersion version : List.of(ProtocolVersion.V4, ProtocolVersion.V5))
+            assertThatThrownBy(() -> sessionNet(version).execute(all))
+            .isInstanceOf(InvalidQueryException.class)
+            .hasMessage("The query of the JSON index " + indexName() + " is too expensive: a page of its sort needs " +
+                        "more than json_index.search_merge_space (" + SPACE + " bytes): use a lower LIMIT or a " +
+                        "smaller page");
         // in pages it fits
         assertThat(keys(executeNetWithPaging(select("k", "{\"sort\": {\"_id\": 1}}", " LIMIT 100"), 20))).hasSize(100);
     }
@@ -571,6 +573,33 @@ public class SortedQueryTest extends CQLTester
         {
             DatabaseDescriptor.setRangeRpcTimeout(timeout);
         }
+    }
+
+    /** The query is not at fault: the replica searched has rows that the ones read do not have any more. */
+    @Test
+    public void testReplicaWithOldRows()
+    {
+        settings().search_max_limit = 10;
+        List<Integer> deleted = new ArrayList<>();
+        for (int k = 1000; k < 1200; k++)
+            deleted.add(k);
+        deleted.sort(TOKEN);
+        List<SortAnswer.Entry> entries = new ArrayList<>();
+        for (int k : deleted)
+            entries.add(new SortAnswer.Entry(new SortPosition(List.of(Bytes.wrap((byte) 1)), token(k),
+                                                              Bytes.wrap(Int32Type.instance.decompose(k).array())),
+                                             false));
+        FakeSearches searches = new FakeSearches();
+        for (int from = 0; from < entries.size(); from += 10)
+        {
+            List<SortAnswer.Entry> next = entries.subList(from, from + 10);
+            searches.answers.add(reply -> reply.answer(SortReplicasTest.answer(next, next.get(9).position, List.of(),
+                                                                               List.of())));
+        }
+        searches.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        // no other one is asked, and it is not asked again from the start
+        assertThat(searches.requests).hasSizeLessThan(searches.answers.size());
+        assertThat(searches.requests.stream().filter(request -> request.continueAfter == null)).hasSize(1);
     }
 
     /** A node that joins during the page can take rows that the search did not see: the page is read again. */

@@ -30,7 +30,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 import com.datastax.driver.core.exceptions.InvalidQueryException;
-import com.datastax.driver.core.exceptions.ReadFailureException;
 import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.Before;
@@ -59,7 +58,6 @@ import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.BootStrapper;
 import org.apache.cassandra.exceptions.InvalidRequestException;
-import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexBuildInProgressException;
 import org.apache.cassandra.index.IndexStatusManager;
@@ -81,6 +79,8 @@ import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.metrics.ClientRequestsMetrics;
+import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
 import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -91,6 +91,7 @@ import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
@@ -1109,10 +1110,6 @@ public class JsonQueryTest extends CQLTester
             String sorted = "SELECT k FROM %s WHERE expr(" + indexName + ", '{\"filter\": " + one +
                             ", \"sort\": {\"_id\": 1}}') LIMIT 10";
             assertTooManyStrings(sorted);
-            for (String query : List.of(select("json_index_count(doc)", one), sorted, select("k", infix)))
-                assertThatThrownBy(() -> QueryProcessor.process(formatQuery(query),
-                                                               org.apache.cassandra.db.ConsistencyLevel.ONE))
-                .hasMessageContaining("json_index.max_pattern_terms");
         }
         finally
         {
@@ -1154,12 +1151,23 @@ public class JsonQueryTest extends CQLTester
         }
     }
 
+    /** The clients know the beginning of the message, up to "too expensive: ". */
     private void assertTooManyStrings(String query)
     {
-        int reason = RequestFailureReason.INDEX_RESULT_TOO_LARGE.codeForNativeProtocol();
-        assertThatThrownBy(() -> executeNet(query))
-        .isInstanceOfSatisfying(ReadFailureException.class,
-                                e -> assertThat(e.getFailuresMap().values()).containsOnly(reason));
+        ClientRequestsMetrics metrics = ClientRequestsMetricsProvider.instance.metrics(KEYSPACE);
+        for (ProtocolVersion version : List.of(ProtocolVersion.V4, ProtocolVersion.V5))
+        {
+            long failures = metrics.rangeMetrics.failures.getCount();
+            long invalid = metrics.allRequestsMetrics.invalid.getCount();
+            assertThatThrownBy(() -> executeNet(version, query))
+            .as(query)
+            .isInstanceOf(InvalidQueryException.class)
+            .hasMessage("The query of the JSON index " + indexName + " is too expensive: its patterns or $elemMatch " +
+                        "read more strings in a shard than json_index.max_pattern_terms allows (1000 on this node): " +
+                        "start the pattern with the first characters of the strings, or add a selective condition");
+            assertThat(metrics.rangeMetrics.failures.getCount()).isEqualTo(failures);
+            assertThat(metrics.allRequestsMetrics.invalid.getCount()).isEqualTo(invalid + 1);
+        }
     }
 
     private String select(String columns, String filter)

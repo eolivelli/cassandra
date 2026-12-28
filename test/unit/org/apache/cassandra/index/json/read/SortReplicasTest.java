@@ -48,6 +48,7 @@ import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_BUILD_I
 import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_NOT_AVAILABLE;
 import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_OVERLOADED;
 import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_RANGE_INCOMPLETE;
+import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_RESULT_TOO_LARGE;
 import static org.apache.cassandra.exceptions.RequestFailureReason.READ_TOO_MANY_TOMBSTONES;
 import static org.apache.cassandra.exceptions.RequestFailureReason.TIMEOUT;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -436,6 +437,23 @@ public class SortReplicasTest
         assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 1, A, B)), request ->
             failed(request.endpoint.equals(A) ? INDEX_NOT_AVAILABLE : TIMEOUT))))
         .isInstanceOf(ReadTimeoutException.class);
+    }
+
+    /** What is wrong with the query is said, whatever else a replica says before or after it. */
+    @Test
+    public void queryThatIsTooExpensive()
+    {
+        assertThatThrownBy(() -> run(replicas(List.of(range(0, 9, 1, A), range(10, 19, 1, B, C)), request ->
+            failed(request.endpoint.equals(A) ? INDEX_OVERLOADED : INDEX_RESULT_TOO_LARGE))))
+        .isInstanceOfSatisfying(ReadFailureException.class,
+                                e -> assertThat(e.failureReasonByEndpoint)
+                                     .isEqualTo(Map.of(A, INDEX_OVERLOADED, B, INDEX_RESULT_TOO_LARGE)));
+        assertThat(sent).hasSize(1);
+        SortReplicas.Request toB = sent.get(0).get(sent.get(0).get(0).endpoint.equals(B) ? 0 : 1);
+        replacements.failed(toB, TIMEOUT);
+        assertThat(replacements.failure(TIMEOUT))
+        .isInstanceOfSatisfying(ReadFailureException.class,
+                                e -> assertThat(e.failureReasonByEndpoint).containsEntry(B, INDEX_RESULT_TOO_LARGE));
     }
 
     /** As many copies in each datacenter as the level reads there, whichever replica is near, also after a failure. */

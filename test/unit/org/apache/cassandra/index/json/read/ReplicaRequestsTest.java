@@ -64,6 +64,7 @@ import org.apache.cassandra.utils.TimeUUID;
 import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_BUILD_IN_PROGRESS;
 import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_NOT_AVAILABLE;
 import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_OVERLOADED;
+import static org.apache.cassandra.exceptions.RequestFailureReason.INDEX_RESULT_TOO_LARGE;
 import static org.apache.cassandra.exceptions.RequestFailureReason.READ_TOO_MANY_TOMBSTONES;
 import static org.apache.cassandra.exceptions.RequestFailureReason.TIMEOUT;
 import static org.apache.cassandra.utils.MonotonicClock.Global.preciseTime;
@@ -448,6 +449,38 @@ public class ReplicaRequestsTest extends CQLTester
         }
         assertThatThrownBy(() -> new Statement(1000).run(range(TokenIntervals.ALL, A, B, C)))
         .isInstanceOf(ReadTimeoutException.class);
+    }
+
+    /** No other replica could answer: no one is asked or waited for any more. */
+    @Test
+    public void queryThatIsTooExpensive()
+    {
+        // for the one that takes the place of a slow replica
+        nodes.get(A).millis = 30_000;
+        nodes.get(B).failure = INDEX_RESULT_TOO_LARGE;
+        assertTooExpensive(range(TokenIntervals.ALL, A, B, C));
+        assertThat(asked()).containsExactly(A, B);
+        assertThat(cancelled).containsExactly(A);
+
+        // beside one that nobody can replace
+        sent.clear();
+        nodes.get(C).failure = INDEX_OVERLOADED;
+        assertTooExpensive(range(LOW, B), range(HIGH, C));
+        assertTooExpensive(range(LOW, C), range(HIGH, B));
+        assertThat(asked()).containsExactlyInAnyOrder(B, C, B, C);
+
+        // the answers received are enough
+        Statement statement = new Statement(60_000);
+        statement.isEnough = answers -> !answers.isEmpty();
+        statement.run(range(LOW, B), range(HIGH, D));
+    }
+
+    private void assertTooExpensive(SortReplicas.RingRange... ring)
+    {
+        assertThat(millisOf(() -> assertThatThrownBy(() -> new Statement(60_000).run(ring))
+                                  .isInstanceOfSatisfying(ReadFailureException.class, e ->
+                                      assertThat(e.failureReasonByEndpoint).containsEntry(B, INDEX_RESULT_TOO_LARGE))))
+        .isLessThan(20_000);
     }
 
     /** What it lacks is searched again only when the ones that took its place cannot answer for everything. */

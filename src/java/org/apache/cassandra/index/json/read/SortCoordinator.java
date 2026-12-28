@@ -43,9 +43,11 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
+import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.document.DocumentSettings;
@@ -159,25 +161,25 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
         }
         catch (IndexResultTooLargeException e)
         {
-            throw new SortTooLargeException(consistency, e);
+            throw ExpensiveQuery.refused(expression, e.getMessage());
+        }
+        catch (IndexExpressionUnavailableException e)
+        {
+            ExpectedReadFailure.logAtLimitedRate(e);
+            throw failure(e);
         }
         catch (IndexOverloadedException e)
         {
-            throw new ReadFailureException(consistency, 0, 1, false,
-                                           Collections.singletonMap(FBUtilities.getBroadcastAddressAndPort(),
-                                                                    e.getReason()));
+            throw failure(e);
         }
     }
 
-    /** The read failure of a sort that is too large, whose message says why. */
-    private static final class SortTooLargeException extends ReadFailureException
+    /** @return the read failure for a refusal of this node */
+    private ReadFailureException failure(ExpectedReadFailure refusal)
     {
-        SortTooLargeException(ConsistencyLevel consistency, IndexResultTooLargeException cause)
-        {
-            super("The sorted query cannot be answered: " + cause.getMessage(), consistency, 0, 1, false,
-                  Collections.singletonMap(FBUtilities.getBroadcastAddressAndPort(), cause.getReason()));
-            initCause(cause);
-        }
+        return new ReadFailureException(consistency, 0, 1, false,
+                                        Collections.singletonMap(FBUtilities.getBroadcastAddressAndPort(),
+                                                                 refusal.getReason()));
     }
 
     private long deadline()

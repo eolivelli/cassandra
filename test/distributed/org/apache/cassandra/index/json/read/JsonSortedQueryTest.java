@@ -29,6 +29,7 @@ import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.ICoordinator;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.net.Verb;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
@@ -180,8 +181,9 @@ public class JsonSortedQueryTest extends TestBaseImpl
     {
         assertThatThrownBy(() -> cluster.coordinator(coordinator).execute(query, QUORUM))
         .as(query)
-        .hasMessageContaining("json_index.max_pattern_terms")
-        .hasMessageContaining("INDEX_RESULT_TOO_LARGE");
+        .satisfies(e -> assertThat(e.getClass().getName()).isEqualTo(InvalidRequestException.class.getName()))
+        .hasMessageStartingWith("The query of the JSON index " + INDEX + " is too expensive: ")
+        .hasMessageContaining("json_index.max_pattern_terms");
     }
 
     /** The index shows the rows some time after they are written. */

@@ -27,6 +27,7 @@ import javax.annotation.Nullable;
 
 import org.junit.Test;
 
+import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.engine.Bytes;
@@ -339,8 +340,8 @@ public class SortMergeTest
             moved.put(Bytes.wrap((byte) (i + 1)), null);
         }
         replica(sortKeys);
-        assertThatThrownBy(() -> page(null, 0, 1, 60)).isInstanceOf(IndexResultTooLargeException.class)
-                                                      .hasMessageContaining("more than 70 rows were read for 1");
+        assertThatThrownBy(() -> page(null, 0, 1, 60)).isInstanceOf(IndexExpressionUnavailableException.class)
+                                                      .hasMessageContaining("read more than 70 rows for 1");
         assertThat(read.size()).isBetween(50, 70);
     }
 

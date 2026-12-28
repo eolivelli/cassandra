@@ -71,8 +71,9 @@ final class SortMemory implements AutoCloseable
     void add(long bytes)
     {
         if (bytes > free())
-            throw new IndexResultTooLargeException("it holds more than the " + space.maxPerStatement() +
-                                                   " bytes of json_index.search_merge_space, use a lower LIMIT");
+            throw new IndexResultTooLargeException("a page of its sort needs more than " +
+                                                   "json_index.search_merge_space (" + space.maxPerStatement() +
+                                                   " bytes): use a lower LIMIT or a smaller page");
         if (used + bytes > reserved && !grow(used + bytes - reserved))
             throw new IndexOverloadedException("No room in json_index." + space.name());
         used += bytes;

@@ -29,7 +29,7 @@ import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.partitions.PartitionIterator;
-import org.apache.cassandra.db.rows.RowIterator;
+import org.apache.cassandra.db.partitions.PartitionIterators;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.ReadFailureException;
@@ -257,54 +257,18 @@ final class JsonQueryPlan implements Index.QueryPlan
         return false;
     }
 
-    /**
-     * On the thread of the statement: once the rows are read, warns the client if the index can lack some, and gives
-     * the failure of a pattern with too many terms the message that says what to do, as a replica sends only a reason.
-     */
+    /** On the thread of the statement: once the rows are read, warns the client if the index can lack some. */
     @Override
     public Function<PartitionIterator, PartitionIterator> postProcessor(ReadCommand command)
     {
-        return partitions -> new PartitionIterator()
-        {
-            @Override
-            public boolean hasNext()
-            {
-                try
-                {
-                    return partitions.hasNext();
-                }
-                catch (ReadFailureException e)
-                {
-                    throw TooManyTermsFailure.of(e);
-                }
-            }
+        return partitions -> PartitionIterators.doOnClose(partitions, this::warnIfIncomplete);
+    }
 
-            @Override
-            public RowIterator next()
-            {
-                try
-                {
-                    return partitions.next();
-                }
-                catch (ReadFailureException e)
-                {
-                    throw TooManyTermsFailure.of(e);
-                }
-            }
-
-            @Override
-            public void close()
-            {
-                try
-                {
-                    partitions.close();
-                }
-                finally
-                {
-                    warnIfIncomplete();
-                }
-            }
-        };
+    @Override
+    @Nullable
+    public InvalidRequestException invalidRequest(ReadFailureException failure)
+    {
+        return ExpensiveQuery.refused(expression, failure);
     }
 
     private void warnIfIncomplete()

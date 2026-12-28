@@ -42,6 +42,7 @@ import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
@@ -449,6 +450,9 @@ public class CountQueryTest extends CQLTester
         searches.answers.add(reply -> reply.failure(RequestFailureReason.INDEX_NOT_AVAILABLE));
         assertThatThrownBy(() -> searches.count("{}")).isInstanceOf(ReadTimeoutException.class);
         assertThatThrownBy(() -> searches.count("{}")).isInstanceOf(ReadFailureException.class);
+        searches.answers.add(reply -> reply.failure(RequestFailureReason.INDEX_RESULT_TOO_LARGE));
+        // an error of the client, which is not counted here
+        assertThatThrownBy(() -> searches.count("{}")).isInstanceOf(InvalidRequestException.class);
         settings().aggregation_max_statements = 0;
         assertThatThrownBy(() -> searches.count("{}")).isInstanceOf(OverloadedException.class);
         assertThat(metrics.timeouts.getCount()).isEqualTo(timeouts + 1);

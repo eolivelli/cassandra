@@ -108,12 +108,6 @@ public final class IndexReads
 {
     private static final Logger logger = LoggerFactory.getLogger(IndexReads.class);
 
-    /** Why a read fails with {@code INDEX_RESULT_TOO_LARGE}, and what to do. */
-    static final String TOO_MANY_TERMS =
-    "the patterns of its filter have more strings to read in a shard than json_index.max_pattern_terms, or find more " +
-    "documents than json_index.filter_read_space holds: start the pattern with the first characters of the strings, " +
-    "or add a selective condition beside it";
-
     /** For how long the estimate of a filter is kept, so that the pages of a query share it. */
     @VisibleForTesting
     static final long ESTIMATE_LIFETIME_SECONDS = 10;
@@ -371,7 +365,8 @@ public final class IndexReads
     static RuntimeException tooManyTerms(TableMetadata table, JsonExpression expression)
     {
         return new IndexResultTooLargeException("A read of " + table + " with the JSON index " +
-                                                expression.getTargetIndex().name + " failed: " + TOO_MANY_TERMS);
+                                                expression.getTargetIndex().name + " failed: " +
+                                                ExpensiveQuery.tooManyTerms());
     }
 
     /**

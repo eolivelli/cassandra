@@ -39,6 +39,7 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.PartitionRangeReadQuery;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.RequestExecutionException;
@@ -238,6 +239,9 @@ final class ReplicaRequests
             }
             catch (ReadFailureException e)
             {
+                InvalidRequestException refused = ExpensiveQuery.refused(expression, e);
+                if (refused != null)
+                    throw refused;
                 // the replicas asked may not be those of the rows any more
                 if (ring.getRingVersion() == version || preciseTime.now() >= deadline)
                     throw e;
@@ -443,6 +447,9 @@ final class ReplicaRequests
                     replacements.answered(search.request, search.outcome.answer);
                 else
                     replacements.failed(search.request, search.outcome.failure);
+                // no other replica can answer, also when this one only helped another that still may
+                if (search.outcome.failure == RequestFailureReason.INDEX_RESULT_TOO_LARGE)
+                    nobodyIsLeft = search.outcome.failure;
             }
             for (Search search : all)
             {

@@ -29,6 +29,7 @@ import javax.annotation.Nullable;
 
 import com.google.common.primitives.Ints;
 
+import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.SortOrder;
@@ -252,8 +253,9 @@ final class SortMerge<R>
     }
 
     /**
-     * @throws IndexResultTooLargeException if the page needs too much memory, or if too many of the rows read are not
-     * in it
+     * @throws IndexResultTooLargeException if the page needs too much memory
+     * @throws IndexExpressionUnavailableException if the replicas searched are so far behind the others that too many
+     * of the rows read are not in the page
      */
     Page<R> run()
     {
@@ -378,8 +380,9 @@ final class SortMerge<R>
     private void verify(List<SortPosition> entries)
     {
         if (seen.size() > maxReads)
-            throw new IndexResultTooLargeException("more than " + maxReads + " rows were read for " + wanted +
-                                                   ": most of those that the index gives do not match any more");
+            throw new IndexExpressionUnavailableException("A sort by a JSON index read more than " + maxReads +
+                                                          " rows for " + wanted + ": the replicas searched have " +
+                                                          "old versions of most of them");
         // the rows that are being read
         long expected = Math.min(memory.free(), rows.largest() * entries.size());
         memory.add(expected);

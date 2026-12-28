@@ -529,7 +529,7 @@ final class SortReplicas implements SortMerge.Replicas
                 noteExcluded(attempt.endpoint, attempt.tokens, attempt.acceptIncomplete, received.get(i).answer);
                 continue;
             }
-            failures.put(attempt.endpoint, reason);
+            noteFailure(attempt.endpoint, reason);
             failed.add(attempt.endpoint);
         }
         List<SortAnswer> answers = new ArrayList<>(asked.size());
@@ -595,13 +595,20 @@ final class SortReplicas implements SortMerge.Replicas
         return answers;
     }
 
+    /** The last reason of a replica stays, unless it found the query too expensive, which ends the statement. */
+    private void noteFailure(InetAddressAndPort endpoint, RequestFailureReason reason)
+    {
+        if (failures.get(endpoint) != RequestFailureReason.INDEX_RESULT_TOO_LARGE)
+            failures.put(endpoint, reason);
+    }
+
     /** What is noted twice counts once. */
     private void noteExcluded(InetAddressAndPort endpoint, TokenIntervals tokens, boolean acceptIncomplete,
                               SortAnswer answer)
     {
         for (SortAnswer.Report report : answer.excluded)
         {
-            failures.put(endpoint, reasonOf(report));
+            noteFailure(endpoint, reasonOf(report));
             // a replica that leaves them out again would be asked for ever
             if (acceptIncomplete || report.reason != SortAnswer.Reason.INCOMPLETE)
                 continue;
@@ -708,7 +715,7 @@ final class SortReplicas implements SortMerge.Replicas
         public void failed(Request request, RequestFailureReason reason)
         {
             failed.add(request.endpoint);
-            failures.put(request.endpoint, reason);
+            noteFailure(request.endpoint, reason);
             if (request.isCopy && reason == RequestFailureReason.INDEX_OVERLOADED)
             {
                 busy.add(request.endpoint);
@@ -869,10 +876,10 @@ final class SortReplicas implements SortMerge.Replicas
      */
     private RuntimeException failure(@Nullable RequestFailureReason last)
     {
-        if (last == RequestFailureReason.TIMEOUT)
+        // what is wrong with the query counts more than what is wrong with a replica
+        if (last == RequestFailureReason.TIMEOUT
+            && !failures.containsValue(RequestFailureReason.INDEX_RESULT_TOO_LARGE))
             return new ReadTimeoutException(consistency, 0, 1, false);
-        if (last == RequestFailureReason.INDEX_RESULT_TOO_LARGE)
-            return new TooManyTermsFailure(consistency, 0, 1, false, failures);
         return new ReadFailureException(consistency, 0, 1, false, failures);
     }
 }
