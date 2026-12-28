@@ -363,21 +363,23 @@ never creates a hint.
   may fail or stop**: with two gone, index queries fail at `LOCAL_QUORUM` too. From then on the writes are refused as
   soon as one of the two is over the mark. Its base table stays complete, and nothing is hinted. **With RF 2 one slow
   replica is enough**: once its index has failed, index queries fail at `LOCAL_QUORUM`, which needs both.
-- **Limit: under a load that saturates the nodes, a healthy replica can fail too, and with it the index queries at
-  `LOCAL_QUORUM`.** One replica over the mark does not close admission, so it can come to its ceiling. Measured before
-  the ceiling was a time of waiting, when it was compared with an estimate that could triple in 2 seconds while the
-  queue stayed as long as it was; to be measured again. With RF 3, on three nodes of 4 CPUs
-  each on one machine that other work kept busy, documents of 4 KB, 64 clients at `LOCAL_QUORUM`, 10 minutes:
-  - with three equal nodes, the index of one of them failed after 26 seconds. The two others served until the end;
-  - with one node cut to 1 CPU after a minute, the index of that node had failed before, after 22 seconds, and the one
-    of a healthy node failed after 7 minutes, while its queue was getting shorter. From then on every index query
-    failed at `LOCAL_QUORUM`, until `nodetool rebuild_index` had built one of the two again, in 5 minutes for 1 million
-    documents.
+- **Limit: under a load that saturates the nodes, one healthy replica can fail, for want of room in `queue_space`.** One
+  replica over the mark does not close admission, so its queue goes on growing. Measured with RF 3, on three nodes of 4
+  CPUs and a heap of 3 GB each, so 96 MiB of `queue_space`, on one machine that other work kept busy, documents of 4 KB,
+  64 clients at `LOCAL_QUORUM`, 10 minutes for each run:
+  - with three equal nodes, run twice: nothing was dropped in one run, with a queue at 98% of its space at the most; in
+    the other the index of one node failed after 2 minutes. With clients that start over 30 seconds one failed too,
+    after 3 minutes;
+  - with one node cut to 1 CPU after a minute, the index of that node failed 5 seconds later, for want of room, and the
+    two others dropped nothing.
 
-  In both runs about 6 writes of 10 were refused, none that was acknowledged was lost, and no count was wrong. In the
-  first one 22 of 57 queries with `"refresh": "wait_for"` failed, as the writes before them were not visible after
+  No healthy replica dropped a write for the ceiling: the space of these nodes holds less than 25 seconds of such
+  documents, and `RefreshLag` was 13 to 16 seconds when it was full. A second replica never failed: once one has, the
+  writes are refused as soon as one of the two others is over the mark. Index queries went on at `LOCAL_QUORUM`, with exact
+  counts and every acknowledged write, and failed at `ALL`. About 55 writes of 100 were refused, and 5 to 20 of 100
+  queries with `"refresh": "wait_for"` failed, as the writes before them were not visible after
   `refresh_max_interval_ms`. A client is to keep its rate under the one at which `WritesRefusedByCoordinator` grows for
-  long.
+  long; a larger `queue_space` gives a replica that is behind for a while more time.
 - **A coordinator of another datacenter** counts the replicas of its own only. It never refuses a write for the
   replicas here, which take it up to their ceiling as any other: a datacenter that receives its load from another one
   is not protected by admission.
