@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.lifecycle;
 
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,8 @@ import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.SimpleQueryResult;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.fault.Fault;
@@ -48,6 +51,7 @@ import org.apache.cassandra.index.json.fault.FaultPointInjector;
 import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableQueues;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.service.StorageService;
 import org.awaitility.Awaitility;
@@ -109,7 +113,30 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
                              "WITH OPTIONS = {'sort_paths': 'a'}");
         for (IInvokableInstance node : cluster)
             awaitLocalRows(node, 0);
+        awaitKnownBuilt(cluster);
         return cluster;
+    }
+
+    /** Waits until every node knows that the others have built the index: a coordinator asks only those. */
+    private static void awaitKnownBuilt(Cluster cluster)
+    {
+        for (IInvokableInstance node : cluster)
+        {
+            for (IInvokableInstance other : cluster)
+            {
+                InetSocketAddress address = other.config().broadcastAddress();
+                Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                          .until(() -> node.callOnInstance(() -> status(address))
+                                           .equals(Index.Status.BUILD_SUCCEEDED.name()));
+            }
+        }
+    }
+
+    /** @return what the node that this runs on knows of the index of another one */
+    private static String status(InetSocketAddress node)
+    {
+        return IndexStatusManager.instance.getIndexStatus(InetAddressAndPort.getByAddress(node), KEYSPACE, "docs_index")
+                                          .name();
     }
 
     private static String insert(int key, int value, long timestamp)
