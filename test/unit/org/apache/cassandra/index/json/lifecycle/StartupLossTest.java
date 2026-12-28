@@ -137,6 +137,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     StartupLossTest.APPLY + "\")"),
+                   @BMRule(name = "no directory stalls while a test holds a batch",
+                           targetClass = "org.apache.cassandra.index.json.write.IndexerPool",
+                           targetMethod = "detectStalls",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "return"),
                    @BMRule(name = "the record that sstables are built, by the periodic check",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.SSTableRecords",
                            targetMethod = "built",
@@ -744,7 +749,10 @@ public class StartupLossTest extends CQLTester
                                      .allMatch(queue -> queue.committedChanges() == queue.appliedChanges()));
     }
 
-    /** A shard fails with writes of the flush queued: it never commits them, and the next start builds them. */
+    /**
+     * A shard fails with writes of the flush queued: it never commits them, and the next start builds them. That a
+     * failure alone keeps them pending is tested by {@link FlushRecordsTest#testShardThatLosesItsQueue}.
+     */
     @Test
     public void testFailureOfAShardThatAFlushDidNotWaitFor() throws Throwable
     {

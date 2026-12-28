@@ -191,10 +191,8 @@ final class FlushRecords implements TableQueues.GapListener
         if (isClosed)
             return;
         setGap(leftOut.getOrDefault(epoch, List.of()), queue, epoch);
-        Flush flush = recorded.get(epoch);
-        if (flush != null)
-            setGap(flush.leftOut, queue, epoch);
-        // the journal ignores the gap of an epoch that has ended
+        // the journal ignores the gap of an epoch that has ended; that of one whose flush is recorded and which has not
+        // ended is an entry later than the flush, which the commit does not end
         setGap(uncommitted, queue, epoch);
         mark(queue, epoch);
     }

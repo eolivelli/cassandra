@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.Future;
@@ -33,6 +34,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.awaitility.Awaitility;
+import org.awaitility.core.ConditionTimeoutException;
 
 import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -55,6 +57,7 @@ import org.apache.cassandra.index.json.journal.JournalState;
 import org.apache.cassandra.index.json.journal.KnownSSTable;
 import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.journal.ReplacingEntry;
+import org.apache.cassandra.index.json.write.IndexerPool;
 import org.apache.cassandra.index.json.write.MemtableEpochs;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableQueuesAccess;
@@ -114,6 +117,11 @@ import static org.assertj.core.api.Assertions.assertThat;
                            condition = "$0 == org.apache.cassandra.index.json.lifecycle.FlushRecordsTest.held",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     FlushRecordsTest.APPLY_BATCH + "\")"),
+                   @BMRule(name = "no directory stalls while a test holds a batch",
+                           targetClass = "org.apache.cassandra.index.json.write.IndexerPool",
+                           targetMethod = "detectStalls",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "return"),
                    @BMRule(name = "the record that sstables are built, by the periodic check",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.SSTableRecords",
                            targetMethod = "built",
@@ -410,7 +418,8 @@ public class FlushRecordsTest extends CQLTester
             }
             assertThat(shards.expiredFlushWaits()).isEqualTo(2);
             assertThat(gapSources(shards)).isEqualTo(liveSSTables()).hasSize(2);
-            assertThat(pendingShards(shards, liveSSTables())).containsExactly(held);
+            // the other shard too, when its commit takes longer than the wait
+            assertThat(pendingShards(shards, liveSSTables())).contains(held);
             apply.close();
             built.awaitHit();
             assertThat(held.pending()).isZero();
@@ -538,7 +547,28 @@ public class FlushRecordsTest extends CQLTester
         Set<String> last = liveSSTables();
         last.removeAll(before);
         assertThat(last).hasSize(1);
-        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !pendingShards(shards, last).contains(healthy));
+        try
+        {
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !pendingShards(shards, last).contains(healthy));
+        }
+        catch (ConditionTimeoutException e)
+        {
+            StringBuilder state = new StringBuilder();
+            state.append("The entry of the ").append(healthy).append(" did not end: holds entries ")
+                 .append(healthy.holdsUpTo(epoch)).append(", changes applied ").append(healthy.appliedChanges())
+                 .append(", committed ").append(healthy.committedChanges()).append(", failed ")
+                 .append(healthy.hasFailed()).append(", closed ").append(healthy.isClosed()).append(", misses writes ")
+                 .append(healthy.missesWrites()).append(", truncates ").append(healthy.startedTruncates())
+                 .append(", directory stalled ").append(IndexerPool.node().isStalled(healthy.dataDirectory()))
+                 .append(", flushes that left out a shard ").append(shards.flushes().gaps()).append('\n');
+            for (Map.Entry<Thread, StackTraceElement[]> thread : Thread.getAllStackTraces().entrySet())
+            {
+                state.append(thread.getKey()).append(' ').append(thread.getKey().getState()).append('\n');
+                for (StackTraceElement element : thread.getValue())
+                    state.append("    at ").append(element).append('\n');
+            }
+            throw new AssertionError(state.toString(), e);
+        }
     }
 
     /**
@@ -548,7 +578,8 @@ public class FlushRecordsTest extends CQLTester
     @Test
     public void testGapThatDropsNothing() throws Throwable
     {
-        for (String gapAt : List.of("before the wait ends", "before the record", "after the epoch"))
+        for (String gapAt : List.of("before the wait ends", "before the record", "before the end of the epoch",
+                                    "after the epoch"))
         {
             LiveShards shards = live(createJsonIndex());
             ShardQueue queue = shards.queues().queues().get(0);
@@ -573,7 +604,21 @@ public class FlushRecordsTest extends CQLTester
                     queue.notCommitted(epoch);
                     queue.gap(epoch);
                 }
-                flush();
+                if (gapAt.equals("before the end of the epoch"))
+                {
+                    try (Fault sync = FaultPoints.stop(SYNC_JOURNAL))
+                    {
+                        flush();
+                        sync.awaitHit();
+                        assertThat(epochs(shards).hasEnded(epoch)).isFalse();
+                        assertThat(queue.holdsUpTo(epoch)).isTrue();
+                        queue.gap(epoch);
+                    }
+                }
+                else
+                {
+                    flush();
+                }
                 awaitEnd(shards, epoch);
                 if (gapAt.equals("after the epoch"))
                 {
