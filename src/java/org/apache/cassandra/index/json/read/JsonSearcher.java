@@ -173,8 +173,8 @@ final class JsonSearcher implements Index.Searcher
             ReadRanges keys = ReadRanges.of(command);
             // before any reader is acquired: a build removes its tokens once new readers show its rows
             TokenIntervals unbuilt = shards.notIndexed();
-            TokenIntervals incomplete = ReadRanges.intersection(keys.intervals(), shards.incomplete());
-            TokenIntervals searched = ReadRanges.difference(keys.intervals(), unbuilt);
+            TokenIntervals incomplete = TokenIntervals.intersection(keys.intervals(), shards.incomplete());
+            TokenIntervals searched = TokenIntervals.difference(keys.intervals(), unbuilt);
             List<Part> parts = new ArrayList<>();
             List<TokenIntervals.Interval> covered = new ArrayList<>();
             for (IndexShard shard : shards.shards())
@@ -184,7 +184,7 @@ final class JsonSearcher implements Index.Searcher
                 for (TokenIntervals slice : ReadRanges.sliceParts(commit.slice()))
                 {
                     covered.addAll(slice.intervals());
-                    TokenIntervals tokens = ReadRanges.intersection(slice, searched);
+                    TokenIntervals tokens = TokenIntervals.intersection(slice, searched);
                     if (!tokens.intervals().isEmpty())
                     {
                         if (!checked)
@@ -195,8 +195,8 @@ final class JsonSearcher implements Index.Searcher
                 }
             }
             parts.sort((a, b) -> Long.compare(a.first(), b.first()));
-            TokenIntervals indexed = ReadRanges.difference(TokenIntervals.of(covered), unbuilt);
-            TokenIntervals notIndexed = ReadRanges.difference(keys.intervals(), indexed);
+            TokenIntervals indexed = TokenIntervals.difference(TokenIntervals.of(covered), unbuilt);
+            TokenIntervals notIndexed = TokenIntervals.difference(keys.intervals(), indexed);
             // only a result reports them
             if (request == null && !notIndexed.intervals().isEmpty())
                 throw IndexReads.unavailable(command.metadata(), "its JSON index is not built for a part of the " +

@@ -630,15 +630,15 @@ public class SortReplicasTest
         {
             if (failure != null && answersBefore-- <= 0)
                 return failed(failure);
-            assertThat(ReadRanges.intersection(request.tokens, reported)).isEqualTo(TokenIntervals.NONE);
+            assertThat(TokenIntervals.intersection(request.tokens, reported)).isEqualTo(TokenIntervals.NONE);
             TokenIntervals left = answersBeforeExcluding-- > 0
                                   ? TokenIntervals.NONE
-                                  : ReadRanges.intersection(request.tokens, notIndexed);
-            reported = SortReplicas.union(reported, left);
-            TokenIntervals searched = ReadRanges.difference(request.tokens, left);
-            TokenIntervals lacking = ReadRanges.intersection(searched, incomplete);
+                                  : TokenIntervals.intersection(request.tokens, notIndexed);
+            reported = TokenIntervals.union(reported, left);
+            TokenIntervals searched = TokenIntervals.difference(request.tokens, left);
+            TokenIntervals lacking = TokenIntervals.intersection(searched, incomplete);
             if (!request.acceptIncomplete)
-                searched = ReadRanges.difference(searched, lacking);
+                searched = TokenIntervals.difference(searched, lacking);
             TreeMap<SortPosition, Boolean> sorted = new TreeMap<>(ORDER);
             TreeMap<SortPosition, Boolean> apart = new TreeMap<>(ORDER);
             for (SortPosition entry : index.values())

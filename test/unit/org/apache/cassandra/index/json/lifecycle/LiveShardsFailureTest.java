@@ -73,7 +73,6 @@ import org.apache.cassandra.index.json.journal.Checkpoint;
 import org.apache.cassandra.index.json.journal.Journal;
 import org.apache.cassandra.index.json.journal.JournalState;
 import org.apache.cassandra.index.json.journal.NodeJournals;
-import org.apache.cassandra.index.json.read.ReadRanges;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.shard.ShardPaths;
@@ -984,7 +983,7 @@ public class LiveShardsFailureTest extends CQLTester
             // the scans of the other shards end
             Awaitility.await().atMost(1, TimeUnit.MINUTES)
                       .until(() -> CompactionManager.instance.active.getTableOperations().size() == 1);
-            assertThat(unbuilt(index)).isEqualTo(ReadRanges.intersection(tokens(sstables),
+            assertThat(unbuilt(index)).isEqualTo(TokenIntervals.intersection(tokens(sstables),
                                                                          UnbuiltRanges.tokensOf(List.of(last))));
             assertThat(index.lifecycle().shards().unindexedRanges()).isEqualTo(1);
             assertRefused(query, RequestFailureReason.INDEX_NOT_AVAILABLE);

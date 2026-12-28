@@ -58,7 +58,6 @@ import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.journal.ReplacingEntry;
 import org.apache.cassandra.index.json.journal.SSTableIdentity;
 import org.apache.cassandra.index.json.journal.Target;
-import org.apache.cassandra.index.json.read.ReadRanges;
 import org.apache.cassandra.index.json.write.FlushBudget;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -203,7 +202,7 @@ final class SSTableRecords implements BuildRecords
     /** Guarded by this. */
     private TokenIntervals tokens(List<Range<Token>> ofSSTables, List<Range<Token>> toCheck, PendingEntry.Cause cause)
     {
-        TokenIntervals left = ReadRanges.difference(UnbuiltRanges.tokensOf(toCheck),
+        TokenIntervals left = TokenIntervals.difference(UnbuiltRanges.tokensOf(toCheck),
                                                     readSince.getOrDefault(cause, TokenIntervals.NONE));
         return union(UnbuiltRanges.tokensOf(ofSSTables), left);
     }
@@ -793,7 +792,7 @@ final class SSTableRecords implements BuildRecords
         {
             PendingEntry toCheck = entry.entry();
             readSince.computeIfPresent(toCheck.cause().known(), (cause, read) ->
-                ReadRanges.difference(read, UnbuiltRanges.tokensOf(toCheck.ranges())));
+                TokenIntervals.difference(read, UnbuiltRanges.tokensOf(toCheck.ranges())));
         }
         report();
     }
@@ -811,7 +810,7 @@ final class SSTableRecords implements BuildRecords
         {
             if (entry.source() == null && entry.cause().known() != null)
                 readSince.merge(entry.cause().known(),
-                                ReadRanges.intersection(UnbuiltRanges.tokensOf(entry.ranges()), tokens),
+                                TokenIntervals.intersection(UnbuiltRanges.tokensOf(entry.ranges()), tokens),
                                 SSTableRecords::union);
         }
     }

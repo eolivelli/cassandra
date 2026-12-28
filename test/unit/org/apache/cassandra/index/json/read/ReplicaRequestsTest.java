@@ -231,7 +231,7 @@ public class ReplicaRequestsTest extends CQLTester
                 }
                 tokens.put(answer.answer, answer.answer.excluded.isEmpty()
                                           ? request.tokens
-                                          : ReadRanges.difference(request.tokens, node.lacking));
+                                          : TokenIntervals.difference(request.tokens, node.lacking));
                 answers.put(endpoint, new WeakReference<>(answer.answer));
                 reply.answer(answer.answer);
             };
@@ -287,8 +287,8 @@ public class ReplicaRequestsTest extends CQLTester
                     for (int copy = 0; copy < copies; copy++)
                     {
                         TokenIntervals before = answered[copy];
-                        answered[copy] = SortReplicas.union(before, more);
-                        more = ReadRanges.intersection(before, more);
+                        answered[copy] = TokenIntervals.union(before, more);
+                        more = TokenIntervals.intersection(before, more);
                     }
                     assertThat(more.intervals()).isEmpty();
                 }
@@ -871,15 +871,15 @@ public class ReplicaRequestsTest extends CQLTester
                     continue;
                 TokenIntervals more = node.reason == SortAnswer.Reason.INCOMPLETE
                                       ? tokens
-                                      : ReadRanges.difference(tokens, node.lacking);
+                                      : TokenIntervals.difference(tokens, node.lacking);
                 for (int copy = 0; copy < copies; copy++)
                 {
                     TokenIntervals before = had[copy];
-                    had[copy] = SortReplicas.union(before, more);
-                    more = ReadRanges.intersection(before, more);
+                    had[copy] = TokenIntervals.union(before, more);
+                    more = TokenIntervals.intersection(before, more);
                 }
             }
-            canAnswer &= ReadRanges.difference(tokens, had[copies - 1]).intervals().isEmpty();
+            canAnswer &= TokenIntervals.difference(tokens, had[copies - 1]).intervals().isEmpty();
         }
         boolean isComplete;
         try

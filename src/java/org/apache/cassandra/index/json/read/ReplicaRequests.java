@@ -626,7 +626,7 @@ final class ReplicaRequests
                 if (requests != null)
                     break;
                 if (search.substitutes == null || !search.isPending() && !search.isAside
-                    || ReadRanges.intersection(search.request.tokens, tokens).intervals().isEmpty())
+                    || TokenIntervals.intersection(search.request.tokens, tokens).intervals().isEmpty())
                     continue;
                 search.isAside = false;
                 drop(search);
@@ -854,7 +854,7 @@ final class ReplicaRequests
             endedAt = receivedAt;
             if (outcome.answer == null)
                 return;
-            double searched = SortReplicas.share(ReadRanges.difference(request.tokens, missing()));
+            double searched = SortReplicas.share(TokenIntervals.difference(request.tokens, missing()));
             // one that leaves out all its tokens does not say how long a search takes
             if (searched > 0)
                 timesOfRing.add(Math.max(1, endedAt - startedAt - outcome.answer.counters.queuedNanos) / searched);
@@ -902,7 +902,7 @@ final class ReplicaRequests
             if (outcome != null && outcome.failure != null)
                 return TokenIntervals.NONE;
             return outcome == null || outcome.answer == null ? request.tokens
-                                                             : ReadRanges.difference(request.tokens, missing());
+                                                             : TokenIntervals.difference(request.tokens, missing());
         }
 
         /** Sends nothing when it has ended. */

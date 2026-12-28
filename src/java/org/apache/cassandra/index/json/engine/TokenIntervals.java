@@ -115,6 +115,75 @@ public final class TokenIntervals
         return intervals;
     }
 
+    /**
+     * @return the tokens in both
+     */
+    public static TokenIntervals intersection(TokenIntervals a, TokenIntervals b)
+    {
+        List<Interval> result = new ArrayList<>();
+        List<Interval> left = a.intervals();
+        List<Interval> right = b.intervals();
+        int i = 0;
+        int j = 0;
+        while (i < left.size() && j < right.size())
+        {
+            Interval x = left.get(i);
+            Interval y = right.get(j);
+            long first = Math.max(x.first(), y.first());
+            long last = Math.min(x.last(), y.last());
+            if (first <= last)
+                result.add(new Interval(first, last));
+            if (x.last() < y.last())
+                i++;
+            else
+                j++;
+        }
+        return of(result);
+    }
+
+    /**
+     * @return the tokens of {@code a} that are not in {@code b}
+     */
+    public static TokenIntervals difference(TokenIntervals a, TokenIntervals b)
+    {
+        List<Interval> result = new ArrayList<>();
+        List<Interval> removed = b.intervals();
+        int j = 0;
+        for (Interval x : a.intervals())
+        {
+            long first = x.first();
+            boolean left = true;
+            // the intervals of b are sorted and disjoint: skip those before x
+            while (j < removed.size() && removed.get(j).last() < first)
+                j++;
+            int k = j;
+            while (left && k < removed.size() && removed.get(k).first() <= x.last())
+            {
+                Interval y = removed.get(k);
+                if (y.first() > first)
+                    result.add(new Interval(first, y.first() - 1));
+                if (y.last() >= x.last())
+                    left = false;
+                else
+                    first = y.last() + 1;
+                k++;
+            }
+            if (left)
+                result.add(new Interval(first, x.last()));
+        }
+        return of(result);
+    }
+
+    /**
+     * @return the tokens in either
+     */
+    public static TokenIntervals union(TokenIntervals a, TokenIntervals b)
+    {
+        List<Interval> all = new ArrayList<>(a.intervals);
+        all.addAll(b.intervals);
+        return of(all);
+    }
+
     public boolean contains(long token)
     {
         int low = 0;

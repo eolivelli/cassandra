@@ -388,12 +388,12 @@ final class SortReplicas implements SortMerge.Replicas
         {
             TokenIntervals before = range.givenIncomplete.getOrDefault(candidate, TokenIntervals.NONE);
             TokenIntervals incomplete = range.incomplete.getOrDefault(candidate, TokenIntervals.NONE);
-            TokenIntervals taken = ReadRanges.intersection(left, ReadRanges.difference(incomplete, before));
+            TokenIntervals taken = TokenIntervals.intersection(left, TokenIntervals.difference(incomplete, before));
             if (taken.intervals().isEmpty())
                 continue;
-            range.givenIncomplete.put(candidate, union(before, taken));
+            range.givenIncomplete.put(candidate, TokenIntervals.union(before, taken));
             assignment.incomplete.computeIfAbsent(candidate, c -> new ArrayList<>()).addAll(taken.intervals());
-            left = ReadRanges.difference(left, taken);
+            left = TokenIntervals.difference(left, taken);
         }
         return left;
     }
@@ -408,13 +408,13 @@ final class SortReplicas implements SortMerge.Replicas
         for (InetAddressAndPort candidate : candidates)
         {
             TokenIntervals before = range.given.getOrDefault(candidate, TokenIntervals.NONE);
-            TokenIntervals taken = ReadRanges.difference(left, before);
+            TokenIntervals taken = TokenIntervals.difference(left, before);
             if (taken.intervals().isEmpty())
                 continue;
-            range.given.put(candidate, union(before, taken));
+            range.given.put(candidate, TokenIntervals.union(before, taken));
             used.putIfAbsent(candidate, used.size());
             assignment.complete.computeIfAbsent(candidate, c -> new ArrayList<>()).addAll(taken.intervals());
-            left = ReadRanges.intersection(left, before);
+            left = TokenIntervals.intersection(left, before);
         }
         return left;
     }
@@ -436,13 +436,6 @@ final class SortReplicas implements SortMerge.Replicas
             return Integer.MAX_VALUE;
         Integer order = used.get(candidate);
         return order != null && isNear.test(candidate) ? order : Integer.MAX_VALUE - 1;
-    }
-
-    static TokenIntervals union(TokenIntervals a, TokenIntervals b)
-    {
-        List<TokenIntervals.Interval> all = new ArrayList<>(a.intervals());
-        all.addAll(b.intervals());
-        return TokenIntervals.of(all);
     }
 
     private List<Double> add(Assignment assignment, boolean isAfterOverload)
@@ -614,10 +607,10 @@ final class SortReplicas implements SortMerge.Replicas
                 continue;
             for (RingRange range : rangesOf(endpoint))
             {
-                TokenIntervals part = ReadRanges.intersection(ReadRanges.intersection(range.tokens, report.tokens),
-                                                              tokens);
+                TokenIntervals inRange = TokenIntervals.intersection(range.tokens, report.tokens);
+                TokenIntervals part = TokenIntervals.intersection(inRange, tokens);
                 if (!part.intervals().isEmpty())
-                    range.incomplete.merge(endpoint, part, SortReplicas::union);
+                    range.incomplete.merge(endpoint, part, TokenIntervals::union);
             }
         }
     }
@@ -641,7 +634,7 @@ final class SortReplicas implements SortMerge.Replicas
         if (answer.excluded.isEmpty())
             return List.of();
         TokenIntervals excluded = excluded(attempt.tokens, answer);
-        attempt.tokens = ReadRanges.difference(attempt.tokens, excluded);
+        attempt.tokens = TokenIntervals.difference(attempt.tokens, excluded);
         return substitutes != null ? adopt(substitutes) : replace(attempt, excluded, reasonOfExcluded(answer));
     }
 
@@ -650,7 +643,7 @@ final class SortReplicas implements SortMerge.Replicas
     {
         TokenIntervals excluded = TokenIntervals.NONE;
         for (SortAnswer.Report report : answer.excluded)
-            excluded = union(excluded, ReadRanges.intersection(tokens, report.tokens));
+            excluded = TokenIntervals.union(excluded, TokenIntervals.intersection(tokens, report.tokens));
         return excluded;
     }
 
@@ -729,10 +722,10 @@ final class SortReplicas implements SortMerge.Replicas
             failed.add(request.endpoint);
             for (RingRange range : rangesOf(request.endpoint))
             {
-                TokenIntervals part = ReadRanges.intersection(range.tokens, tokens);
+                TokenIntervals part = TokenIntervals.intersection(range.tokens, tokens);
                 if (!part.intervals().isEmpty())
                     (request.acceptIncomplete ? range.beatenIncomplete : range.beaten)
-                    .merge(request.endpoint, part, SortReplicas::union);
+                    .merge(request.endpoint, part, TokenIntervals::union);
             }
         }
 
@@ -742,7 +735,7 @@ final class SortReplicas implements SortMerge.Replicas
             boolean isAnyReleased = false;
             for (RingRange range : rangesOf(request.endpoint))
             {
-                TokenIntervals part = ReadRanges.intersection(range.tokens, tokens);
+                TokenIntervals part = TokenIntervals.intersection(range.tokens, tokens);
                 isAnyReleased |= release(range.beaten, part, false);
                 isAnyReleased |= release(range.beatenIncomplete, part, true);
             }
@@ -755,7 +748,7 @@ final class SortReplicas implements SortMerge.Replicas
             boolean isAnyReleased = false;
             for (InetAddressAndPort endpoint : List.copyOf(beaten.keySet()))
             {
-                TokenIntervals released = ReadRanges.intersection(beaten.get(endpoint), tokens);
+                TokenIntervals released = TokenIntervals.intersection(beaten.get(endpoint), tokens);
                 if (released.intervals().isEmpty())
                     continue;
                 takeBack(endpoint, released, areIncomplete);
@@ -811,8 +804,8 @@ final class SortReplicas implements SortMerge.Replicas
                 candidates.removeAll(avoided);
                 if (areCopies)
                     candidates.removeAll(busy);
-                TokenIntervals left = assignComplete(range, ReadRanges.intersection(range.tokens, tokens), candidates,
-                                                     assignment);
+                TokenIntervals left = assignComplete(range, TokenIntervals.intersection(range.tokens, tokens),
+                                                     candidates, assignment);
                 if (acceptIncomplete)
                     left = assignIncomplete(range, left, candidates, assignment);
                 if (!left.intervals().isEmpty())
@@ -843,11 +836,11 @@ final class SortReplicas implements SortMerge.Replicas
         {
             for (RingRange range : rangesOf(endpoint))
             {
-                TokenIntervals part = ReadRanges.intersection(range.tokens, tokens);
+                TokenIntervals part = TokenIntervals.intersection(range.tokens, tokens);
                 (areIncomplete ? range.givenIncomplete : range.given)
-                .computeIfPresent(endpoint, (e, given) -> ReadRanges.difference(given, part));
+                .computeIfPresent(endpoint, (e, given) -> TokenIntervals.difference(given, part));
                 (areIncomplete ? range.beatenIncomplete : range.beaten)
-                .computeIfPresent(endpoint, (e, beaten) -> ReadRanges.difference(beaten, part));
+                .computeIfPresent(endpoint, (e, beaten) -> TokenIntervals.difference(beaten, part));
             }
         }
 
@@ -864,7 +857,7 @@ final class SortReplicas implements SortMerge.Replicas
         Assignment assignment = new Assignment();
         for (RingRange range : rangesOf(attempt.endpoint))
         {
-            TokenIntervals part = ReadRanges.intersection(range.tokens, tokens);
+            TokenIntervals part = TokenIntervals.intersection(range.tokens, tokens);
             if (!part.intervals().isEmpty())
                 assign(range, part, assignment, reason);
         }

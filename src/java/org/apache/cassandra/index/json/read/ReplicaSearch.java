@@ -124,8 +124,8 @@ abstract class ReplicaSearch implements AutoCloseable
         this.query = new QueryBuilder(shards.documentSettings()).prepare(expression.ids().expression().filter(),
                                                                          expression.ids());
         this.notExpired = QueryDescription.longRange(Fields.LOCAL_DELETION_TIME, request.nowInSec + 1, Long.MAX_VALUE);
-        exclude(ReadRanges.difference(request.tokens, replicated), Reason.NOT_OWNED, Scope.ALL_QUERIES);
-        exclude(addParts(shards, ReadRanges.intersection(request.tokens, replicated)), Reason.NOT_INDEXED,
+        exclude(TokenIntervals.difference(request.tokens, replicated), Reason.NOT_OWNED, Scope.ALL_QUERIES);
+        exclude(addParts(shards, TokenIntervals.intersection(request.tokens, replicated)), Reason.NOT_INDEXED,
                 Scope.ALL_QUERIES);
         this.shareOfNode = shareOf(replicated);
         this.unfinished = new AtomicInteger(parts.size());
@@ -142,9 +142,9 @@ abstract class ReplicaSearch implements AutoCloseable
     private TokenIntervals addParts(ReadShards shards, TokenIntervals tokensToSearch)
     {
         // before any reader is acquired: a build removes its tokens once new readers show its rows
-        TokenIntervals unbuilt = ReadRanges.intersection(tokensToSearch, shards.notIndexed());
-        TokenIntervals left = ReadRanges.difference(tokensToSearch, unbuilt);
-        TokenIntervals lacking = ReadRanges.intersection(left, shards.incomplete());
+        TokenIntervals unbuilt = TokenIntervals.intersection(tokensToSearch, shards.notIndexed());
+        TokenIntervals left = TokenIntervals.difference(tokensToSearch, unbuilt);
+        TokenIntervals lacking = TokenIntervals.intersection(left, shards.incomplete());
         if (request.acceptIncomplete)
         {
             lackingRows = lacking;
@@ -152,20 +152,20 @@ abstract class ReplicaSearch implements AutoCloseable
         else
         {
             exclude(lacking, Reason.INCOMPLETE, Scope.ALL_QUERIES);
-            left = ReadRanges.difference(left, lacking);
+            left = TokenIntervals.difference(left, lacking);
         }
         for (IndexShard shard : shards.shards())
         {
             ShardCommitData commit = shard.lastCommit();
             List<TokenIntervals.Interval> intervals = new ArrayList<>();
             for (TokenIntervals slice : ReadRanges.sliceParts(commit.slice()))
-                intervals.addAll(ReadRanges.intersection(slice, left).intervals());
+                intervals.addAll(TokenIntervals.intersection(slice, left).intervals());
             if (intervals.isEmpty())
                 continue;
             IndexReads.checkDefinition(table, expression, shard, commit);
             TokenIntervals tokens = TokenIntervals.of(intervals);
             parts.add(new Part(shard, shards.writtenSinceRefresh(shard), tokens));
-            left = ReadRanges.difference(left, tokens);
+            left = TokenIntervals.difference(left, tokens);
         }
         List<TokenIntervals.Interval> notIndexed = new ArrayList<>(left.intervals());
         notIndexed.addAll(unbuilt.intervals());
@@ -397,7 +397,7 @@ abstract class ReplicaSearch implements AutoCloseable
     {
         TokenIntervals lacking = lackingRows;
         for (SortAnswer.Report report : excluded)
-            lacking = ReadRanges.difference(lacking, report.tokens);
+            lacking = TokenIntervals.difference(lacking, report.tokens);
         if (!lacking.intervals().isEmpty())
             incomplete.add(new SortAnswer.Report(lacking, Reason.INCOMPLETE, Scope.ALL_QUERIES));
     }

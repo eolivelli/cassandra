@@ -1095,7 +1095,7 @@ public class SortSearchTest extends CQLTester
         SortAnswer answer = answer(accepting(request));
         assertThat(keys(answer)).isEqualTo(otherShards);
         checkReport(answer.excluded, tokensOf(shard), NOT_INDEXED, ALL_QUERIES);
-        checkReport(answer.incomplete, ReadRanges.difference(TokenIntervals.ALL, tokensOf(shard)), INCOMPLETE,
+        checkReport(answer.incomplete, TokenIntervals.difference(TokenIntervals.ALL, tokensOf(shard)), INCOMPLETE,
                     ALL_QUERIES);
         unbuilt.set(TokenIntervals.NONE, TokenIntervals.NONE);
     }
