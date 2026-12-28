@@ -139,6 +139,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -1187,6 +1188,22 @@ public class IndexReadsTest extends CQLTester
         MessageParams.reset();
         search(reads, received(command("{}").forSubRange(indexed, false)), request, Integer.MAX_VALUE);
         assertThat(MessageParams.<IndexReadResult>get(ParamType.INDEX_READ_RESULT).incomplete).isEmpty();
+        // without a request the search warns
+        long warned = index.reads().metrics().incompleteAnswers.getCount();
+        ClientWarn.instance.captureWarnings();
+        try
+        {
+            search(reads, command("{}").forSubRange(indexed, false), Integer.MAX_VALUE);
+            assertThat(ClientWarn.instance.getWarnings()).isNull();
+            search(reads, command("{}"), Integer.MAX_VALUE);
+            assertThat(ClientWarn.instance.getWarnings()).hasSize(1).first().asString()
+                                                         .contains("can miss rows received by an import or a repair");
+        }
+        finally
+        {
+            ClientWarn.instance.resetWarnings();
+        }
+        assertThat(index.reads().metrics().incompleteAnswers.getCount()).isEqualTo(warned + 1);
         MessageParams.reset();
         incomplete = TokenIntervals.NONE;
     }

@@ -96,9 +96,9 @@ import org.apache.cassandra.utils.NoSpamLogger;
  * it has returned every match, or none when its ranges are complete, and the parts of them that are not indexed: no
  * shard covers them, or rows that this node received for them are not built yet. Without a request nothing reports such
  * a part, and the read fails with {@code INDEX_NOT_AVAILABLE}. The result also says which parts are incomplete: they
- * are searched, and their shards may lack a few rows that this node received. Only the rows that also pass the filter
- * after the index count as returned, since the others are not in the answer. A search closed before its end, whose
- * answer lacks rows, sets none.
+ * are searched, and their shards may lack a few rows that this node received. Without a request the search gives the
+ * warning of the coordinator itself. Only the rows that also pass the filter after the index count as returned, since
+ * the others are not in the answer. A search closed before its end, whose answer lacks rows, sets none.
  */
 final class JsonSearcher implements Index.Searcher
 {
@@ -202,6 +202,8 @@ final class JsonSearcher implements Index.Searcher
             if (request == null && !notIndexed.intervals().isEmpty())
                 throw IndexReads.unavailable(command.metadata(), "its JSON index is not built for a part of the " +
                                                                  "ranges of the read on this node");
+            if (request == null)
+                expression.warnIncomplete(!incomplete.intervals().isEmpty(), 0);
             return new Matches(controller, stop, query, keys, parts, ranges(notIndexed), ranges(incomplete), start);
         }
         catch (RuntimeException | Error e)
