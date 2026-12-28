@@ -368,8 +368,7 @@ public class TableFlushesTest
         TableFlushes flushes = flushes(1);
         // 1 s for each entry
         first.drainNanos(TimeUnit.SECONDS.toNanos(1));
-        first.served(new long[]{ 80, 0, 0 }, TimeUnit.SECONDS.toNanos(80), new long[]{ 0, 0, 0 }, 0,
-                     TimeUnit.SECONDS.toNanos(80));
+        first.served(new long[]{ 80, 0, 0 }, TimeUnit.SECONDS.toNanos(80), new long[]{ 0, 0, 0 });
         Memtable longer = memtable();
         for (int i = 0; i < 22; i++)
             write(longer, first);
@@ -448,8 +447,7 @@ public class TableFlushesTest
         TableFlushes flushes = flushes(0);
         // 1 s for each entry
         first.drainNanos(TimeUnit.SECONDS.toNanos(1));
-        first.served(new long[]{ 80, 0, 0 }, TimeUnit.SECONDS.toNanos(80), new long[]{ 0, 0, 0 }, 0,
-                     TimeUnit.SECONDS.toNanos(80));
+        first.served(new long[]{ 80, 0, 0 }, TimeUnit.SECONDS.toNanos(80), new long[]{ 0, 0, 0 });
         holdCommits = true;
         Memtable memtable = memtable();
         for (int i = 0; i < 22; i++)

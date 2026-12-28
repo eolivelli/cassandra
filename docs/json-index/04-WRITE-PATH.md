@@ -187,22 +187,27 @@ shard is the highest of:
   larger segments alone, so a large shard is not behind because of them. The term is 100% when the backlog is above
   1.5 × the **effective backlog limit** (below), which closes admission, and 0 below.
 
-An entry of a kind that a shard has not measured lately counts for the average service time of the node, 100 µs while
-nothing is measured. One batch at most doubles the estimate of a kind, and the batches that a pause of the process hits
-together count as one, so a cold start or a pause does not fill a queue by itself. A shard whose batches are all a
-hundred times slower is known after seven to ten of them, some seconds; what it takes meanwhile can pass the wait of a
-flush, which then leaves the shard out. A batch is slow when it takes more than twice the estimate, and counts for twice
-the estimate; one that starts after a slow one has ended, with at most 32 fast ones since, and is slow too, doubles the
-estimate itself, up to the average time measured. The limits of the estimate:
+**The estimate of the time of an entry** is the mean over the last entries of its kind that the shard applied: their
+times are halved once those of all kinds pass a third of `flush_wait_timeout`, 10 seconds of indexer time by default. It
+has to be that long: the batch that fills the buffer of the shard writes out a segment, on the thread of the indexer.
+With documents of 4 KB that is one batch of 10 in 300, and it takes 0.4 seconds on an idle machine and 0.8 on a busy
+one, more than a third of the time of the shard. Over one second the estimate was too low between two such batches and
+several times too high after one.
 
-- a shard a hundred times slower that takes 2,000 to 5,000 writes per second holds 36 to 114 seconds of work when
-  admission closes, more than a flush waits for;
-- a shard a thousand times slower fills its queue before it is known to be slow;
-- a shard that stops for a moment once a second or more rarely, with more than 32 fast batches in between, is never
-  known to be slow: its estimate stays near the time of the fast batches.
+A kind that a shard has not measured lately counts for the average service time of the node, 100 µs while nothing is
+measured. One batch at most doubles the estimate, from that average for the first one. This matters only while the
+measure is short: neither a cold start nor a pause at the start closes admission by itself. The limits of the estimate:
 
-The shares of the lanes keep the real times. A refresh entry whose read waits for a stalled directory is no work of the
-shard until the stall ends.
+- a pause of the process counts in full once the measure is long: 3 seconds of it in the batches of both threads of a
+  shard make the estimate 1.5 to 2.3 times as long, until the shard has worked for two windows;
+- **a shard that becomes slower for good is known late**, as the many fast entries of before stay in the mean. One that
+  is 3 times slower is known, to half of its true time, after 5 seconds of its work; 10 times slower, after 16; 100
+  times slower, after 35. By a simulation, a shard 10 times slower that takes 2,000 to 5,000 writes per second holds 14
+  to 27 seconds of work when admission closes, and one 100 times slower 180 to 310: more than a flush waits for, which
+  then leaves the shard out, and more than the ceiling (below).
+
+The shares of the lanes have a window of their own, of one second. A refresh entry whose read waits for a stalled
+directory is no work of the shard until the stall ends.
 
 The second and the fourth term are measured once a second by the indexer pool, with the statistics of the shards; the
 first and the third are kept ready by the threads that change them. A write reads them all without a lock.
@@ -1223,8 +1228,8 @@ for SAI, which has one indexed text column of 65,536 values:
   three quarters of its CPU. This run confirms no default: the one of `merge_threads` counts as much.
 - **Entries were dropped in 9 of the 10 saturated runs of the index**, the shorter ones of the profile included, and
   the index then refused its queries. Two batches slow in a row, such as those in which Lucene writes out a segment,
-  double the estimated time of an entry: a shard held at `admission_high_mark` (60%) passed 100% with no new write, and
-  dropped a write that its coordinator had admitted. Such a write is queued since, whatever the estimate (section 6.3).
+  doubled the estimated time of an entry then: a shard held at `admission_high_mark` (60%) passed 100% with no new
+  write, and dropped a write that its coordinator had admitted. Such a write is queued since, whatever the estimate (section 6.3).
   Three saturated runs of 10 minutes were repeated: the two of 1 KB dropped nothing, although the pressure reached 118%
   in one, and the index counted every write accepted.
 - **A slow commit no longer makes the index fail.** The first repeated run of 4 KB dropped 18,882 entries. A commit

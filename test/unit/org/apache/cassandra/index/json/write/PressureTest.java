@@ -19,9 +19,9 @@ package org.apache.cassandra.index.json.write;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -61,14 +61,24 @@ public class PressureTest
     /** A third of it, the bound of the time to apply what a shard holds, is ten seconds. */
     private static final long FLUSH_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30);
 
+    /** The times of batches that wrote out a segment, as recorded. */
+    private static final int[] SEGMENT_MILLIS_ALONE = {
+        105, 1219, 682, 564, 405, 376, 388, 395, 368, 382, 373, 463, 378, 371, 374, 371, 387, 435, 390, 383, 397,
+        377, 374, 377, 374, 376, 387, 373, 375, 372, 371, 402, 402, 471, 409, 460, 378, 372, 371, 371, 373, 365,
+        367, 410, 373, 374, 376, 364, 412, 401, 379, 384, 367
+    };
+    private static final int[] SEGMENT_MILLIS_BUSY = {
+        860, 775, 502, 897, 678, 749, 592, 676, 1362, 174, 1390, 1155, 913, 1245, 397, 857, 959, 877, 805, 604, 620,
+        812, 797, 737, 870, 720, 1022, 954, 805, 879, 697, 666, 1038, 787, 313, 975, 757, 989, 849, 737, 1159, 1190,
+        1111, 1076, 1277, 2948
+    };
+
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder();
 
     private QueueFixture fixture;
     private long now = 1;
     private final Clock clock = Clock.Global.clock();
-    /** When the last batch of {@link #served} ended. */
-    private long servedAt;
     private int opened;
 
     @BeforeClass
@@ -110,17 +120,10 @@ public class PressureTest
         served(queue, 80, 80 * nanos);
     }
 
-    /** A batch of live entries that starts when the one before has ended. */
-    private void served(ShardQueue queue, int entries, long nanos)
+    /** A batch of live entries. */
+    private static void served(ShardQueue queue, int entries, long nanos)
     {
-        long started = servedAt;
-        servedAt += nanos;
-        served(queue, entries, started, servedAt);
-    }
-
-    private static void served(ShardQueue queue, int entries, long started, long ended)
-    {
-        queue.served(new long[]{ entries, 0, 0 }, ended - started, new long[]{ 0, 0, 0 }, started, ended);
+        queue.served(new long[]{ entries, 0, 0 }, nanos, new long[]{ 0, 0, 0 });
     }
 
     private static void offer(QueueFixture.Shard shard, int entries)
@@ -305,12 +308,12 @@ public class PressureTest
     }
 
     /**
-     * The estimate of the time of an entry doubles after two slow batches in a row, while a write that got its room is
-     * on its way to the queue: it is queued although the shard is full by time now, without a gap. One that finds the
-     * merge backlog full is dropped.
+     * The estimate of the time of an entry grows with each slow batch of a short measure, while a write that got its room
+     * is on its way to the queue: it is queued although the shard is full by time now, without a gap. One that finds
+     * the merge backlog full is dropped.
      */
     @Test
-    public void testWriteIsQueuedAfterTheEstimateDoubles() throws Exception
+    public void testWriteIsQueuedAfterTheEstimateGrows() throws Exception
     {
         QueueFixture.Shard shard = open(1, ShardRole.SERVING);
         ShardQueue queue = shard.queue;
@@ -471,7 +474,7 @@ public class PressureTest
 
     /**
      * What a new process does, from its first write on: the first batch takes 154 ms, the next entries 1.6 ms each
-     * down to 80 microseconds after 500 of them. The time that the first batches take does not fill the queue.
+     * down to 80 microseconds after 500 of them. The time that the first batches take does not close admission.
      */
     @Test
     public void testColdStartDropsNothing() throws Exception
@@ -479,7 +482,7 @@ public class PressureTest
         for (int rate : new int[]{ 1_000, 5_000, 10_000 })
         {
             Load load = new Load(rate, 4, entry -> 80_000 + Math.max(0, 1_500_000 - entry * 3_000L)).stopAt(0, 154);
-            assertThat(load.run()).as("%s writes per second", rate).isLessThan(100);
+            assertThat(load.run()).as("%s writes per second", rate).isLessThan(60);
             close();
         }
     }
@@ -566,189 +569,101 @@ public class PressureTest
     }
 
     /**
-     * One batch at most doubles the estimate of the time of an entry, so a shard whose batches are all a hundred times
-     * slower than the estimate is known after seven batches, and after a few more when many entries were measured
-     * before.
+     * One batch at most doubles the estimate of the time of an entry, which starts at the average of the node: a new
+     * shard whose batches are all a hundred times slower is known to be slow after eight of them. One that was fast
+     * before is known once the entries measured then are few in the measure: after half a minute of its work.
      */
     @Test
-    public void testSlowShardIsKnownAfterSevenBatches() throws Exception
+    public void testSlowShardIsKnown() throws Exception
     {
         ShardQueue queue = open(1, ShardRole.SERVING).queue;
         fixture.table.enqueue(QueueEntry.of(QueueFixture.update(1, "{}", 1), COLUMN), false);
-        long estimate = IndexerPool.UNMEASURED_SERVICE_NANOS;
-        assertThat(estimateOfOneEntry(queue)).isEqualTo(estimate);
-        for (int batch = 1; batch <= 6; batch++)
-        {
-            served(queue, 64, 64 * 10_000_000L);
-            estimate *= 2;
-            assertThat(estimateOfOneEntry(queue)).as("batch %s", batch).isBetween(estimate - 1, estimate + 1);
-        }
-        // not over twice the estimate: it counts as it is
-        served(queue, 64, 64 * 10_000_000L);
-        assertThat(estimateOfOneEntry(queue)).isBetween(6_500_000L, 10_000_000L);
-
-        for (int batch = 0; batch < 1_000; batch++)
-            served(queue, 64, 64 * 100_000L);
-        assertThat(estimateOfOneEntry(queue)).isBetween(99_000L, 110_000L);
-        for (int batch = 0; batch < 10; batch++)
+        assertThat(estimateOfOneEntry(queue)).isEqualTo(IndexerPool.UNMEASURED_SERVICE_NANOS);
+        for (int batch = 0; batch < 8; batch++)
         {
             long before = estimateOfOneEntry(queue);
             served(queue, 64, 64 * 10_000_000L);
             assertThat(estimateOfOneEntry(queue)).isBetween(before, 2 * before + 1);
         }
-        assertThat(estimateOfOneEntry(queue)).isGreaterThan(5_000_000);
+        assertThat(estimateOfOneEntry(queue)).isBetween(5_000_000L, 10_000_000L);
+
+        for (int batch = 0; batch < 20_000; batch++)
+            served(queue, 64, 64 * 100_000L);
+        assertThat(estimateOfOneEntry(queue)).isBetween(99_000L, 101_000L);
+        int batches = 0;
+        for (; estimateOfOneEntry(queue) < 5_000_000; batches++)
+            served(queue, 64, 64 * 10_000_000L);
+        // of 0.64 seconds each
+        assertThat(batches).isBetween(40, 65);
     }
 
     /**
-     * The batches that a pause of the process hits together count as slow once, and an ordinary batch after them, a
-     * little over the estimate, does not double it.
+     * A pause of the process of 3 seconds hits the batches of both threads of a shard: the estimate grows, by the time
+     * they took in the measure, and is back after two windows.
      */
     @Test
-    public void testBatchesOfOnePauseCountOnce() throws Exception
+    public void testEstimateAfterAPause() throws Exception
     {
         ShardQueue queue = open(1, ShardRole.SERVING).queue;
         fixture.table.enqueue(QueueEntry.of(QueueFixture.update(1, "{}", 1), COLUMN), false);
-        for (int batch = 0; batch < 100; batch++)
+        for (int batch = 0; batch < 5_000; batch++)
             served(queue, 64, 6_400_000);
-        long start = servedAt;
-        long pause = TimeUnit.SECONDS.toNanos(3);
-        for (int thread = 1; thread <= 8; thread++)
-            served(queue, 64, start + thread, start + thread + pause);
-        servedAt = start + pause + 9;
-        served(queue, 64, 6_500_000);
-        assertThat(estimateOfOneEntry(queue)).isBetween(100_000L, 103_000L);
-
-        // the next one that starts after them and is slow itself is slow again
-        served(queue, 64, 64_000_000);
-        assertThat(estimateOfOneEntry(queue)).isGreaterThan(190_000);
+        served(queue, 64, TimeUnit.SECONDS.toNanos(3));
+        served(queue, 64, TimeUnit.SECONDS.toNanos(3));
+        assertThat(estimateOfOneEntry(queue)).isBetween(150_000L, 230_000L);
+        for (int batch = 0; batch < 3_200; batch++)
+            served(queue, 64, 6_400_000);
+        assertThat(estimateOfOneEntry(queue)).isBetween(100_000L, 125_000L);
     }
 
     /**
-     * A shard a hundred times slower with two threads, whose batches overlap all the time, is known to be slow as fast
-     * as with one: the batches of one of them follow one another.
+     * The batch that fills the buffer of the shard writes out a segment, which takes as long as hundreds of others. The
+     * estimate is the mean over several segments, neither the time of the batches in between nor that of these.
      */
     @Test
-    public void testSlowShardWithTwoThreadsIsKnown() throws Exception
+    public void testEstimateWithTheBatchesThatWriteASegment() throws Exception
     {
-        ShardQueue queue = open(1, ShardRole.SERVING).queue;
-        fixture.table.enqueue(QueueEntry.of(QueueFixture.update(1, "{}", 1), COLUMN), false);
-        long batch = 64 * 10_000_000L;
-        for (int i = 0; i < 10; i++)
-        {
-            served(queue, 64, i * batch, (i + 1) * batch);
-            served(queue, 64, i * batch + batch / 2, (i + 1) * batch + batch / 2);
-        }
-        assertThat(estimateOfOneEntry(queue)).isGreaterThan(5_000_000);
-    }
-
-    /**
-     * A shard that is slow in one batch of a few is known to be slow, as a slow batch is remembered for 32 fast ones;
-     * with more fast ones in between it is not.
-     */
-    @Test
-    public void testSlowBatchIsRememberedForSomeFastOnes() throws Exception
-    {
-        assertThat(estimateWithSlowBatches(ShardQueue.SLOW_MEMORY)).isGreaterThan(180_000);
+        // every batch over 100 ms of one thread that applied documents of 4 KB for a minute, 3,090 entries apart
+        checkEstimate(309, 1_890_000, SEGMENT_MILLIS_ALONE);
+        // those that doubled the estimate of a shard of a node that five threads kept busy, 2,900 entries apart
+        checkEstimate(290, 5_500_000, SEGMENT_MILLIS_BUSY);
         close();
-        assertThat(estimateWithSlowBatches(ShardQueue.SLOW_MEMORY + 1)).isLessThan(110_000);
     }
 
-    /** @return the estimate after two slow batches with this many fast ones, of 100 microseconds, before and between */
-    private long estimateWithSlowBatches(int fast) throws IOException
+    /** @param fast the batches of 10 entries that take the given time, between two that write a segment */
+    private void checkEstimate(int fast, long fastNanos, int[] segmentMillis) throws Exception
     {
         ShardQueue queue = open(1, ShardRole.SERVING).queue;
         fixture.table.enqueue(QueueEntry.of(QueueFixture.update(1, "{}", 1), COLUMN), false);
-        for (int slow = 0; slow < 2; slow++)
+        long total = 0;
+        for (int millis : segmentMillis)
+            total += fast * fastNanos + TimeUnit.MILLISECONDS.toNanos(millis);
+        double mean = (double) total / ((fast + 1) * 10L * segmentMillis.length);
+        List<Double> ratios = new ArrayList<>();
+        for (int round = 0; round < 4; round++)
         {
-            for (int batch = 0; batch < fast; batch++)
-                served(queue, 64, 6_400_000);
-            served(queue, 64, TimeUnit.SECONDS.toNanos(1));
+            for (int millis : segmentMillis)
+            {
+                for (int batch = 0; batch <= fast; batch++)
+                {
+                    served(queue, 10, batch < fast ? fastNanos : TimeUnit.MILLISECONDS.toNanos(millis));
+                    // from the second round on the measure is full
+                    if (round > 0)
+                        ratios.add(estimateOfOneEntry(queue) / mean);
+                }
+            }
         }
-        return estimateOfOneEntry(queue);
+        Collections.sort(ratios);
+        assertThat(ratios.get(0)).isGreaterThan(0.8);
+        assertThat(ratios.get(ratios.size() / 2)).isBetween(0.9, 1.1);
+        assertThat(ratios.get(ratios.size() * 99 / 100)).isLessThan(1.25);
+        assertThat(ratios.get(ratios.size() - 1)).isLessThan(1.4);
+        close();
     }
 
     /**
-     * Two threads of the pool apply a batch each of one shard when the process stops: the estimate does not double.
-     */
-    @Test
-    public void testPauseWithTwoThreadsOnOneShard() throws Exception
-    {
-        QueueFixture.Shard shard = openWithTwoParts();
-        ShardQueue queue = shard.queue;
-        double before = estimate(queue);
-        CyclicBarrier both = new CyclicBarrier(2);
-        shard.hook = updates -> {
-            both.await(1, TimeUnit.MINUTES);
-            pause();
-        };
-        offer(shard, 64);
-        ShardQueue.Barrier applied = queue.barrier();
-        fixture.pool.start();
-        assertThat(applied.await(1, TimeUnit.MINUTES)).isTrue();
-        assertThat(shard.threads).doesNotHaveDuplicates().hasSize(2);
-        assertThat(estimate(queue)).isBetween(before, 1.2 * before);
-    }
-
-    /**
-     * A batch runs from its base reads on: one that waits for its permit while another is slow is not slow again.
-     */
-    @Test
-    public void testBatchStartsWithItsReads() throws Exception
-    {
-        QueueFixture.Shard shard = openWithTwoParts();
-        ShardQueue queue = shard.queue;
-        double before = estimate(queue);
-        shard.hook = updates -> pause();
-        offer(shard, 64);
-        int first = queue.claim(2, 1);
-        int second = queue.claim(2, 1);
-        List<QueueEntry> firstBatch = queue.take(first, 64, Long.MAX_VALUE);
-        List<QueueEntry> secondBatch = queue.take(second, 64, Long.MAX_VALUE);
-        assertThat(firstBatch).isNotEmpty();
-        assertThat(secondBatch).isNotEmpty();
-        ShardQueue.BaseReads firstReads = queue.readBase(firstBatch, Long.MAX_VALUE);
-        ShardQueue.BaseReads secondReads = queue.readBase(secondBatch, Long.MAX_VALUE);
-        queue.apply(firstBatch, firstReads);
-        queue.apply(secondBatch, secondReads);
-        queue.release(first, firstBatch);
-        queue.release(second, secondBatch);
-        assertThat(estimate(queue)).isBetween(before, 1.2 * before);
-    }
-
-    /** A shard that two threads can serve, as any size is over half of the target, with 1 microsecond per entry. */
-    private QueueFixture.Shard openWithTwoParts() throws IOException
-    {
-        fixture = new QueueFixture(folder.getRoot().toPath(), 2, 1L << 30, 1, 1);
-        QueueFixture.Shard shard = fixture.addShard("data", ShardRole.SERVING, 10);
-        fixture.open();
-        shard.statistics = new ShardStatistics.Builder().segments(1).diskBytes(1000).build();
-        shard.queue.measure();
-        for (int batch = 0; batch < 40; batch++)
-        {
-            long end = nanoTime();
-            served(shard.queue, 64, end - 64_000, end);
-        }
-        return shard;
-    }
-
-    /** Takes hundreds of times what a batch is expected to take. */
-    private static void pause()
-    {
-        long resumes = nanoTime() + TimeUnit.MILLISECONDS.toNanos(20);
-        while (nanoTime() < resumes)
-            Thread.onSpinWait();
-    }
-
-    private static double estimate(ShardQueue queue)
-    {
-        double[] nanosAndEntries = new double[2];
-        queue.addServed(nanosAndEntries);
-        return nanosAndEntries[0] / nanosAndEntries[1];
-    }
-
-    /**
-     * Batches of one entry, one in ten a hundred times slower, 1.09 ms on average: the estimate is between half of the
-     * average and a little over twice the average, not the time of the fast ones nor of the slow ones.
+     * Batches of one entry, one in ten a hundred times slower, 1.09 ms on average: the estimate is near the average,
+     * not the time of the fast ones nor of the slow ones.
      */
     @Test
     public void testEstimateOfAMixedLoad() throws Exception
@@ -758,9 +673,9 @@ public class PressureTest
         for (int i = 1; i <= 5_000; i++)
         {
             served(queue, 1, i % 10 == 0 ? 10_000_000 : 100_000);
-            assertThat(estimateOfOneEntry(queue)).isLessThan(2_500_000);
+            assertThat(estimateOfOneEntry(queue)).isLessThan(1_500_000);
         }
-        assertThat(estimateOfOneEntry(queue)).isGreaterThan(500_000);
+        assertThat(estimateOfOneEntry(queue)).isBetween(1_000_000L, 1_200_000L);
     }
 
     /** While a shard serves entries of another kind only, the estimate stays, then becomes the average of the node. */
@@ -770,9 +685,9 @@ public class PressureTest
         ShardQueue queue = open(1, ShardRole.SERVING).queue;
         serviceOf(queue, 150_000);
         fixture.table.enqueue(QueueEntry.of(QueueFixture.update(1, "{}", 1), COLUMN), false);
-        for (int second = 0; second < 40; second++)
+        for (int second = 0; second < 60; second++)
         {
-            queue.served(new long[]{ 0, 1_000, 0 }, 0, new long[]{ 0, TimeUnit.SECONDS.toNanos(1), 0 }, 0, 0);
+            queue.served(new long[]{ 0, 1_000, 0 }, 0, new long[]{ 0, TimeUnit.SECONDS.toNanos(1), 0 });
             assertThat(estimateOfOneEntry(queue)).isIn(149_999L, 150_000L, IndexerPool.UNMEASURED_SERVICE_NANOS);
         }
         assertThat(estimateOfOneEntry(queue)).isEqualTo(IndexerPool.UNMEASURED_SERVICE_NANOS);

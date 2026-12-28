@@ -104,12 +104,6 @@ public final class ShardQueue
     /** The indexer time over which the shares of the lanes are counted, about: the times are halved beyond it. */
     @VisibleForTesting
     static final long SHARE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(1);
-    /**
-     * The fast batches after which a slow one is forgotten, so that a shard which is slow in one batch of a few only is
-     * seen to be slow, see {@link #count}.
-     */
-    @VisibleForTesting
-    static final int SLOW_MEMORY = 32;
 
     /** The kinds of entries that share the indexer time of the shard. */
     @VisibleForTesting
@@ -164,20 +158,13 @@ public final class ShardQueue
     private final Set<Long> endedEpochs = new HashSet<>();
     /** By part, the entries taken and not yet released or given back. Guarded by this. */
     private final List<QueueEntry>[] takenEntries;
-    /** The entries applied, by {@link Served}, decayed with {@link #servedNanos}. Guarded by this. */
-    private final double[] servedEntries = new double[Served.values().length];
     /**
-     * The indexer time of {@link #servedEntries} that the service time of an entry counts, see {@link #count}, at most
-     * {@link #servedNanos}. Guarded by this.
+     * The entries that the service time of an entry is measured over, by {@link Served}, decayed with
+     * {@link #measuredNanos}: under half an entry the kind is not measured. Guarded by this.
      */
-    private final double[] countedNanos = new double[Served.values().length];
-    /**
-     * How many more fast batches the last slow one is remembered for, by {@link Served}, see {@link #count}. Guarded by
-     * this.
-     */
-    private final int[] slowMarks = new int[Served.values().length];
-    /** When the last slow batch that counted ended, by {@link Served}, while it is remembered. Guarded by this. */
-    private final long[] slowEnds = new long[Served.values().length];
+    private final double[] measuredEntries = new double[Served.values().length];
+    /** The indexer time of {@link #measuredEntries}, see {@link #addMeasured}. Guarded by this. */
+    private final double[] measuredNanos = new double[Served.values().length];
     /** The service time of an entry of a kind that is not measured. Guarded by this. */
     private double unmeasuredNanos = IndexerPool.UNMEASURED_SERVICE_NANOS;
     /**
@@ -1226,16 +1213,16 @@ public final class ShardQueue
     /**
      * Records the indexer time that a batch took, split among the kinds of its entries by their number, the time of
      * each base read going to the kind of its entry alone. The times are halved once they add up to more than
-     * {@link #SHARE_WINDOW_NANOS}, so the shares follow the recent load.
+     * {@link #SHARE_WINDOW_NANOS}, so the shares follow the recent load, and those of the service times once they add
+     * up to more than a third of {@code flush_wait_timeout}: one batch in hundreds takes as long as a hundred others,
+     * as it writes out a segment, and it counts for them all.
      *
      * @param entries the entries of the batch by {@link Served} kind
      * @param nanos the time of the batch, its base reads included
      * @param readNanos the time of the base reads by kind, part of {@code nanos}
-     * @param started when the batch started, its base reads included
-     * @param ended when it ended; a wait for its permit is in between but not in {@code nanos}
      */
     @VisibleForTesting
-    synchronized void served(long[] entries, long nanos, long[] readNanos, long started, long ended)
+    synchronized void served(long[] entries, long nanos, long[] readNanos)
     {
         long count = 0;
         long reads = 0;
@@ -1247,68 +1234,55 @@ public final class ShardQueue
         if (count == 0)
             return;
         long rest = Math.max(0, nanos - reads);
+        long total = 0;
+        double measured = 0;
         for (int i = 0; i < servedNanos.length; i++)
         {
             if (entries[i] > 0)
-                count(i, entries[i], readNanos[i] + rest * entries[i] / count, started, ended);
-        }
-        long total = 0;
-        for (long served : servedNanos)
-            total += served;
-        if (total > SHARE_WINDOW_NANOS)
-        {
-            for (int i = 0; i < servedNanos.length; i++)
             {
+                long time = readNanos[i] + rest * entries[i] / count;
+                servedNanos[i] += time;
+                addMeasured(i, entries[i], time);
+            }
+            total += servedNanos[i];
+            measured += measuredNanos[i];
+        }
+        boolean halveServed = total > SHARE_WINDOW_NANOS;
+        boolean halveMeasured = measured > pool.flushWaitNanos() / 3.0;
+        for (int i = 0; i < servedNanos.length; i++)
+        {
+            if (halveServed)
                 servedNanos[i] /= 2;
-                countedNanos[i] /= 2;
-                servedEntries[i] /= 2;
+            if (halveMeasured)
+            {
+                measuredNanos[i] /= 2;
+                measuredEntries[i] /= 2;
             }
         }
         updateDrain();
     }
 
     /**
-     * Counts the time that entries of one kind took, whole for the shares of the lanes. For the service time of an
-     * entry, a batch that takes more than twice the estimate is slow, and counts for twice the estimate. One that is
-     * slow again, with at most {@link #SLOW_MEMORY} fast batches since the last slow one, doubles the estimate itself,
-     * up to the average time measured. Slow batches that run at the same time count as one, as a pause of the process
-     * hits them all: one that started before the last slow one ended counts for the estimate. Guarded by this.
+     * Adds entries of one kind and their time to the measure of its service time, which is the mean. One batch makes it
+     * at most twice as long, from the average of the node for the first one. This matters only while the measure is
+     * short: neither the slow batches of a cold start nor a pause in them fill the queue by themselves. Guarded by this.
      *
      * @param served the {@link Served} kind
      */
-    private void count(int served, long entries, long nanos, long started, long ended)
+    private void addMeasured(int served, long entries, long nanos)
     {
         double estimate = serviceNanos(served);
-        double expected = entries * estimate;
-        boolean slow = nanos > 2 * expected;
-        boolean remembered = slowMarks[served] > 0;
-        boolean sameTime = slow && remembered && started - slowEnds[served] < 0;
-        if (slow && !sameTime)
-        {
-            slowMarks[served] = SLOW_MEMORY + 1;
-            slowEnds[served] = ended;
-        }
-        else if (!slow && remembered)
-        {
-            slowMarks[served]--;
-        }
-        servedEntries[served] += entries;
-        servedNanos[served] += nanos;
-        if (sameTime)
-            countedNanos[served] += expected;
-        else if (slow && remembered)
-            countedNanos[served] = Math.min(2 * estimate * servedEntries[served], servedNanos[served]);
-        else
-            countedNanos[served] += Math.min(nanos, 2 * expected);
+        measuredEntries[served] += entries;
+        measuredNanos[served] = Math.min(measuredNanos[served] + nanos, 2 * estimate * measuredEntries[served]);
     }
 
     /**
-     * @return the estimate of the indexer time of an entry: from those applied lately, or the average of the node once
-     * less than half an entry is left of them, which is what the last one counts after it is halved. Guarded by this.
+     * @return the estimate of the indexer time of an entry: the mean of those applied lately, or the average of the
+     * node for a kind that is not measured. Guarded by this.
      */
     private double serviceNanos(int served)
     {
-        return servedEntries[served] >= 0.5 ? countedNanos[served] / servedEntries[served] : unmeasuredNanos;
+        return measuredEntries[served] >= 0.5 ? measuredNanos[served] / measuredEntries[served] : unmeasuredNanos;
     }
 
     /** After a change of the entries held or of their service time. Guarded by this. */
@@ -1741,7 +1715,7 @@ public final class ShardQueue
             table.enqueueRefresh(entry.key(), 0);
         refreshIfOver(pool.versionMapShare());
         long end = nanoTime();
-        served(entries, end - start + reads.totalNanos(), reads.nanos, reads.started, end);
+        served(entries, end - start + reads.totalNanos(), reads.nanos);
         return reads.notStarted;
     }
 
@@ -1938,8 +1912,6 @@ public final class ShardQueue
         final List<QueueEntry> unread = new ArrayList<>();
         /** The bound of the heap of the parse of what is applied: the entries of the batch, and the rows read. */
         long bound;
-        /** When the reads, and so the batch, started. */
-        private final long started = nanoTime();
         /** The time of the reads, by {@link Served} kind. */
         private final long[] nanos = new long[Served.values().length];
 
@@ -2426,7 +2398,7 @@ public final class ShardQueue
     /**
      * @param unmeasuredNanos the service time of an entry of a kind that the shard has not measured lately, from now on
      * @return the indexer time that one thread needs to apply what the shard holds, from the service time measured for
-     * each kind of entry over the last seconds
+     * each kind of entry over the last seconds of indexer time
      */
     synchronized long drainNanos(double unmeasuredNanos)
     {
@@ -2442,10 +2414,10 @@ public final class ShardQueue
      */
     synchronized void addServed(double[] nanosAndEntries)
     {
-        for (int i = 0; i < servedNanos.length; i++)
+        for (int i = 0; i < measuredNanos.length; i++)
         {
-            nanosAndEntries[0] += countedNanos[i];
-            nanosAndEntries[1] += servedEntries[i];
+            nanosAndEntries[0] += measuredNanos[i];
+            nanosAndEntries[1] += measuredEntries[i];
         }
     }
 

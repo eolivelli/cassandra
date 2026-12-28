@@ -933,7 +933,7 @@ public class RefreshEntryTest
 
     private void served(long[] entries, long nanos, long[] reads)
     {
-        queue.served(entries, nanos, reads, 0, nanos);
+        queue.served(entries, nanos, reads);
     }
 
     /** @return entries by {@link ShardQueue.Served} kind */
