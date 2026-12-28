@@ -60,7 +60,7 @@ final class ExpensiveQuery
      */
     static String tooManyTerms(String where)
     {
-        return "its patterns or $elemMatch read more strings in a shard than json_index.max_pattern_terms allows (" +
+        return "its patterns read more strings in a shard than json_index.max_pattern_terms allows (" +
                DatabaseDescriptor.getRawConfig().json_index.max_pattern_terms + ' ' + where + "): start the pattern " +
                "with the first characters of the strings, or add a selective condition";
     }

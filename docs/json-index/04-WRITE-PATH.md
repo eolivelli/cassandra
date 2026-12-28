@@ -1406,7 +1406,7 @@ What happens in the base table without telling the index:
 | `builds start --force <table>` | this node starts its build now, whatever its group |
 | `resume_purge <table>` | accepts the clock and restarts a suspended purge (section 7) |
 | `relocate` | moves shards between data directories ([section 3.1](01-ARCHITECTURE.md)) |
-| `set [<table>] <setting> <value>` | changes a runtime setting on this node, `skip_validation` included; with three arguments the first is the table, and the value is the override of a setting marked *override* ([section 20](09-OPERATIONS.md)). `--reset` in place of the value removes the override; without a table it puts back the value the node started with (yaml or default), which the node keeps beside the one in force. An override whose name the release does not know is kept and ignored, with a warning |
+| `set [<table>] <setting> <value>` | not built yet, nor is `get`: until then a change means `cassandra.yaml` and a restart ([section 20](09-OPERATIONS.md)). Changes a runtime setting on this node, `skip_validation` included; with three arguments the first is the table, and the value is the override of a setting marked *override* ([section 20](09-OPERATIONS.md)). `--reset` in place of the value removes the override; without a table it puts back the value the node started with (yaml or default), which the node keeps beside the one in force. An override whose name the release does not know is kept and ignored, with a warning |
 | `get [<table>]` | prints every setting with its value and where it comes from (default, yaml, runtime, override) |
 | `forcemerge <table>` | expunges deletions shard by shard (`forceMergeDeletes`); needs room for one shard |
 | `verify <table>` | checks the checksums of every segment, those of the vector stores included, and repeats the liveness pass of [section 14.2](07-SEARCH.md) |
@@ -1473,8 +1473,9 @@ What happens in the base table without telling the index:
   readable one step 1 had not ended: `<nonce>.new` is deleted.
 - **Skipping write validation** is a separate switch, for a fault or a cost in validation itself. It does not need
   `disable`: `skip_validation` (default false) is a runtime setting of the node, changed with `nodetool json_index set
-  skip_validation true`, or in the yaml for a node that validation stops from working at startup. After a restart the
-  yaml value is back. `Index.validate` then returns at once for every table with a JSON index:
+  skip_validation true`, or in the yaml for a node that validation stops from working at startup; until that command is
+  built the yaml and a restart are the only way ([section 20](09-OPERATIONS.md)). After a restart the yaml value is
+  back. `Index.validate` then returns at once for every table with a JSON index:
   - it acts on the writes **this node coordinates**: set it on every coordinator, and back to false on every one;
   - the cluster accepts documents that are not valid or are over a limit, for good: turning validation on again does not
     find them. A row whose JSON is not valid matches no filter; one over a limit is indexed in part and checked on the

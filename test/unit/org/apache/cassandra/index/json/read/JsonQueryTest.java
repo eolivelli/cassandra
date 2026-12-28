@@ -1280,7 +1280,7 @@ public class JsonQueryTest extends CQLTester
             .isInstanceOf(InvalidQueryException.class)
             .hasMessageStartingWith("The query of the JSON index ")
             .hasMessageContaining(" is too expensive: ")
-            .hasMessage("The query of the JSON index " + indexName + " is too expensive: its patterns or $elemMatch " +
+            .hasMessage("The query of the JSON index " + indexName + " is too expensive: its patterns " +
                         "read more strings in a shard than json_index.max_pattern_terms allows (1000 on the " +
                         "coordinator, a replica can have less): start the pattern with the first characters of the " +
                         "strings, or add a selective condition");

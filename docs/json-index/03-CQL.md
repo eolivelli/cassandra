@@ -312,6 +312,9 @@ is `$regexp`, section 5.7). `$wildcard` and `$hasValue` are in the first release
 come at the end of phase 2, `$match`, `$phrase` and `$word` are phase 3, `json_index_count` phase 4, `json_index_aggs`
 phase 5; an earlier release rejects them with an error that names the feature, as it does the keys of later phases.
 
+**Not built yet**: `$elemMatch` (rows 7.17a to 7.17c of the [plan](IMPLEMENTATION-PLAN.md)), `$fuzzy`, `$regexp`,
+`$match`, `$phrase` and `$word`. The parser refuses them, `$elemMatch` as an "Unknown operator".
+
 - **An object as operand** is decided in this order:
   1. empty: equality with the empty object;
   2. one member, named like an extended value: the extended value; an invalid content is an error;
@@ -453,9 +456,9 @@ for any message that has both.
 data and, in general, the same limits. The client is to change it, not to send it again. The message goes on with the
 limit, its setting with the value, and what to change:
 
-- `its patterns or $elemMatch read more strings in a shard than json_index.max_pattern_terms allows (10000000 on the
-  coordinator, a replica can have less): start the pattern with the first characters of the strings, or add a selective
-  condition`. The replica that refuses sends only a code, so the value is that of the coordinator;
+- `its patterns read more strings in a shard than json_index.max_pattern_terms allows (10000000 on the coordinator, a
+  replica can have less): start the pattern with the first characters of the strings, or add a selective condition`. The
+  replica that refuses sends only a code, so the value is that of the coordinator;
 - `a page of its sort needs more than json_index.search_merge_space (67108864 bytes on the coordinator): use a
   lower LIMIT or skip, or a smaller page`;
 - `its filter matches or not by values that the index does not have in full, such as long strings, and a page of its
@@ -622,7 +625,7 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
 | `$gt` `$gte` `$lt` `$lte` | number, string, boolean, date | `R ∨ Cut` | a bound that is a capped string, a large `long` or 2^63 | the value has the type of the operand and compares as asked. Elements of an array are not looked at: `$elemMatch` does that |
 | `$exists: true` | | `X ∨ Cut` | none | the path exists; `null` exists |
 | `$size` | n | `N ∨ Cut` | none | the value is an array of `n` elements |
-| `$elemMatch` | section 5.8 | `RE ∨ Cut⁺` or `EM ∨ Cut⁺` | as the operators inside; any row when the condition is left to the matcher (section 5.6) | the value is an array, and one of its elements passes the whole operand |
+| `$elemMatch` (not built yet) | section 5.8 | `RE ∨ Cut⁺` or `EM ∨ Cut⁺` | as the operators inside; any row when the condition is left to the matcher (section 5.6) | the value is an array, and one of its elements passes the whole operand |
 | `$hasValue` | any literal | `M ∨ Cut⁺` on a value path, `X ∨ Cut` on any other | none; on another path any row that has the path | the value is an object, and one of its members, at any name, has a value equal to the operand as a whole |
 | `$match`, `$phrase`, `$word` | section 5.7 | sections 5.5, 5.7 | none; for `$word` any row when the condition is left to the matcher | sections 5.5, 5.7 |
 | `$wildcard` | pattern | section 5.6 | capped string; any row when the condition is left to the matcher (section 5.6) | a string at the path, or a direct string element of an array there, matches the whole pattern |
@@ -1592,9 +1595,10 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"$and": [
 SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"$not": {"addr": {"$elemMatch": {"city": "Rome"}}}}}');
 ```
 
-`$elemMatch` comes at the end of phase 2; the first release does not wait for it. It needs no option and no declared
-path: it works on every array of every table. What it needs of the format is in format 1.0: the position of an element
-is at the end of the terms of `_any` ([section 4.7](02-DOCUMENT-MODEL.md)).
+**`$elemMatch` is not built yet** (rows 7.17a to 7.17c of the [plan](IMPLEMENTATION-PLAN.md)): the parser refuses it. It
+comes at the end of phase 2; the first release does not wait for it. It needs no option and no declared path: it works
+on every array of every table. What it needs of the format is in format 1.0: the position of an element is at the end of
+the terms of `_any` ([section 4.7](02-DOCUMENT-MODEL.md)).
 
 **Without it, arrays are not traversed.** An array of objects has the paths `addr.0.city`, `addr.1.city`, and no value
 at `addr.city`: a positive operator on `addr.city` matches no such row, and a negated one matches them all. Two
