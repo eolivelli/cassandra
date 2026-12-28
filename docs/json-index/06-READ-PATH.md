@@ -393,8 +393,10 @@ no result, and the coordinator does not hand the plan the result of an answer th
   continuation repeats it once per segment. A third one, `max_pattern_terms`, bounds the terms that the patterns of a
   request (`$wildcard`, `$regexp`, `$fuzzy`) read and the work of its `$elemMatch`, per shard
   ([sections 5.6 to 5.8](03-CQL.md)). It also ends the request, between two shards or after a bounded part of one, and
-  it **fails the read** when one shard alone needs more and nothing else can finish it: a `READ_FAILURE` with the reason
-  `INDEX_RESULT_TOO_LARGE` (506), which is not retriable, so the first one fails the statement at any consistency level.
+  it **fails the read** when one shard alone needs more and nothing else can finish it: the replica sends the reason
+  `INDEX_RESULT_TOO_LARGE` (506), which is not retriable, so the first one fails the statement at any consistency level,
+  and the client gets an `InvalidRequestException` ([section 5.2](03-CQL.md)). The plan of the query makes it, before
+  the coordinator counts a failed read.
   Returning a short page to the client instead is a later change: the pager takes a page below its size as the end.
 - **Placeholders** ([section 6.5](04-WRITE-PATH.md)) are candidates of every filter and are not counted as rejected.
   They have their own bound, `max_recheck_rows` (default 1,000) per request: when the ranges of a request hold more,
@@ -559,15 +561,25 @@ such entry, and a count reads only the rows of the documents that the index cann
   enough the rows verified are returned, with a warning. A BM25 row is verified at the score of its entry, a vector
   row at its recomputed similarity ([section 14](07-SEARCH.md)).
 - **There is no limit on the number of rounds, but one on the rows read**: `search_max_limit` and ten for each row
-  wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there; beyond it the query
-  fails with `INDEX_RESULT_TOO_LARGE`. The statement's deadline ends the loop too, with a timeout. When the statement
-  ends in any way, the searches not answered are cancelled on their replicas.
+  wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there. The rows of documents
+  that the index cannot decide on, such as those with a string longer than `max_exact_bytes`, are read beside them, up
+  to `max_rejected_candidates`: a replica counts these documents in each request that continues another
+  (`UNDECIDED_DOCUMENTS`), so the coordinator knows how many of the rows it may read in vain for them. When they are
+  more, the query is too expensive ([section 5.2](03-CQL.md)), also when old versions of rows are the cause, since the
+  coordinator cannot tell the two apart; its log names the replicas searched. When the index decided on them, beyond the
+  limit the query fails with the read failure `INDEX_NOT_AVAILABLE`: the query is not at fault. The replica searched has
+  old versions of most of these rows, because it missed writes that the others have; a write that only waits for a
+  refresh is not such a case, since the replica reads those rows itself (`max_recheck_rows`). The coordinator finds this
+  itself, so it asks no other replica, and starts again only when the ring has changed; its log says why. Hints or a
+  repair of the table cure it, once the index is refreshed. The statement's deadline ends the loop too, with a timeout.
+  When the statement ends in any way, the searches not answered are cancelled on their replicas.
 
 **Memory of a sort by path, as built.** A page reserves from `search_space`, and may hold `search_merge_space`: its
 entries, the rows kept, and the window being read, at the size of the largest row so far. The first window, of 32 rows
 at most, is read before any size is known. A window has as many rows as fit. Without room for its first bytes after
 `search_queue_timeout` the statement gets the overloaded error; later `INDEX_OVERLOADED`; and `INDEX_RESULT_TOO_LARGE`
-when the page itself is too large, whose message names the setting. What follows is the design for the rest.
+when the page itself is too large, which the client gets as a query that is too expensive ([section 5.2](03-CQL.md)).
+What follows is the design for the rest.
 
 **Memory of the coordinator**, per statement. "The space" is `search_merge_space` (default 64 MiB), not the amount
 reserved. A sort reserves from `search_space`, node-wide, what it expects to need (entries × entry size), after a wait
@@ -598,9 +610,9 @@ filter does (section 10.3):
 - an entry is about 320 bytes with one string sort path, so `LIMIT 10000` needs 5 MB of entries, and a few more
   under skew. The rows of the answer count too: the JSON column of a verified row is freed when the statement does
   not select it. When the verified rows alone exceed the space the query fails with `INDEX_RESULT_TOO_LARGE`. For both
-  causes of this error the client reads the same message, which names the setting and asks for a lower `LIMIT`: a
-  subclass of `ReadFailureException` carries it. For a vector sort the verified rows count in `search_space` only
-  ([section 14.2](07-SEARCH.md)).
+  causes of this error the client reads the same message, that of a query that is too expensive ([section
+  5.2](03-CQL.md)), which names the setting and asks for a lower `LIMIT`. For a vector sort the verified rows count in
+  `search_space` only ([section 14.2](07-SEARCH.md)).
 
 **Verbs.** Four constants of `Verb`, with ids that Cassandra does not use ([section 13](10-PROJECT.md)), sent only to
 nodes whose gossiped release has them. A node that does not know an id closes the connection, at each such message. The
@@ -1307,7 +1319,7 @@ count uses at most half of `search_threads`, as every request.
   aggregation with buckets counts a document once per bucket.
 - **No global ordinals.** A terms aggregation counts per segment: a dense array when the segment has few distinct
   values, otherwise a hash map, both under `aggregation_space` per request; segments are merged by term bytes.
-  A request that would exceed the budget fails with `INDEX_RESULT_TOO_LARGE`.
+  A request that would exceed the budget fails as too expensive ([section 5.2](03-CQL.md)), with a text of its own.
 - **Coordinator bound.** The request names `shard_size` (default `size × 1.5 + 10`, as OpenSearch); the
   coordinator fails it when replicas × `shard_size` exceeds `aggregation_max_buckets`, and holds the partial
   results under `search_merge_space`.
@@ -1367,4 +1379,4 @@ path.
   4.7](02-DOCUMENT-MODEL.md)), so numbers in numeric order, with strings compared on all the bytes of the bucket. A key
   is the JSON value itself, with its type; a date is `{"$date": n}`.
 - Histogram buckets are in ascending order of key, and empty ones are not returned.
-  More than `aggregation_max_buckets` buckets in all fail the request with `INDEX_RESULT_TOO_LARGE`.
+  More than `aggregation_max_buckets` buckets in all fail the request as too expensive, with a text of its own.

@@ -425,7 +425,7 @@ read the message.
 
 **The client warnings of the index.** An answer that can miss rows, or a count that is an estimate, comes with a
 warning for each cause, once for each response. All start with `The answer of the JSON index `, a **contract** like the
-two beginnings of the messages below; a test pins each whole sentence. `<name>` is the name of the index.
+beginnings of the messages below; a test pins each whole sentence. `<name>` is the name of the index.
 
 | Warning | When |
 | :--- | :--- |
@@ -436,23 +436,44 @@ two beginnings of the messages below; a test pins each whole sentence. `<name>` 
 A read by key has no such warning: it does not use the index. The warnings of `CREATE INDEX` and `ALTER TABLE` are not
 about an answer and have their own texts.
 
-**What a client can rely on to tell the errors apart.** The class of the exception, and these two beginnings of the
-message, which are a **contract**: a later release changes neither, and a test pins both. The text after the name of the
-index is for people and can change.
+**What a client can rely on to tell the errors apart.** The class of the exception, and these beginnings of the
+message, which are a **contract**: a later release changes none, and a test pins each. The text after them is for people
+and can change.
 
 | The message of an `InvalidRequestException` starts with | Cause |
 | :--- | :--- |
 | `Invalid document for the JSON index ` | the document of a write is refused ([section 4.5](02-DOCUMENT-MODEL.md)) |
 | `The expression of the JSON index ` | the JSON of `expr` is refused, a null, unset or empty value included |
+| `The query of the JSON index <name> is too expensive: ` | the query was run, and needs more than a limit allows because of what it asks |
 
 A refused sort goes on with the name of the index and ` has a sort: `; a client that can sort the rows itself does so
 for any message that has both.
 
-A read that fails on a replica is a `ReadFailure`. **Version 4 of the native protocol carries the number of failures and
-no reason**: a client sees that the read failed, not that an index was building or overloaded. Version 5 carries a code
-for each replica: `INDEX_NOT_AVAILABLE` 6, `INDEX_BUILD_IN_PROGRESS` 503, `INDEX_OVERLOADED` 505,
-`INDEX_RESULT_TOO_LARGE` 506, `INDEX_RANGE_INCOMPLETE` 507. A read that runs or waits when its table is dropped fails with
-`UNKNOWN_TABLE` 501, as one that comes after the drop, and with `INDEX_NOT_AVAILABLE` when only the index is dropped.
+**A query that is too expensive** is one that needs less only when it is changed: another replica has about the same
+data and, in general, the same limits. The client is to change it, not to send it again. The message goes on with the
+limit, its setting with the value, and what to change:
+
+- `its patterns or $elemMatch read more strings in a shard than json_index.max_pattern_terms allows (10000000 on the
+  coordinator, a replica can have less): start the pattern with the first characters of the strings, or add a selective
+  condition`. The replica that refuses sends only a code, so the value is that of the coordinator;
+- `a page of its sort needs more than json_index.search_merge_space (67108864 bytes on the coordinator): use a
+  lower LIMIT or skip, or a smaller page`;
+- `its filter matches or not by values that the index does not have in full, such as long strings, and a page of its
+  sort may read json_index.max_rejected_candidates (10000 on the coordinator) rows for them: add a selective condition
+  that the index can decide`.
+
+The first replica that says so (`INDEX_RESULT_TOO_LARGE`) ends the statement at any consistency level, unless the
+answers already there are complete, or a count has reached its `max_count`. A statement that has failed before for
+another reason, such as a range without a replica left or too many tombstones, keeps that one. The error counts as an
+invalid request, not as a failure of the reads. No room, too many statements, an index that is not available and a
+timeout are not such errors: they can pass without a change of the query.
+
+Any other read that fails on a replica is a `ReadFailure`. **Version 4 of the native protocol carries the number of
+failures and no reason**: a client sees that the read failed, not that an index was building or overloaded. Version 5
+carries a code for each replica: `INDEX_NOT_AVAILABLE` 6, `INDEX_BUILD_IN_PROGRESS` 503, `INDEX_OVERLOADED` 505,
+`INDEX_RANGE_INCOMPLETE` 507; 506, `INDEX_RESULT_TOO_LARGE`, is sent only between nodes. A read that runs or waits when
+its table is dropped fails with `UNKNOWN_TABLE` 501, as one that comes after the drop, and with `INDEX_NOT_AVAILABLE`
+when only the index is dropped.
 
 **Version gates.** DDL is gated on the minimum version of the cluster. `Gossiper.getMinVersion()` does not give it for a
 minute counted from the first question; the oldest release of the nodes in gossip and in the ring is then used, and a
@@ -1075,11 +1096,9 @@ the segments.
   one accepted row** and its lead still has more than ten times that number to go in the shard: with the defaults, more
   than 100,000 candidates or about 4.3 million values, at least 10 s, the default timeout. So a page with matches always
   advances, and a hopeless read fails after a second or two in place of holding its thread until the timeout.
-- **What the client sees** is a `READ_FAILURE` with the reason 506 for the replica. The coordinator does not try another
-  replica, whose shards have about the same strings, and the first such failure fails the statement at any consistency
-  level. The code carries no data, so the coordinator writes the message: the paths of the `$wildcard` operators, each
-  cut at 100 characters, the settings that can cause it, `max_pattern_terms` and `filter_read_space` (below), and the
-  advice of a literal start, a selective condition beside the pattern, or a wildcard index on the path.
+- **What the client sees** is the error of a query that is too expensive (section 5.2). The replica sends the reason 506.
+  The coordinator does not try another replica, whose shards have about the same strings. The code carries no data, so
+  the coordinator writes the message.
 
 **How `W` is answered in a segment:**
 
@@ -1192,13 +1211,13 @@ simpler, for a later release where the rest of this section says more:
   Behind more documents the terms are read, and the read fails if they do not fit.
 - **A count reads the terms twice**, for the documents that the index decides and for those that it cannot (section 11
   of [the read path](06-READ-PATH.md)), and a third time to read the rows of the latter when there are some. **A sort
-  reads them twice**, and up to five times when some matches have no sort key. Each time has a whole budget, so below
-  it a count can take three seconds in a shard and a sort five.
+  reads them twice**, once or twice more in each request that continues another, for the documents that the index cannot
+  decide on, and up to five times in all when some matches have no sort key. Each time has a whole budget, so below it a
+  count can take three seconds in a shard and a sort five.
 - **A string longer than its term is decided** when the pattern ends with `*` and matches the first bytes already,
   such as `*son*`; with any other pattern that can match, the row decides.
 - **The estimate**: a filter with a pattern has none, on any path, so its read is one round.
-- **The message** that names `max_pattern_terms` and what to do is that of the error of every read, which cqlsh shows.
-  The Java driver has a text of its own for a read failure, with the reason 506. No path is in the message.
+- **The message** names `max_pattern_terms`, the only limit that ends such a read, and what to do. No path is in it.
 - **What an operator sees** is the metric alone: the terms are not in the table of running queries, the trace or the log.
 
 **With a wildcard index on the path** (phase 3) an infix or suffix pattern reads a few terms in place of every string of
@@ -1440,8 +1459,8 @@ the path, the limit and the usual way out: fewer repetitions of wide classes.
 - **Memory**: an automaton is at most about 5 MiB, its table and its transitions. On a replica those of a request count
   in `filter_read_space`, wherever they come from. Four of the largest `$fuzzy`, the default of `max_filter_patterns`,
   are 17 MiB, and sixteen, its maximum, 69 MiB. The first fits in the default of 64 MiB, but not in the 16 MiB of a heap
-  of 4 GB; the second in neither. When they do not fit, the read fails with `INDEX_RESULT_TOO_LARGE`, whose message
-  names that setting.
+  of 4 GB; the second in neither. When they do not fit, the read fails as too expensive (section 5.2), with
+  a text that names that setting: see C11 in [section 13](10-PROJECT.md).
 - `max_pattern_bytes` bounds the bytes of each pattern or value, and `max_filter_patterns` the number of `$wildcard`,
   `$regexp` and `$fuzzy` of a filter together, those inside `$word` included.
 
@@ -1505,8 +1524,8 @@ what the index matches is certain:
     `max_analyzed_tokens`, 4 MB at its maximum, counted in `filter_read_space`. In the matcher, which does not cut, it
     is 4 bytes for each token that is a word of the phrase, at most 2 bytes per byte of the text when a separator stands
     between two words: 8 MB for one of 4 MB. When the analyzer writes several tokens for one piece of text, as `nGram`
-    does, it is more: the positions kept for one row are counted, and over 16 MB, a constant, the read fails with
-    `INDEX_RESULT_TOO_LARGE`, naming the path.
+    does, it is more: the positions kept for one row are counted, and over 16 MB, a constant, the read fails as
+    too expensive (section 5.2), with a text of its own: see C11 in [section 13](10-PROJECT.md).
 - **`Wd`** is the class of section 5.6 on the words of the field: one term per distinct word, 0.1 µs each, with the
   seeks above for `$regexp` and `$fuzzy` and the range of `lit` for `$wildcard`. A vocabulary is usually far smaller
   than the number of texts: 1 million words cost 0.1 s without a literal start.
@@ -1783,7 +1802,7 @@ in a count, an aggregation or a sort.
   the range of 10% above took 2.7 ms, about 7 s for a billion documents (scaled): with this rule it stops at a count of
   1,000.
 - **Over the budget** a range read leaves the whole operator, `EM ∨ Cut⁺`, to the matcher where section 5.6 allows it.
-  Otherwise it fails with `INDEX_RESULT_TOO_LARGE` and a message that names the setting and the path. The way out is a
+  Otherwise it fails with `INDEX_RESULT_TOO_LARGE`, the error of section 5.2. The way out is a
   selective condition, inside the operand or beside it.
 - **A count, an aggregation or a sort leaves nothing out**, so when one shard needs more than the budget it fails with
   the same error. The limit is real: at the size above, a count with an equality and a wide range fails at the default.
@@ -1974,8 +1993,9 @@ document as one JSON column, with one document index, created with the option `'
   the index does; `_id` with `$eq` or `$in` is accepted by both also when it is not in the list.
 - **`countDocuments`** with a limit of n reads the keys of the filter with `LIMIT n + 1`: a row more than n means that
   there is more.
-- **Errors.** It recognises a refused document and a refused filter by the two beginnings of section 5.2. It speaks
-  version 4 of the native protocol, so it does not see the reason of a failed read.
+- **Errors.** It recognises a refused document, a refused filter and a query that is too expensive by the beginnings of
+  section 5.2. The last one is an error of its client: it neither sends the query again nor sorts the rows itself. It
+  speaks version 4 of the native protocol, so it does not see the reason of a failed read.
 
 ### 15.2 Coverage
 
