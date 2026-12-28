@@ -340,14 +340,15 @@ never creates a hint.
   report like the others. A replica without a report in the last `admission_pressure_ttl`, a joining node and the
   replicas of other datacenters do not count. A coordinator whose datacenter has no replica of the table refuses
   nothing.
-  - **A replica whose index has failed** (`BUILD_FAILED`) serves no query, so the others must be kept from failing too:
-    it counts as overloaded, but only once another replica is over the mark. Alone it never closes admission, or the
-    writes would be refused until its index is rebuilt. Its own pressure counts for nothing: it has no index to save.
+  - **A replica whose index has failed** (`BUILD_FAILED`), **or that is down**, as the failure detector of the
+    coordinator sees it at the write, serves no query, so the others must be kept from failing too: it counts as
+    overloaded, but only once another replica is over the mark. Alone it never closes admission, or the writes would be
+    refused until its index is rebuilt or the node is back. What it reported before counts for nothing.
   - **An index that is being built** does not count for that. Its replica counts by its pressure, as any other: what it
     drops makes the build fail.
   - With RF 3, and the replicas in the order that suits:
 
-    | Failed | Over the mark | Under it | Writes |
+    | Failed or down | Over the mark | Under it | Writes |
     | :--- | :--- | :--- | :--- |
     | 0 | 1 | 2 | accepted |
     | 0 | 2 | 1 | refused |
@@ -357,16 +358,19 @@ never creates a hint.
     | 2 | 1 | 0 | refused |
 
     With RF 1 a write is refused by the pressure of the only replica, and never once its index has failed. With RF 2 one
-    replica over the mark is not more than half, so the writes go on; one failed and the other over it refuse.
+    replica over the mark is not more than half, so the writes go on; one failed or down and the other over it refuse.
+    So while a node is stopped, for a rolling restart too, the writes are refused as soon as one replica more is over
+    the mark.
 - **One replica with little room left** (a proposal, to be confirmed by the owner). A replica whose table holds 80% of
   what it can hold in `queue_space` asks for the refusal of its writes, whatever the other replicas are: a write that
   finds no room is dropped, and its index fails. It asks until the table is back under `admission_high_mark`, and **for
-  30 seconds at most**; after that the replica counts by its pressure as above, and it asks again only once the table has
-  been under the mark. So a replica that stays full does not hold up the writes, and falls behind alone as below, but
-  one that empties its queue each time slows the writes down to about its own speed. A coordinator does not listen to a
-  replica whose index has failed. The answers carry the request for the token slices written, and the space is one for
-  all the shards of the table on the node, so all its slices ask in the end. The two numbers are constants, in
-  `SpaceAdmission`; with a mark over 80% the mark is the limit. `AdmissionClosedForSpace` is the time that it lasted.
+  30 seconds at most**; after that the replica counts by its pressure as above, and it asks again only once the table
+  has been under the mark. So a replica that stays full does not hold up the writes, and falls behind alone as below,
+  but one that empties its queue each time slows the writes down to about its own speed. A coordinator does not listen
+  to a replica that is down or whose index has failed. The answers carry the request for the token slices written, and
+  the space is one for all the shards of the table on the node, so all its slices ask in the end. The two numbers are
+  constants, in `SpaceAdmission`; with a mark over 80% the mark is the limit. `AdmissionClosedForSpace` is the time that
+  it lasted.
 - **A minority falls behind alone.** One slow replica of three, or an overloaded remote datacenter, does not close
   admission. **What it costs**: the slow replica queues up to its ceiling, then drops writes, and its index fails: it
   refuses its queries until `nodetool rebuild_index` has built its whole table again, which is to be run once it is no

@@ -40,6 +40,7 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.OverloadedException;
+import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
@@ -140,10 +141,10 @@ public final class IndexWrites
 
     /**
      * Refuses the write as overloaded when more than half of the replicas of its key in the datacenter of this node
-     * are at or over {@code admission_high_mark}, those whose index has failed included once one is: this node, when it
-     * is one of them, by the pressure of its own shard; another replica by the last one it reported, for
-     * {@code admission_pressure_ttl}. One replica is enough when it asks for it, as it has little room left, unless its
-     * index has failed. Nothing is persisted on any replica then, and nothing is hinted.
+     * are at or over {@code admission_high_mark}, those that are down or whose index has failed included once one is:
+     * this node, when it is one of them, by the pressure of its own shard; another replica by the last one it reported,
+     * for {@code admission_pressure_ttl}. One replica is enough when it asks for it, as it has little room left, unless
+     * it is down or its index has failed. Nothing is persisted on any replica then, and nothing is hinted.
      * <p>
      * Then rejects a document that is not valid JSON, is over a limit of the index or breaks one of its rules. Before
      * it parses a document it takes a permit for the heap of the parse from the space of the validation, and waits for
@@ -189,8 +190,8 @@ public final class IndexWrites
 
     /**
      * @return how the replicas of the key in the datacenter of this node are overloaded, null when they are not: one
-     * has little room left, or {@link #isOverloaded(int, int, int)}, where a replica whose index has failed counts
-     * apart, every other by its pressure
+     * has little room left, or {@link #isOverloaded(int, int, int)}, where a replica that is down or whose index has
+     * failed counts apart, every other by its pressure
      */
     @Nullable
     private String overload(PartitionUpdate update, int highMark)
@@ -226,39 +227,42 @@ public final class IndexWrites
         if (over.isEmpty())
             return null;
         String name = view.get().metadata().name;
-        if (countFailed(withoutRoom, keyspace, name) < withoutRoom.size())
+        if (countUnavailable(withoutRoom, keyspace, name) < withoutRoom.size())
             return "has little room left for more writes on a replica of the key";
-        int failedOver = countFailed(over, keyspace, name);
-        return isOverloaded(over.size() - failedOver, failedOver + countFailed(under, keyspace, name),
+        int unavailable = countUnavailable(over, keyspace, name);
+        return isOverloaded(over.size() - unavailable, unavailable + countUnavailable(under, keyspace, name),
                             over.size() + under.size())
-               ? "is overloaded or has failed on more than half of the replicas of the key in the datacenter" : null;
+               ? "is overloaded, has failed or is down on more than half of the replicas of the key in the datacenter"
+               : null;
     }
 
-    private static int countFailed(List<InetAddressAndPort> replicas, String keyspace, String name)
+    /** @return how many of the replicas are down, as this node sees them now, or have an index that has failed */
+    private static int countUnavailable(List<InetAddressAndPort> replicas, String keyspace, String name)
     {
-        int failed = 0;
+        int unavailable = 0;
         for (InetAddressAndPort replica : replicas)
         {
-            if (IndexStatusManager.instance.getIndexStatus(replica, keyspace, name) == Index.Status.BUILD_FAILED)
-                failed++;
+            if (!FailureDetector.instance.isAlive(replica) ||
+                IndexStatusManager.instance.getIndexStatus(replica, keyspace, name) == Index.Status.BUILD_FAILED)
+                unavailable++;
         }
-        return failed;
+        return unavailable;
     }
 
     /**
-     * Decides which replicas count as overloaded. One whose index has failed serves no query, so the others must be
-     * kept from failing too: it counts once another is over the mark, and never alone, or the writes would be refused
-     * until its index is rebuilt. That an index is being built counts for nothing.
+     * Decides which replicas count as overloaded. One that is down or whose index has failed serves no query, so the
+     * others must be kept from failing too: it counts once another is over the mark, and never alone, or the writes
+     * would be refused until it is back. That an index is being built counts for nothing.
      *
-     * @param overMark the replicas whose index has not failed, with a pressure at or over the mark
-     * @param failed the replicas whose index has failed
+     * @param overMark the other replicas, with a pressure at or over the mark
+     * @param unavailable the replicas that are down or whose index has failed
      * @param replicas all the replicas of the key in the datacenter
      * @return whether more than half of the replicas count
      */
     @VisibleForTesting
-    static boolean isOverloaded(int overMark, int failed, int replicas)
+    static boolean isOverloaded(int overMark, int unavailable, int replicas)
     {
-        return overMark > 0 && 2L * (overMark + failed) > replicas;
+        return overMark > 0 && 2L * (overMark + unavailable) > replicas;
     }
 
     private static boolean isInLocalDatacenter(InetAddressAndPort endpoint)

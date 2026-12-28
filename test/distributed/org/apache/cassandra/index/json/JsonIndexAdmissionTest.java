@@ -32,6 +32,7 @@ import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.write.ShardQueue;
@@ -59,7 +60,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class JsonIndexAdmissionTest extends TestBaseImpl
 {
     private static final String INDEX = "docs_index";
-    private static final String REFUSED = "is overloaded or has failed on more than half of the replicas";
+    private static final String REFUSED = "is overloaded, has failed or is down on more than half of the replicas";
     private static final int AT_THE_MARK = 60;
     /** Over the mark, and under the ceiling of the work that a shard takes. */
     private static final int OVER_THE_MARK = 70;
@@ -334,6 +335,57 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
             }
             assertThat(count(cluster, 1, ALL)).isEqualTo(accepted.size());
         }
+    }
+
+    /**
+     * One replica is down: that refuses nothing until another one is over the mark, and the writes go on once it is
+     * back.
+     */
+    @Test
+    public void testReplicaThatIsDown() throws Exception
+    {
+        try (Cluster cluster = start(Cluster.build(3), "v2", "{'class': 'SimpleStrategy', 'replication_factor': 3}"))
+        {
+            setTtl(cluster, "1h");
+            cluster.get(3).shutdown().get();
+            for (int seen = 1; seen <= 2; seen++)
+                awaitAlive(cluster, seen, 3, false);
+            for (int coordinator : new int[]{ 1, 2 })
+                writeAtQuorum(cluster, coordinator);
+
+            // the first coordinator learns it from the answers to one write
+            setPressure(cluster, 2, AT_THE_MARK);
+            writeAtQuorum(cluster, 1);
+            for (int coordinator : new int[]{ 1, 2 })
+                assertThatThrownBy(() -> insert(cluster, coordinator, nextKey, QUORUM)).hasMessageContaining(REFUSED);
+
+            cluster.get(3).startup();
+            for (int seen = 1; seen <= 2; seen++)
+                awaitAlive(cluster, seen, 3, true);
+            write(cluster, 1);
+            write(cluster, 2);
+            setPressure(cluster, 2, 0);
+            // the last node gets the writes that it missed from the hints of the others
+            Awaitility.await().atMost(2, TimeUnit.MINUTES).ignoreExceptions()
+                      .until(() -> cluster.get(3).executeInternal(withKeyspace("SELECT k FROM %s.docs")).length ==
+                                   accepted.size());
+            Awaitility.await().atMost(2, TimeUnit.MINUTES).ignoreExceptions()
+                      .until(() -> count(cluster, 1, ALL) == accepted.size());
+        }
+    }
+
+    private void writeAtQuorum(Cluster cluster, int coordinator)
+    {
+        insert(cluster, coordinator, nextKey, QUORUM);
+        accepted.add(nextKey++);
+    }
+
+    private static void awaitAlive(Cluster cluster, int node, int peer, boolean isAlive)
+    {
+        InetSocketAddress address = cluster.get(peer).broadcastAddress();
+        Awaitility.await().atMost(2, TimeUnit.MINUTES).until(() -> cluster.get(node).callOnInstance(
+            () -> FailureDetector.instance.isAlive(InetAddressAndPort.getByAddressOverrideDefaults(
+                address.getAddress(), address.getPort()))) == isAlive);
     }
 
     /** The rows that the index finds, with the writes acknowledged before. */

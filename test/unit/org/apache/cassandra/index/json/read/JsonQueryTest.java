@@ -472,7 +472,7 @@ public class JsonQueryTest extends CQLTester
             pressure(mark);
             assertThatThrownBy(() -> executeNet("INSERT INTO %s (k, doc) VALUES (2, '{}')"))
             .isInstanceOf(com.datastax.driver.core.exceptions.OverloadedException.class)
-            .hasMessageContaining("is overloaded or has failed on more than half of the replicas");
+            .hasMessageContaining("is overloaded, has failed or is down on more than half of the replicas");
             int key = 10;
             for (Config.PaxosVariant paxos : List.of(Config.PaxosVariant.v1, Config.PaxosVariant.v2))
             {
