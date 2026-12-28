@@ -885,11 +885,12 @@ public class LiveShardsFailureTest extends CQLTester
                   .until(() -> CompactionManager.instance.active.getTableOperations().isEmpty());
     }
 
-    /** The streams of a node that leaves or moves. */
+    /** The streams of a node that leaves or moves, and those of {@code nodetool rebuild}. */
     private static final Set<StreamOperation> BY_RANGE = Set.of(StreamOperation.DECOMMISSION,
                                                                 StreamOperation.REGION_DECOMMISSION,
                                                                 StreamOperation.RESTORE_REPLICA_COUNT,
-                                                                StreamOperation.RELOCATION);
+                                                                StreamOperation.RELOCATION,
+                                                                StreamOperation.REBUILD);
 
     private static TokenIntervals unbuilt(JsonIndex index)
     {
@@ -913,7 +914,8 @@ public class LiveShardsFailureTest extends CQLTester
 
     /**
      * The index refuses its queries from the commit of a stream or an import until it has built its sstables, except
-     * those of a small repair, and those of a node that leaves or moves, whose tokens alone are not indexed.
+     * those of a small repair, and those of a node that leaves or moves or of {@code nodetool rebuild}, whose tokens
+     * alone are not indexed.
      */
     @Test
     public void testStatusWhileStreamedSSTablesAreBuilt() throws Throwable
@@ -934,9 +936,7 @@ public class LiveShardsFailureTest extends CQLTester
                 boolean isByRange = stream != null && BY_RANGE.contains(stream);
                 Index.Status expected = isRepair || isByRange ? Index.Status.BUILD_SUCCEEDED
                                                               : Index.Status.FULL_REBUILD_STARTED;
-                // the index refuses the queries of a rebuild anyway
-                TokenIntervals refused = isByRange || stream == StreamOperation.REBUILD ? tokens(sstables)
-                                                                                        : TokenIntervals.NONE;
+                TokenIntervals refused = isByRange ? tokens(sstables) : TokenIntervals.NONE;
                 TokenIntervals incomplete = isRepair ? tokens(sstables) : TokenIntervals.NONE;
                 table.getTracker().removeUnsafe(sstables);
                 if (stream != null)
@@ -1789,6 +1789,8 @@ public class LiveShardsFailureTest extends CQLTester
                 held.awaitHit();
                 add(stream, old);
                 awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+                // the status does not wait for the rows of a rebuild
+                awaitNothingUnbuilt((JsonIndex) table.indexManager.getIndexByName("docs"));
                 assertThat(execute("SELECT k FROM %s").size()).isEqualTo(5);
                 // the history of the compactions has the columns of the mode that the node started with
                 DatabaseDescriptor.setStorageCompatibilityMode(mode);

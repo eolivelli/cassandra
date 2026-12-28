@@ -1015,10 +1015,9 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   the rest.
 
 - **For now** the only ranges reported are those that a node received because another one left or
-  moved, not indexed until they are built, also those of a `nodetool rebuild`, during which the node refuses every query
-  anyway, and those of a small repair, incomplete until then. For a first build, a
-  restart and any other stream or import the index of the node is building, so not queryable, until its rows are built
-  ([section 9.1](05-BUILDS-LIFECYCLE.md)).
+  moved, or by `nodetool rebuild`, not indexed until they are built, and those of a small repair, incomplete until
+  then. For a first build, a restart and any other stream or import the index of the node is building, so not queryable,
+  until its rows are built ([section 9.1](05-BUILDS-LIFECYCLE.md)).
 
 **Remembered ranges.** A coordinator remembers the ranges reported by each peer, with their kind, intersected with
 the ranges it asked of that peer (a report may be wider, section 10.3), for `range_status_ttl` (default 10 s), in the JSON index group of the table; at most 10,000 ranges per table, the oldest

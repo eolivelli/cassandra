@@ -100,11 +100,11 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * writes that took no indexer before have ended, which a scheduled poll checks, and the table then has no sstable and
  * no memtable with a row, or a build has read its rows; after a truncate, the same. An sstable that the table gets
  * other than by a flush, as streaming and imports give, makes it building again until its rows are built, unless a
- * small repair streams it, or a node that leaves or moves: only the tokens of such an sstable are then reported as not
- * indexed by the reads (see {@link SSTableRecords}). A shard that fails or a write dropped without being indexed
- * makes it failed. A change of the schema of the table keeps what the index reports, unless another index gets the
- * documents: the index then closes its shards and deletes their files as at a drop, as it takes no write from then on,
- * and opens again, empty, when a later change gives it the documents back.
+ * small repair streams it, a node that leaves or moves, or {@code nodetool rebuild}: only the tokens of such an
+ * sstable are then reported as not indexed by the reads (see {@link SSTableRecords}). A shard that fails or a write
+ * dropped without being indexed makes it failed. A change of the schema of the table keeps what the index reports,
+ * unless another index gets the documents: the index then closes its shards and deletes their files as at a drop, as it
+ * takes no write from then on, and opens again, empty, when a later change gives it the documents back.
  * <p>
  * An inert index, outside a running node, registers and does nothing else: it opens nothing, starts nothing, listens
  * to nothing, reports nothing and deletes nothing.
@@ -786,17 +786,12 @@ public final class IndexLifecycle
     }
 
     /**
-     * After the end of these the other replicas of the ranges that a node receives are those that had them before, with
-     * their rows indexed: at most one replica of each range is new, but for a move in a small cluster. For the streams
-     * of a bootstrap or a rebuild a node receives all its ranges at once, and an import or a bulk load writes to every
-     * replica.
+     * Those that give the node ranges of others, but for a bootstrap, by which it receives all its ranges at once: the
+     * replicas that had the ranges before have their rows indexed. An import or a bulk load writes to every replica.
      */
     private static boolean isRefusedByRange(@Nullable StreamOperation stream)
     {
-        return stream == StreamOperation.DECOMMISSION
-               || stream == StreamOperation.REGION_DECOMMISSION
-               || stream == StreamOperation.RESTORE_REPLICA_COUNT
-               || stream == StreamOperation.RELOCATION;
+        return ReceivedSSTables.kindOf(stream) == ReceivedSSTables.Kind.OWNERSHIP_CHANGE;
     }
 
     /** @see Index.Group#onTransactionAborted(TimeUUID) */

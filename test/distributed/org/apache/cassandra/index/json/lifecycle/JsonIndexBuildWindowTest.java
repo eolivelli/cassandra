@@ -36,6 +36,7 @@ import org.apache.cassandra.distributed.api.SimpleQueryResult;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.awaitility.Awaitility;
 
@@ -73,8 +74,13 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
 
     private static Cluster cluster(int nodes, int replicas) throws Exception
     {
+        return cluster(Cluster.build(nodes), "{'class': 'SimpleStrategy', 'replication_factor': " + replicas + '}');
+    }
+
+    private static Cluster cluster(Cluster.Builder builder, String replication) throws Exception
+    {
         Cluster cluster =
-            Cluster.build(nodes)
+            builder
                    .withConfig(config -> config.with(NETWORK, GOSSIP)
                                                .set("hinted_handoff_enabled", false)
                                                .set("storage_compatibility_mode", "NONE")
@@ -82,8 +88,7 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
                                                .set("json_index", Map.of("allow_create", true,
                                                                          "large_repair_percent", 100)))
                    .start();
-        cluster.schemaChange("CREATE KEYSPACE " + KEYSPACE + " WITH replication = {'class': 'SimpleStrategy', " +
-                             "'replication_factor': " + replicas + '}');
+        cluster.schemaChange("CREATE KEYSPACE " + KEYSPACE + " WITH replication = " + replication);
         cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, doc text) WITH read_repair = 'NONE'");
         cluster.schemaChange("CREATE CUSTOM INDEX docs_index ON " + TABLE + " (doc) USING 'JsonIndex' " +
                              "WITH OPTIONS = {'sort_paths': 'a'}");
@@ -277,6 +282,58 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
         }
     }
 
+    /**
+     * The nodes of a new datacenter that have all received their rows from another one refuse only the queries of the
+     * ranges that they have still to build, for which no replica of the datacenter is left. They receive one stream
+     * each, from one node: the build of a second one would start after the end of the first, which is held here.
+     */
+    @Test
+    public void testQueriesDuringTheBuildsOfANewDatacenter() throws Throwable
+    {
+        String replication = "{'class': 'NetworkTopologyStrategy', 'dc1': 1";
+        try (Cluster cluster = cluster(Cluster.build().withDC("dc1", 1).withDC("dc2", 2), replication + '}'))
+        {
+            Set<Integer> expected = new TreeSet<>();
+            for (int key = 0; key < 300; key++)
+            {
+                cluster.coordinator(1).execute(insert(key, 1, 10), ALL);
+                expected.add(key);
+            }
+            cluster.schemaChange("ALTER KEYSPACE " + KEYSPACE + " WITH replication = " + replication + ", 'dc2': 2}");
+            List<IInvokableInstance> added = List.of(cluster.get(2), cluster.get(3));
+            long bound = Long.MAX_VALUE;
+            for (IInvokableInstance node : added)
+            {
+                bound = Math.min(bound, holdLastShard(node, true));
+                node.nodetoolResult("rebuild", "--keyspace", KEYSPACE, "--", "dc1").asserts().success();
+            }
+            long lastBuilt = bound;
+            for (IInvokableInstance node : added)
+                Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> node.callOnInstance(() -> {
+                    TokenIntervals left = index().lifecycle().shards().notIndexed();
+                    return !left.intervals().isEmpty() && left.intervals().get(0).first() > lastBuilt;
+                }));
+
+            Set<Integer> built = keys(cluster.coordinator(1).execute("SELECT k FROM " + TABLE + " WHERE token(k) <= " +
+                                                                     lastBuilt, ALL));
+            assertThat(built).isNotEmpty().hasSizeLessThan(expected.size());
+            for (int coordinator : new int[]{ 2, 3 })
+            {
+                assertThat(keys(cluster.coordinator(coordinator).execute(QUERY + " AND token(k) <= " + lastBuilt,
+                                                                         LOCAL_QUORUM)))
+                .as("coordinator %s", coordinator).isEqualTo(built);
+                assertThatThrownBy(() -> cluster.coordinator(coordinator).execute(QUERY, LOCAL_QUORUM))
+                .satisfies(e -> assertThat(Throwables.getStackTraceAsString(e)).contains("INDEX_NOT_AVAILABLE"));
+            }
+            assertThat(keys(cluster.coordinator(1).execute(QUERY, LOCAL_QUORUM))).isEqualTo(expected);
+
+            for (IInvokableInstance node : added)
+                holdLastShard(node, false);
+            Awaitility.await().atMost(3, TimeUnit.MINUTES).ignoreExceptions()
+                      .until(() -> keys(cluster.coordinator(2).execute(QUERY, LOCAL_QUORUM)).equals(expected));
+        }
+    }
+
     /** A node that crashes before the end of a build has every row in its index once it has started again. */
     @Test
     public void testCrashBeforeTheEndOfABuild() throws Throwable
@@ -327,6 +384,26 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
         node.runOnInstance(() -> {
             for (ShardQueue queue : index().lifecycle().shards().queues().queues())
                 queue.setPressureFloor(hold ? 100 : 0);
+        });
+    }
+
+    /**
+     * The builds of the last shard of a node wait while it is under pressure.
+     *
+     * @return the last token of the other shards
+     */
+    private static long holdLastShard(IInvokableInstance node, boolean hold)
+    {
+        return node.callOnInstance(() -> {
+            for (ShardQueue queue : index().lifecycle().shards().queues().queues())
+            {
+                if (queue.slice().right.isMinimum())
+                {
+                    queue.setPressureFloor(hold ? 100 : 0);
+                    return queue.slice().left.getLongValue();
+                }
+            }
+            throw new IllegalStateException();
         });
     }
 

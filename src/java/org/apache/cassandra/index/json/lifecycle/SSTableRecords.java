@@ -85,8 +85,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * emptied before (see {@link #emptied}) ends those too.
  * <p>
  * The queries take from here the tokens for which the index lacks rows, see {@link #reported}: those pending for a
- * stream of a node that leaves or moves, and those of a repair. The rows of a range to check are there once a build
- * of the whole table has read them that began when the table had the sstable already: it is reported until then only.
+ * stream of a node that leaves or moves or of {@code nodetool rebuild}, and those of a repair. The rows of a range to
+ * check are there once a build of the whole table has read them that began when the table had the sstable already: it
+ * is reported until then only.
  * <p>
  * The operation waits for its record at most {@code flush_wait_timeout}, after the reads that make the one of received
  * sstables, which have a limit of their own. It goes on without it: a record that a crash loses is work for the next
