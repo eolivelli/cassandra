@@ -59,10 +59,19 @@ public final class FlushBudget
      */
     public long shardsDeadline()
     {
-        long shards = Math.max(0, totalNanos - RECORD_NANOS);
+        long shards = longestShardsNanos(totalNanos);
         if (!longWait)
             shards = Math.min(shards, totalNanos / 3 + SHORT_WAIT_EXTRA_NANOS);
         return start + shards;
+    }
+
+    /**
+     * @param totalNanos {@code flush_wait_timeout}
+     * @return the longest that a flush waits for the shards
+     */
+    static long longestShardsNanos(long totalNanos)
+    {
+        return Math.max(0, totalNanos - RECORD_NANOS);
     }
 
     /**

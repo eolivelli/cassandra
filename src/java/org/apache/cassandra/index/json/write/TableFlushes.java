@@ -62,7 +62,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * For a shard that is not done when the wait ends, but for the close of the shards, the record of the flush says that
  * its sstables are to be built (see {@link ShardQueue#notCommitted}): what the shard holds of E stays queued, and its
  * commit, if running, goes on. The next flushes do the same, without a wait, until a commit that started after the wait
- * ended leaves nothing it applied uncommitted.
+ * ended leaves nothing it applied uncommitted and the shard is no longer full by the time that it needs. A flush does
+ * the same at once with a shard that needs more time to apply what it holds than the flush can wait.
  * <p>
  * A shard of a stalled data directory gets a gap at once (see {@link ShardQueue#gap}), which drops what it holds of E;
  * a flush that waits stops waiting for the shards of a directory when it stalls. When the task fails, every shard that
@@ -169,20 +170,28 @@ public final class TableFlushes
         Set<ShardFlush> settled = Collections.newSetFromMap(new IdentityHashMap<>());
         try
         {
+            long deadline = budget.shardsDeadline();
             for (ShardFlush shard : shards)
             {
                 shard.queue.flushing(epoch);
                 if (shard.queue.hasFailed())
                     continue;
-                if (shard.expired)
+                if (shard.isLeftOut())
                 {
-                    notCommitted(shard, epoch, "it did not commit since an earlier flush stopped waiting for it");
+                    notCommitted(shard, epoch, "an earlier flush stopped waiting for it, and since then it did not " +
+                                               "commit or is still full");
                     settled.add(shard);
                     shard.requestCommit();
                 }
                 else if (node.isStalled(shard.queue.dataDirectory()))
                 {
                     gap(shard, epoch, "its data directory is stalled");
+                    settled.add(shard);
+                }
+                else if (shard.queue.workNanos() > deadline - node.now())
+                {
+                    leaveOut(shard, epoch, "it needs " + TimeUnit.NANOSECONDS.toSeconds(shard.queue.workNanos()) +
+                                           " s to apply what it holds, more than the flush can wait");
                     settled.add(shard);
                 }
                 else
@@ -192,7 +201,6 @@ public final class TableFlushes
             }
 
             boolean replay = node.isCommitLogReplay();
-            long deadline = budget.shardsDeadline();
             long parkedSince = Long.MAX_VALUE;
             while (true)
             {
@@ -270,13 +278,19 @@ public final class TableFlushes
     {
         for (Waiting shard : waiting)
         {
-            shard.shard.expire();
-            notCommitted(shard.shard, epoch, "the wait for it ended: " + reason);
+            leaveOut(shard.shard, epoch, "the wait for it ended: " + reason);
             settled.add(shard.shard);
-            // a commit that runs now started before the expiry: the next one ends it
-            shard.shard.requestCommit();
         }
         waiting.clear();
+    }
+
+    /** The flush does not wait for the shard, nor do the next ones until it has recovered. */
+    private void leaveOut(ShardFlush shard, long epoch, String reason)
+    {
+        shard.expire();
+        notCommitted(shard, epoch, reason);
+        // a commit that runs now started before the expiry: the next one ends it
+        shard.requestCommit();
     }
 
     /**
@@ -550,11 +564,13 @@ public final class TableFlushes
     private final class ShardFlush
     {
         final ShardQueue queue;
+        /** Whether a flush stopped waiting for the shard, and it has not recovered since. Guarded by the flushes. */
+        boolean expired;
         /**
-         * Set when a wait for the shard ended before it was done, cleared when a commit that started later leaves
-         * nothing applied before it uncommitted. Written under the flushes.
+         * Whether a commit that started after it last expired left nothing applied before it uncommitted. Guarded by
+         * the flushes.
          */
-        volatile boolean expired;
+        boolean committedSince;
         /** Guarded by the flushes. */
         boolean commitRunning;
         /** Guarded by the flushes. */
@@ -574,7 +590,22 @@ public final class TableFlushes
             synchronized (TableFlushes.this)
             {
                 expired = true;
+                committedSince = false;
                 expiredAfter = commitsStarted;
+            }
+        }
+
+        /**
+         * @return whether the shard is not waited for: since a flush stopped waiting for it, it has not committed, or
+         * it is full by the time that it needs
+         */
+        boolean isLeftOut()
+        {
+            synchronized (TableFlushes.this)
+            {
+                if (expired && committedSince && !queue.isFullByTime())
+                    expired = false;
+                return expired;
             }
         }
 
@@ -670,7 +701,7 @@ public final class TableFlushes
             synchronized (TableFlushes.this)
             {
                 if (caughtUp && started > expiredAfter)
-                    expired = false;
+                    committedSince = true;
                 again = commitAgain && !closed && failure == null;
                 if (!again)
                 {

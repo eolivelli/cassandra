@@ -28,8 +28,9 @@ package org.apache.cassandra.index.json.write;
  * otherwise.</li>
  * </ul>
  * The shard is {@link #isFull() full} at 100 on the first or the third term, on the second when it holds more than
- * the average of the node, or when its merge backlog makes it count as full. Live entries of a full shard are dropped,
- * but those of the writes admitted before it was full, which only the merge backlog drops.
+ * the average of the node, or when its merge backlog makes it count as full. A shard that is full for its time takes
+ * the live entries that find room until it needs as long as a flush waits for it, see
+ * {@link ShardQueue#isOverCeiling}; one that is full for its merge backlog drops them.
  */
 public final class Pressure
 {
@@ -60,7 +61,7 @@ public final class Pressure
         return Math.max(Math.max(drain, node), Math.max(space, backlog));
     }
 
-    /** @return whether the live entries of the shard are dropped, but those admitted before */
+    /** @return whether the replay of the commit log and the builds wait for the shard */
     public boolean isFull()
     {
         return drain >= 100 || space >= 100 || (node >= 100 && aboveAverage) || backlogFull;

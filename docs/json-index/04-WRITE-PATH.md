@@ -207,7 +207,7 @@ shard until the stall ends.
 The second and the fourth term are measured once a second by the indexer pool, with the statistics of the shards; the
 first and the third are kept ready by the threads that change them. A write reads them all without a lock.
 
-The queue is **full** at 100% on the first or the third term, or on the second for the shards that hold more than the
+A shard is **full** at 100% on the first or the third term, or on the second for the shards that hold more than the
 average of it. A serving shard also **counts as full** when its merge backlog passes 3 × the effective backlog limit,
 until it is back under 1.5 times. Admission does not protect one slow replica, or a remote datacenter, and without this
 limit their segments, and the files they map, would grow until the node has no mapping left for its sstables.
@@ -239,23 +239,25 @@ merge policy allows.
   node then reports `ShardLimitReached`, and logs a warning at startup.
 - The metric `MergeBacklogLimit` gives the value. Section 6.7 has it for the reference nodes.
 
-**A write that this node admitted is not dropped for the estimated time.** The estimate can double while a write is on
-its way to the queue, after two slow batches in a row. So a client write or the commit of an LWT that this node
-coordinates, and that got its room in `queue_space` before the commit log, is queued although its shard is full by time
-since.
+**A live write that has its room is queued until its shard needs as long as a flush waits for it.** That is the
+**ceiling**: `flush_wait_timeout` less the 5 seconds of the record (section 6.5), 25 seconds or 250% of the pressure
+limit by default, on the first term, or on the second for the shards that hold more than the average. It follows the
+setting. Over it, the write is dropped with a gap; `EntriesDroppedOverCeiling` counts these, and the reason of the
+failed index gives their number.
 
-- **It is still dropped** without that room, as a large document can be (`max_document_bytes`), when the merge backlog
-  of the shard is full, when the shard has failed or closed, and when the shard has a gap for its memtable, which any
-  write of another node that is dropped opens.
-- **The writes that come after the refusals began** are those admitted before: the ones that the node executes, those
-  that wait in the mutation stage, and every row of a batch. This holds when the coordinator is the only replica of the
-  key in its datacenter. With two or more, nothing is refused as long as only the pressure of the coordinator counts, so
-  the writes go on, and only `queue_space` bounds what a slow shard holds.
-- With `skip_validation` nothing is admitted, and the estimate drops these writes as the others.
+- **One ceiling for all of them**: client writes, whichever node or datacenter coordinates them, Paxos commits, hints,
+  the batchlog, read repair and refresh entries. A gap drops every write of its memtable, so a lower ceiling for some,
+  such as hints, would lose the others too.
+- **Why above 100%**: the estimate can double after two slow batches in a row, while admitted writes are on their way;
+  and with several replicas the writes go on although one of them is slow. What is queued is late, not lost.
+- **Why there is one**: beyond it no flush could wait for the shard, and a slow replica would answer queries from an
+  index that is minutes old.
+- **It is also dropped** without room in its space (`queue_space`, or `refresh_queue_space` for a refresh entry), as a
+  large document can be (`max_document_bytes`), when the merge backlog of the shard is full, when the shard has failed
+  or closed, and when it has a gap for the memtable of the write.
 
-The other live entries of a full shard are lost to it: write entries are dropped with a gap, refresh entries as for a
-full space.
-Once what is already queued has been applied, no new segment is made until the merges have caught up.
+A shard whose merge backlog is full drops every live entry: once what is queued has been applied, no new segment is made
+until the merges have caught up.
 
 - **Builds stop earlier.** Builds into the shard, the other tasks inside `build_queue_space` and the replacements of the
   purge pass wait while the backlog is above the effective limit, or the shard is full. Admission closes only at 1.5
@@ -288,8 +290,8 @@ never creates a hint.
 | Write | Shard under pressure |
 | :--- | :--- |
 | Client write, **on its coordinator**, in `Index.validate` | refused with `OverloadedException` when **more than half of the key's replicas in the coordinator's datacenter** are at or above `admission_high_mark` (default 60%): nothing is persisted on any replica, nothing is hinted, the client backs off |
-| Commit log replay (`FOR_COMMITLOG_REPLAY`) | waits for space while the shard makes progress: nothing else uses the mutation stage then. It waits too while the shard is full by the time it needs, so what a flush finds queued fits in its wait; only the merge backlog drops an entry that has its room. The writes of a table get their space in the order in which they asked, so small ones do not hold up a large one for ever. When a directory the shard needs is stalled (below), or when the shard has applied nothing for `flush_wait_timeout`, measured per shard and not per entry, the entry is dropped and marks a gap, as for any other write: a stuck index disk does not stop the node from starting. Another shard of the table that is stuck gets a gap for the epochs it holds, which gives its space to the writes of the healthy shards |
-| Every other write that reaches a replica: client writes, hints, batchlog, read repair, Paxos commits, streams through the write path | applied, and never waits. When the queue is full the entry is dropped and the shard has a **gap** (section 6.5), but for a write that this node admitted and that has its room, which the estimated time does not drop (above) |
+| Commit log replay (`FOR_COMMITLOG_REPLAY`) | waits for space while the shard makes progress: nothing else uses the mutation stage then. It waits too while the shard is full by the time it needs, so what a flush finds queued fits in its wait; only the merge backlog drops an entry that has its room, whatever the ceiling of the live writes. The writes of a table get their space in the order in which they asked, so small ones do not hold up a large one for ever. When a directory the shard needs is stalled (below), or when the shard has applied nothing for `flush_wait_timeout`, measured per shard and not per entry, the entry is dropped and marks a gap, as for any other write: a stuck index disk does not stop the node from starting. Another shard of the table that is stuck gets a gap for the epochs it holds, which gives its space to the writes of the healthy shards |
+| Every other write that reaches a replica: client writes, hints, batchlog, read repair, Paxos commits, streams through the write path | applied, and never waits. Without room, or over the ceiling (above), the entry is dropped and the shard has a **gap** (section 6.5) |
 
 - **When it is tested.** A statement or a batch calls `Index.validate` before its first message, a logged batch before
   its batchlog write. An LWT calls it inside the Paxos round, after the prepare and the read and **before the
@@ -862,8 +864,12 @@ parked write does not end the wait of a flush.
 
 - **The index task never throws, and the hook never fails the flush.**
 - **It does not hold the flush threads for a stuck disk.**
-  - A shard that expired in an earlier flush is not waited for until a commit that started after the expiry leaves
-    nothing it had applied uncommitted: the flush leaves it out at once. Nor is any shard of a stalled directory
+  - A shard that needs more time to apply what it holds than the flush can wait is left out at once, without a wait:
+    what it holds stays queued. The estimate is that of the first term of the pressure, for one indexer thread, taken
+    when the flush starts.
+  - A shard that a flush left out is not waited for by the next ones until a commit that started since then leaves
+    nothing it had applied uncommitted **and** the shard is back under 100%. So a table that stays slow does not hold a
+    flush thread again at each of its flushes. Nor is any shard of a stalled directory
     (section 6.3), whatever the table: it gets its gap at once. The end of the wait asks for that commit, which runs
     after the commit that may be running, so one slow commit is left out by few flushes. A commit that has nothing to
     write is no progress of its directory. A flush that is already waiting stops waiting for the shards of a directory
@@ -877,6 +883,10 @@ parked write does not end the wait of a flush.
     1 writer, which waits up to 25 seconds, with the startup warning. The short wait is shorter than the long one only
     above a `flush_wait_timeout` of 22.5 seconds: at its least value, 15 seconds, both are 10 seconds. Either way a
     flush thread waits for the index at most `flush_wait_timeout`, the record included.
+  - **Limit: with one flush writer the flushes of the other tables, those without an index too, can wait up to
+    `flush_wait_timeout` (30 seconds) behind a slow table**: 25 seconds for its shards and 5 for the record. It happens
+    once: the flushes after it leave the slow shards out at once, until they have recovered. A write parked for memtable
+    space ends the wait for the shards sooner, 500 ms later, once the sstables of the flush are written.
 - **What it costs other tables.** Every flush of an indexed table holds its flush thread while the queues drain and the
   shards commit: an estimated 2 to 5 seconds for 8 to 26 shards on 8 commit threads. With `memtable_flush_writers` at
   1, **the default with more than one data directory**, every other table of the node waits behind it, about 10 seconds
@@ -1012,7 +1022,7 @@ clean.
 | :--- | :--- |
 | Invalid JSON, a document over a limit | rejected by `Index.validate` on the coordinator. A document that reaches the indexer anyway is indexed as [section 4.5](02-DOCUMENT-MODEL.md) says (invalid JSON: system fields only, no `_doc`) |
 | The document of a row cannot be made (an unexpected exception, not an `Error`), or Lucene rejects it without closing the writer | a **rejected document** is indexed for the key: the system fields, with its own version and epoch, and `_recheck` (and `_vord` −1 when a vector index exists). It is not a placeholder: no `_reindex`, no refresh, not counted with them. The ordinary rules apply to the next write |
-| The indexers or a commit are **slow** | nothing fails: coordinators refuse client writes when a majority of the local replicas is slow, a full queue or an expired flush leaves a gap (sections 6.3, 6.5) |
+| The indexers or a commit are **slow** | nothing fails: coordinators refuse client writes when a majority of the local replicas is slow, a write without room or over the ceiling of its shard leaves a gap, and a flush leaves out the shard that it cannot wait for (sections 6.3, 6.5) |
 | Tragic `IndexWriter` event, a failed commit or merge, corruption found by a search, a thread without progress for `shard_stall_timeout`, the document limit of a shard | the **shard** is failed |
 | Low disk space | below |
 | I/O error on the index files | the shard is failed; a real disk error also goes to the disk failure policy. A checksum or format error in an index file does not |
@@ -1162,9 +1172,9 @@ for SAI, which has one indexed text column of 65,536 values:
 - **Entries were dropped in 9 of the 10 saturated runs of the index**, the shorter ones of the profile included, and
   the index then refused its queries. Two batches slow in a row, such as those in which Lucene writes out a segment,
   double the estimated time of an entry: a shard held at `admission_high_mark` (60%) passed 100% with no new write, and
-  dropped a write that its coordinator had admitted. Such a write is queued since (section 6.3). Three saturated runs
-  of 10 minutes were repeated: the two of 1 KB dropped nothing, although the pressure reached 118% in one, and the index
-  counted every write accepted.
+  dropped a write that its coordinator had admitted. Such a write is queued since, up to the ceiling (section 6.3).
+  Three saturated runs of 10 minutes were repeated: the two of 1 KB dropped nothing, although the pressure reached 118%
+  in one, and the index counted every write accepted.
 - **A slow commit no longer makes the index fail.** The first repeated run of 4 KB dropped 18,882 entries. A commit
   syncs the files of the shard on the disk that the compactions use too; flushes waited 7 to 8 s, the longest 25 s,
   which is all they may, and each dropped then what the shards held. Since then a flush that stops waiting leaves the

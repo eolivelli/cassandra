@@ -80,6 +80,7 @@ public class JsonIndexMetricsTest extends CQLTester
      */
     private static final Set<String> TABLE_METRICS = Set.of("BuildFailures",
                                                             "EntriesDropped",
+                                                            "EntriesDroppedOverCeiling",
                                                             "FailedShards",
                                                             "FlushWaitsExpired",
                                                             "Gaps",
@@ -420,7 +421,8 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("IncompleteRanges", 17L),
                                                      Map.entry("RowsReadByBuilds", 13L),
                                                      Map.entry("StartupRebuilds", 14L),
-                                                     Map.entry("Placeholders", 15L));
+                                                     Map.entry("Placeholders", 15L),
+                                                     Map.entry("EntriesDroppedOverCeiling", 17L));
             for (String name : values.keySet())
                 assertThat(gauge(name, "values")).as(name).isZero();
             open.set(new FixedValues());
@@ -481,7 +483,7 @@ public class JsonIndexMetricsTest extends CQLTester
         PartitionUpdate.SimpleBuilder update = PartitionUpdate.simpleBuilder(getCurrentColumnFamilyStore().metadata(),
                                                                              1);
         update.row().add("doc", Strings.repeat("x", length));
-        Index.PreparedWrite prepared = index.writes().prepareWrite(update.build(), WriteOptions.DEFAULT, null);
+        Index.PreparedWrite prepared = index.writes().prepareWrite(update.build(), WriteOptions.DEFAULT);
         assertThat(gauge("QueueUsedPercent", table)).isEqualTo(index.lifecycle().shards().queues().spaceFill())
                                                     .isBetween(5L, 50L);
         assertThat(gauge("QueueUsedPercent", null)).isBetween(5L, 50L);
@@ -523,6 +525,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public long droppedEntries()
         {
             return 4;
+        }
+
+        @Override
+        public long droppedOverCeiling()
+        {
+            return 17;
         }
 
         @Override

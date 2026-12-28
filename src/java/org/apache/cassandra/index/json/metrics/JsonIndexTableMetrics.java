@@ -41,6 +41,9 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
 
         long droppedEntries();
 
+        /** @return the dropped entries whose shard needed as long as a flush waits to apply what it held */
+        long droppedOverCeiling();
+
         /** @return the shards that have a gap */
         int shardsWithGaps();
 
@@ -94,6 +97,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         gauge("Pressure", open, Shards::pressure);
         gauge("RefreshLag", open, Shards::refreshLagMillis);
         gauge("EntriesDropped", open, Shards::droppedEntries);
+        gauge("EntriesDroppedOverCeiling", open, Shards::droppedOverCeiling);
         gauge("Gaps", open, Shards::shardsWithGaps);
         gauge("FlushWaitsExpired", open, Shards::expiredFlushWaits);
         gauge("RejectedDocuments", open, Shards::rejectedDocuments);

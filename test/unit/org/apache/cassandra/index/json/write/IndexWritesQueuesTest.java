@@ -147,33 +147,72 @@ public class IndexWritesQueuesTest extends CQLTester
         .isInstanceOf(IllegalStateException.class);
     }
 
-    /**
-     * The shard is full by time when the put of a write returns: that of a client of this node, which was admitted, is
-     * queued, and that of another node is dropped.
-     */
     @Test
-    public void testAdmittedWriteOfAShardThatIsFullSince() throws Throwable
+    public void testWriteOfAClientOfThisNode() throws Throwable
+    {
+        checkQueuedUpToTheCeiling(WriteOptions.DEFAULT, WriteOrigin.LOCAL);
+    }
+
+    @Test
+    public void testWriteOfAnotherCoordinator() throws Throwable
+    {
+        checkQueuedUpToTheCeiling(WriteOptions.DEFAULT, WriteOrigin.UNKNOWN);
+    }
+
+    @Test
+    public void testCommitOfAnLwt() throws Throwable
+    {
+        checkQueuedUpToTheCeiling(WriteOptions.FOR_PAXOS_COMMIT, WriteOrigin.UNKNOWN);
+    }
+
+    @Test
+    public void testHint() throws Throwable
+    {
+        checkQueuedUpToTheCeiling(WriteOptions.FOR_HINT_REPLAY, WriteOrigin.UNKNOWN);
+    }
+
+    @Test
+    public void testWriteOfTheBatchlog() throws Throwable
+    {
+        checkQueuedUpToTheCeiling(WriteOptions.FOR_BATCH_REPLAY, WriteOrigin.LOCAL);
+    }
+
+    @Test
+    public void testReadRepair() throws Throwable
+    {
+        checkQueuedUpToTheCeiling(WriteOptions.FOR_READ_REPAIR, WriteOrigin.UNKNOWN);
+    }
+
+    /**
+     * A write that has its room is queued until its shard needs as long as a flush waits, 25 seconds or 2.5 times the
+     * pressure limit by default; then it is dropped with a gap, which drops the one queued before it.
+     */
+    private void checkQueuedUpToTheCeiling(WriteOptions options, WriteOrigin origin) throws Throwable
     {
         JsonIndex index = index();
         ColumnFamilyStore table = getCurrentColumnFamilyStore();
         opened = new QueueFixture.OnTable(table, index, pool(), folder.getRoot().toPath());
-        PreparedEntry admitted = prepare(index, table, WriteOrigin.LOCAL);
-        PreparedEntry other = prepare(index, table, WriteOrigin.UNKNOWN);
-        opened.queue.setPressureFloor(100);
         Memtable memtable = table.getTracker().getView().getCurrentMemtable();
-        admitted.indexer(memtable).completed(true);
+        opened.queue.setPressureFloor(249);
+        prepare(index, table, options, origin).indexer(memtable).completed(true);
         assertThat(opened.queue.pending()).isEqualTo(1);
         assertThat(opened.queues.droppedEntries()).isZero();
 
-        // the gap drops the write that was queued too
-        other.indexer(memtable).completed(true);
+        PreparedEntry prepared = prepare(index, table, options, origin);
+        opened.queue.setPressureFloor(250);
+        prepared.indexer(memtable).completed(true);
         assertThat(opened.queue.pending()).isZero();
         assertThat(opened.queues.droppedEntries()).isEqualTo(2);
+        assertThat(opened.queues.droppedOverCeiling()).isEqualTo(1);
+        assertThat(opened.queues.failure())
+        .isEqualTo("2 writes of the table were dropped without being indexed, 1 of them because their shard had more " +
+                   "to index than a flush waits for, 1 of them because their shard misses other writes of the same " +
+                   "memtable");
     }
 
-    /** The shard misses other writes of the memtable, or takes none: a write that was admitted is dropped too. */
+    /** The shard misses other writes of the memtable, or takes none: the write is dropped. */
     @Test
-    public void testAdmittedWriteThatItsShardCannotTake() throws Throwable
+    public void testWriteThatItsShardCannotTake() throws Throwable
     {
         JsonIndex index = index();
         ColumnFamilyStore table = getCurrentColumnFamilyStore();
@@ -181,23 +220,24 @@ public class IndexWritesQueuesTest extends CQLTester
         Memtable memtable = table.getTracker().getView().getCurrentMemtable();
         opened.queue.gap(opened.queues.epochOf(memtable));
         assertThat(opened.queues.failure()).isNull();
-        prepare(index, table, WriteOrigin.LOCAL).indexer(memtable).completed(true);
+        prepare(index, table, WriteOptions.DEFAULT, WriteOrigin.LOCAL).indexer(memtable).completed(true);
         assertThat(opened.queue.pending()).isZero();
         assertThat(opened.queues.droppedByGaps()).isEqualTo(1);
         assertThat(opened.queues.failure()).startsWith("1 writes of the table were dropped");
 
         opened.queue.fail(new IllegalStateException("broken"));
-        prepare(index, table, WriteOrigin.LOCAL).indexer(memtable).completed(true);
+        prepare(index, table, WriteOptions.DEFAULT, WriteOrigin.LOCAL).indexer(memtable).completed(true);
         assertThat(opened.queue.pending()).isZero();
         assertThat(opened.queues.droppedEntries()).isEqualTo(2);
         assertThat(opened.queues.failure()).endsWith("broken");
     }
 
-    private static PreparedEntry prepare(JsonIndex index, ColumnFamilyStore table, WriteOrigin origin)
+    private static PreparedEntry prepare(JsonIndex index, ColumnFamilyStore table, WriteOptions options,
+                                         WriteOrigin origin)
     {
         PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(table.metadata(), 1).timestamp(1);
         builder.row().add("doc", "{\"a\":1}");
-        return (PreparedEntry) index.writes().prepareWrite(builder.build(), WriteOptions.DEFAULT, origin);
+        return (PreparedEntry) index.prepareWrite(builder.build(), options, origin);
     }
 
     /**
@@ -214,7 +254,7 @@ public class IndexWritesQueuesTest extends CQLTester
         PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(table.metadata(), 1).timestamp(1);
         builder.row().add("doc", "{\"a\":1}");
         PartitionUpdate update = builder.build();
-        PreparedEntry prepared = (PreparedEntry) index.writes().prepareWrite(update, null, null);
+        PreparedEntry prepared = (PreparedEntry) index.writes().prepareWrite(update, null);
         assertThat(prepared.isReserved()).isTrue();
         assertThat(QueueSpace.writes().used()).isGreaterThan(used);
 

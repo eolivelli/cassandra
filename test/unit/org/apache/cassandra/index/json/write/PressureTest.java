@@ -57,8 +57,8 @@ import static org.awaitility.Awaitility.await;
 public class PressureTest
 {
     private static final long NO_TARGET = Long.MAX_VALUE;
-    /** A third of it, the bound of the time to apply what a shard holds, is one second. */
-    private static final long FLUSH_WAIT_NANOS = TimeUnit.SECONDS.toNanos(3);
+    /** A third of it, the bound of the time to apply what a shard holds, is ten seconds. */
+    private static final long FLUSH_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder();
@@ -94,10 +94,10 @@ public class PressureTest
         return first;
     }
 
-    /** Makes the shard measure 1 ms per live entry. */
-    private void serviceOfOneMillisecond(ShardQueue queue)
+    /** Makes the shard measure 10 ms per live entry. */
+    private void serviceOfTenMilliseconds(ShardQueue queue)
     {
-        serviceOf(queue, TimeUnit.MILLISECONDS.toNanos(1));
+        serviceOf(queue, TimeUnit.MILLISECONDS.toNanos(10));
     }
 
     /** Makes the shard, which has measured no live entry, measure this time for each. */
@@ -139,15 +139,16 @@ public class PressureTest
 
     /**
      * The first term is the time one indexer thread needs to apply what the shard holds, from the service time it
-     * measured, over a third of {@code flush_wait_timeout}; at 100% the shard drops its live entries, with a gap of
-     * their epoch, and the refresh entries, with a gap of the epoch of their write.
+     * measured, over a third of {@code flush_wait_timeout}; at 100% the shard is full. It takes its live
+     * entries until that time is as long as a flush waits, then drops them with a gap of their epoch, and the refresh
+     * entries with a gap of the epoch of their write.
      */
     @Test
     public void testTimeToApplyWhatTheShardHolds() throws Exception
     {
         QueueFixture.Shard shard = open(1, ShardRole.SERVING);
         ShardQueue queue = shard.queue;
-        serviceOfOneMillisecond(queue);
+        serviceOfTenMilliseconds(queue);
         offer(shard, 500);
         Pressure pressure = queue.pressure();
         assertThat(pressure.drain).isEqualTo(50);
@@ -157,6 +158,10 @@ public class PressureTest
         offer(shard, 500);
         assertThat(queue.pressure().drain).isEqualTo(100);
         assertThat(queue.pressure().isFull()).isTrue();
+        offer(shard, 1499);
+        assertThat(queue.pressure().drain).isEqualTo(249);
+        assertThat(queue.dropsLiveEntries()).isFalse();
+        offer(shard, 1);
         assertThat(queue.dropsLiveEntries()).isTrue();
         long queued = queue.pending();
         int key = shard.key(100_000);
@@ -167,57 +172,108 @@ public class PressureTest
         fixture.table.enqueueRefresh(decorated(shard.key(key + 2)), 0);
         assertThat(queue.pending()).isEqualTo(queued);
         assertThat(fixture.table.droppedEntries()).isEqualTo(3);
+        assertThat(fixture.table.droppedOverCeiling()).isEqualTo(3);
         assertThat(queue.hasGap(7)).isTrue();
         assertThat(queue.hasGap(8)).isTrue();
         assertThat(fixture.refreshes.used()).isZero();
     }
 
     /**
-     * The estimate of the time of an entry doubles after two slow batches in a row, while a write that was admitted and
-     * charged is on its way to the queue: it is queued although the shard is full by time now, without a gap. A write
-     * that was not admitted here is dropped, and so is one that finds the merge backlog full.
+     * The estimate of the time of an entry doubles after two slow batches in a row, while a write that got its room is
+     * on its way to the queue: it is queued although the shard is full by time now, without a gap. One that finds the
+     * merge backlog full is dropped.
      */
     @Test
-    public void testAdmittedWriteIsQueuedAfterTheEstimateDoubles() throws Exception
+    public void testWriteIsQueuedAfterTheEstimateDoubles() throws Exception
     {
         QueueFixture.Shard shard = open(1, ShardRole.SERVING);
         ShardQueue queue = shard.queue;
-        serviceOfOneMillisecond(queue);
+        serviceOfTenMilliseconds(queue);
         offer(shard, 590);
         assertThat(queue.reportedPressure()).isEqualTo(59);
-        PreparedEntry admitted = prepare(shard, 1, true);
-        PreparedEntry other = prepare(shard, 2, false);
+        PreparedEntry prepared = prepare(shard, 1);
 
-        served(queue, 42, TimeUnit.SECONDS.toNanos(2));
-        served(queue, 42, TimeUnit.SECONDS.toNanos(2));
+        served(queue, 42, TimeUnit.SECONDS.toNanos(20));
+        served(queue, 42, TimeUnit.SECONDS.toNanos(20));
         assertThat(queue.pressure().drain).isGreaterThanOrEqualTo(100);
-        assertThat(queue.dropsLiveEntries()).isTrue();
         long queued = queue.pending();
-        complete(admitted, 5);
+        complete(prepared, 5);
         assertThat(queue.pending()).isEqualTo(queued + 1);
         assertThat(queue.hasGap(5)).isFalse();
         assertThat(fixture.table.droppedEntries()).isZero();
 
-        complete(other, 6);
-        assertThat(queue.pending()).isEqualTo(queued + 1);
-        assertThat(queue.hasGap(6)).isTrue();
-        assertThat(fixture.table.droppedEntries()).isEqualTo(1);
-
-        PreparedEntry late = prepare(shard, 3, true);
+        PreparedEntry late = prepare(shard, 2);
         shard.statistics = statistics(1000, 1000, 0);
         measure();
         assertThat(queue.isBacklogFull()).isTrue();
         complete(late, 7);
         assertThat(queue.hasGap(7)).isTrue();
-        assertThat(fixture.table.droppedEntries()).isEqualTo(2);
+        assertThat(fixture.table.droppedEntries()).isEqualTo(1);
+        assertThat(fixture.table.droppedOverCeiling()).isZero();
     }
 
-    private PreparedEntry prepare(QueueFixture.Shard shard, int key, boolean admitted)
+    private PreparedEntry prepare(QueueFixture.Shard shard, int key)
     {
-        PreparedEntry prepared = fixture.table.prepare(QueueFixture.update(shard.key(100_000 * key), "{}", 1), false,
-                                                       admitted);
+        PreparedEntry prepared = fixture.table.prepare(QueueFixture.update(shard.key(100_000 * key), "{}", 1));
         assertThat(prepared.isReserved()).isTrue();
         return prepared;
+    }
+
+    /** The ceiling is the longest wait of a flush for the shards over a third of {@code flush_wait_timeout}. */
+    @Test
+    public void testCeilingFollowsTheFlushWait() throws Exception
+    {
+        ShardQueue queue = open(1, ShardRole.SERVING).queue;
+        checkCeiling(queue, 15, 200);
+        checkCeiling(queue, 30, 250);
+        checkCeiling(queue, 60, 275);
+    }
+
+    private void checkCeiling(ShardQueue queue, int flushWaitSeconds, int percent)
+    {
+        fixture.flushWaitNanos.set(TimeUnit.SECONDS.toNanos(flushWaitSeconds));
+        queue.setPressureFloor(percent - 1);
+        assertThat(queue.dropsLiveEntries()).as("%s s", flushWaitSeconds).isFalse();
+        queue.setPressureFloor(percent);
+        assertThat(queue.dropsLiveEntries()).as("%s s", flushWaitSeconds).isTrue();
+    }
+
+    /** A refresh entry is queued up to the ceiling too, also when the write that it stands for has its shard full. */
+    @Test
+    public void testRefreshEntryIsQueuedUpToTheCeiling() throws Exception
+    {
+        QueueFixture.Shard shard = open(1, ShardRole.SERVING);
+        shard.queue.setPressureFloor(249);
+        fixture.table.enqueueRefresh(decorated(shard.key(1)), 8);
+        assertThat(shard.queue.pending()).isEqualTo(1);
+        assertThat(fixture.table.droppedEntries()).isZero();
+        shard.queue.setPressureFloor(250);
+        fixture.table.enqueueRefresh(decorated(shard.key(1000)), 9);
+        assertThat(shard.queue.pending()).isEqualTo(1);
+        assertThat(shard.queue.hasGap(9)).isTrue();
+        assertThat(fixture.table.droppedOverCeiling()).isEqualTo(1);
+    }
+
+    /**
+     * When the node needs as long as a flush waits, the shards that hold more than the average are over their ceiling.
+     */
+    @Test
+    public void testCeilingOfTheNode() throws Exception
+    {
+        QueueFixture.Shard first = open(2, ShardRole.SERVING);
+        QueueFixture.Shard second = fixture.shards.get(1);
+        serviceOfTenMilliseconds(first.queue);
+        serviceOfTenMilliseconds(second.queue);
+        offer(first, 2000);
+        offer(second, 499);
+        measure();
+        assertThat(first.queue.pressure().node).isEqualTo(249);
+        assertThat(first.queue.dropsLiveEntries()).isFalse();
+        offer(second, 1);
+        measure();
+        assertThat(first.queue.pressure().node).isEqualTo(250);
+        assertThat(first.queue.dropsLiveEntries()).isTrue();
+        assertThat(second.queue.dropsLiveEntries()).isFalse();
     }
 
     /**
@@ -233,7 +289,7 @@ public class PressureTest
         fixture.table.enqueue(live(shard, 1, 6), false);
         assertThat(queue.pending()).isEqualTo(2);
 
-        queue.setPressureFloor(100);
+        queue.setPressureFloor(250);
         fixture.table.enqueue(live(shard, 2, 5), false);
         assertThat(queue.hasGap(5)).isTrue();
         assertThat(queue.hasGap(6)).isFalse();
@@ -260,14 +316,15 @@ public class PressureTest
         fixture.maxBacklogSegments.set(10);
         int limit = limitWithBacklog(shard, 10);
         queue.setPressureFloor(100);
-        assertThat(queue.dropsLiveEntries()).isTrue();
+        assertThat(queue.isFullByTime()).isTrue();
         CompletableFuture<PreparedEntry> waiting = CompletableFuture.supplyAsync(() -> prepareReplayed(shard, 0));
         await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.writes.waiting() == 1);
         assertThat(fixture.writes.used()).isZero();
         queue.setPressureFloor(0);
         PreparedEntry prepared = waiting.get(1, TimeUnit.MINUTES);
-        // full by time again since it got its room
-        queue.setPressureFloor(100);
+        // over the ceiling of the live writes since it got its room
+        queue.setPressureFloor(300);
+        assertThat(queue.dropsLiveEntries()).isTrue();
         complete(prepared, 5);
         queue.setPressureFloor(0);
         assertThat(queue.pending()).isEqualTo(1);
@@ -282,7 +339,7 @@ public class PressureTest
 
     private PreparedEntry prepareReplayed(QueueFixture.Shard shard, int key)
     {
-        return fixture.table.prepare(QueueFixture.update(shard.key(key * 1000), "{}", 1), true, false);
+        return fixture.table.prepare(QueueFixture.update(shard.key(key * 1000), "{}", 1), true);
     }
 
     private static void complete(PreparedEntry prepared, long epoch)
@@ -625,8 +682,8 @@ public class PressureTest
     {
         QueueFixture.Shard first = open(2, ShardRole.SERVING);
         QueueFixture.Shard second = fixture.shards.get(1);
-        serviceOfOneMillisecond(first.queue);
-        serviceOfOneMillisecond(second.queue);
+        serviceOfTenMilliseconds(first.queue);
+        serviceOfTenMilliseconds(second.queue);
         offer(first, 700);
         offer(second, 300);
         assertThat(first.queue.pressure().node).isZero();
@@ -638,8 +695,8 @@ public class PressureTest
         assertThat(busy.drain).isEqualTo(70);
         assertThat(busy.isFull()).isTrue();
         assertThat(quiet.isFull()).isFalse();
-        assertThat(first.queue.dropsLiveEntries()).isTrue();
-        assertThat(second.queue.dropsLiveEntries()).isFalse();
+        assertThat(first.queue.isFullByTime()).isTrue();
+        assertThat(second.queue.isFullByTime()).isFalse();
     }
 
     /** When the node is full by time and its shards hold the same, none holds more than the average. */
@@ -648,16 +705,16 @@ public class PressureTest
     {
         QueueFixture.Shard first = open(2, ShardRole.SERVING);
         QueueFixture.Shard second = fixture.shards.get(1);
-        serviceOfOneMillisecond(first.queue);
-        serviceOfOneMillisecond(second.queue);
+        serviceOfTenMilliseconds(first.queue);
+        serviceOfTenMilliseconds(second.queue);
         offer(first, 600);
         offer(second, 600);
         measure();
         assertThat(first.queue.pressure().node).isEqualTo(120);
-        assertThat(first.queue.dropsLiveEntries()).isFalse();
-        assertThat(second.queue.dropsLiveEntries()).isFalse();
+        assertThat(first.queue.isFullByTime()).isFalse();
+        assertThat(second.queue.isFullByTime()).isFalse();
         offer(second, 1);
-        assertThat(second.queue.dropsLiveEntries()).isTrue();
+        assertThat(second.queue.isFullByTime()).isTrue();
         assertThat(second.queue.pressure().isFull()).isTrue();
     }
 
@@ -673,7 +730,7 @@ public class PressureTest
         offer(second, 100);
         assertThat(second.queue.pressure().drain)
         .isEqualTo(Pressure.percent(100 * IndexerPool.UNMEASURED_SERVICE_NANOS, FLUSH_WAIT_NANOS / 3));
-        serviceOf(first.queue, TimeUnit.MILLISECONDS.toNanos(5));
+        serviceOf(first.queue, TimeUnit.MILLISECONDS.toNanos(50));
         measure();
         assertThat(second.queue.pressure().drain).isEqualTo(50);
     }

@@ -32,7 +32,6 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.WriteOptions;
-import org.apache.cassandra.db.WriteOrigin;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Cell;
@@ -327,10 +326,10 @@ public final class IndexWrites
      * @see Index#prepareWrite
      */
     @Nullable
-    public Index.PreparedWrite prepareWrite(PartitionUpdate update, WriteOptions options, WriteOrigin origin)
+    public Index.PreparedWrite prepareWrite(PartitionUpdate update, WriteOptions options)
     {
         TableQueues current = writableQueues();
-        return current == null ? null : current.prepare(update, waitsForRoom(options), isAdmitted(options, origin));
+        return current == null ? null : current.prepare(update, waitsForRoom(options));
     }
 
     /**
@@ -341,19 +340,6 @@ public final class IndexWrites
     static boolean waitsForRoom(WriteOptions options)
     {
         return options == WriteOptions.FOR_COMMITLOG_REPLAY;
-    }
-
-    /**
-     * @return whether the write has passed the admission of {@link #validate} on this node: that of a client, or the
-     * commit of an LWT, which this node coordinates. The others were not refused here, whatever the pressure. So count
-     * two kinds of writes of this node that nothing has admitted: the commit that ends the round of another
-     * coordinator, and what a trigger adds.
-     */
-    static boolean isAdmitted(WriteOptions options, @Nullable WriteOrigin origin)
-    {
-        return origin == WriteOrigin.LOCAL
-               && (options == WriteOptions.DEFAULT || options == WriteOptions.FOR_PAXOS_COMMIT)
-               && !DatabaseDescriptor.getRawConfig().json_index.skip_validation;
     }
 
     /** @see Index#abortWrite */

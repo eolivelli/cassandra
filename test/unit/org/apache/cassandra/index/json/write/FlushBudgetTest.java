@@ -42,6 +42,8 @@ public class FlushBudgetTest
         assertThat(new FlushBudget(START, seconds(15), false).shardsDeadline()).isEqualTo(START + seconds(10));
         // a long total: the short wait stays at a third plus 10 s
         assertThat(new FlushBudget(START, seconds(90), false).shardsDeadline()).isEqualTo(START + seconds(40));
+        // the longest wait of any flush
+        assertThat(FlushBudget.longestShardsNanos(seconds(30))).isEqualTo(seconds(25));
         assertThat(new FlushBudget(START, seconds(30), true).isLongWait()).isTrue();
         assertThat(new FlushBudget(START, seconds(30), false).isLongWait()).isFalse();
     }

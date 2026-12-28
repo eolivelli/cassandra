@@ -2534,13 +2534,24 @@ public final class ShardQueue
     }
 
     /**
-     * @return whether a live entry that no admission has looked at is dropped rather than queued: the shard is full for
-     * the time it needs to apply what it holds, for what the node holds, or for its merge backlog. The room in the
-     * space is checked when an entry is charged to it. It takes no lock and makes no object.
+     * @return whether a live entry is dropped rather than queued: the shard is over its ceiling, or full for its merge
+     * backlog. The room in the space is checked when an entry is charged to it. It takes no lock and makes no object.
      */
     boolean dropsLiveEntries()
     {
-        return backlogFull || isFullByTime();
+        return backlogFull || isOverCeiling();
+    }
+
+    /**
+     * @return whether the shard needs, to apply what it holds, as long as a flush waits for it at the longest, or the
+     * node does and the shard holds more than the average. Without a lock.
+     */
+    boolean isOverCeiling()
+    {
+        long flushWaitNanos = pool.flushWaitNanos();
+        int ceiling = Pressure.percent(FlushBudget.longestShardsNanos(flushWaitNanos), flushWaitNanos / 3);
+        // under the pressure limit only for a flush wait shorter than the settings accept
+        return needsTime(Math.max(100, ceiling));
     }
 
     /**
@@ -2549,12 +2560,29 @@ public final class ShardQueue
      */
     boolean isFullByTime()
     {
+        return needsTime(100);
+    }
+
+    /**
+     * @param percent of a third of {@code flush_wait_timeout}
+     */
+    private boolean needsTime(int percent)
+    {
         long thirdNanos = pool.flushWaitNanos() / 3;
         long drain = drainNanos;
-        if (drainPercent(drain, thirdNanos) >= 100)
+        if (drainPercent(drain, thirdNanos) >= percent)
             return true;
         IndexerPool.Load load = pool.load();
-        return isAboveAverage(drain, load) && nodePercent(load, thirdNanos) >= 100;
+        return isAboveAverage(drain, load) && nodePercent(load, thirdNanos) >= percent;
+    }
+
+    /**
+     * @return the time that one indexer thread needs to apply what the shard holds, as last estimated, in nanoseconds.
+     * Without a lock.
+     */
+    long workNanos()
+    {
+        return drainNanos;
     }
 
     /**

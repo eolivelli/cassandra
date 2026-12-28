@@ -465,7 +465,7 @@ public class JsonIndex implements Index
     @Override
     public PreparedWrite prepareWrite(PartitionUpdate update, WriteOptions options, WriteOrigin origin)
     {
-        return writes.prepareWrite(update, options, origin);
+        return writes.prepareWrite(update, options);
     }
 
     @Override

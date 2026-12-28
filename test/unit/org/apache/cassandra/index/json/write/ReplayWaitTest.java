@@ -96,7 +96,7 @@ public class ReplayWaitTest
     private CompletableFuture<PreparedEntry> replay(int key)
     {
         PartitionUpdate update = update(key);
-        return CompletableFuture.supplyAsync(() -> fixture.table.prepare(update, true, false));
+        return CompletableFuture.supplyAsync(() -> fixture.table.prepare(update, true));
     }
 
     @Test

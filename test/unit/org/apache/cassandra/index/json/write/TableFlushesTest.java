@@ -358,6 +358,85 @@ public class TableFlushesTest
         assertThat(fixture.table.failure()).isNull();
     }
 
+    /**
+     * A shard that needs more time than the flush can wait is left out at once, with its entries queued; a flush that
+     * can wait longer waits for it.
+     */
+    @Test
+    public void testShardWithMoreWorkThanTheFlushCanWait() throws Exception
+    {
+        TableFlushes flushes = flushes(1);
+        // 1 s for each entry
+        first.drainNanos(TimeUnit.SECONDS.toNanos(1));
+        first.served(new long[]{ 80, 0, 0 }, TimeUnit.SECONDS.toNanos(80), new long[]{ 0, 0, 0 }, 0,
+                     TimeUnit.SECONDS.toNanos(80));
+        Memtable longer = memtable();
+        for (int i = 0; i < 22; i++)
+            write(longer, first);
+        assertThat(first.workNanos()).isEqualTo(TimeUnit.SECONDS.toNanos(22));
+        Future<?> waitingLong = flush(flushes, longer);
+        awaitLooks();
+
+        // it can wait for 20 s
+        Memtable shorter = memtable();
+        write(shorter, second);
+        Future<?> waitingShort = flush(flushes, shorter);
+        awaitLooks();
+        assertThat(waitingShort.isDone()).isFalse();
+        assertThat(toBuild.get(first)).containsExactly(fixture.table.epochOf(shorter));
+        applyAll(second);
+        await(waitingShort);
+        assertThat(waitingLong.isDone()).isFalse();
+        assertThat(first.pending()).isEqualTo(22);
+        assertThat(first.hasGaps()).isFalse();
+
+        applyAll(first);
+        await(waitingLong);
+        assertThat(toBuild.get(first)).containsExactly(fixture.table.epochOf(shorter));
+        assertThat(toBuild.get(second)).isEmpty();
+        assertThat(fixture.table.droppedEntries()).isZero();
+    }
+
+    /**
+     * After a wait that ended before the shard was done, the next flushes do not wait for it as long as it is full,
+     * although it has committed.
+     */
+    @Test
+    public void testShardIsWaitedForAgainOnceItIsNoLongerFull() throws Exception
+    {
+        TableFlushes flushes = flushes(1);
+        Memtable memtable = memtable();
+        write(memtable, first);
+        Future<?> flush = flush(flushes, memtable);
+        awaitLooks();
+        clock.addAndGet(TOTAL);
+        await(flush);
+        applyAll(first);
+        first.setPressureFloor(100);
+
+        for (int gaps = 2; gaps < 4; gaps++)
+        {
+            Memtable next = memtable();
+            write(next, first);
+            await(flush(flushes, next));
+            assertThat(flushes.gaps()).isEqualTo(gaps);
+            applyAll(first);
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> flushes.committing() == 0);
+            assertThat(first.committedChanges()).isPositive();
+        }
+
+        first.setPressureFloor(99);
+        Memtable last = memtable();
+        write(last, first);
+        Future<?> waiting = flush(flushes, last);
+        awaitLooks();
+        assertThat(waiting.isDone()).isFalse();
+        applyAll(first);
+        await(waiting);
+        assertThat(flushes.gaps()).isEqualTo(3);
+        assertThat(fixture.table.droppedEntries()).isZero();
+    }
+
     /** The warning gives the reason, and is true of a flush that has waited. */
     @Test
     public void testWarningOfAShardLeftOut() throws Exception

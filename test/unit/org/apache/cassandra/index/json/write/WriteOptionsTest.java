@@ -24,9 +24,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.db.WriteOptions;
-import org.apache.cassandra.db.WriteOrigin;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -144,30 +142,6 @@ public class WriteOptionsTest
     public void testHintReplay()
     {
         check(WriteOptions.FOR_HINT_REPLAY);
-    }
-
-    /** Only the writes of the clients of this node, and its commits of LWTs, have passed its admission. */
-    @Test
-    public void testAdmittedWrites()
-    {
-        for (WriteOptions options : WriteOptions.values())
-        {
-            assertThat(IndexWrites.isAdmitted(options, WriteOrigin.LOCAL))
-            .as("%s", options)
-            .isEqualTo(options == WriteOptions.DEFAULT || options == WriteOptions.FOR_PAXOS_COMMIT);
-            assertThat(IndexWrites.isAdmitted(options, WriteOrigin.UNKNOWN)).as("%s", options).isFalse();
-            assertThat(IndexWrites.isAdmitted(options, null)).as("%s", options).isFalse();
-        }
-        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
-        settings.skip_validation = true;
-        try
-        {
-            assertThat(IndexWrites.isAdmitted(WriteOptions.DEFAULT, WriteOrigin.LOCAL)).isFalse();
-        }
-        finally
-        {
-            settings.skip_validation = false;
-        }
     }
 
     private static void check(WriteOptions options)

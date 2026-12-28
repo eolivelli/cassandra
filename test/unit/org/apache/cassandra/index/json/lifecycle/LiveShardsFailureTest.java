@@ -2365,7 +2365,7 @@ public class LiveShardsFailureTest extends CQLTester
             PartitionUpdate.SimpleBuilder update =
                 PartitionUpdate.simpleBuilder(getCurrentColumnFamilyStore().metadata(), 1);
             update.row().add("doc", "{}");
-            Index.PreparedWrite prepared = index.writes().prepareWrite(update.build(), WriteOptions.DEFAULT, null);
+            Index.PreparedWrite prepared = index.writes().prepareWrite(update.build(), WriteOptions.DEFAULT);
             ((Index.Indexer) prepared).begin();
             prepared.writeContextClosed();
             Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.failedReads() == 1);

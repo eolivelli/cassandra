@@ -1297,6 +1297,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     @Override
+    public long droppedOverCeiling()
+    {
+        return queues.droppedOverCeiling();
+    }
+
+    @Override
     public int shardsWithGaps()
     {
         return (int) sum(queue -> queue.hasGaps() ? 1 : 0);

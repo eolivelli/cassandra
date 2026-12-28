@@ -74,9 +74,11 @@ public final class TableQueues implements AutoCloseable
     private final WriteMetrics metrics;
     private final LongAdder dropped = new LongAdder();
     private final LongAdder droppedByGaps = new LongAdder();
-    /** {@link #dropped} and {@link #droppedByGaps} when the shards were last emptied. */
+    private final LongAdder droppedOverCeiling = new LongAdder();
+    /** What the three count when the shards were last emptied. */
     private volatile long droppedBefore;
     private volatile long droppedByGapsBefore;
+    private volatile long droppedOverCeilingBefore;
     /** Counts the truncates, once each has made the shards forget what they missed. */
     private final AtomicLong truncates = new AtomicLong();
     /** Set once, by {@link #open}. */
@@ -187,6 +189,7 @@ public final class TableQueues implements AutoCloseable
     public List<ShardQueue.Barrier> truncating()
     {
         droppedByGapsBefore = droppedByGaps();
+        droppedOverCeilingBefore = droppedOverCeiling();
         droppedBefore = droppedEntries();
         List<ShardQueue.Barrier> barriers = new ArrayList<>();
         for (ShardQueue queue : queues())
@@ -260,12 +263,18 @@ public final class TableQueues implements AutoCloseable
             if (!queue.missesWrites())
                 continue;
             long byGaps = droppedByGaps() - droppedByGapsBefore;
+            long overCeiling = droppedOverCeiling() - droppedOverCeilingBefore;
             long dropped = droppedEntries() - droppedBefore;
-            if (dropped > 0 && byGaps > 0)
-                return dropped + " writes of the table were dropped without being indexed, " + byGaps + " of them " +
-                       "because their shard misses other writes of the same memtable";
             if (dropped > 0)
-                return dropped + " writes of the table were dropped without being indexed";
+            {
+                String reason = dropped + " writes of the table were dropped without being indexed";
+                if (overCeiling > 0)
+                    reason += ", " + overCeiling + " of them because their shard had more to index than a flush " +
+                              "waits for";
+                if (byGaps > 0)
+                    reason += ", " + byGaps + " of them because their shard misses other writes of the same memtable";
+                return reason;
+            }
             return "The shard " + queue + " drops writes without indexing them";
         }
         return null;
@@ -382,7 +391,7 @@ public final class TableQueues implements AutoCloseable
      */
     PreparedEntry prepare(PartitionUpdate update)
     {
-        return prepare(update, false, false);
+        return prepare(update, false);
     }
 
     /**
@@ -392,19 +401,17 @@ public final class TableQueues implements AutoCloseable
      * {@code flush_wait_timeout}.
      *
      * @param replayed whether the write comes from the commit log replay
-     * @param admitted whether this node coordinates the write and has admitted it: once charged, it is queued whatever
-     * the time that its shard needs by then
      */
-    PreparedEntry prepare(PartitionUpdate update, boolean replayed, boolean admitted)
+    PreparedEntry prepare(PartitionUpdate update, boolean replayed)
     {
         pool.writePrepared(replayed);
         QueueEntry entry = QueueEntry.of(update, column);
         if (entry == null)
-            return new PreparedEntry(this, null, false, replayed, admitted);
+            return new PreparedEntry(this, null, false, replayed);
         boolean reserved = replayed ? reserveReplayed(entry) : writes.tryReserve(entry.bytes());
         if (reserved)
             entry.charge = writes;
-        return new PreparedEntry(this, entry, reserved, replayed, admitted);
+        return new PreparedEntry(this, entry, reserved, replayed);
     }
 
     private boolean reserveReplayed(QueueEntry entry)
@@ -457,16 +464,25 @@ public final class TableQueues implements AutoCloseable
      * Queues a charged write entry in the live lane of its shard, or drops it when the shard has failed or has a gap
      * for its epoch, or is full in a way that counts for the entry.
      *
-     * @param accepted whether the time that the shard needs was looked at before the write, by the admission or by the
-     * wait of the commit log replay: the estimate of that time can double since, so only the merge backlog drops it
+     * @param replayed whether the write comes from the commit log replay, which has waited for the time that the shard
+     * needs: only the merge backlog drops it
      */
-    void enqueue(QueueEntry entry, boolean accepted)
+    void enqueue(QueueEntry entry, boolean replayed)
     {
         ShardQueue queue = queueOf(entry.key());
-        if (accepted ? queue.isBacklogFull() : queue.dropsLiveEntries())
-            dropWithGap(entry);
+        if (replayed ? queue.isBacklogFull() : queue.dropsLiveEntries())
+            dropFull(queue, entry);
         else
             dropRefused(queue.place(entry, Lane.LIVE), entry);
+    }
+
+    /** Drops an entry that its shard is too full for, counted apart when that is for the time that the shard needs. */
+    private void dropFull(ShardQueue queue, QueueEntry entry)
+    {
+        // before the drop: the failure that the drop makes tells it
+        if (!queue.isBacklogFull())
+            droppedOverCeiling.increment();
+        dropWithGap(entry);
     }
 
     /** Drops an entry that the queue did not take, as a gap drop when a gap refused it. */
@@ -525,7 +541,12 @@ public final class TableQueues implements AutoCloseable
         if (queue.coalesce(key, epoch))
             return;
         QueueEntry entry = QueueEntry.refresh(key, epoch);
-        if (queue.dropsLiveEntries() || !refreshes.tryReserve(entry.bytes()))
+        if (queue.dropsLiveEntries())
+        {
+            dropFull(queue, entry);
+            return;
+        }
+        if (!refreshes.tryReserve(entry.bytes()))
         {
             dropWithGap(entry);
             return;
@@ -595,6 +616,15 @@ public final class TableQueues implements AutoCloseable
     public long droppedByGaps()
     {
         return droppedByGaps.sum();
+    }
+
+    /**
+     * @return the entries dropped so far because their shard needed as long as a flush waits to apply what it held,
+     * which {@link #droppedEntries} counts too
+     */
+    public long droppedOverCeiling()
+    {
+        return droppedOverCeiling.sum();
     }
 
     /** @return the highest pressure that a shard of the table reports to coordinators, in percent */
