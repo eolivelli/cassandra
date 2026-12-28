@@ -18,6 +18,8 @@ package org.apache.cassandra.index.json.journal;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
@@ -35,6 +37,7 @@ import org.apache.cassandra.dht.RandomPartitioner;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
+import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -547,6 +550,33 @@ public class JournalRecordsTest
         assertMalformed(checkpoint, bytes(0, 0, 0, 0, 1, 2, 2, 0), "out of its domain");
         // map keys out of order
         assertMalformed(JournalRecord.Type.SETTINGS.code(), bytes(0, 0, 0, 2, 1, 'b', 0, 1, 'a', 0, 1, 0), "out of order");
+    }
+
+    /**
+     * The sstable ids that development builds wrote in an {@code add}, where the ranges are now, are not read as ranges.
+     */
+    @Test
+    public void testSSTableIdsInsteadOfRanges()
+    {
+        for (SSTableId id : List.of(JournalSamples.SEQUENCE_ID, JournalSamples.MAX_SEQUENCE_ID, JournalSamples.UUID_ID,
+                                    JournalSamples.ULID_ID))
+        {
+            for (int count : new int[]{ 1, 2, 100 })
+            {
+                ByteBuffer empty = RecordSerializer.serialize(new JournalRecord.Add(TRANSACTION,
+                                                                                    CodedValue.of(PendingEntry.Cause.IMPORT),
+                                                                                    List.of(), List.of()));
+                // a drop ends with its ids and no entry: its bytes from the count of the ids on, without the last count
+                ByteBuffer drop = RecordSerializer.serialize(new JournalRecord.Drop(TRANSACTION, Collections.nCopies(count, id),
+                                                                                    List.of()));
+                byte[] ids = Arrays.copyOfRange(ByteBufferUtil.getArray(drop), 17, drop.remaining() - 1);
+                byte[] add = concat(Arrays.copyOf(ByteBufferUtil.getArray(empty), empty.remaining() - 1), ids);
+                assertThatThrownBy(() -> RecordSerializer.deserialize(JournalRecord.Type.ADD.code(), ByteBuffer.wrap(add),
+                                                                      PARTITIONER))
+                .as("%d times %s", count, id)
+                .isInstanceOf(MalformedRecordException.class);
+            }
+        }
     }
 
     /**
