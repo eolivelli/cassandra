@@ -167,8 +167,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
     extended values and unrepresentable numbers. Those of the text as a whole do: `max_document_bytes`,
     `max_parsed_values`, which bounds the memory of the parser, valid JSON of at most 1,000 nested levels, no duplicate
     member and no lone surrogate.
-  - A path of `sort_paths` or `dedicated_paths`, and the `path` of a path index with `sortable` or `dimension`, must be
-    indexed: `CREATE INDEX` refuses it otherwise.
+  - A path of `sort_paths`, `dedicated_paths` or `value_paths`, and the `path` of a path index with `sortable` or
+    `dimension`, must be indexed: `CREATE INDEX` refuses it otherwise.
 - `CREATE INDEX` of a path index that needs a generation gives a client warning when the cluster has several
   datacenters and `system_distributed` does not use `NetworkTopologyStrategy` ([section 9.4](05-BUILDS-LIFECYCLE.md)).
 
@@ -179,9 +179,10 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   comma, `&*` a literal `*`, `& ` (ampersand, space) a space at the start or the end of a name;
 - a segment `*` is allowed only in the `path` of an index with an analyzer (section 5.5); a `*` inside a longer
   segment must be written `&*`, unescaped it is an error;
-- `sort_paths`, `dedicated_paths` and `value_paths` accept no all-digit segment, no `_id`, and no segment starting with
-  `$`; `path` accepts `$lexical` (analyzer) and `$vector` (vector index) besides. The `path` of a wildcard index, or of
-  an index with `values`, follows the rule of `dedicated_paths`. A path of `value_paths` may be in any other list too;
+- `sort_paths`, `dedicated_paths` and `value_paths` accept no all-digit segment, no `_id`, and no segment starting
+  with `$`; `path` accepts `$lexical` (analyzer) and `$vector` (vector index) besides. The `path` of a wildcard index,
+  or of an index with `values`, follows the rule of `dedicated_paths`. A path of `value_paths` may be in any other
+  list but `excluded_paths`;
 - `indexed_paths` and `excluded_paths` accept all-digit segments, `_id`, and `$vector`, `$vectorize` and `$lexical`
   alone in their entry; no other entry may start with `$`. They also accept a path that no valid document has, which
   changes nothing: below `_id`, with a later segment that starts with `$`, or over `max_depth` or `max_path_length`. `*`
@@ -625,6 +626,8 @@ the dedicated and the catch-all form; `TV` and `PT` are defined in [section 4.7]
   - Without a matcher the second way would count every row that has the path. So `json_index_count`, `json_index_aggs`
     and a query with `sort` refuse `$hasValue` on a path that is not a value path, with an error that names
     `value_paths`.
+    The message is "$hasValue on the path 'm', with a sort or in json_index_count, needs the path in the option
+    value_paths of the index". The coordinator checks it with the schema.
   - The terms of a path index with `values` are used **per shard**, only when the commit data of the shard name its
     nonce, tested after the reader is taken, as for a wildcard index (section 5.6). In any other shard the path counts
     as undeclared, and a query without a matcher fails there until the generation serves
@@ -1112,6 +1115,28 @@ value and element. The rewrites follow the same rule:
 8.2](04-WRITE-PATH.md)), the metric `PatternTermsRead` ([section 21.1](09-OPERATIONS.md)), the number in the trace of a
 traced request, and a line of the index in the log for a request that lasts longer than `slow_query_log_timeout`: the
 name of the index and the terms read, never the expression.
+
+**First release of the patterns.** The operator, its limits, its candidates and its negations are those above. What is
+simpler, for a later release where the rest of this section says more:
+
+- **Every pattern but `*`, `lit*` and one without wildcards reads the terms of the range of `lit`**, on dedicated paths
+  too: no doc values, no sample, no table of answers, no automaton for a head with a `?`. `*` alone reads the string
+  terms on a catch-all path for every search, not `X`.
+- **The budget is that of one search of a shard.** Beyond it the read fails: there are no bounded steps in its place.
+- **A member is left to the matcher** only when the others have at most `max_pattern_terms` ÷ 1,000 documents in the
+  segment, 10,000 by default, and once it has read 1,000 terms for each of them. The number of documents is the cost
+  that these members report, an upper bound: an equality with a number on a dedicated path reports some hundreds.
+  Behind more documents the terms are read, and the read fails if they do not fit.
+- **A count reads the terms twice**, for the documents that the index decides and for those that it cannot (section 11
+  of [the read path](06-READ-PATH.md)), and a third time to read the rows of the latter when there are some. **A sort
+  reads them twice**, and up to five times when some matches have no sort key. Each time has a whole budget, so below
+  it a count can take three seconds in a shard and a sort five.
+- **A string longer than its term is decided** when the pattern ends with `*` and matches the first bytes already,
+  such as `*son*`; with any other pattern that can match, the row decides.
+- **The estimate**: a filter with a pattern has none, on any path, so its read is one round.
+- **The message** that names `max_pattern_terms` and what to do is that of the error of every read, which cqlsh shows.
+  The Java driver has a text of its own for a read failure, with the reason 506. No path is in the message.
+- **What an operator sees** is the metric alone: the terms are not in the table of running queries, the trace or the log.
 
 **With a wildcard index on the path** (phase 3) an infix or suffix pattern reads a few terms in place of every string of
 the path:

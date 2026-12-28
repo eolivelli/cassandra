@@ -1160,7 +1160,7 @@ round trip, not included below.
 | Broad clauses with few common rows | the matches of the lead clause, in steps of `max_docs_visited` | a lead clause of 5%, 50 million documents, with 16 tokens per node: 4 steps, 0.5 s, at `ONE`; 6 steps, 0.8 s, at `QUORUM`; one thread per replica. With 4 tokens 0.8 and 1.2 s |
 | Negations only, few rows qualify | the documents of the ranges | 14 s of one thread for a full pass; with 16 tokens per node 10 s at `ONE` and 17 s at `QUORUM`, in 70 and 120 steps, where the default range timeout is 10 s. Add a positive clause or raise the timeout |
 | Ranges and large `$in` on catch-all paths | the matches of the clause in whole segments, repeated by each request, and by each buffer of matches read ahead when the sets do not fit in `filter_read_space` | hundreds of milliseconds per 10 million matches: declare the path |
-| `$wildcard` and `$regexp` without a literal start | the distinct strings of the path in the segments searched, about 0.1 µs each when cached, **repeated by each request**; `max_pattern_terms` per shard, beyond which a request reads doc values or rows in its place, or fails. On a dedicated path a frequent pattern costs the values until the page is full | 1 s per 10 million distinct strings, the default bound for one shard. Add a selective condition or a wildcard index ([sections 5.6, 5.7](03-CQL.md)) |
+| `$wildcard` and `$regexp` without a literal start | the distinct strings of the path in the segments searched, about 0.1 µs each when cached, **repeated by each request**; `max_pattern_terms` per shard, beyond which a request reads doc values or rows in its place, or fails (in the first release it only leaves the pattern to the matcher behind few rows, or fails, [section 5.6](03-CQL.md)). On a dedicated path a frequent pattern costs the values until the page is full | 1 s per 10 million distinct strings, the default bound for one shard. Add a selective condition or a wildcard index ([sections 5.6, 5.7](03-CQL.md)) |
 | `$fuzzy` | 200 to 400 seeks per segment at distance 1 and about 6,000 at distance 2, on 5 million distinct words (up to 13,000 on another set of words), each counting as 10 in `max_pattern_terms` | at distance 2, with 50 segments, 0.3 to 0.4 s per shard when cached (up to 0.9 s on the other set). A `prefix_length` of 1 or 2 takes off 27% or 50%. On the second set 13,000 seeks × 10 × 50 segments are 6.5 million terms: one `$fuzzy` at distance 2 fits in the default budget of a shard, **two do not**. A range read then leaves one to the matcher or reads doc values, where [section 5.6](03-CQL.md) allows it, and is slower; otherwise, and always for a count, an aggregation or a sort on a catch-all path, the client gets a read failure with the reason `INDEX_RESULT_TOO_LARGE` that names `max_pattern_terms` and the paths. The way out is a `prefix_length`, or a selective condition |
 | `$hasValue` on a path that is not a value path | the rows that have the path, read and rejected; `max_rejected_candidates` | 1 s per 10,000 rows. Declare it in `value_paths`, or add a selective condition ([section 5.3](03-CQL.md)) |
 | `$elemMatch` with an equality inside | one seek per condition and segment, then the terms of its positions and the documents they share; `max_pattern_terms` | 0.26 ms per segment of 80,000 documents with two selective conditions, arrays of 20 and a few of 1,000 (measured, one machine); about 8 pages of 4 KiB per segment, 0.8 ms with a cold cache (scaled) ([section 5.8](03-CQL.md)) |
@@ -1178,6 +1178,29 @@ round trip, not included below.
 | BM25, vector | [section 14](07-SEARCH.md) | |
 
 Above that density only the shapes bounded by the page, the keys or a selective filter keep these costs.
+
+**Patterns, measured.** One node, 1 million documents with a distinct string of about 25 characters at the path, in two
+shards of a few segments, everything in memory; times of the client, medians of 11, one query at a time. The first
+time is that of a page of 100 rows, the second that of `json_index_count`; the numbers of terms are those read.
+
+| Pattern, matches | Alone | Beside a condition with 10,000 matches | Beside one with 10 |
+| :--- | :--- | :--- | :--- |
+| `marino.t*`, 19,424: a range, no terms counted | 6 ms; 12 ms | 6 ms; 9 ms | 4 ms; 4 ms |
+| `a*kim.com`, 2,549: a literal start, 50,000 strings | 11 ms; 12 ms | 9 ms; 12 ms | 4 ms; 3 ms |
+| `?ar*`, 100,005 | 32 ms, 0.5 million terms; 142 ms, 2 million | 33 ms; 112 ms | 3 ms; 6 ms |
+| `*son*`, 189,868 | 85 ms, 0.5 million; 353 ms, 2 million | 78 ms; 289 ms | 5 ms, 10,000; 13 ms, 56,000 |
+| `*trs5*`, 37 | 136 ms, 1 million; 234 ms, 2 million | 116 ms; 232 ms | 3 ms; 9 ms |
+| `*trs5*kim.com`, 1 | 62 ms, 1 million; 121 ms, 2 million | 61 ms; 124 ms | 3 ms; 7 ms |
+
+These are on a dedicated path. On a catch-all path the pages and counts that read all the strings take the same; a
+count beside the selective condition took 70 to 150 ms, as it read half of the strings. So a term costs 0.06 to 0.17
+µs, the 0.1 µs assumed above, and a search of a shard reaches the default budget after about one second, at 10 million
+distinct strings. A count reads the strings twice, and three times when some rows must be read; a sort twice, and up
+to five times when some matches have no sort key ([section 5.6](03-CQL.md), first release). To read them once, the
+searches of a request would have to share what they found and hold it, within `filter_read_space`, from the first
+search of a shard to the last: not done, as the engine takes one budget for each search. Only the condition with few
+matches makes a pattern without a literal start cheap: behind the broader one the terms of the pattern are read all
+the same.
 
 **The first queries** after a load or a restart are slow because the JVM has not compiled the code of the read path yet,
 not because the data of the index is cold: every stage gets faster together, parsing and messages included. Measured on
