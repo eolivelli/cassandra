@@ -218,7 +218,7 @@ checked entries of before. A truncate empties the shards too. The same rebuild i
 went on without its record (an error, not a slow journal): the pending set may then lack what the shards lack, so the
 index answers no query until it, or until a restart, which does the same. It is needed too after the shards have dropped
 writes ([section 6.5](04-WRITE-PATH.md)), which makes the index fail; a restart then builds only the sstables of the
-gaps. A stream or an import whose hook failed is
+gaps, and serves the other shards meanwhile. A stream or an import whose hook failed is
 recorded once the table has its sstables, and needs none.
 
 - **Cost.** A scan selects the sstables that meet the slice of its shard and references them until it ends, so those
@@ -281,7 +281,8 @@ recorded once the table has its sstables, and needs none.
 | `sstableloader`, import | by size in each range: incomplete up to `large_import_percent`, not indexed above |
 | repair | by size in each range: incomplete up to `large_repair_percent`, not indexed above |
 | an sstable that the start finds and the journal does not know | by range, not indexed, whatever its size: its rows can be acknowledged writes |
-| restart | as before the stop; by node when an sstable received was compacted before its build |
+| a gap, or a flush that did not wait for a shard | after a restart: by range, the slice of the shard. Before it: by node once the shard has dropped a write, else nothing is missing. The target is by range from the first write dropped |
+| restart | as before the stop, but for the gaps above; by node when an sstable was compacted before its build |
 
 - **What the reads take from the journal.** The tokens not indexed and incomplete are computed again at each change of
   the pending entries, before the table has the sstables of a stream, and kept ready: a query copies nothing. When the

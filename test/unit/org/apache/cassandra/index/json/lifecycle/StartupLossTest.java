@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -57,6 +58,7 @@ import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
@@ -73,6 +75,7 @@ import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.notifications.SSTableListChangedNotification;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -612,6 +615,102 @@ public class StartupLossTest extends CQLTester
         assertServes(0);
         insert(0, 10);
         assertServes(10);
+    }
+
+    /**
+     * One shard dropped a new row, a new version and a deletion: its slice alone is reported from then on, also after a
+     * start, which serves the others while it builds.
+     */
+    @Test
+    public void testSliceOfAShardThatDroppedWrites() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        ShardQueue lossy = shards.queues().queues().get(0);
+        TokenIntervals slice = UnbuiltRanges.tokensOf(List.of(lossy.slice()));
+        assertThat(slice).isNotEqualTo(TokenIntervals.ALL);
+        startAfterAGap(lossy, slice);
+        assertThat(documents(opened)).isLessThan(ROWS + 10);
+        // the index answers for the other shards
+        assertThat(opened.builds().isDone()).isTrue();
+        assertThat(opened.unbuilt().notIndexed()).isEqualTo(slice);
+        build();
+        assertThat(opened.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
+        assertRowsOfHalf(opened);
+    }
+
+    /** Nothing builds the sstable of the gap before a compaction replaces it: its rows are still reported. */
+    @Test
+    public void testSliceOfAGapWhoseSSTableIsCompactedAfterTheStart() throws Throwable
+    {
+        createIndexedRows();
+        ShardQueue lossy = index.lifecycle().shards().queues().queues().get(0);
+        TokenIntervals slice = UnbuiltRanges.tokensOf(List.of(lossy.slice()));
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        long window = settings.build_window_bytes;
+        // too large to stay referenced
+        settings.build_window_bytes = 1;
+        try
+        {
+            startAfterAGap(lossy, slice);
+            opened.builds().truncate();
+            ColumnFamilyStore table = getCurrentColumnFamilyStore();
+            Set<SSTableReader> inputs = Set.copyOf(table.getLiveSSTables());
+            compactTable();
+            // the table does not tell these shards
+            Set<SSTableReader> outputs = Set.copyOf(table.getLiveSSTables());
+            TimeUUID compaction = TimeUUID.Generator.nextTimeUUID();
+            opened.sstableRecords().committing(compaction, OperationType.COMPACTION, null, inputs, outputs);
+            opened.sstableRecords()
+                  .changed(new SSTableListChangedNotification(outputs, inputs, OperationType.COMPACTION,
+                                                              Optional.of(compaction)));
+            assertThat(opened.pending()).isNotEmpty().allMatch(entry -> entry.source() == null);
+            TokenIntervals reported = opened.unbuilt().notIndexed();
+            assertThat(reported).isNotEqualTo(TokenIntervals.NONE);
+            assertThat(TokenIntervals.difference(reported, slice)).isEqualTo(TokenIntervals.NONE);
+            for (int key = ROWS; key < ROWS + 10; key++)
+            {
+                long token = getCurrentColumnFamilyStore().decorateKey(Int32Type.instance.decompose(key)).getToken()
+                                                          .getLongValue();
+                TokenIntervals one = TokenIntervals.of(List.of(new TokenIntervals.Interval(token, token)));
+                assertThat(TokenIntervals.intersection(one, reported))
+                    .isEqualTo(TokenIntervals.intersection(one, slice));
+            }
+        }
+        finally
+        {
+            settings.build_window_bytes = window;
+        }
+    }
+
+    /** The shard drops its part of the {@link #changeRows changes} of a flush, before the node stops and starts. */
+    private void startAfterAGap(ShardQueue lossy, TokenIntervals slice) throws Throwable
+    {
+        LiveShards shards = index.lifecycle().shards();
+        TableQueues queues = shards.queues();
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
+        lossy.gap(queues.epochOf(getCurrentColumnFamilyStore().getTracker().getView().getCurrentMemtable()));
+        // nothing is dropped yet
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
+        changeRows(0);
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(slice);
+        flush();
+        assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+        index.lifecycle().closeShards(false);
+        start();
+        assertThat(opened.startupRebuilds()).isZero();
+    }
+
+    /** The table has 10 new rows, 10 replaced and 10 deleted, see {@link #changeRows}. */
+    private void assertRowsOfHalf(LiveShards shards) throws Exception
+    {
+        assertThat(documents(shards)).isEqualTo(ROWS);
+        assertThat(LiveShardsTest.count(index, shards, "{\"b\":1}")).isEqualTo(10);
+        for (int i = 0; i < 10; i++)
+        {
+            assertThat(LiveShardsTest.count(index, shards, "{\"a\":" + (ROWS + i) + '}')).isEqualTo(1);
+            assertThat(LiveShardsTest.count(index, shards, "{\"a\":" + (200 + i) + '}')).isZero();
+        }
     }
 
     /** No rebuild brings back a shard that failed, and no other shard is emptied for it; a start of the node does. */
@@ -1239,6 +1338,7 @@ public class StartupLossTest extends CQLTester
                                && documents(index.lifecycle().shards()) == rows);
         assertThat(index.status().failure()).isNull();
         assertThat(index.lifecycle().shards().queues().failure()).isNull();
+        assertThat(index.lifecycle().shards().unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
     }
 
     /** A build from nothing is refused, and the shards keep their documents, while no journal can say so. */

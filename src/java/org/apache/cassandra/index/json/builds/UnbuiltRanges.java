@@ -18,7 +18,9 @@ package org.apache.cassandra.index.json.builds;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,7 +42,11 @@ public final class UnbuiltRanges
     private static final Logger logger = LoggerFactory.getLogger(UnbuiltRanges.class);
 
     private final String table;
-    /** Written with this held. */
+    /** Of the last {@link #set}. Guarded by this. */
+    private UnbuiltTokens unbuilt = UnbuiltTokens.NONE;
+    /** The slices of the shards that dropped writes. Guarded by this. */
+    private final Set<Range<Token>> lossy = new HashSet<>();
+    /** Both of these. Written with this held. */
     private volatile UnbuiltTokens tokens = UnbuiltTokens.NONE;
 
     /**
@@ -73,10 +79,11 @@ public final class UnbuiltRanges
      */
     public synchronized void set(TokenIntervals notIndexed, TokenIntervals ofFew)
     {
-        boolean refused = !tokens.notIndexed().intervals().isEmpty();
-        boolean missed = !tokens.incomplete().intervals().isEmpty();
-        tokens = new UnbuiltTokens(notIndexed, ofFew);
-        TokenIntervals incomplete = tokens.incomplete();
+        boolean refused = !unbuilt.notIndexed().intervals().isEmpty();
+        boolean missed = !unbuilt.incomplete().intervals().isEmpty();
+        unbuilt = new UnbuiltTokens(notIndexed, ofFew);
+        updateTokens();
+        TokenIntervals incomplete = unbuilt.incomplete();
         if (notIndexed.intervals().isEmpty() == refused)
             logger.info(refused ? "The JSON index of {} refuses no token range any more"
                                 : "The JSON index of {} lacks rows of {} token ranges and refuses their queries " +
@@ -87,6 +94,32 @@ public final class UnbuiltRanges
                                : "The answers of the JSON index of {} can miss rows of {} token ranges, received by " +
                                  "a repair or an import, until they are built",
                         table, incomplete.intervals().size());
+    }
+
+    /** @return what {@link #set} was given last, without the slices of the shards that dropped writes */
+    public synchronized UnbuiltTokens unbuilt()
+    {
+        return unbuilt;
+    }
+
+    /**
+     * The tokens of the slice of a shard are not indexed from now on, or no more for this reason. Neither logs nor
+     * waits, as the lock of a queue is held.
+     *
+     * @param isLossy whether the shard misses writes that it dropped
+     */
+    public synchronized void setLossy(Range<Token> slice, boolean isLossy)
+    {
+        if (isLossy ? lossy.add(slice) : lossy.remove(slice))
+            updateTokens();
+    }
+
+    /** Guarded by this. */
+    private void updateTokens()
+    {
+        tokens = lossy.isEmpty() ? unbuilt
+                                 : new UnbuiltTokens(TokenIntervals.union(unbuilt.notIndexed(), tokensOf(lossy)),
+                                                     unbuilt.incomplete());
     }
 
     /** @return the tokens to report now */

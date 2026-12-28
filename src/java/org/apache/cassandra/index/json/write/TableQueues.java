@@ -385,6 +385,14 @@ public final class TableQueues implements AutoCloseable
         {
             gapMarked(queue, epoch);
         }
+
+        /**
+         * A shard is about to miss a write that it was given, or no longer misses any as it is emptied. Told as
+         * {@link #gapMarked}, before a query can see the shard without the write.
+         */
+        default void missesWrites(ShardQueue queue, boolean isMissing)
+        {
+        }
     }
 
     /** Before the first write is queued. */
@@ -396,6 +404,11 @@ public final class TableQueues implements AutoCloseable
     void gapMarked(ShardQueue queue, long epoch)
     {
         gapListener.gapMarked(queue, epoch);
+    }
+
+    void missesWrites(ShardQueue queue, boolean isMissing)
+    {
+        gapListener.missesWrites(queue, isMissing);
     }
 
     void notCommitted(ShardQueue queue, long epoch)

@@ -112,6 +112,29 @@ public class UnbuiltRangesTest
         assertThat(ranges.tokens().incomplete()).isEqualTo(intervals(0, 4, 30, 40));
     }
 
+    /** The lock of a queue is held then: nothing is logged. */
+    @Test
+    public void testSlicesOfShardsThatDroppedWrites()
+    {
+        UnbuiltRanges ranges = new UnbuiltRanges("ks.t");
+        assertThat(messages(() -> {
+            ranges.setLossy(range(0, 10), true);
+            ranges.setLossy(range(0, 10), true);
+            assertThat(ranges.tokens().notIndexed()).isEqualTo(intervals(1, 10));
+            ranges.setLossy(range(20, 30), true);
+        })).isEmpty();
+        assertThat(ranges.tokens().notIndexed()).isEqualTo(intervals(1, 10, 21, 30));
+        ranges.set(intervals(5, 15), TokenIntervals.NONE);
+        assertThat(ranges.tokens().notIndexed()).isEqualTo(intervals(1, 15, 21, 30));
+        assertThat(ranges.unbuilt().notIndexed()).isEqualTo(intervals(5, 15));
+        ranges.setLossy(range(0, 10), false);
+        assertThat(ranges.tokens().notIndexed()).isEqualTo(intervals(5, 15, 21, 30));
+        ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
+        assertThat(ranges.tokens().notIndexed()).isEqualTo(intervals(21, 30));
+        ranges.setLossy(range(20, 30), false);
+        assertThat(ranges.tokens().notIndexed()).isEqualTo(TokenIntervals.NONE);
+    }
+
     private static List<String> messages(Runnable changes)
     {
         ListAppender<ILoggingEvent> log = new ListAppender<>();

@@ -1000,6 +1000,30 @@ public class SSTableRecordsTest extends CQLTester
         assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
     }
 
+    /** The tokens of a shard that dropped writes are not taken for those of a stream that comes meanwhile. */
+    @Test
+    public void testStreamWhileAShardMissesWrites() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        createDocuments();
+        SSTableReader received = flushKeys(100);
+        Token minimum = received.getPartitioner().getMinimumToken();
+        Range<Token> ring = new Range<>(minimum, minimum);
+        shards.sstableRecords().reported().setLossy(ring, true);
+        TimeUUID transaction = TimeUUID.Generator.nextTimeUUID();
+        shards.sstableRecords().committing(transaction, OperationType.STREAM, StreamOperation.DECOMMISSION, List.of(),
+                                           List.of(received));
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.ALL);
+
+        shards.sstableRecords().reported().setLossy(ring, false);
+        TokenIntervals.Interval ofStream = new TokenIntervals.Interval(received.getFirst().getToken().getLongValue(),
+                                                                       received.getLast().getToken().getLongValue());
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.of(List.of(ofStream)));
+        shards.sstableRecords().aborted(transaction);
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
+    }
+
     /**
      * The search of the ranges with keys gives up when its time is over, and the count of the keys then takes them for
      * many. A single row counts as one, although the estimates count whole intervals of the partition index.

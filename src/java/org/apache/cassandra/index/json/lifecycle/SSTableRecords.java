@@ -20,6 +20,7 @@ package org.apache.cassandra.index.json.lifecycle;
 import java.io.IOError;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -139,6 +140,11 @@ final class SSTableRecords implements BuildRecords
     private final Map<Range<Token>, Long> lastRead = new HashMap<>();
     /** What the ranges to check come from, without those that such a build has read. Guarded by this. */
     private List<Unread> unread = new ArrayList<>();
+    /**
+     * The sstables of flushes that a shard had not committed, or missed writes of, when an earlier run of the node
+     * ended, until they are built. For those of this run the shards tell what they miss. Guarded by this.
+     */
+    private final Set<SSTableId> gapsLeft = new HashSet<>();
     /** Whether an entry was removed or cut, or its rows read, since the last {@link #report}. Guarded by this. */
     private boolean isReportStale;
     /** Set once, before the table tells of its sstables. */
@@ -193,6 +199,17 @@ final class SSTableRecords implements BuildRecords
     UnbuiltRanges reported()
     {
         return reported;
+    }
+
+    /** After a start: reports the tokens of the sstables pending for a gap, which the earlier runs left. */
+    synchronized void reportGapsLeft()
+    {
+        for (PendingEntry entry : pending())
+        {
+            if (entry.source() != null && entry.cause().is(PendingEntry.Cause.GAP))
+                gapsLeft.add(entry.source());
+        }
+        report();
     }
 
     /**
@@ -253,6 +270,13 @@ final class SSTableRecords implements BuildRecords
             notIndexed.addAll(tokens(large, kind.cause).intervals());
             incomplete.addAll(tokens(small, kind.cause).intervals());
         }
+        List<PendingEntry> ofGaps = new ArrayList<>();
+        for (PendingEntry entry : pending)
+        {
+            if (entry.cause().is(PendingEntry.Cause.GAP))
+                ofGaps.add(entry);
+        }
+        notIndexed.addAll(tokens(ofGaps, PendingEntry.Cause.GAP).intervals());
         reported.set(TokenIntervals.of(notIndexed), TokenIntervals.of(incomplete));
         isReportStale = false;
     }
@@ -270,6 +294,8 @@ final class SSTableRecords implements BuildRecords
                 toCheck.addAll(entry.ranges());
                 continue;
             }
+            if (cause == PendingEntry.Cause.GAP && !gapsLeft.contains(entry.source()))
+                continue;
             TokenIntervals read = readAfter(inTableSince.get(entry.source()));
             if (read.intervals().isEmpty())
                 ofSSTables.addAll(entry.ranges());
@@ -324,7 +350,7 @@ final class SSTableRecords implements BuildRecords
         if (!kind.isReported())
             return;
         TokenIntervals tokens = UnbuiltRanges.tokensOf(ranges);
-        UnbuiltTokens unbuilt = reported.tokens();
+        UnbuiltTokens unbuilt = reported.unbuilt();
         if (!notIndexed.isEmpty())
             report();
         else if (report == PendingEntry.Report.INCOMPLETE)
@@ -991,10 +1017,12 @@ final class SSTableRecords implements BuildRecords
         {
             // one that no notification told of was in the table until now at most
             foundInTable(entry.replaces());
-            if (ReceivedSSTables.Kind.isReported(entry.entry().cause()))
+            if (ReceivedSSTables.Kind.isReported(entry.entry().cause())
+                || !Collections.disjoint(entry.replaces(), gapsLeft))
                 unread.add(new Unread(entry.entry(), inTableSince.get(entry.replaces().get(0))));
         }
         inTableSince.keySet().retainAll(pending);
+        gapsLeft.retainAll(pending);
         if (isReportStale)
             report();
     }

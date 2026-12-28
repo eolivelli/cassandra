@@ -531,6 +531,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         sstables.added(unknown, false);
         sstables.added(new ArrayList<>(live.values()), false);
 
+        sstables.reportGapsLeft();
+
         Set<ShardQueue> slices = new HashSet<>();
         Map<SSTableReader, List<PendingEntry>> left = new HashMap<>();
         for (PendingEntry entry : pending())
@@ -564,7 +566,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         TableBuilds.Coverage coverage = TableBuilds.Coverage.BY_RANGE;
         for (PendingEntry entry : entries)
         {
-            if (!ReceivedSSTables.Kind.isReported(entry.cause()))
+            if (!ReceivedSSTables.Kind.isReported(entry.cause()) && !entry.cause().is(PendingEntry.Cause.GAP))
                 coverage = TableBuilds.Coverage.AWAITED;
         }
         builds.buildSSTablesLeft(List.of(sstable), coverage);

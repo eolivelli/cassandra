@@ -397,7 +397,7 @@ public final class ShardQueue
                 return Placement.REFUSED;
             if (entry.epoch() != 0 && gaps.contains(entry.epoch()))
             {
-                missesWrites = true;
+                setMissesWrites(true);
                 return Placement.GAP;
             }
             if (entry.kind() == QueueEntry.Kind.REFRESH)
@@ -866,7 +866,7 @@ public final class ShardQueue
             return true;
         if (entry.kind() != QueueEntry.Kind.REFRESH)
         {
-            missesWrites = true;
+            setMissesWrites(true);
             return false;
         }
         long raised = epoch;
@@ -874,7 +874,7 @@ public final class ShardQueue
         {
             if (raised >= entry.highestEpoch())
             {
-                missesWrites = true;
+                setMissesWrites(true);
                 return false;
             }
             raised++;
@@ -934,10 +934,19 @@ public final class ShardQueue
         return missesWrites;
     }
 
+    /** Guarded by this. */
+    private void setMissesWrites(boolean isMissing)
+    {
+        if (missesWrites == isMissing)
+            return;
+        table.missesWrites(this, isMissing);
+        missesWrites = isMissing;
+    }
+
     /** An entry of the shard is dropped before it is queued. */
     synchronized void missWrite()
     {
-        missesWrites = true;
+        setMissesWrites(true);
     }
 
     /**
@@ -2740,7 +2749,7 @@ public final class ShardQueue
         dropQueued();
         // the rows of the epochs that a flush did not wait for are truncated, or built from the table
         gaps.clear();
-        missesWrites = false;
+        setMissesWrites(false);
         // the segments go too: what is written from now on is not dropped for them
         updateBacklog(pool.backlogLimit());
         return barrier();

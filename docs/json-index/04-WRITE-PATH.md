@@ -847,8 +847,9 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
     and asks for the commit itself: a table without writes does not wait for its next flush. A shard that breaks rule 4
     or 5 keeps its entries, which a start, `nodetool rebuild_index` or a truncate end.
   - **A stop before that commit, or a crash before that record,** leaves the entries: the start builds the sstables, and
-    refuses the index queries until then. A crash between the commit and the record costs that build, and loses nothing.
-    A stop looks at the commits once more before it closes the shards, and waits for none.
+    reports the slices of these shards not indexed until then, as for a gap. A crash between the commit and the record
+    costs that build, and loses nothing. A stop looks at the commits once more before it closes the shards, and waits
+    for none.
   - **Limit: an sstable over `build_window_bytes` (2 GiB) that is compacted before the shard commits costs a build of the
     index at the next start.** A compacted sstable of at most that size stays referenced until its entries end, up to
     `build_threads` × `build_window_bytes` in all, and its disk space is not given back until then. A larger one, or one

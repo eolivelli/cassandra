@@ -1027,9 +1027,10 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   the rest.
 
 - **For now** the only ranges reported are those of the sstables received by any stream but a bootstrap and by an
-  import, and those that a start does not know, until they are built. For a first build, a bootstrap, a shard that the
-  start builds again, and a stream or an import that could not be recorded, the index of the node is building, so not
-  queryable, until its rows are built ([section 9.1](05-BUILDS-LIFECYCLE.md)).
+  import, those that a start does not know, and after a restart the slices of the shards that had not indexed a flush,
+  until they are built. For a first build, a bootstrap, a shard that the start builds again, and a stream or an import
+  that could not be recorded, the index of the node is building, so not queryable, until its rows are built
+  ([section 9.1](05-BUILDS-LIFECYCLE.md)).
 
 **Remembered ranges.** A coordinator remembers the ranges reported by each peer, with their kind, intersected with
 the ranges it asked of that peer (a report may be wider, section 10.3), for `range_status_ttl` (default 10 s), in the JSON index group of the table; at most 10,000 ranges per table, the oldest

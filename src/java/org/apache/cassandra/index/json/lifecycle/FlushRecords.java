@@ -197,6 +197,13 @@ final class FlushRecords implements TableQueues.GapListener
         mark(queue, epoch);
     }
 
+    @Override
+    public void missesWrites(ShardQueue queue, boolean isMissing)
+    {
+        // without the lock of the records of the sstables, under which files are read
+        sstableRecords.reported().setLossy(queue.slice(), isMissing);
+    }
+
     private static void setGap(List<LeftOut> shards, ShardQueue queue, long epoch)
     {
         for (LeftOut shard : shards)
