@@ -214,10 +214,13 @@ public class JsonIndexOptions
     /** Longest time a first bootstrap waits for its index before the node joins; 0 is no wait. */
     public DurationSpec.LongSecondsBound bootstrap_index_wait = new DurationSpec.LongSecondsBound("0s");
 
-    /** Percentage of keys added by imports above which a range is not indexed until it is built. */
+    /**
+     * Percentage of keys added by imports above which a range is not indexed until it is built. Up to 1024 keys never
+     * make it so, unless those added are above the percentage in the whole table.
+     */
     public volatile int large_import_percent = 1;
 
-    /** Percentage of keys added by repairs above which a range is not indexed until it is built. */
+    /** As {@link #large_import_percent}, for the keys added by repairs. */
     public volatile int large_repair_percent = 10;
 
     public volatile DurationSpec.LongMillisecondsBound purge_interval = new DurationSpec.LongMillisecondsBound("10m");
