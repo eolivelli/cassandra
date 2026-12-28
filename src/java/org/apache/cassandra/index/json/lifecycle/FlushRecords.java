@@ -115,8 +115,8 @@ final class FlushRecords implements TableQueues.GapListener
     }
 
     /**
-     * A write of the epoch was dropped by a shard: the record of its flush carries the gap or, when it is written
-     * already, a {@code pending} record does.
+     * A shard dropped a write of the epoch, or has not committed all of it when its flush stops waiting: the record of
+     * the flush carries the gap or, when it is written already, a {@code pending} record does.
      */
     @Override
     public synchronized void gapMarked(ShardQueue queue, long epoch)

@@ -330,8 +330,8 @@ public final class TableQueues implements AutoCloseable
     public interface GapListener
     {
         /**
-         * A shard misses writes of an epoch, told once for the two. The lock of the queue is held: takes no lock of a
-         * queue, and touches no file.
+         * A shard misses writes of an epoch, or the flush of the epoch did not wait for its commit. Told at most twice
+         * for the two. The lock of the queue is held: takes no lock of a queue, and touches no file.
          */
         void gapMarked(ShardQueue queue, long epoch);
     }

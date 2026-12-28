@@ -36,6 +36,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 
+import com.google.common.collect.HashMultimap;
+import com.google.common.collect.Multimaps;
+import com.google.common.collect.SetMultimap;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -82,6 +86,8 @@ public class TableFlushesTest
     private final List<Memtable> memtables = new CopyOnWriteArrayList<>();
     /** Whether listing the memtables of the table fails. */
     private volatile boolean failMemtables;
+    /** The epochs whose sstables each shard has recorded to be built. */
+    private final SetMultimap<ShardQueue, Long> toBuild = Multimaps.synchronizedSetMultimap(HashMultimap.create());
     private QueueFixture fixture;
     private ShardQueue first;
     private ShardQueue second;
@@ -102,6 +108,7 @@ public class TableFlushesTest
         fixture.open();
         first = fixture.shards.get(0).queue;
         second = fixture.shards.get(1).queue;
+        fixture.table.listenToGaps(toBuild::put);
     }
 
     @After
@@ -285,11 +292,11 @@ public class TableFlushesTest
     }
 
     /**
-     * When its time runs out the flush gives a gap to the shard that is not done, whose entries of the epoch are
-     * dropped, and asks for its commit; the next flush does not wait for that shard until that commit has run.
+     * When its time runs out the flush has its sstables built for the shard that is not done, whose entries stay
+     * queued, and asks for its commit; the next flush does the same without a wait until that commit has run.
      */
     @Test
-    public void testExpiredWaitLeavesAGap() throws Exception
+    public void testExpiredWaitKeepsTheEntriesQueued() throws Exception
     {
         TableFlushes flushes = flushes(1);
         Memtable memtable = memtable();
@@ -305,10 +312,9 @@ public class TableFlushesTest
         clock.incrementAndGet();
         await(flush);
         assertThat(flushes.gaps()).isEqualTo(1);
-        assertThat(first.hasGap(epoch)).isTrue();
-        assertThat(second.hasGap(epoch)).isFalse();
-        assertThat(first.pending()).isZero();
-        assertThat(fixture.table.droppedEntries()).isEqualTo(1);
+        assertThat(toBuild.get(first)).containsExactly(epoch);
+        assertThat(toBuild.get(second)).isEmpty();
+        assertThat(first.pending()).isEqualTo(1);
         assertThat(held).hasSize(1);
 
         // not waited for while that commit has not run: the clock does not move
@@ -316,7 +322,12 @@ public class TableFlushesTest
         write(next, first);
         await(flush(flushes, next));
         assertThat(flushes.gaps()).isEqualTo(2);
-        assertThat(first.hasGap(fixture.table.epochOf(next))).isTrue();
+        assertThat(toBuild.get(first)).containsExactlyInAnyOrder(epoch, fixture.table.epochOf(next));
+        assertThat(first.pending()).isEqualTo(2);
+        // the end of an epoch leaves its entries too
+        flushes.epochEnded(epoch);
+        applyAll(first);
+        assertThat(first.pending()).isZero();
         holdCommits = false;
         runHeld();
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> flushes.committing() == 0);
@@ -332,11 +343,11 @@ public class TableFlushesTest
         assertThat(flushes.gaps()).isEqualTo(2);
         // the third flush waited for every shard
         assertThat(flushes.expiredWaits()).isEqualTo(2);
-        assertThat(first.hasGaps()).isTrue();
-        flushes.epochEnded(epoch);
-        assertThat(first.hasGaps()).isTrue();
-        flushes.epochEnded(fixture.table.epochOf(next));
+        assertThat(first.committedChanges()).isEqualTo(first.appliedChanges());
+        assertThat(toBuild.get(first)).hasSize(2);
         assertThat(first.hasGaps()).isFalse();
+        assertThat(fixture.table.droppedEntries()).isZero();
+        assertThat(fixture.table.failure()).isNull();
     }
 
     /**
@@ -360,16 +371,18 @@ public class TableFlushesTest
         clock.addAndGet(TOTAL / 3 + FlushBudget.SHORT_WAIT_EXTRA_NANOS);
         await(waitingShort);
         // the later flush waits for the entries of the earlier memtable too
-        assertThat(second.hasGap(fixture.table.epochOf(shorter))).isTrue();
-        assertThat(first.hasGap(fixture.table.epochOf(shorter))).isTrue();
+        assertThat(toBuild.get(second)).containsExactly(fixture.table.epochOf(shorter));
+        assertThat(toBuild.get(first)).containsExactly(fixture.table.epochOf(shorter));
         awaitLooks();
         assertThat(waitingLong.isDone()).isFalse();
         clock.addAndGet(TOTAL);
         await(waitingLong);
-        assertThat(first.hasGap(fixture.table.epochOf(longer))).isTrue();
+        assertThat(toBuild.get(first)).contains(fixture.table.epochOf(longer));
         assertThat(flushes.gaps()).isEqualTo(3);
 
         // the permit is back
+        applyAll(first);
+        applyAll(second);
         Memtable again = memtable();
         await(flush(flushes, again));
         assertThat(flushes.budgetOf(again).isLongWait()).isTrue();
@@ -407,7 +420,7 @@ public class TableFlushesTest
         assertThat(flush.isDone()).isFalse();
         written.set(true);
         await(flush);
-        assertThat(first.hasGap(fixture.table.epochOf(memtable))).isTrue();
+        assertThat(toBuild.get(first)).containsExactly(fixture.table.epochOf(memtable));
     }
 
     /**
@@ -586,7 +599,7 @@ public class TableFlushesTest
         awaitLooks();
         clock.addAndGet(TOTAL);
         await(flush);
-        assertThat(first.hasGap(fixture.table.epochOf(memtable))).isTrue();
+        assertThat(toBuild.get(first)).containsExactly(fixture.table.epochOf(memtable));
         assertThat(flushes.close(0, TimeUnit.NANOSECONDS)).isTrue();
     }
 
@@ -622,7 +635,7 @@ public class TableFlushesTest
     }
 
     /**
-     * An interrupt ends the wait with a gap, and stays set.
+     * An interrupt ends the wait, and stays set.
      */
     @Test
     public void testInterruptEndsTheWait() throws Exception
@@ -637,7 +650,7 @@ public class TableFlushesTest
             return Thread.interrupted();
         });
         assertThat(interrupted.get(1, TimeUnit.MINUTES)).isTrue();
-        assertThat(first.hasGap(fixture.table.epochOf(memtable))).isTrue();
+        assertThat(toBuild.get(first)).containsExactly(fixture.table.epochOf(memtable));
     }
 
     /**
@@ -654,6 +667,7 @@ public class TableFlushesTest
         awaitLooks();
         clock.addAndGet(TOTAL);
         await(flush);
+        first.gap(epoch);
         assertThat(first.hasGap(epoch)).isTrue();
         assertThat(flushes.keptBudgets()).isEqualTo(1);
 
@@ -799,7 +813,7 @@ public class TableFlushesTest
         // only the commit that ran at the end of the wait has ended: not waited for
         await(flush(flushes, next));
         assertThat(flushes.gaps()).isEqualTo(2);
-        assertThat(first.hasGap(fixture.table.epochOf(next))).isTrue();
+        assertThat(toBuild.get(first)).contains(fixture.table.epochOf(next));
 
         secondRelease.countDown();
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> flushes.committing() == 0);
@@ -816,11 +830,11 @@ public class TableFlushesTest
     }
 
     /**
-     * A commit slower than the wait for its shard leaves one gap: the commit that the end of the wait asks for ends
-     * the expiry, and the next flush waits for the shard and gives it none.
+     * A commit slower than the wait for its shard is left out by one flush: the commit that the end of the wait asks
+     * for ends the expiry, and the next flush waits for the shard.
      */
     @Test
-    public void testSlowCommitDoesNotGapTheNextFlush() throws Exception
+    public void testFlushAfterASlowCommitWaits() throws Exception
     {
         TableFlushes flushes = flushes(1);
         CountDownLatch committing = new CountDownLatch(1);
@@ -852,7 +866,7 @@ public class TableFlushesTest
         applyAll(first);
         await(waiting);
         assertThat(flushes.gaps()).isEqualTo(1);
-        assertThat(first.hasGap(fixture.table.epochOf(next))).isFalse();
+        assertThat(toBuild.get(first)).containsExactly(fixture.table.epochOf(memtable));
         assertThat(fixture.table.droppedEntries()).isZero();
     }
 

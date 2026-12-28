@@ -1546,12 +1546,11 @@ public class LiveShardsFailureTest extends CQLTester
     }
 
     /**
-     * The indexer threads are held: a flush stops waiting for the shards when its time runs out, and completes; the
-     * shards that hold writes of its memtable get a gap, which drops them, and the index fails with a reason that says
-     * a flush could not wait for it.
+     * A flush that cannot wait for the shards drops nothing: what they hold of its memtable stays queued, its sstables
+     * are recorded to be built, and the index goes on serving, with every write.
      */
     @Test
-    public void testFlushThatCannotWaitFailsTheIndex() throws Throwable
+    public void testFlushThatCannotWaitKeepsTheIndex() throws Throwable
     {
         long started = nanoTime();
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
@@ -1576,17 +1575,20 @@ public class LiveShardsFailureTest extends CQLTester
             settings.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("6s");
             flush();
             assertThat(shards.flushes().gaps()).isPositive();
-            assertThat(shards.queues().droppedByGaps()).isPositive();
-            assertThat(shards.droppedEntries()).isEqualTo(shards.queues().droppedEntries()).isPositive();
             assertThat(shards.expiredFlushWaits()).isEqualTo(1);
+            assertThat(shards.pending()).isNotEmpty();
         }
         finally
         {
             settings.flush_wait_timeout = timeout;
         }
-        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> index.status().failure() != null);
-        assertThat(index.status().failure()).contains("writes of the table were dropped without being indexed")
-                                            .contains("because their shard misses other writes of the same memtable");
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.queues().queues().stream().allMatch(queue -> queue.pending() == 0));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> LiveShardsTest.count(index, shards, "{\"a\":{\"$gte\":0}}") == 101);
+        assertThat(shards.droppedEntries()).isZero();
+        assertThat(index.status().failure()).isNull();
+        assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isTrue();
     }
 
     /**

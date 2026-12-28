@@ -191,8 +191,8 @@ An entry of a kind that a shard has not measured lately counts for the average s
 nothing is measured. One batch at most doubles the estimate of a kind, and the batches that a pause of the process hits
 together count as one, so a cold start or a pause does not fill a queue by itself. A shard whose batches are all a
 hundred times slower is known after seven to ten of them, some seconds; what it takes meanwhile can pass the wait of a
-flush, which then leaves a gap. A batch is slow when it takes more than twice the estimate, and counts for twice the
-estimate; one that starts after a slow one has ended, with at most 32 fast ones since, and is slow too, doubles the
+flush, which then leaves the shard out. A batch is slow when it takes more than twice the estimate, and counts for twice
+the estimate; one that starts after a slow one has ended, with at most 32 fast ones since, and is slow too, doubles the
 estimate itself, up to the average time measured. The limits of the estimate:
 
 - a shard a hundred times slower that takes 2,000 to 5,000 writes per second holds 36 to 114 seconds of work when
@@ -375,9 +375,9 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
     | 500,000 | 14.6 s | 4.2 s |
 
     A shard can hold more keys than that, and a cold cache makes it longer. A false stall is costly: a flush that waits
-    stops waiting, and the shard gets a gap. A thread blocked in a read or a write uses no CPU time at all, so a dead
-    disk is still found, also when every thread is held in a read, which is why the rule is not "held inside a reported
-    call".
+    stops waiting, and the shard gets a gap, which drops what it has queued. A thread blocked in a read or a write uses
+    no CPU time at all, so a dead disk is still found, also when every thread is held in a read, which is why the rule
+    is not "held inside a reported call".
   - *Why 1 ms.* A thread that only wakes up to look again is not progress. Measured per second: 0.02 to 0.1 ms when it
     wakes every second; 0.4 to 1.25 ms every 50 ms, where one of three threads reached 1 ms in 6 of 40 seconds; 2.1 to
     2.6 ms every 10 ms; 5 to 6 ms for a thread that reads 4 KiB 100 times. So **a counted thread never waits for less
@@ -711,7 +711,7 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
 | A gap opens when | Epochs it covers |
 | :--- | :--- |
 | an entry is dropped because the queue is full, or because the shard is failed or paused (section 6.6) | the epoch of the write |
-| a flush stops waiting for the shard | the epoch being flushed |
+| a flush finds the data directory of the shard stalled, or its task fails | the epoch being flushed |
 | an empty shard is created for an existing table, by a build or in place of a lost one ([section 9.1](05-BUILDS-LIFECYCLE.md)) | every open epoch after a **write-order barrier**, for the target of the shard: the epoch of a failed flush is in no sstable that a build could read |
 | a closed shard is opened again at its last commit: it was failed or paused, or the index was disabled (section 8.2) | every open epoch, up to and including the one current after a **write-order barrier** |
 
@@ -733,6 +733,22 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
   shard when it closed has failed, and its range stays pending ([section 9.1](05-BUILDS-LIFECYCLE.md)).
   **An empty shard that serves in place of a corrupt one** on a running node goes through the same states: it is
   *opening* from the record that adds it until step 3 ([section 9.1](05-BUILDS-LIFECYCLE.md)).
+- **A flush that stops waiting for a shard opens no gap in memory.** The shard has every write of the epoch, queued or
+  applied; only their commit is late. The `flush` record lists the token range of the shard all the same, as for a
+  gap, because a crash before that commit would lose what the commit log no longer has:
+  - **Nothing is dropped.** The entries stay queued, are applied and committed, and the index goes on serving. A build
+    that reads the same rows later finds them in the shard and changes nothing (section 6.2).
+  - **Memory.** An entry holds its own copy of the value, not the memtable, and keeps its room in `queue_space` and its
+    share of the pressure of its shard until it is applied. So a slow disk holds at most `queue_space`, and the
+    admission of section 6.3 refuses new writes. A write that it lets pass and that finds no room is dropped, and the
+    index fails.
+  - **What ends the pending entries.** A start of the node builds the sstables, and refuses the index queries until
+    then; `nodetool rebuild_index` and a truncate end the entries too. **Nothing else does yet on a node that keeps
+    running**: the index answers in full, and `FlushWaitsExpired` counts such flushes. An sstable of at most
+    `build_window_bytes` stays referenced, so its disk space is not given back after its compaction, up to
+    `build_threads` × `build_window_bytes` in all. One beyond that limit becomes, once compacted away, a range to check,
+    and the next start empties the shards that it meets, all of them for an sstable that covers the ring. Ending the
+    entry once the shard has committed is part of the builds of gaps.
 - **While a shard has a gap for an epoch, the other entries of that epoch are dropped too**, queued ones included:
   their sstable will be scanned for the shard anyway. This frees an overloaded shard at once instead of making it read
   each row. Entries of later epochs are queued as usual, so the shard is current again from the next memtable on.
@@ -789,11 +805,11 @@ switched out, the shards start writing their indexing buffers on the indexer thr
      more, and none once one copy of the journal has synced it;
    - commit log replay, in which no client waits, ends neither wait.
 
-   **When the wait for steps 1 and 2 ends, the shards that are behind get a gap for E**; they are not failed, and what
-   they have queued for E is dropped;
+   **When the wait for steps 1 and 2 ends, the shards that are behind are left out**: the record of step 4 lists them,
+   and what they have queued for E stays queued (*Gaps* above). They are not failed;
 4. when the sstables are written, the lifecycle hook writes the `flush` record. Its ranges with a gap are those of the
-   shards that have a mark for E (step 3, a dropped entry, a shard opened again) and those that are not open: failed,
-   paused, disabled or opening;
+   shards left out by step 3, of those that have a mark for E (a dropped entry, a shard opened again) and those that are
+   not open: failed, paused, disabled or opening;
 5. the flush transaction commits, the tracker receives the sstables, E is confirmed once the record is durable.
 
 The times of the two waits together stay within `flush_wait_timeout`; the sstables may take longer to write, and the
@@ -820,14 +836,15 @@ parked write does not end the wait of a flush.
 - **The index task never throws, and the hook never fails the flush.**
 - **It does not hold the flush threads for a stuck disk.**
   - A shard that expired in an earlier flush is not waited for until a commit that started after the expiry leaves
-    nothing it had applied uncommitted, nor is any shard of a stalled directory (section 6.3), whatever the table: it
-    gets its gap at once. The end of the wait asks for that commit, which runs after the commit that may be running,
-    so one slow commit costs one gap. A commit that has nothing to write is no progress of its directory. A flush
-    that is already waiting stops waiting for the shards of a directory when it stalls. Their commits stay submitted.
+    nothing it had applied uncommitted: the flush leaves it out at once. Nor is any shard of a stalled directory
+    (section 6.3), whatever the table: it gets its gap at once. The end of the wait asks for that commit, which runs
+    after the commit that may be running, so one slow commit is left out by few flushes. A commit that has nothing to
+    write is no progress of its directory. A flush that is already waiting stops waiting for the shards of a directory
+    when it stalls. Their commits stay submitted.
   - At most `memtable_flush_writers − 1` flush threads (at least one) wait for JSON indexes for the whole time. Any
     other waits a third of `flush_wait_timeout`, the work a queue may hold, plus 10 seconds for the commits: 20 seconds
-    with the default, and never more than step 3 allows. Then it gives the unfinished shards a gap. Tables that flush
-    together on healthy disks, with a pressure below `admission_high_mark`, thus get none.
+    with the default, and never more than step 3 allows. Then it leaves out the unfinished shards. Tables that flush
+    together on healthy disks, with a pressure below `admission_high_mark`, thus leave out none.
   - With the defaults (`flush_wait_timeout` 30 seconds, of which the record keeps 5): one data directory gives 2 flush
     writers, one of which waits for the shards up to 25 seconds and the other up to 20; several data directories give
     1 writer, which waits up to 25 seconds, with the startup warning. The short wait is shorter than the long one only

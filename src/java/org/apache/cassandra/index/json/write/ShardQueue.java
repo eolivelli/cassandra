@@ -723,6 +723,16 @@ public final class ShardQueue
     }
 
     /**
+     * The flush of the epoch does not wait for the shard to commit what it holds of it. The record of the flush says
+     * so, and a start of the node builds the sstables of the flush for the shard. The entries stay queued: unlike after
+     * a {@linkplain #gap gap}, the open shard misses nothing.
+     */
+    public synchronized void notCommitted(long epoch)
+    {
+        table.gapMarked(this, epoch);
+    }
+
+    /**
      * Gives the shard a {@linkplain #gap gap} for each epoch of its entries, queued or taken, which gives back the room
      * of those that are queued.
      */

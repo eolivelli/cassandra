@@ -59,12 +59,14 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * interruption and the sstable writers of this flush have finished, but during commit log replay;</li>
  * <li>when its thread is interrupted, which stays set, or when the shards close.</li>
  * </ul>
- * A shard that is not done when the wait ends, but for the close of the shards, gets a gap for E, in memory (see
- * {@link ShardQueue#gap}): what it holds of E is dropped, and its commit, if running, goes on. The next flushes do not
- * wait for it until a commit that started after the wait ended leaves nothing it applied uncommitted, nor for a shard
- * of a stalled data directory, which gets its gap at once; a flush that waits stops waiting for the shards of a
- * directory when it stalls. When the task fails, every shard that is not done gets a gap, or fails when the epoch is
- * not known.
+ * For a shard that is not done when the wait ends, but for the close of the shards, the record of the flush says that
+ * its sstables are to be built (see {@link ShardQueue#notCommitted}): what the shard holds of E stays queued, and its
+ * commit, if running, goes on. The next flushes do the same, without a wait, until a commit that started after the wait
+ * ended leaves nothing it applied uncommitted.
+ * <p>
+ * A shard of a stalled data directory gets a gap at once (see {@link ShardQueue#gap}), which drops what it holds of E;
+ * a flush that waits stops waiting for the shards of a directory when it stalls. When the task fails, every shard that
+ * is not done gets a gap, or fails when the epoch is not known.
  * <p>
  * An entry never reads the memtable: a write entry holds its own copy of the value, and a refresh entry reads the
  * table, so an expired wait, after which the memtable is released, leaves nothing that reads it.
@@ -174,7 +176,7 @@ public final class TableFlushes
                     continue;
                 if (shard.expired)
                 {
-                    gap(shard, epoch, "it did not commit since an earlier flush stopped waiting for it");
+                    notCommitted(shard, epoch, "it did not commit since an earlier flush stopped waiting for it");
                     settled.add(shard);
                     shard.requestCommit();
                 }
@@ -262,14 +264,14 @@ public final class TableFlushes
     }
 
     /**
-     * The wait ends with these shards not done: each gets a gap for the epoch, and is not waited for until it commits.
+     * The wait ends with these shards not done: none is waited for until it commits.
      */
     private void end(List<Waiting> waiting, Set<ShardFlush> settled, long epoch, String reason)
     {
         for (Waiting shard : waiting)
         {
             shard.shard.expire();
-            gap(shard.shard, epoch, "the wait for it ended: " + reason);
+            notCommitted(shard.shard, epoch, "the wait for it ended: " + reason);
             settled.add(shard.shard);
             // a commit that runs now started before the expiry: the next one ends it
             shard.shard.requestCommit();
@@ -312,12 +314,18 @@ public final class TableFlushes
         countGap(shard, epoch, reason);
     }
 
+    private void notCommitted(ShardFlush shard, long epoch, String reason)
+    {
+        shard.queue.notCommitted(epoch);
+        countGap(shard, epoch, reason);
+    }
+
     private void countGap(ShardFlush shard, long epoch, String reason)
     {
         gaps.increment();
         notWaitedFor.add(epoch);
-        noSpamLogger.warn("The flush of {} did not wait for the JSON index shard {}, which has a gap for the epoch " +
-                          "{}: {}", table, shard.queue, epoch, reason);
+        noSpamLogger.warn("The flush of {} did not wait for the JSON index shard {}: {}. Its sstables, of the epoch " +
+                          "{}, are recorded to be built for the shard", table, shard.queue, reason, epoch);
     }
 
     private synchronized boolean isClosed()
@@ -442,13 +450,13 @@ public final class TableFlushes
         return true;
     }
 
-    /** @return the gaps given so far */
+    /** @return how many times a flush left out a shard so far, whose sstables are then to be built for it */
     public long gaps()
     {
         return gaps.sum();
     }
 
-    /** @return the flushes that did not wait for every shard so far, each of which gave at least one gap */
+    /** @return the flushes that did not wait for every shard so far, each of which left out at least one */
     public long expiredWaits()
     {
         return expiredWaits.sum();

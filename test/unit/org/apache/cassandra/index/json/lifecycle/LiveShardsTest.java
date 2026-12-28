@@ -759,7 +759,12 @@ public class LiveShardsTest extends CQLTester
     /** @return the documents of the index that match the filter, in all its shards */
     private static long count(JsonIndex index, String filter) throws Exception
     {
-        LiveShards shards = live(index);
+        return count(index, live(index), filter);
+    }
+
+    /** @return the documents of the shards of the index that match the filter, as of their last refresh */
+    static long count(JsonIndex index, LiveShards shards, String filter) throws Exception
+    {
         int maxNumberLength = index.lifecycle().view().limits().maxNumberLength;
         ByteBuffer text = ByteBufferUtil.bytes("{\"filter\":" + filter + '}');
         QueryExpression expression = QueryExpressionParser.parseStatement(text, maxNumberLength, PathTree.EMPTY,

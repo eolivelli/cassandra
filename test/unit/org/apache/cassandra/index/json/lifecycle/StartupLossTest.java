@@ -39,6 +39,8 @@ import org.junit.runner.RunWith;
 import org.awaitility.Awaitility;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DurationSpec;
+import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.OperationType;
@@ -113,7 +115,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetMethod = "loseRole",
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
-                                    StartupLossTest.LOSE_ROLE + "\")") })
+                                    StartupLossTest.LOSE_ROLE + "\")"),
+                   @BMRule(name = "a batch applied to a shard",
+                           targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
+                           targetMethod = "apply",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    StartupLossTest.APPLY + "\")") })
 public class StartupLossTest extends CQLTester
 {
     static final String WRITE_JOURNAL = "file of a journal";
@@ -122,6 +130,7 @@ public class StartupLossTest extends CQLTester
     static final String END_FLUSH = "end of a flush";
     static final String CLOSE_FILES = "close of shards";
     static final String LOSE_ROLE = "loss of the documents";
+    static final String APPLY = "apply of a batch";
     private static final int ROWS = 1000;
 
     @Rule
@@ -580,6 +589,99 @@ public class StartupLossTest extends CQLTester
         assertThat(documents(opened)).isEqualTo(ROWS);
     }
 
+    /** The files are those of a crash before the shards apply what the flush did not wait for. */
+    @Test
+    public void testCrashAfterAFlushThatDidNotWait() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        Map<Path, Path> crashed = flushWithoutTheShards(shards, true);
+        index.lifecycle().closeShards(false);
+        restore(crashed);
+        assertBuiltAtStart();
+    }
+
+    /** The shards have applied and committed what the flush did not wait for: its sstables are built all the same. */
+    @Test
+    public void testStopAfterAFlushThatDidNotWait() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        flushWithoutTheShards(shards, false);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.queues().queues().stream().allMatch(queue -> queue.pending() == 0));
+        assertRowsOfTheFlush(shards);
+        assertThat(shards.droppedEntries()).isZero();
+        assertThat(index.status().failure()).isNull();
+        assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+        index.lifecycle().closeShards(false);
+        assertBuiltAtStart();
+    }
+
+    private void assertBuiltAtStart() throws Exception
+    {
+        start();
+        assertThat(opened.startupRebuilds()).isZero();
+        assertThat(opened.pending()).isNotEmpty();
+        build();
+        assertRowsOfTheFlush(opened);
+    }
+
+    /**
+     * Flushes new, replaced and deleted rows without a wait for the shards, which have applied half of them. The other
+     * half is applied once this returns.
+     *
+     * @return when asked for, a copy of the files of the shards before that
+     */
+    private Map<Path, Path> flushWithoutTheShards(LiveShards shards, boolean isCopied) throws Throwable
+    {
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound timeout = settings.flush_wait_timeout;
+        int pending = shards.pending().size();
+        changeRows(0);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.queues().queues().stream().allMatch(queue -> queue.pending() == 0));
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            changeRows(1);
+            apply.awaitHit();
+            // below the least value of the setting, to keep the test short: the shards get a second
+            settings.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("6s");
+            flush();
+            assertThat(shards.expiredFlushWaits()).isEqualTo(1);
+            assertThat(shards.pending().size()).isGreaterThan(pending);
+            assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+            // the end of the wait asks for commits, which replace files
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> shards.queues().queues().stream()
+                                         .allMatch(queue -> queue.committedChanges() == queue.appliedChanges()));
+            return isCopied ? copyFiles(shards) : Map.of();
+        }
+        finally
+        {
+            settings.flush_wait_timeout = timeout;
+        }
+    }
+
+    /** Adds 10 rows, replaces 10 and deletes 10. */
+    private void changeRows(int half) throws Throwable
+    {
+        insert(ROWS + 10 * half, ROWS + 10 * half + 10);
+        for (int i = 0; i < 10; i++)
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 100 + 10 * half + i, "{\"b\":1}");
+            execute("DELETE FROM %s WHERE k = ?", 200 + 10 * half + i);
+        }
+    }
+
+    private void assertRowsOfTheFlush(LiveShards shards) throws Exception
+    {
+        assertThat(documents(shards)).isEqualTo(ROWS);
+        assertThat(LiveShardsTest.count(index, shards, "{\"b\":1}")).isEqualTo(20);
+        assertThat(LiveShardsTest.count(index, shards, "{\"a\":{\"$gte\":100,\"$lt\":220}}")).isEqualTo(80);
+        assertThat(LiveShardsTest.count(index, shards, "{\"a\":{\"$gte\":" + ROWS + "}}")).isEqualTo(20);
+    }
+
     /** Gives every shard a gap for the memtable, which drops one new row and one deletion: as many rows as before. */
     private void missWrites(int round) throws Throwable
     {
@@ -663,21 +765,33 @@ public class StartupLossTest extends CQLTester
     private void crashWithoutJournal(LiveShards shards, Action action) throws Throwable
     {
         assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
-        Map<Path, Path> crashed = new HashMap<>();
+        Map<Path, Path> crashed;
         try (Fault write = FaultPoints.fail(WRITE_JOURNAL, () -> new IOException("Input/output error")).mayBeMissed();
              Fault sync = FaultPoints.fail(SYNC_JOURNAL, () -> new IOException("Input/output error")))
         {
             add(ROWS + 1, ROWS + 2);
             Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> index.status().failure() != null);
             action.run();
-            for (Path directory : shards.indexDirectories())
-            {
-                Path copy = Files.createTempDirectory("crash");
-                copy(directory, copy);
-                crashed.put(directory, copy);
-            }
+            crashed = copyFiles(shards);
         }
         index.lifecycle().closeShards(false);
+        restore(crashed);
+    }
+
+    private static Map<Path, Path> copyFiles(LiveShards shards) throws IOException
+    {
+        Map<Path, Path> copies = new HashMap<>();
+        for (Path directory : shards.indexDirectories())
+        {
+            Path copy = Files.createTempDirectory("crash");
+            copy(directory, copy);
+            copies.put(directory, copy);
+        }
+        return copies;
+    }
+
+    private static void restore(Map<Path, Path> crashed) throws IOException
+    {
         for (Map.Entry<Path, Path> directory : crashed.entrySet())
         {
             PathUtils.deleteRecursive(directory.getKey());
