@@ -506,12 +506,14 @@ Goal: an operator can run it, the format is frozen, and nothing broke during day
 | 7.17c | `$elemMatch` through CQL: replicas of a release without it counted as down, the estimate, the message over the budget, the lookups in the metric, the registry and the trace, the example of the overview. Dtest: at `ONE` and `QUORUM`, negated too, and in a cluster of two releases | C | 2.31, 7.17b | S | 5.2, 5.8, 10.1 |
 | 7.18 | **Measurements of `$elemMatch`**: the data of 2.37, warm and cold cache, in one segment and in 50; one and two levels; alone, behind a selective lead, negated and counted; ranges on elements that hold 1% and half of the numbers, on dedicated and catch-all paths. At most 2 hours of the machine. They replace the estimates of 5.8 and 10.7, and say whether points for elements are worth an option of a path index. The key of `_any` was measured before the freeze, in 2.37 | T | 7.17b | S | 5.8, 10.7 |
 | 7.19 | **The column `serves_local_quorum` of `system_views.json_index_status`**, for a client that chooses between a sort in the index and one in memory. `true`: every range has a local quorum of live replicas that report the index built, for a path index the document index too. `false`: some range lacks it, even if the replicas whose status is unknown have it built. `null`: it depends on replicas whose status is unknown, as just after `CREATE INDEX` or when a node has too many indexes to gossip them all. It is the check that the coordinator makes before it sends a sort. "All replicas have it built" is too strict: one node down would make it `false`. One level only, `LOCAL_QUORUM`, the default one of the Data API; more levels would need a set of levels instead of a boolean. The paths of `sort_paths` have no row of their own: the client reads the row of the document index. The documentation says what it does not promise: gossip is some seconds late, and neither the ranges that a node still has to build nor a sort refused for its `placeholders` show in it, so the client keeps its fallback. Cost: one check per range and index in each query of the view, so the client keeps the answer for about a second. Tests: the three values in a unit test; in a cluster, one and then two replicas that build | F | 7.3b | S | 10.6, 21 |
+| 7.20 | **Refuse a document that finds no room before the commit log.** `admission_high_mark` leaves the rest of `queue_space` for the writes admitted: about 51 MB with a heap of 4 GB, which 13 documents of 4,000,000 bytes fill. One more finds no room after its admission, on a coordinator or a replica: it is dropped with a gap, and the index fails. The write path of the node gets a way to refuse a prepared write before the commit log and the memtable, at the coordinator before its first message: a change of shared code, apart from the index. A replica still never refuses. Tests: as many documents of the largest size at once as the space cannot hold, on one node: some are refused, none is dropped, and the table and the index have the same rows | F, C | 2.6b | M | 6.3 |
 
 | Set | Tasks | Files | After |
 | :--- | :--- | :--- | :--- |
 | C | 7.1, 7.2, 7.4, 7.5 | `lifecycle`, `write`, `status`, `metrics` | |
 | F | 7.3a, 7.3b, 7.13 | `tools`, `db/virtual`, `transport`, `cql3` | |
 | F, not in the gate | 7.19 | `db/virtual` | 7.3b |
+| F, not in the gate | 7.20 | `index`, `db`, `write` | 2.6b |
 | T, prototype | 7.12 | `test/unit` (prototype) | |
 | L | 7.14 | `document`, `query`, golden files | |
 | L, not in the gate | 7.17a, 7.15a, 7.15b | `query`, `matcher`, `document`, `engine` | 7.8 |
@@ -530,7 +532,7 @@ While 7.8 is open no other task touches format code.
 - 7.7 within the write cost goal; 7.9 for plain writes, SAI range queries, range reads and compaction.
 - No format change after 7.8. If the soak forces one, 7.8 and 7.10 are repeated.
 - A full review of the branch against the design.
-- 7.15a to 7.19 are not part of this gate: what is not ready goes into the next release.
+- 7.15a to 7.20 are not part of this gate: what is not ready goes into the next release.
 
 ## Critical path
 
@@ -539,8 +541,8 @@ The shortest chain to a first query through CQL on one node is 2.3 → 2.4b → 
 with the memtable: those come in their planned order.
 
 By dependencies and sizes, with lane F as one serial queue, the longest chain to the release has 36 commits and an
-estimated 120 days of work (S = 1, M = 2.5, L = 5), of 445.5 for the tasks of phases 1 and 2 (M0 to M7, 22.5 of them,
-7.15a to 7.19, not in the gate) and 612 for those of all the phases:
+estimated 120 days of work (S = 1, M = 2.5, L = 5), of 448 for the tasks of phases 1 and 2 (M0 to M7, 25 of them,
+7.15a to 7.20, not in the gate) and 614.5 for those of all the phases:
 
 0.3 → 0.5 → 1.26 → 1.16a → 1.16b → 1.27 → 1.16c → 1.23 → 1.20 → 1.21 → 1.22 → 2.1 → 2.2 → 2.3 → 2.4a → 2.5 → 2.6a → 2.7 →
 3.1 → 3.2 → 3.3 → 3.4 → 3.5a → 3.5b → 4.1 → 4.5 → 4.6 → 5.1 → 5.4 → 6.3 → 6.8 → 6.11 → 6.12 → 7.7 → 7.8 → 7.10
