@@ -231,8 +231,21 @@ recorded once the table has its sstables, and needs none.
   during the build until `nodetool rebuild_index` or a truncate; after a restart the node builds again.
   `nodetool rebuild_index` builds the whole table and waits for the end of the build, or for its first failure; an index
   that is built goes on answering meanwhile.
-- **Which queries are refused.** The index of a node refuses **all** its queries from the commit of a stream or an
-  import until it has built its sstables, whatever their ranges, except for the operations reported by range below:
+- **What builds the rows of sstables received after a failure or a stop**, and what the queries of their ranges get
+  until then:
+
+| State | Built again by | Until then |
+| :--- | :--- | :--- |
+| the build failed | itself, after `shard_rebuild_backoff` and without end | the ranges stay as reported: refused, or answered with a warning |
+| the build was stopped by the operator | **nothing by itself on this node while it runs**: `nodetool rebuild_index`, a truncate or the next start. An sstable received meanwhile is not built either | the same, the ranges of the sstables received meanwhile included |
+| a stream or an import failed once the table had its sstables, for example because their backup failed | the same three | the same |
+
+  The index is listed as built all the while, as it answers for the rest. `IncompleteRanges` and `UnindexedRanges` stay
+  over 0, and `json_index_status` has the numbers and, for the first two states, the reason
+  ([section 21](09-OPERATIONS.md)).
+- **Which queries are refused.** The index of a node refuses **all** its queries during its first build, from the commit
+  of a bootstrap until it has built the rows, and from that of a stream or an import whose record in the journal could
+  not be written. For the others it reports the ranges received, and answers for the rest:
 
 | Operation | Nodes that refuse while they build | Index queries |
 | :--- | :--- | :--- |
@@ -241,9 +254,9 @@ recorded once the table has its sstables, and needs none.
 | `decommission` | none: every node that takes a range reports it not indexed | served at `QUORUM` with RF 3 when the other replicas are up |
 | `removenode` | the same | the same |
 | `move` | the same | the same |
-| `sstableloader`, or an import on each replica | every replica of the rows | **fail at every level** |
+| `sstableloader`, or an import on each replica | none: every replica of the rows reports the ranges received, incomplete up to `large_import_percent`, not indexed above | incomplete: answered with a warning, and **the rows can be missed at every level**; not indexed: **fail at every level** for these ranges |
 | restart | the restarted node while it was refusing before the stop, or when the startup builds a shard or the index again ([section 9.3](#93-journal-and-pending-set)) | fail at `LOCAL_QUORUM` when a second replica refuses too |
-| a large repair | every replica that it writes that many rows to | fail when too few of the others are left |
+| repair | none: the replicas it writes to report the ranges received, incomplete up to `large_repair_percent`, not indexed above | incomplete: answered with a warning; not indexed: fail when too few of the other replicas are left |
 
   So restart one node at a time, and wait until every JSON index of the cluster is built before the next restart or
   topology operation.
@@ -253,27 +266,25 @@ recorded once the table has its sstables, and needs none.
   it, and `UnindexedRanges` is then 0 on each. `rebuild_marks_index_building`, which is to refuse these queries, has no
   effect yet ([section 10.6](06-READ-PATH.md)).
 - **Import, then wait for the build.** Bulk loads and imports bring the same rows to every replica, so no replica is
-  left for the queries of the ranges they touch, and with random keys these are most of the ring: also once they are
-  reported by range (below) a large import fails most queries at every level. Import when the queries can stop, one
+  left for the queries of the ranges they touch, and with random keys these are most of the ring: a large import fails
+  most queries at every level, and a small one can miss its rows, with a warning. Import when the queries can stop, one
   table at a time, and send them again once the log of every node says `Built the JSON index of` the table and
-  `nodetool compactionstats` lists no build of it.
-- **Target**, with one rule for each source. The reads take what is reported from the entries of the journal
-  (section 9.2):
+  `UnindexedRanges` and `IncompleteRanges` are 0 there.
+- **One rule for each source.** The reads take what is reported from the entries of the journal (section 9.2):
 
-| Source | Now | Target |
-| :--- | :--- | :--- |
-| bootstrap, replace | by node | by node: nearly all the ranges of the node are missing, and reporting them would only add a round to each query |
-| `nodetool rebuild` | by range | by range, however large: it does not count toward `max_unindexed_percent` |
-| `decommission`, `removenode`, `move` | by range | by range |
-| `sstableloader`, import | by node | up to `large_import_percent`: the index answers, and reports the ranges incomplete; above: by range |
-| repair | by size, on the whole table; nothing is reported below the limit | by size in each range: incomplete below `large_repair_percent`, by range above |
-| restart | as before the stop; by node when an sstable received was compacted before its build | the same |
+| Source | Reported |
+| :--- | :--- |
+| bootstrap, replace | by node: nearly all the ranges of the node are missing, and reporting them would only add a round to each query |
+| `nodetool rebuild` | by range, not indexed, however large: it does not count toward `max_unindexed_percent` |
+| `decommission`, `removenode`, `move` | by range, not indexed |
+| `sstableloader`, import | by size in each range: incomplete up to `large_import_percent`, not indexed above |
+| repair | by size in each range: incomplete up to `large_repair_percent`, not indexed above |
+| an sstable that the start finds and the journal does not know | by range, not indexed, whatever its size: its rows can be acknowledged writes |
+| restart | as before the stop; by node when an sstable received was compacted before its build |
 
-  An import goes on refusing, whatever its size, until it is reported by range: every replica can lack the same rows,
-  which a query then misses at every level, `ALL` included.
 - **What the reads take from the journal.** The tokens not indexed and incomplete are computed again at each change of
   the pending entries, before the table has the sstables of a stream, and kept ready: a query copies nothing. When the
-  record of a stream or a repair is not written, the index refuses by node until the build, as for an import.
+  record of a stream or an import is not written, the index refuses by node until the build.
   - The tokens of an entry go from the first to the last key of its sstable, both included, without the pieces of the
     ring where it has no key. They are answered for again **shard by shard**, once the rows are visible in the shard.
   - An sstable that a compaction replaces before the end of its build stays the source of its entry while a build holds
@@ -303,25 +314,23 @@ recorded once the table has its sstables, and needs none.
     that a compaction has replaced the start empties the shards that its range meets, also when a build of the whole
     table has read its rows since, and the node refuses **every** query until it has built those shards again.
   - Each query pays one more round for them, since a coordinator does not remember what was reported.
-- **The exception: a small repair** (`REPAIR`, `REGION_REPAIR`), of at most `large_repair_percent` of the keys of the
-  sstables of the table on that node, counted with the repairs before it that are not built. The index goes on
-  answering: this replica lacked those rows, or had older versions of them, before the repair too, and otherwise all the
-  replicas that one repair writes to would refuse at once. The estimate counts at least one interval of the partition
-  index for each sstable, so a repair of a table of a few hundred keys passes for large. The first failure of its build
-  ends the exception.
+- **Few rows: a small repair or import.** Their ranges are incomplete: the index goes on answering for them, with a
+  warning to the client. After a repair this replica lacked those rows, or had older versions of them, before too, and
+  otherwise all the replicas that one repair writes to would refuse at once. After an import every replica can lack the
+  same rows, which a query then misses at every level, `ALL` included: only the warning tells. A failure or a stop of
+  the build changes nothing in this (table above). The sizes are those of section 9.2.
   - At `QUORUM`, `LOCAL_QUORUM` and `ALL` the coordinator reads from every replica it asked the rows that one of them
     returned, so a row that another replica finds is not missed. A query can still miss one, until the end of the build,
     when only this replica, of those asked, has the version that matches and has not indexed it: the others hold an older
     version, or none, and return nothing, while a base read finds it.
   - **At `ONE` and `LOCAL_ONE`** a query can miss, until the end of the build, rows that a base read on this replica
-    finds, up to all those of the repair.
+    finds, up to all those received.
   - From just before the commit of each sstable until its rows are visible to the readers, the replica reports as
     incomplete the parts of the ring where the sstable has a key. The client gets a warning, at every level
     ([section 10.6](06-READ-PATH.md)).
   - A sort has no such completion. It searches the ranges on another replica, and with a warning on this one when none
     is complete ([section 10.4](06-READ-PATH.md)).
-  - A repair that fails once the table has its sstables leaves the ranges incomplete until the end of a `nodetool
-    rebuild_index`, a truncate or a restart. The log says when the first ranges become incomplete and when none is left.
+  - The gauge `IncompleteRanges` counts the ranges, and the log says when there are some and when none is left.
 
 ### 9.2 Streaming, repair, import
 
@@ -333,7 +342,8 @@ tells coordinators which ranges it lacks ([section 10.6](06-READ-PATH.md)).
 | :--- | :--- |
 | `BOOTSTRAP` (a replace included), `DECOMMISSION`, `REGION_DECOMMISSION`, `RELOCATION`, `RESTORE_REPLICA_COUNT`, `REBUILD` | **not indexed**: the node acquired the range, and a base read on it would find rows its index has never seen |
 | `REPAIR`, `REGION_REPAIR` | **by size**, limit `large_repair_percent` (default 10). Incomplete below it: the rows are few, and were missing from this replica's base table too until now. Not indexed above it: the repair is restoring lost data, after a dead disk for instance |
-| `BULK_LOAD` (`sstableloader`), `OTHER`, `nodetool import` and `refresh`, sstables the journal never saw | **by size**, limit `large_import_percent` (default 1): not indexed above it, incomplete below. These sources can bring the same rows to every replica at once |
+| `BULK_LOAD` (`sstableloader`), `OTHER`, `nodetool import` and `refresh` | **by size**, limit `large_import_percent` (default 1): not indexed above it, incomplete below. These sources can bring the same rows to every replica at once |
+| sstables that the table has at the start and the journal never saw | **not indexed**, whatever their size: nothing says where they came from, and their rows can be acknowledged writes |
 | any constant of `StreamOperation` that is not listed | **not indexed**. A test over the enum fails when a constant has no row here |
 
 - **Which ranges.** The *local ranges* of the node are those of `ColumnFamilyStore.getLocalRanges()`: the pending ranges

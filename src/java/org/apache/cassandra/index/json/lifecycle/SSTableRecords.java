@@ -85,7 +85,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * emptied before (see {@link #emptied}) ends those too.
  * <p>
  * The queries take from here the tokens for which the index lacks rows, see {@link #reported}: those pending for a
- * stream of a node that leaves or moves or of {@code nodetool rebuild}, and those of a repair. The rows of a range to
+ * stream, but for a bootstrap, or for an import, not indexed or incomplete as their entries say. The rows of a range to
  * check are there once a build of the whole table has read them that began when the table had the sstable already: it
  * is reported until then only.
  * <p>
@@ -173,7 +173,7 @@ final class SSTableRecords implements BuildRecords
         {
             for (PendingEntry entry : pending())
             {
-                if (entry.source() == null && isKeptUntilRead(entry))
+                if (entry.source() == null && ReceivedSSTables.Kind.isReported(entry.cause()))
                     unread.add(new Unread(entry, 0));
             }
             report();
@@ -194,18 +194,6 @@ final class SSTableRecords implements BuildRecords
         return reported;
     }
 
-    /** An entry of another cause is not reported, as the index refuses every query until it is built. */
-    private static boolean isReported(PendingEntry entry)
-    {
-        return entry.cause().is(PendingEntry.Cause.OWNERSHIP_CHANGE) || entry.cause().is(PendingEntry.Cause.REPAIR);
-    }
-
-    /** Those reported, and those of an import, whose size the next import needs. */
-    private static boolean isKeptUntilRead(PendingEntry entry)
-    {
-        return isReported(entry) || entry.cause().is(PendingEntry.Cause.IMPORT);
-    }
-
     /**
      * After an entry was removed, cut or read. This goes over all of them: what adds an entry only adds its tokens, see
      * {@link #reportAdded}. Guarded by this.
@@ -221,20 +209,34 @@ final class SSTableRecords implements BuildRecords
                 left.add(new Unread(from.cause, tokens, from.since));
         }
         unread = left;
-        reported.set(tokens(pending, PendingEntry.Cause.OWNERSHIP_CHANGE), tokens(pending, PendingEntry.Cause.REPAIR));
+        List<TokenIntervals.Interval> notIndexed = new ArrayList<>();
+        List<TokenIntervals.Interval> incomplete = new ArrayList<>();
+        for (ReceivedSSTables.Kind kind : ReceivedSSTables.Kind.values())
+        {
+            if (!kind.isReported())
+                continue;
+            List<PendingEntry> large = new ArrayList<>();
+            List<PendingEntry> small = new ArrayList<>();
+            for (PendingEntry entry : pending)
+            {
+                if (entry.cause().is(kind.cause))
+                    (entry.report().is(PendingEntry.Report.INCOMPLETE) ? small : large).add(entry);
+            }
+            notIndexed.addAll(tokens(large, kind.cause).intervals());
+            incomplete.addAll(tokens(small, kind.cause).intervals());
+        }
+        reported.set(TokenIntervals.of(notIndexed), TokenIntervals.of(incomplete));
         isReportStale = false;
     }
 
-    /** @return the tokens of the entries of the cause whose rows no build has read. Guarded by this. */
-    private TokenIntervals tokens(List<PendingEntry> pending, PendingEntry.Cause cause)
+    /** @return the tokens of these entries, all of the cause, whose rows no build has read. Guarded by this. */
+    private TokenIntervals tokens(List<PendingEntry> entries, PendingEntry.Cause cause)
     {
         List<Range<Token>> ofSSTables = new ArrayList<>();
         List<Range<Token>> toCheck = new ArrayList<>();
         List<TokenIntervals.Interval> tokens = new ArrayList<>();
-        for (PendingEntry entry : pending)
+        for (PendingEntry entry : entries)
         {
-            if (!entry.cause().is(cause))
-                continue;
             if (entry.source() == null)
             {
                 toCheck.addAll(entry.ranges());
@@ -276,8 +278,14 @@ final class SSTableRecords implements BuildRecords
         return UnbuiltRanges.tokensOf(slices);
     }
 
-    /** Before the table has the sstables. Guarded by this. */
-    private void reportAdded(PendingEntry.Cause cause, List<AddedSSTable> added)
+    /**
+     * Before the table has the sstables. Guarded by this.
+     *
+     * @param report of what is added
+     * @param notIndexed where all that is pending for the cause is not indexed from now on
+     */
+    private void reportAdded(ReceivedSSTables.Kind kind, PendingEntry.Report report, List<AddedSSTable> added,
+                             List<Range<Token>> notIndexed)
     {
         List<Range<Token>> ranges = new ArrayList<>();
         for (AddedSSTable sstable : added)
@@ -285,11 +293,15 @@ final class SSTableRecords implements BuildRecords
             inTableSince.remove(sstable.sstable().id());
             ranges.addAll(sstable.ranges());
         }
+        if (!kind.isReported())
+            return;
         TokenIntervals tokens = UnbuiltRanges.tokensOf(ranges);
-        if (cause == PendingEntry.Cause.OWNERSHIP_CHANGE)
-            reported.set(TokenIntervals.union(reported.tokens(), tokens), reported.incomplete());
-        else if (cause == PendingEntry.Cause.REPAIR)
+        if (!notIndexed.isEmpty())
+            report();
+        else if (report == PendingEntry.Report.INCOMPLETE)
             reported.set(reported.tokens(), TokenIntervals.union(reported.incomplete(), tokens));
+        else
+            reported.set(TokenIntervals.union(reported.tokens(), tokens), reported.incomplete());
     }
 
     /** The table has these, or had them. Guarded by this. */
@@ -487,7 +499,8 @@ final class SSTableRecords implements BuildRecords
     /**
      * Records sstables that become pending. This reads their partition indexes and those of the table for at most
      * {@link #RECEIVED_READS_NANOS}, the wait for other calls included: when it takes longer, or fails, they are pending
-     * from their first to their last token, and not indexed.
+     * from their first to their last token, and not indexed. So are, however few their keys, those that the journal did
+     * not know when the table had them already.
      *
      * @param received that the caller holds
      * @param isLate whether the table has them already, so that a compaction can take them meanwhile
@@ -502,7 +515,8 @@ final class SSTableRecords implements BuildRecords
         {
             PendingEntry.Report report = PendingEntry.Report.NOT_INDEXED;
             List<Range<Token>> notIndexed = List.of();
-            if (kind.isBySize)
+            // nothing says where the others came from: their rows can be acknowledged writes, however few
+            if (kind.isBySize && !isLate)
             {
                 report = PendingEntry.Report.INCOMPLETE;
                 notIndexed = withKeys == null ? wholeOf(received) : largeNow(kind, withKeys, isExpired);
@@ -526,7 +540,7 @@ final class SSTableRecords implements BuildRecords
                                                                      Range.normalize(notIndexed)));
                 for (SSTableReader sstable : present)
                     arriving.put(sstable.descriptor.id, sstable);
-                reportAdded(kind.cause, added);
+                reportAdded(kind, report, added, notIndexed);
                 return sequence;
             }
         }
@@ -948,7 +962,7 @@ final class SSTableRecords implements BuildRecords
         {
             // one that no notification told of was in the table until now at most
             foundInTable(entry.replaces());
-            if (isKeptUntilRead(entry.entry()))
+            if (ReceivedSSTables.Kind.isReported(entry.entry().cause()))
                 unread.add(new Unread(entry.entry(), inTableSince.get(entry.replaces().get(0))));
         }
         inTableSince.keySet().retainAll(pending);

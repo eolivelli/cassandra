@@ -560,20 +560,11 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      */
     private void buildLeft(SSTableReader sstable, List<PendingEntry> entries)
     {
-        TableBuilds.Coverage coverage = TableBuilds.Coverage.IGNORED;
+        TableBuilds.Coverage coverage = TableBuilds.Coverage.BY_RANGE;
         for (PendingEntry entry : entries)
         {
-            if (entry.cause().is(PendingEntry.Cause.OWNERSHIP_CHANGE))
-            {
-                if (coverage == TableBuilds.Coverage.IGNORED)
-                    coverage = TableBuilds.Coverage.BY_RANGE;
-            }
-            // every replica can lack the rows of an import, and those of an sstable not known are acknowledged writes
-            else if (!entry.cause().is(PendingEntry.Cause.REPAIR)
-                     || !entry.report().is(PendingEntry.Report.INCOMPLETE))
-            {
+            if (!ReceivedSSTables.Kind.isReported(entry.cause()))
                 coverage = TableBuilds.Coverage.AWAITED;
-            }
         }
         builds.buildSSTablesLeft(List.of(sstable), coverage);
     }
@@ -1189,6 +1180,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     public int unindexedRanges()
     {
         return notIndexed().intervals().size();
+    }
+
+    @Override
+    public int incompleteRanges()
+    {
+        return incomplete().intervals().size();
     }
 
     @Override

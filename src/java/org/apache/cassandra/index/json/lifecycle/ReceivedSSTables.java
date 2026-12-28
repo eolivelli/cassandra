@@ -34,6 +34,7 @@ import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Splitter;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.journal.CodedValue;
 import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.streaming.StreamOperation;
@@ -55,6 +56,26 @@ final class ReceivedSSTables
         final PendingEntry.Cause cause;
         /** Whether the ranges are only incomplete while few keys come this way; else they are not indexed. */
         final boolean isBySize;
+
+        /** @return whether the queries find the ranges of the entries of this cause in the reports of the index */
+        static boolean isReported(CodedValue<PendingEntry.Cause> cause)
+        {
+            for (Kind kind : values())
+            {
+                if (cause.is(kind.cause))
+                    return kind.isReported();
+            }
+            return false;
+        }
+
+        /**
+         * @return as {@link #isReported(CodedValue)}; a node that bootstraps lacks nearly all its ranges, and refuses
+         * every query until it has built them
+         */
+        boolean isReported()
+        {
+            return this != BOOTSTRAP;
+        }
 
         Kind(PendingEntry.Cause cause, boolean isBySize)
         {

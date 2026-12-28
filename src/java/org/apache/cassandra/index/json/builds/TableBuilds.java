@@ -114,12 +114,8 @@ public final class TableBuilds implements AutoCloseable
     {
         /** The index of this node, which refuses every query: {@link #isDone} waits for the rows. */
         AWAITED,
-        /** Its tokens alone, which the reads report as not indexed (see {@link UnbuiltRanges}). */
-        BY_RANGE,
-        /**
-         * Nothing, unless their build fails or is stopped: they are few. The reads report their tokens as incomplete.
-         */
-        IGNORED
+        /** Its tokens alone, which the reads report as not indexed or as incomplete (see {@link UnbuiltRanges}). */
+        BY_RANGE
     }
 
     private static final Logger logger = LoggerFactory.getLogger(TableBuilds.class);
@@ -158,8 +154,6 @@ public final class TableBuilds implements AutoCloseable
     private boolean awaited;
     /** The sstables added that no build has taken. Guarded by this. */
     private List<Refs<SSTableReader>> added = new ArrayList<>();
-    /** The keys of the sstables added that no build has taken and that are not awaited. Guarded by this. */
-    private long keysNotAwaited;
     /** Whether the next build is one that the user asked for, or its retry. Guarded by this. */
     private boolean forUser;
     /** The requests of a rebuild that no build has taken. Guarded by this. */
@@ -338,30 +332,6 @@ public final class TableBuilds implements AutoCloseable
     }
 
     /**
-     * @return whether the sstables of a repair, with those of the repairs before it that are not built, hold more than
-     * {@code large_repair_percent} of the keys in the sstables of the table
-     */
-    public synchronized boolean isLargeRepair(Collection<SSTableReader> sstables)
-    {
-        long keys = keysNotAwaited + keysOf(sstables);
-        if (running != null)
-            keys += running.keysNotAwaited;
-        // the table may not have these yet
-        Set<SSTableReader> all = new HashSet<>(table.getLiveSSTables());
-        all.addAll(sstables);
-        double percent = DatabaseDescriptor.getRawConfig().json_index.large_repair_percent;
-        return keys > keysOf(all) * percent / 100;
-    }
-
-    private static long keysOf(Collection<SSTableReader> sstables)
-    {
-        long keys = 0;
-        for (SSTableReader sstable : sstables)
-            keys += sstable.estimatedKeys();
-        return keys;
-    }
-
-    /**
      * Builds the rows of sstables that the table has just got.
      *
      * @param coverage what refuses the reads that need them until then
@@ -385,11 +355,9 @@ public final class TableBuilds implements AutoCloseable
     {
         if (closed)
             return;
-        awaited |= coverage == Coverage.AWAITED || (stopped && coverage == Coverage.IGNORED);
+        awaited |= coverage == Coverage.AWAITED;
         if (stopped)
             return;
-        if (coverage == Coverage.IGNORED)
-            keysNotAwaited += keysOf(sstables);
         Refs<SSTableReader> references = Refs.tryRef(sstables);
         if (references != null)
             added.add(references);
@@ -455,13 +423,12 @@ public final class TableBuilds implements AutoCloseable
         if (closed || isHeld || stopped || waitsToRetry || running != null
             || (!whole && slices.isEmpty() && added.isEmpty()))
             return;
-        running = new Build(whole, asked, slices, awaited, added, keysNotAwaited, forUser, rebuilds);
+        running = new Build(whole, asked, slices, awaited, added, forUser, rebuilds);
         whole = false;
         slices = new HashSet<>();
         forUser = false;
         awaited = false;
         added = new ArrayList<>();
-        keysNotAwaited = 0;
         rebuilds = new ArrayList<>();
         executor().execute(running::start);
     }
@@ -512,7 +479,6 @@ public final class TableBuilds implements AutoCloseable
         forUser = false;
         awaited = false;
         releaseAdded();
-        keysNotAwaited = 0;
         end(rebuilds, new IllegalStateException("A truncate, a drop or the close of the index ended the rebuild"));
         rebuilds = new ArrayList<>();
         cancelRetry();
@@ -555,7 +521,7 @@ public final class TableBuilds implements AutoCloseable
                 releaseAdded();
                 stopped = true;
                 forUser = false;
-                awaited |= build.lacksOtherRows() || keysNotAwaited > 0;
+                awaited |= build.lacksOtherRows();
                 asked = withThoseThatWait(asked);
                 outcome = new IllegalStateException("The build was stopped", failure);
             }
@@ -685,7 +651,6 @@ public final class TableBuilds implements AutoCloseable
         private final Set<ShardQueue> slices;
         private final boolean awaited;
         private final List<Refs<SSTableReader>> added;
-        private final long keysNotAwaited;
         /** Whether the user asked for it, or for the one that failed before it. */
         private final boolean forUser;
         private final List<AsyncPromise<Void>> rebuilds;
@@ -714,7 +679,6 @@ public final class TableBuilds implements AutoCloseable
               Set<ShardQueue> slices,
               boolean awaited,
               List<Refs<SSTableReader>> added,
-              long keysNotAwaited,
               boolean forUser,
               List<AsyncPromise<Void>> rebuilds)
         {
@@ -723,7 +687,6 @@ public final class TableBuilds implements AutoCloseable
             this.slices = slices;
             this.awaited = awaited;
             this.added = added;
-            this.keysNotAwaited = keysNotAwaited;
             this.forUser = forUser;
             this.rebuilds = rebuilds;
             source = rewrites ? "the whole table for its new sort paths" : source(whole, slices, added);
@@ -734,7 +697,7 @@ public final class TableBuilds implements AutoCloseable
          */
         boolean lacksOtherRows()
         {
-            return awaited || keysNotAwaited > 0 || !rebuilds.isEmpty();
+            return awaited || !rebuilds.isEmpty();
         }
 
         private static String source(boolean whole, Set<ShardQueue> slices, List<Refs<SSTableReader>> added)

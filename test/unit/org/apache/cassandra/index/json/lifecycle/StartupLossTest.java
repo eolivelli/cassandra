@@ -340,7 +340,7 @@ public class StartupLossTest extends CQLTester
         assertThat(documents(opened)).isEqualTo(ROWS + 10);
     }
 
-    /** The queries were refused until its build before the stop. */
+    /** A start reports the ranges of an import that is not built as the stop left them. */
     @Test
     public void testSmallImportLeftToBuild() throws Throwable
     {
@@ -355,8 +355,12 @@ public class StartupLossTest extends CQLTester
         index.lifecycle().closeShards(false);
         start();
         assertThat(opened.pending()).isNotEmpty();
-        // refused by node, as IndexLifecycle.refuseByNode did before the stop
-        assertThat(opened.builds().isDone()).isFalse();
+        assertThat(opened.builds().isDone()).isTrue();
+        assertThat(opened.incomplete()).isEqualTo(tokenOf(imported));
+        assertThat(opened.notIndexed()).isEqualTo(TokenIntervals.NONE);
+        build();
+        assertThat(opened.incomplete()).isEqualTo(TokenIntervals.NONE);
+        assertThat(documents(opened)).isEqualTo(ROWS + 1);
     }
 
     /** Nothing says where it came from: its rows can be acknowledged writes that every replica has only this way. */
@@ -365,12 +369,23 @@ public class StartupLossTest extends CQLTester
     {
         createIndexedRows();
         index.lifecycle().closeShards(false);
-        add(ROWS, ROWS + 1);
+        SSTableReader unknown = add(ROWS, ROWS + 1);
         start();
         assertThat(opened.pending()).isNotEmpty();
-        assertThat(opened.builds().isDone()).isFalse();
+        assertThat(opened.builds().isDone()).isTrue();
+        assertThat(opened.notIndexed()).isEqualTo(tokenOf(unknown));
+        assertThat(opened.incomplete()).isEqualTo(TokenIntervals.NONE);
         build();
+        assertThat(opened.notIndexed()).isEqualTo(TokenIntervals.NONE);
         assertThat(documents(opened)).isEqualTo(ROWS + 1);
+    }
+
+    /** @return the token of the only row of the sstable */
+    private static TokenIntervals tokenOf(SSTableReader sstable)
+    {
+        assertThat(sstable.getFirst()).isEqualTo(sstable.getLast());
+        long token = sstable.getFirst().getToken().getLongValue();
+        return TokenIntervals.of(token, token);
     }
 
     /** An index that loses the documents deletes its files, and is built from the table once it has them again. */

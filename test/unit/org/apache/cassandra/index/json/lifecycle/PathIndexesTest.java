@@ -436,7 +436,7 @@ public class PathIndexesTest extends CQLTester
         {
             // as a small repair gives them, so that the index answers meanwhile
             List<SSTableReader> received = new ArrayList<>(getCurrentColumnFamilyStore().getLiveSSTables());
-            docs.lifecycle().shards().builds().buildSSTables(received, TableBuilds.Coverage.IGNORED);
+            docs.lifecycle().shards().builds().buildSSTables(received, TableBuilds.Coverage.BY_RANGE);
             batch.awaitHit();
             assertReadsThatWait();
         }

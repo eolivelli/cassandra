@@ -999,7 +999,7 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
 
 | Report | Causes | What the coordinator does |
 | :--- | :--- | :--- |
-| **Not indexed**: the replica may lack rows that a base read on it would find | a failed shard or one rebuilt from nothing; a shard with a **gap** ([section 6.5](04-WRITE-PATH.md)), one paused for lack of disk space included; ranges received by any ownership change (bootstrap, replace, decommission, `removenode`, `move`, `nodetool rebuild`); **large** additions by repair, `nodetool import`, `refresh` or `sstableloader`, of sstables the journal never saw, and of rows that survive a truncate; more placeholders than `max_recheck_rows`; a journal being rebuilt | never uses it: the replica counts as down for the range |
+| **Not indexed**: the replica may lack rows that a base read on it would find | a failed shard or one rebuilt from nothing; a shard with a **gap** ([section 6.5](04-WRITE-PATH.md)), one paused for lack of disk space included; ranges received by any ownership change (bootstrap, replace, decommission, `removenode`, `move`, `nodetool rebuild`); **large** additions by repair, `nodetool import`, `refresh` or `sstableloader`, and of rows that survive a truncate; sstables the journal never saw, whatever their size; more placeholders than `max_recheck_rows`; a journal being rebuilt | never uses it: the replica counts as down for the range |
 | **Incomplete**: the replica may lack rows it received late, or few rows | the same additions when **small**, as those of a regular repair; a covered sstable that disappeared; for a sort, too many cut or rejected documents (section 10.4) | prefers other replicas; uses it with a client warning, or, with `"strict": true`, asks another replica and fails when none is left |
 
   The source of the sstables decides. For the additions reported by size, `large_import_percent` (default 1) does, and
@@ -1026,10 +1026,10 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   cause of the table above are not counted: with 4 shards on a node, or one disk of two lost, the node keeps serving
   the rest.
 
-- **For now** the only ranges reported are those that a node received because another one left or
-  moved, or by `nodetool rebuild`, not indexed until they are built, and those of a small repair, incomplete until
-  then. For a first build, a restart and any other stream or import the index of the node is building, so not queryable,
-  until its rows are built ([section 9.1](05-BUILDS-LIFECYCLE.md)).
+- **For now** the only ranges reported are those of the sstables received by any stream but a bootstrap and by an
+  import, and those that a start does not know, until they are built. For a first build, a bootstrap, a shard that the
+  start builds again, and a stream or an import that could not be recorded, the index of the node is building, so not
+  queryable, until its rows are built ([section 9.1](05-BUILDS-LIFECYCLE.md)).
 
 **Remembered ranges.** A coordinator remembers the ranges reported by each peer, with their kind, intersected with
 the ranges it asked of that peer (a report may be wider, section 10.3), for `range_status_ttl` (default 10 s), in the JSON index group of the table; at most 10,000 ranges per table, the oldest

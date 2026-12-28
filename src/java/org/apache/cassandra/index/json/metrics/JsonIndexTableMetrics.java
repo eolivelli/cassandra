@@ -71,6 +71,9 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
 
         /** @return the token ranges that the reads report as not indexed */
         int unindexedRanges();
+
+        /** @return the token ranges that the reads report as incomplete */
+        int incompleteRanges();
     }
 
     /**
@@ -103,6 +106,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         gauge("ReadsInReducedMode", open, Shards::readsInReducedMode);
         gauge("PatternTermsRead", open, Shards::patternTermsRead);
         gauge("UnindexedRanges", open, Shards::unindexedRanges);
+        gauge("IncompleteRanges", open, Shards::incompleteRanges);
     }
 
     private void gauge(String name, Supplier<Shards> open, ToLongFunction<Shards> value)

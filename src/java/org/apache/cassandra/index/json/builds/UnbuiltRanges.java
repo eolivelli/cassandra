@@ -84,9 +84,9 @@ public final class UnbuiltRanges
                                   "until they are built: if no build does it, nodetool rebuild_index is needed",
                         table, notIndexed.intervals().size());
         if (incomplete.intervals().isEmpty() == missed)
-            logger.info(missed ? "The answers of the JSON index of {} miss no row of a repair any more"
-                               : "The answers of the JSON index of {} can miss rows of {} token ranges, those of a " +
-                                 "repair, until they are built",
+            logger.info(missed ? "The answers of the JSON index of {} miss no row of a repair or an import any more"
+                               : "The answers of the JSON index of {} can miss rows of {} token ranges, received by " +
+                                 "a repair or an import, until they are built",
                         table, incomplete.intervals().size());
     }
 

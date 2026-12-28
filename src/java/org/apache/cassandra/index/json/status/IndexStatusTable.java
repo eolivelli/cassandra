@@ -68,6 +68,7 @@ public final class IndexStatusTable extends AbstractVirtualTable
     private static final String QUERYABLE = "queryable";
     private static final String PROGRESS = "progress";
     private static final String PENDING_RANGES = "pending_ranges";
+    private static final String INCOMPLETE_RANGES = "incomplete_ranges";
     private static final String PLACEHOLDERS = "placeholders";
     private static final String NODES = "nodes";
 
@@ -96,6 +97,7 @@ public final class IndexStatusTable extends AbstractVirtualTable
                            .addRegularColumn(QUERYABLE, BooleanType.instance)
                            .addRegularColumn(PROGRESS, Int32Type.instance)
                            .addRegularColumn(PENDING_RANGES, Int32Type.instance)
+                           .addRegularColumn(INCOMPLETE_RANGES, Int32Type.instance)
                            .addRegularColumn(PLACEHOLDERS, LongType.instance)
                            .addRegularColumn(NODES, MapType.getInstance(UTF8Type.instance, UTF8Type.instance, false))
                            .build());
@@ -205,6 +207,7 @@ public final class IndexStatusTable extends AbstractVirtualTable
             .column(QUERYABLE, queryable)
             .column(PROGRESS, builds == null || path != null && built ? null : builds.percent())
             .column(PENDING_RANGES, shards == null ? null : shards.unindexedRanges())
+            .column(INCOMPLETE_RANGES, shards == null ? null : shards.incompleteRanges())
             .column(PLACEHOLDERS, shards == null ? null : shards.placeholders())
             .column(NODES, nodes(table.getKeyspaceName(), name));
     }

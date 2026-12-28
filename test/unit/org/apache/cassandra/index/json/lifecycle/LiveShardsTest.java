@@ -521,7 +521,8 @@ public class LiveShardsTest extends CQLTester
         assertThat(source).isNotEqualTo(currentTable());
         importSSTables(copySSTables(sourceTable));
         assertThat(execute("SELECT k FROM %s").size()).isEqualTo(2);
-        awaitQueryable(index);
+        assertQueryable(index);
+        awaitNothingReported(index);
         assertThat(count(index)).isEqualTo(2);
         assertThat(stored(index, 0)).isEqualTo("document");
         assertThat(version(index, 1)).isEqualTo(live);
@@ -559,9 +560,17 @@ public class LiveShardsTest extends CQLTester
 
         importSSTables(copy);
         assertThat(execute("SELECT k FROM %s").size()).isEqualTo(10);
-        awaitQueryable(index);
+        assertQueryable(index);
+        awaitNothingReported(index);
         for (int key = 0; key < 10; key++)
             assertThat(stored(index, key)).as("key %s", key).isEqualTo("document");
+    }
+
+    private static void awaitNothingReported(JsonIndex index)
+    {
+        LiveShards shards = index.lifecycle().shards();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.unindexedRanges() == 0
+                                                                   && shards.incompleteRanges() == 0);
     }
 
     /** @return the directory of a copy of the sstables of the table, to import in the current table */

@@ -29,6 +29,8 @@ import com.google.common.base.Throwables;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.dht.Range;
@@ -41,7 +43,11 @@ import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.fault.Fault;
+import org.apache.cassandra.index.json.fault.FaultPointInjector;
+import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.service.StorageService;
 import org.awaitility.Awaitility;
@@ -70,6 +76,8 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
     private static final String INCOMPLETE = "The answer of the JSON index docs_index can miss rows received by an " +
                                              "import or a repair until they are indexed";
 
+    private static final String BUILD_ROW = "row of a build";
+
     private static final String COUNT = QUERY.replace("SELECT k", "SELECT count(*)");
 
     private static String lookup(int key, int value)
@@ -90,9 +98,10 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
                    .withConfig(config -> config.with(NETWORK, GOSSIP)
                                                .set("hinted_handoff_enabled", false)
                                                .set("storage_compatibility_mode", "NONE")
-                                               // a repair of any size, so that the tables can be small
+                                               // a repair or an import of any size, so that the tables can be small
                                                .set("json_index", Map.of("allow_create", true,
-                                                                         "large_repair_percent", 100)))
+                                                                         "large_repair_percent", 100,
+                                                                         "large_import_percent", 100)))
                    .start();
         cluster.schemaChange("CREATE KEYSPACE " + KEYSPACE + " WITH replication = " + replication);
         cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, doc text) WITH read_repair = 'NONE'");
@@ -172,6 +181,79 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
             Awaitility.await().atMost(1, TimeUnit.MINUTES)
                       .until(() -> cluster.coordinator(1).executeWithResult(QUERY, ALL).warnings().isEmpty());
         }
+    }
+
+    /**
+     * The answers for the ranges of a small import have a warning until its rows are built: also once the build was
+     * stopped, and when it fails at the next start. Those for the other ranges are whole.
+     */
+    @Test
+    public void testQueriesUntilTheEndOfTheBuildOfAnImport() throws Throwable
+    {
+        Cluster.Builder builder = Cluster.build(1).withInstanceInitializer(
+            (loader, node) -> FaultPointInjector.of(TableQueues.class)
+                                                .before("enqueueBuild", BUILD_ROW)
+                                                .install(loader));
+        try (Cluster cluster = cluster(builder, "{'class': 'SimpleStrategy', 'replication_factor': 1}"))
+        {
+            IInvokableInstance node = cluster.get(1);
+            Set<Integer> imported = new TreeSet<>();
+            Set<Integer> others = new TreeSet<>();
+            for (int key = 0; key < 300; key++)
+                (Murmur3Partitioner.instance.getToken(Int32Type.instance.decompose(key)).getLongValue() < 0
+                 ? imported : others).add(key);
+            for (int key : imported)
+                node.executeInternal(insert(key, 1, 10));
+            node.flush(KEYSPACE);
+            String directory = node.callOnInstance(JsonIndexOperationCrashTest::copySSTables);
+            cluster.schemaChange("TRUNCATE " + TABLE);
+            for (int key : others)
+                cluster.coordinator(1).execute(insert(key, 1, 10), ONE);
+            node.flush(KEYSPACE);
+            awaitLocalRows(node, others.size());
+
+            try (Fault read = FaultPoints.stop(BUILD_ROW))
+            {
+                node.nodetoolResult("import", KEYSPACE, "docs", directory).asserts().success();
+                read.awaitHit();
+                assertThat(cluster.coordinator(1).execute("SELECT k FROM " + TABLE, ONE)).hasDimensions(300, 1);
+                assertWarned(cluster, others);
+                node.nodetoolResult("stop", "INDEX_MAINTENANCE").asserts().success();
+            }
+            awaitBuild(node, false);
+            assertWarned(cluster, others);
+
+            try (Fault read = FaultPoints.fail(BUILD_ROW, () -> new IllegalStateException("broken sstable")))
+            {
+                node.shutdown().get(1, TimeUnit.MINUTES);
+                node.startup();
+                read.awaitHit();
+                // refused until the coordinator knows that the index is built
+                Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
+                          .until(() -> cluster.coordinator(1).execute(QUERY + " AND token(k) >= 0", ONE).length > 0);
+                assertWarned(cluster, others);
+            }
+            node.nodetoolResult("rebuild_index", KEYSPACE, "docs", "docs_index").asserts().success();
+            SimpleQueryResult all = cluster.coordinator(1).executeWithResult(QUERY, ONE);
+            assertThat(keys(all.toObjectArrays())).hasSize(300);
+            assertThat(all.warnings()).isEmpty();
+        }
+    }
+
+    /** The answers for the tokens below 0, where the index can miss rows, have a warning, and the others are whole. */
+    private static void assertWarned(Cluster cluster, Set<Integer> others)
+    {
+        for (String query : List.of(QUERY, QUERY + " AND token(k) < 0", SORTED))
+        {
+            SimpleQueryResult result = cluster.coordinator(1).executeWithResult(query, ONE);
+            assertThat(result.warnings()).as(query).containsExactly(INCOMPLETE);
+        }
+        // the other warning of a count is that of every aggregation without a partition key
+        assertThat(cluster.coordinator(1).executeWithResult(COUNT, ONE).warnings()).hasSize(2).contains(INCOMPLETE);
+        assertThat(keys(cluster.coordinator(1).execute(QUERY, ONE))).containsAll(others);
+        SimpleQueryResult whole = cluster.coordinator(1).executeWithResult(QUERY + " AND token(k) >= 0", ONE);
+        assertThat(keys(whole.toObjectArrays())).isEqualTo(others);
+        assertThat(whole.warnings()).isEmpty();
     }
 
     /**

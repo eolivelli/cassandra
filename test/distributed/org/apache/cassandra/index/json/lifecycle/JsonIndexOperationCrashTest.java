@@ -87,7 +87,8 @@ public class JsonIndexOperationCrashTest extends JsonIndexCrashTester
         }
     }
 
-    private static String copySSTables()
+    /** @return the directory of a copy of the sstables of the table, to import */
+    static String copySSTables()
     {
         try
         {

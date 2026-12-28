@@ -181,20 +181,16 @@ public final class IndexLifecycle
     private boolean roleLostWhileOpening;
     private final INotificationConsumer sstables = this::handleNotification;
     /**
-     * The sstables of small repairs whose transactions commit, until the table has them, by transaction. Guarded by
-     * this.
-     */
-    private final Map<TimeUUID, Set<Descriptor>> repaired = new HashMap<>();
-    /**
-     * The same for the other streams and the imports, which the index waits for from then on: a read may find them
-     * before the notification that the table has them. One that fails once the table has its sstables tells nothing, so
-     * it leaves the index building until a rebuild or a truncate. Guarded by this.
+     * The sstables of a bootstrap, and of the streams and imports that are not recorded, whose transactions commit,
+     * until the table has them, by transaction. The index waits for them from then on: a read may find them before the
+     * notification that the table has them. One that fails once the table has its sstables tells nothing, so it leaves
+     * the index building until a rebuild or a truncate. Guarded by this.
      */
     private final Map<TimeUUID, Set<Descriptor>> awaited = new HashMap<>();
     /**
-     * The same for the streams whose tokens alone are not indexed until the build. A stream that fails once the table
-     * has its sstables, as when their backup fails, tells nothing: its tokens stay refused until a rebuild or a
-     * truncate. Guarded by this.
+     * The same for the others, whose tokens alone are reported until the build. A stream that fails once the table has
+     * its sstables, as when their backup fails, tells nothing: its tokens stay reported until a rebuild or a truncate.
+     * Guarded by this.
      */
     private final Map<TimeUUID, Set<Descriptor>> byRange = new HashMap<>();
     /** Completed when the last initialization task ends. */
@@ -733,10 +729,9 @@ public final class IndexLifecycle
     }
 
     /**
-     * Records the transaction, which waits for its record. For those that are no flush, keeps which sstables a repair
-     * streams, which the notification that the table has them does not say, and refuses the queries that would need
-     * those of another stream or of an import: those of their tokens for the streams of {@link #isRefusedByRange},
-     * else all.
+     * Records the transaction, which waits for its record. For a stream or an import, keeps which sstables it adds and
+     * whether the queries find their tokens in the reports, which the notification that the table has them does not
+     * say: the index refuses every query until the others are built.
      *
      * @see Index.Group#onSSTablesCommitting
      */
@@ -773,25 +768,14 @@ public final class IndexLifecycle
         // the next shards, if any, record what the table gets by themselves
         if (open != shards)
             return;
-        boolean isRepair = stream == StreamOperation.REPAIR || stream == StreamOperation.REGION_REPAIR;
-        // the reads find the tokens of what is recorded only
-        if (isRecorded && isRefusedByRange(stream))
-            byRange.put(transactionId, descriptors(outputs));
-        else if (isRecorded && isRepair && !open.builds().isLargeRepair(outputs))
-            repaired.put(transactionId, descriptors(outputs));
         // an import has no type of its own, and removes nothing
-        else if (stream != null || (operation == OperationType.UNKNOWN && inputs.isEmpty()))
-            awaited.put(transactionId, descriptors(outputs));
+        if (stream != null || (operation == OperationType.UNKNOWN && inputs.isEmpty()))
+        {
+            // the reads find the tokens of what is recorded only
+            boolean isReported = isRecorded && ReceivedSSTables.kindOf(stream).isReported();
+            (isReported ? byRange : awaited).put(transactionId, descriptors(outputs));
+        }
         reportCoverage();
-    }
-
-    /**
-     * Those that give the node ranges of others, but for a bootstrap, by which it receives all its ranges at once: the
-     * replicas that had the ranges before have their rows indexed. An import or a bulk load writes to every replica.
-     */
-    private static boolean isRefusedByRange(@Nullable StreamOperation stream)
-    {
-        return ReceivedSSTables.kindOf(stream) == ReceivedSSTables.Kind.OWNERSHIP_CHANGE;
     }
 
     /** @see Index.Group#onTransactionAborted(TimeUUID) */
@@ -805,7 +789,6 @@ public final class IndexLifecycle
         }
         awaited.remove(transactionId);
         byRange.remove(transactionId);
-        repaired.remove(transactionId);
         reportCoverage();
     }
 
@@ -819,31 +802,21 @@ public final class IndexLifecycle
 
     /**
      * Asks for the build of the rows of sstables that the table got other than by a flush. The index refuses its
-     * queries until then, or those of the tokens of the sstables alone after a stream of
-     * {@link #isRefusedByRange}, except for a repair that brings few rows (see {@link TableBuilds#isLargeRepair}): this
-     * replica lacked those rows, or had older versions of them, before the repair too, and the index of every replica
-     * that a repair writes to would refuse at once. Their tokens are reported as incomplete. A failed build ends the
-     * exception.
+     * queries until then, or only reports the tokens of those that {@link #sstablesCommitting} found reported.
      */
     private synchronized void sstablesAdded(SSTableAddedNotification notification)
     {
         Set<Descriptor> added = descriptors(notification.added);
-        boolean smallRepair = repaired.values().remove(added);
         awaited.values().remove(added);
-        boolean tokensRefused = byRange.values().remove(added);
+        boolean isReported = byRange.values().remove(added);
         LiveShards open = shards;
         if (open == null)
             return;
         List<SSTableReader> sstables = new ArrayList<>();
         for (SSTableReader sstable : notification.added)
             sstables.add(sstable);
-        TableBuilds.Coverage coverage = TableBuilds.Coverage.AWAITED;
-        if (tokensRefused)
-            coverage = TableBuilds.Coverage.BY_RANGE;
-        // other repairs may have come since its transaction
-        else if (smallRepair && !open.builds().isLargeRepair(sstables))
-            coverage = TableBuilds.Coverage.IGNORED;
-        open.builds().buildSSTables(sstables, coverage);
+        open.builds().buildSSTables(sstables, isReported ? TableBuilds.Coverage.BY_RANGE
+                                                         : TableBuilds.Coverage.AWAITED);
         reportCoverage();
     }
 
@@ -1113,7 +1086,6 @@ public final class IndexLifecycle
         if (open == null)
             return null;
         table.getTracker().unsubscribe(sstables);
-        repaired.clear();
         awaited.clear();
         voids++;
         shards = null;

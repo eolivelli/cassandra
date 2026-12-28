@@ -17,8 +17,10 @@
 package org.apache.cassandra.index.json.status;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -34,7 +36,9 @@ import org.awaitility.Awaitility;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.virtual.VirtualKeyspace;
 import org.apache.cassandra.db.virtual.VirtualKeyspaceRegistry;
@@ -46,12 +50,15 @@ import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.TimeUUID;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
@@ -224,6 +231,53 @@ public class IndexStatusTableTest extends CQLTester
         awaitState("docs", "built");
         awaitState("by_a", "built");
         assertThat(row("docs").has("reason")).isFalse();
+    }
+
+    /** The index stays built when the build of what the table received fails, and tells what it lacks and why. */
+    @Test
+    public void testFailedBuildOfARepair() throws Throwable
+    {
+        createRows();
+        createDocumentIndex();
+        awaitState("docs", "built");
+        // the flush would back up the sstable that the table gets
+        alterTable("ALTER TABLE %s WITH incremental_backups = false");
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        execute("INSERT INTO %s (k, doc) VALUES (1000, '{\"a\":1}')");
+        Set<SSTableReader> before = Set.copyOf(table.getLiveSSTables());
+        flush();
+        Set<SSTableReader> received = new HashSet<>(table.getLiveSSTables());
+        received.removeAll(before);
+        assertThat(received).hasSize(1);
+        table.getTracker().removeUnsafe(received);
+        assertThat(row("docs").getInt("incomplete_ranges")).isZero();
+        try (Fault build = FaultPoints.fail(BUILD_ROW, () -> new IllegalStateException("bad row")))
+        {
+            table.indexManager.onSSTablesCommitting(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM,
+                                                    StreamOperation.REPAIR, List.of(), received, null);
+            table.addSSTables(received, OperationType.STREAM);
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> build.hits() > 0 && reason("docs") != null);
+            assertState("docs", "built", true);
+            assertThat(reason("docs")).contains("is tried again").contains("bad row");
+            assertThat(row("docs").getInt("incomplete_ranges")).isEqualTo(1);
+            assertThat(row("docs").getInt("pending_ranges")).isZero();
+        }
+        rebuild("docs");
+        assertThat(row("docs").getInt("incomplete_ranges")).isZero();
+        assertThat(row("docs").has("reason")).isFalse();
+    }
+
+    private String reason(String index) throws Exception
+    {
+        try
+        {
+            UntypedResultSet.Row row = row(index);
+            return row.has("reason") ? row.getString("reason") : null;
+        }
+        catch (Throwable t)
+        {
+            throw new Exception(t);
+        }
     }
 
     @Test

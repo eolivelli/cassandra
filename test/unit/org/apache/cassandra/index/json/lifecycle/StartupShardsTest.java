@@ -204,13 +204,22 @@ public class StartupShardsTest extends CQLTester
     public void testSSTableThatTheJournalDoesNotKnow() throws Throwable
     {
         stop();
+        Set<SSTableReader> known = Set.copyOf(getCurrentColumnFamilyStore().getLiveSSTables());
         insert(ROWS, ROWS + 30);
         flush();
+        Set<SSTableReader> unknown = new HashSet<>(getCurrentColumnFamilyStore().getLiveSSTables());
+        unknown.removeAll(known);
+        assertThat(unknown).hasSize(1);
+        SSTableReader sstable = unknown.iterator().next();
         start();
         assertThat(opened.isResumed()).isTrue();
         assertThat(opened.pending()).isNotEmpty();
-        // refused at once, and built when the node has started
-        assertThat(opened.builds().isDone()).isFalse();
+        // its ranges are refused at once, and built when the node has started
+        assertThat(opened.builds().isDone()).isTrue();
+        assertThat(opened.notIndexed())
+        .isEqualTo(TokenIntervals.of(sstable.getFirst().getToken().getLongValue(),
+                                     sstable.getLast().getToken().getLongValue()));
+        assertThat(opened.incomplete()).isEqualTo(TokenIntervals.NONE);
         assertThat(documents()).isEqualTo(ROWS);
         assertThat(opened.rowsReadByBuilds()).isZero();
         build();

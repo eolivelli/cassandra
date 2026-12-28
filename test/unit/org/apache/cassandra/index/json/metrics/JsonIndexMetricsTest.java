@@ -84,6 +84,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "FlushWaitsExpired",
                                                             "Gaps",
                                                             "IncompleteAnswers",
+                                                            "IncompleteRanges",
                                                             "MatchFailures",
                                                             "Placeholders",
                                                             "Pressure",
@@ -416,6 +417,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("PatternTermsRead", 16L),
                                                      Map.entry("BuildFailures", 11L),
                                                      Map.entry("UnindexedRanges", 12L),
+                                                     Map.entry("IncompleteRanges", 17L),
                                                      Map.entry("RowsReadByBuilds", 13L),
                                                      Map.entry("StartupRebuilds", 14L),
                                                      Map.entry("Placeholders", 15L));
@@ -593,6 +595,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public int unindexedRanges()
         {
             return 12;
+        }
+
+        @Override
+        public int incompleteRanges()
+        {
+            return 17;
         }
     }
 }
