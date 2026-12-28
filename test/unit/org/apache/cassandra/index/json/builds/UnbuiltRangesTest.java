@@ -73,7 +73,8 @@ public class UnbuiltRangesTest
         assertThat(messages(() -> {
             ranges.set(intervals(0, 10, 20, 30), TokenIntervals.NONE);
             ranges.set(intervals(0, 10), TokenIntervals.NONE);
-        })).containsExactly("The JSON index of ks.t refuses 2 token ranges until the rows received are built");
+        })).containsExactly("The JSON index of ks.t lacks rows of 2 token ranges and refuses their queries until " +
+                            "they are built: if no build does it, nodetool rebuild_index is needed");
         assertThat(ranges.tokens()).isEqualTo(intervals(0, 10));
         assertThat(ranges.incomplete()).isEqualTo(TokenIntervals.NONE);
         assertThat(messages(() -> {

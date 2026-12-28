@@ -216,6 +216,12 @@ public class DataApiCountTest extends DataApiClusterTester
             index.lifecycle().shards().reported().set(TokenIntervals.of(-(1L << 62), 1L << 62), TokenIntervals.NONE);
         });
         assertCounts();
+        // the counts did without them
+        assertThat(cluster.get(2).callOnInstance(() -> {
+            ColumnFamilyStore table = Keyspace.open(KEYSPACE).getColumnFamilyStore("Coll");
+            JsonIndex index = (JsonIndex) table.indexManager.getIndexByName(INDEX);
+            return index.lifecycle().shards().unindexedRanges();
+        })).isEqualTo(1);
         assertNoErrorLogged(cluster);
     }
 

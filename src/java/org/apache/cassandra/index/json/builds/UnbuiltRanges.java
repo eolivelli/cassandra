@@ -80,7 +80,8 @@ public final class UnbuiltRanges
         this.incomplete = incomplete;
         if (notIndexed.intervals().isEmpty() == refused)
             logger.info(refused ? "The JSON index of {} refuses no token range any more"
-                                : "The JSON index of {} refuses {} token ranges until the rows received are built",
+                                : "The JSON index of {} lacks rows of {} token ranges and refuses their queries " +
+                                  "until they are built: if no build does it, nodetool rebuild_index is needed",
                         table, notIndexed.intervals().size());
         if (incomplete.intervals().isEmpty() == missed)
             logger.info(missed ? "The answers of the JSON index of {} miss no row of a repair any more"
