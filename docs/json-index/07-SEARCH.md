@@ -65,6 +65,11 @@ document. This document holds section 14; section numbers are shared by all the 
 
 ### 14.2 Vector
 
+**Decided:** vectors are stored in the index's own vector stores, described here, and not in a typed CQL column with
+an SAI vector index. The reasons are the ones of the whole design: a deleted or replaced document is a native tombstone
+of the same index (no graph is built again by an sstable compaction), and one index holds the filter, the text and the
+vectors of a document, which a hybrid search needs.
+
 ```sql
 CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   WITH OPTIONS = { 'path': '$vector', 'dimension': '1536', 'similarity_function': 'cosine' };
