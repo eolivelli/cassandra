@@ -34,8 +34,9 @@ final class ExpensiveQuery
     }
 
     /**
-     * @param reason the limit, its setting, and what to change. The beginning of the message, up to it, is a contract
-     * with the clients
+     * @param reason the limit, its setting, and what to change. Two parts of the message are a contract with the
+     * clients: the beginning, up to the reason, and the name of the setting in the reason, {@code json_index.<name>},
+     * by which they tell the causes apart. So each cause has a setting of its own, and names no other
      */
     static InvalidRequestException refused(RowFilter.CustomExpression expression, String reason, Throwable cause)
     {

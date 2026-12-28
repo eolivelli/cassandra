@@ -29,6 +29,8 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import org.awaitility.Awaitility;
@@ -1187,7 +1189,8 @@ public class JsonQueryTest extends CQLTester
                 .hasMessage("The query of the JSON index " + indexName + " is too expensive: its filter matches or " +
                             "not by values that the index does not have in full, such as long strings, and a page of " +
                             "its sort may read json_index.max_rejected_candidates (100 on the coordinator) rows for " +
-                            "them: add a selective condition that the index can decide");
+                            "them: add a selective condition that the index can decide")
+                .satisfies(e -> assertReasonNames(e, "json_index.max_rejected_candidates"));
             }
         }
         finally
@@ -1267,6 +1270,23 @@ public class JsonQueryTest extends CQLTester
                 "{\"n\": " + k % 3 + ", \"s\": \"" + head + k + (matches ? "zz" : "yy") + "\"}");
     }
 
+    /**
+     * The clients tell why a query is too expensive by the name of the setting: each cause has its own, and names none
+     * of the others.
+     */
+    static void assertReasonNames(Throwable error, String setting)
+    {
+        String message = error.getMessage();
+        String reason = message.substring(message.indexOf(" is too expensive: "));
+        Matcher names = Pattern.compile("json_index\\.\\w+").matcher(reason);
+        Set<String> found = new HashSet<>();
+        while (names.find())
+            found.add(names.group());
+        assertThat(found).as(reason).containsExactly(setting);
+        for (String other : List.of("max_pattern_terms", "search_merge_space", "max_rejected_candidates"))
+            assertThat(reason.contains(other)).as("%s in: %s", other, reason).isEqualTo(setting.endsWith('.' + other));
+    }
+
     /** The clients look for the first two parts of the message. */
     private void assertTooManyStrings(String query)
     {
@@ -1283,7 +1303,8 @@ public class JsonQueryTest extends CQLTester
             .hasMessage("The query of the JSON index " + indexName + " is too expensive: its patterns " +
                         "read more strings in a shard than json_index.max_pattern_terms allows (1000 on the " +
                         "coordinator, a replica can have less): start the pattern with the first characters of the " +
-                        "strings, or add a selective condition");
+                        "strings, or add a selective condition")
+            .satisfies(e -> assertReasonNames(e, "json_index.max_pattern_terms"));
             assertThat(metrics.rangeMetrics.failures.getCount()).isEqualTo(failures);
             assertThat(metrics.allRequestsMetrics.invalid.getCount()).isEqualTo(invalid + 1);
         }

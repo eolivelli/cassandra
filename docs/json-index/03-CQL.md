@@ -439,9 +439,9 @@ beginnings of the messages below; a test pins each whole sentence. `<name>` is t
 A read by key has no such warning: it does not use the index. The warnings of `CREATE INDEX` and `ALTER TABLE` are not
 about an answer and have their own texts.
 
-**What a client can rely on to tell the errors apart.** The class of the exception, and these beginnings of the
-message, which are a **contract**: a later release changes none, and a test pins each. The text after them is for people
-and can change.
+**What a client can rely on to tell the errors apart.** The class of the exception, and these beginnings of the message,
+which are a **contract**: a later release changes none, and a test pins each. The text after them is for people and can
+change, but for the name of the setting in a query that is too expensive (below).
 
 | The message of an `InvalidRequestException` starts with | Cause |
 | :--- | :--- |
@@ -464,6 +464,11 @@ limit, its setting with the value, and what to change:
 - `its filter matches or not by values that the index does not have in full, such as long strings, and a page of its
   sort may read json_index.max_rejected_candidates (10000 on the coordinator) rows for them: add a selective condition
   that the index can decide`.
+
+**The name of the setting is part of the contract too**: a client tells these causes apart by it, for example to sort
+the rows itself only for `json_index.max_rejected_candidates`. Each reason has the name of its own setting, written
+`json_index.<setting>`, and of no other; a cause added later comes with a setting of its own and names it in the same
+way. A test pins it for each cause.
 
 The first replica that says so (`INDEX_RESULT_TOO_LARGE`) ends the statement at any consistency level, unless the
 answers already there are complete, or a count has reached its `max_count`. A statement that has failed before for
@@ -1998,8 +2003,10 @@ document as one JSON column, with one document index, created with the option `'
 - **`countDocuments`** with a limit of n reads the keys of the filter with `LIMIT n + 1`: a row more than n means that
   there is more.
 - **Errors.** It recognises a refused document, a refused filter and a query that is too expensive by the beginnings of
-  section 5.2. The last one is an error of its client: it neither sends the query again nor sorts the rows itself. It
-  speaks version 4 of the native protocol, so it does not see the reason of a failed read.
+  section 5.2. The last one is an error of its client, and it does not send the query again. It tells the causes apart
+  by the name of the setting, a contract as well, and sorts the rows itself only for
+  `json_index.max_rejected_candidates`. It speaks version 4 of the native protocol, so it does not see the reason of a
+  failed read.
 
 ### 15.2 Coverage
 

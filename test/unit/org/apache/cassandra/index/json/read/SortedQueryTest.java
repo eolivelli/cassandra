@@ -457,7 +457,8 @@ public class SortedQueryTest extends CQLTester
                         "more than json_index.search_merge_space (" + SPACE + " bytes on the coordinator): use a " +
                         "lower LIMIT or skip, or a smaller page")
             .hasMessageStartingWith("The query of the JSON index ")
-            .hasMessageContaining(" is too expensive: ");
+            .hasMessageContaining(" is too expensive: ")
+            .satisfies(e -> JsonQueryTest.assertReasonNames(e, "json_index.search_merge_space"));
         // in pages it fits
         assertThat(keys(executeNetWithPaging(select("k", "{\"sort\": {\"_id\": 1}}", " LIMIT 100"), 20))).hasSize(100);
     }
