@@ -259,7 +259,8 @@ public class IndexStatusTableTest extends CQLTester
             table.addSSTables(received, OperationType.STREAM);
             Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> build.hits() > 0 && reason("docs") != null);
             assertState("docs", "built", true);
-            assertThat(reason("docs")).contains("is tried again").contains("bad row");
+            assertThat(reason("docs")).contains("is tried again").contains("rows received since wait")
+                                      .contains("bad row");
             assertThat(row("docs").getInt("incomplete_ranges")).isEqualTo(1);
             assertThat(row("docs").getInt("pending_ranges")).isZero();
         }

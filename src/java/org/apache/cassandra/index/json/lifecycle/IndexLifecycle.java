@@ -98,13 +98,13 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <p>
  * The index reports itself built, and so queryable, only when its shards cover the table: once they are open, the
  * writes that took no indexer before have ended, which a scheduled poll checks, and the table then has no sstable and
- * no memtable with a row, or a build has read its rows; after a truncate, the same. An sstable that the table gets
- * other than by a flush, as streaming and imports give, makes it building again until its rows are built, unless a
- * small repair streams it, a node that leaves or moves, or {@code nodetool rebuild}: only the tokens of such an
- * sstable are then reported as not indexed by the reads (see {@link SSTableRecords}). A shard that fails or a write
- * dropped without being indexed makes it failed. A change of the schema of the table keeps what the index reports,
- * unless another index gets the documents: the index then closes its shards and deletes their files as at a drop, as it
- * takes no write from then on, and opens again, empty, when a later change gives it the documents back.
+ * no memtable with a row, or a build has read its rows; after a truncate, the same. The tokens of an sstable that the
+ * table gets other than by a flush, as streaming and imports give, are reported by the reads until its rows are built,
+ * as not indexed or, for a small repair or import, as incomplete (see {@link SSTableRecords}); a bootstrap, and one
+ * that the journal cannot record, make the index building again instead. A shard that fails or a write dropped without
+ * being indexed makes it failed. A change of the schema of the table keeps what the index reports, unless another index
+ * gets the documents: the index then closes its shards and deletes their files as at a drop, as it takes no write from
+ * then on, and opens again, empty, when a later change gives it the documents back.
  * <p>
  * An inert index, outside a running node, registers and does nothing else: it opens nothing, starts nothing, listens
  * to nothing, reports nothing and deletes nothing.

@@ -237,7 +237,7 @@ recorded once the table has its sstables, and needs none.
 
 | State | Built again by | Until then |
 | :--- | :--- | :--- |
-| the build failed | itself, after `shard_rebuild_backoff` and without end | the ranges stay as reported: refused, or answered with a warning |
+| the build failed | itself, after `shard_rebuild_backoff`, doubled up to 1 hour, and without end. **What the table receives meanwhile waits for it too, and one sstable that cannot be read stops the builds of all the later ones**: the reason in `json_index_status` has the error. Remove the sstable or repair it with `nodetool scrub`, then run `nodetool rebuild_index`. `nodetool stop` does nothing during the wait, as no build runs | the ranges stay as reported: refused, or answered with a warning |
 | the build was stopped by the operator | **nothing by itself on this node while it runs**: `nodetool rebuild_index`, a truncate or the next start. An sstable received meanwhile is not built either | the same, the ranges of the sstables received meanwhile included |
 | a stream or an import failed once the table had its sstables, for example because their backup failed | the same three | the same |
 
