@@ -187,8 +187,8 @@ public final class IndexLifecycle
     private final Map<TimeUUID, Set<Descriptor>> repaired = new HashMap<>();
     /**
      * The same for the other streams and the imports, which the index waits for from then on: a read may find them
-     * before the notification that the table has them. An import that fails in between tells nothing, so it leaves the
-     * index building until a rebuild or a truncate. Guarded by this.
+     * before the notification that the table has them. One that fails once the table has its sstables tells nothing, so
+     * it leaves the index building until a rebuild or a truncate. Guarded by this.
      */
     private final Map<TimeUUID, Set<Descriptor>> awaited = new HashMap<>();
     /**

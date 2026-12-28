@@ -54,6 +54,7 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.WriteOptions;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.TableNotFoundException;
@@ -85,6 +86,8 @@ import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.notifications.INotificationConsumer;
+import org.apache.cassandra.notifications.SSTableAddingNotification;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.Indexes;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -244,6 +247,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.RECORD_RANGE_BUILT + "\")"),
+                   @BMRule(name = "the incremental backup of sstables",
+                           targetClass = "org.apache.cassandra.db.lifecycle.Tracker",
+                           targetMethod = "maybeIncrementallyBackup",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.BACKUP + "\")"),
                    @BMRule(name = "a batch applied to a shard",
                            targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
                            targetMethod = "apply",
@@ -298,6 +307,7 @@ public class LiveShardsFailureTest extends CQLTester
     static final String RECORD_RECEIVED = "record of the sstables received";
     static final String RECORDED = "sstables recorded";
     static final String RECORD_RANGE_BUILT = "record of a slice built whole";
+    static final String BACKUP = "incremental backup of sstables";
     static final String BUILD_REFRESH = "refresh at the end of the build of the last shard";
     static final String APPLY = "apply of a batch";
     static final String UNCHARGE = "charges given back";
@@ -1732,6 +1742,79 @@ public class LiveShardsFailureTest extends CQLTester
         }
         dropIndex("DROP INDEX %s.docs");
         assertThatThrownBy(() -> index.rebuild().get(1, TimeUnit.MINUTES)).hasMessageContaining("no open shard");
+    }
+
+    /** An import that fails before the table has its sstables leaves nothing to wait for, and can be made again. */
+    @Test
+    public void testImportThatDoesNotReachTheTable() throws Throwable
+    {
+        JsonIndex index = createIndexOfSSTables(1);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> sstables = smallSSTables().get(0);
+        table.getTracker().removeUnsafe(sstables);
+        AtomicReference<Index.Status> told = new AtomicReference<>();
+        INotificationConsumer failure = (notification, sender) -> {
+            if (!(notification instanceof SSTableAddingNotification))
+                return;
+            told.set(status("docs"));
+            throw new IllegalStateException("not added");
+        };
+        table.getTracker().subscribe(failure);
+        try
+        {
+            assertThatThrownBy(() -> add(null, sstables)).hasStackTraceContaining("not added");
+        }
+        finally
+        {
+            table.getTracker().unsubscribe(failure);
+        }
+        // the index was told of the import, and then of its end
+        assertThat(told.get()).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        assertThat(table.getLiveSSTables()).doesNotContainAnyElementsOf(sstables);
+        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+        assertThat(index.lifecycle().shards().pending()).isEmpty();
+        assertThat(index.lifecycle().shards().sstableRecords().arriving()).isEmpty();
+
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
+        {
+            add(null, sstables);
+            read.awaitHit();
+            assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        }
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+    }
+
+    /**
+     * An import that fails while a compaction commits its sstables: they are in the table, though not live for now, so
+     * the index does not forget that it lacks their rows.
+     */
+    @Test
+    public void testImportThatFailsWhileACompactionCommits() throws Throwable
+    {
+        createIndexOfSSTables(1);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> sstables = smallSSTables().get(0);
+        table.getTracker().removeUnsafe(sstables);
+        AtomicReference<LifecycleTransaction> compaction = new AtomicReference<>();
+        try (Fault backup = FaultPoints.fail(BACKUP, () -> {
+            LifecycleTransaction transaction = table.getTracker().tryModify(sstables, OperationType.COMPACTION);
+            compaction.set(transaction);
+            transaction.obsoleteOriginals();
+            transaction.checkpoint();
+            return new IllegalStateException("no backup");
+        }))
+        {
+            assertThatThrownBy(() -> add(null, sstables)).hasStackTraceContaining("no backup");
+            assertThat(backup.hits()).isEqualTo(1);
+        }
+        finally
+        {
+            // the compaction gives up
+            if (compaction.get() != null)
+                compaction.get().close();
+        }
+        assertThat(table.getLiveSSTables()).containsAll(sstables);
+        assertThat(status("docs")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
     }
 
     /** The rows that a failed import left in the table are awaited by the build that the user asks for. */
