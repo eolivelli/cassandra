@@ -858,22 +858,47 @@ public class LiveShardsFailureTest extends CQLTester
         assertThat(QueueSpace.builds().used()).isZero();
     }
 
-    /** Creates a table with an sstable of 1000 rows and others of 200 rows, and its index, which is built. */
+    /**
+     * Creates a table with an sstable of 1000 rows and others of 200 rows, and its index, which has only the rows of
+     * the first one.
+     */
     private JsonIndex createIndexOfSSTables(int others) throws Throwable
     {
-        JsonIndex index = createIndexOfRows(1000);
-        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
         // one sstable is added again and again, and can be backed up once
-        alterTable("ALTER TABLE %s WITH incremental_backups = false");
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text) WITH incremental_backups = false");
         ColumnFamilyStore table = getCurrentColumnFamilyStore();
         table.disableAutoCompaction();
+        for (int key = 1; key <= 1000; key++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":1}");
+        table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
         for (int i = 0; i < others; i++)
         {
             for (int key = 1; key <= 200; key++)
                 execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 10_000 * (i + 1) + key, "{\"a\":1}");
             table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
         }
+        Set<SSTableReader> small = new HashSet<>();
+        for (Set<SSTableReader> sstable : smallSSTables())
+            small.addAll(sstable);
+        JsonIndex index = createIndexWithout(small);
+        table.getTracker().addInitialSSTablesWithoutUpdatingSize(small);
         return index;
+    }
+
+    /** Takes the sstables from the table before its index is created, which so has none of their rows. */
+    private JsonIndex createIndexWithout(Set<SSTableReader> sstables) throws Throwable
+    {
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        table.getTracker().removeUnsafe(sstables);
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+        return (JsonIndex) table.indexManager.getIndexByName("docs");
+    }
+
+    /** The index lacks rows that the table has: only the build under test can bring them to it. */
+    private void assertMissesRows() throws Throwable
+    {
+        assertThat(Sets.difference(keys(executeNet("SELECT k FROM %s")), keys(executeNet(QUERY)))).isNotEmpty();
     }
 
     /** @return the sstables of 200 rows, one in each set */
@@ -1021,7 +1046,8 @@ public class LiveShardsFailureTest extends CQLTester
         {
             for (StreamOperation stream : streams)
             {
-                table.getTracker().removeUnsafe(sstables);
+                dropIndex("DROP INDEX %s.docs");
+                index = createIndexWithout(sstables);
                 if (stream != null)
                 {
                     TimeUUID aborted = committing(stream, sstables);
@@ -1034,6 +1060,8 @@ public class LiveShardsFailureTest extends CQLTester
                     add(stream, sstables);
                     read.awaitHit();
                     assertReportedFor(stream, index, sstables);
+                    if (!incomplete(index).intervals().isEmpty())
+                        assertMissesRows();
                 }
                 awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
                 // the end of a build that the index does not wait for
@@ -1658,6 +1686,7 @@ public class LiveShardsFailureTest extends CQLTester
                 add(StreamOperation.REPAIR, small.get(0));
                 read.awaitHit();
                 assertReported(index, TokenIntervals.NONE, tokens(small.get(0)));
+                assertMissesRows();
                 add(StreamOperation.REPAIR, small.get(1));
                 assertReported(index, tokens(both), TokenIntervals.NONE);
             }
@@ -1755,6 +1784,7 @@ public class LiveShardsFailureTest extends CQLTester
             assertThat(shards.builds().progress().isStopped()).isTrue();
             assertThat(shards.builds().progress().percent()).isNull();
             assertReported(index, TokenIntervals.NONE, tokens(both));
+            assertMissesRows();
             assertThat(shards.incompleteRanges()).isEqualTo(1);
             // the build that the user asks for is stopped too
             Future<?> rebuild;
@@ -1782,7 +1812,7 @@ public class LiveShardsFailureTest extends CQLTester
     public void testFailedBuildOfFewRows() throws Throwable
     {
         requireNetwork();
-        JsonIndex index = createIndexOfSSTables(1);
+        createIndexOfSSTables(1);
         Set<SSTableReader> sstables = smallSSTables().get(0);
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
         int repairPercent = settings.large_repair_percent;
@@ -1795,14 +1825,15 @@ public class LiveShardsFailureTest extends CQLTester
         {
             for (StreamOperation stream : new StreamOperation[]{ StreamOperation.REPAIR, null })
             {
-                long failures = index.lifecycle().shards().failedBuilds();
-                getCurrentColumnFamilyStore().getTracker().removeUnsafe(sstables);
+                dropIndex("DROP INDEX %s.docs");
+                JsonIndex index = createIndexWithout(sstables);
                 try (Fault read = FaultPoints.fail(BUILD_ROW, () -> new IllegalStateException("broken sstable")))
                 {
                     add(stream, sstables);
                     Awaitility.await().atMost(1, TimeUnit.MINUTES)
-                              .until(() -> index.lifecycle().shards().failedBuilds() > failures + 1);
+                              .until(() -> index.lifecycle().shards().failedBuilds() > 1);
                     assertReported(index, TokenIntervals.NONE, tokens(sstables));
+                    assertMissesRows();
                     assertThat(index.lifecycle().shards().incompleteRanges()).isEqualTo(1);
                     // the user asks for the build, which fails too
                     assertThatThrownBy(() -> index.rebuild().get(1, TimeUnit.MINUTES))
