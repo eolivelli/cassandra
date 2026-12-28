@@ -315,7 +315,7 @@ public class BuildRecordsTest extends CQLTester
         records.committing(drop, OperationType.REMOVE_UNREADEABLE, null, List.of(sstable), List.of());
         records.aborted(drop);
         shards.builds().rebuild(false).get(1, TimeUnit.MINUTES);
-        records.tableIsEmpty();
+        records.tableIsEmpty(records.look());
         assertThat(records.pending()).hasSize(1);
         assertThat(records.pending().get(0).mode().is(PendingEntry.Mode.CHECKED)).isTrue();
 

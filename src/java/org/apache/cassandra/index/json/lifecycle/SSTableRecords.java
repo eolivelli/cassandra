@@ -137,6 +137,8 @@ final class SSTableRecords implements BuildRecords
     private final Map<Range<Token>, Long> lastRead = new HashMap<>();
     /** What the ranges to check come from, without those that such a build has read. Guarded by this. */
     private List<Unread> unread = new ArrayList<>();
+    /** Whether an entry was removed or cut, or its rows read, since the last {@link #report}. Guarded by this. */
+    private boolean isReportStale;
     /** Set once, before the table tells of its sstables. */
     @Nullable
     private TableBuilds builds;
@@ -213,6 +215,7 @@ final class SSTableRecords implements BuildRecords
         }
         unread = left;
         reported.set(tokens(pending, PendingEntry.Cause.OWNERSHIP_CHANGE), tokens(pending, PendingEntry.Cause.REPAIR));
+        isReportStale = false;
     }
 
     /** @return the tokens of the entries of the cause whose rows no build has read. Guarded by this. */
@@ -713,10 +716,11 @@ final class SSTableRecords implements BuildRecords
                 if (record instanceof JournalRecord.Drop)
                     live.addAll(ids(table.getLiveSSTables()));
                 journal.append(new JournalRecord.Abort(transaction));
+                isReportStale = true;
                 journal.endTransaction(transaction, false, live);
                 if (record instanceof JournalRecord.Add)
                     arriving.keySet().removeAll(idsOf((JournalRecord.Add) record));
-                sourcesChanged(true);
+                sourcesChanged();
             }
         }
         catch (Throwable t)
@@ -817,7 +821,7 @@ final class SSTableRecords implements BuildRecords
         arriving.keySet().removeAll(ids(sstables));
         try
         {
-            sourcesChanged(false);
+            sourcesChanged();
         }
         catch (Throwable t)
         {
@@ -845,16 +849,14 @@ final class SSTableRecords implements BuildRecords
             references.put(id, reference);
             held += sstable.onDiskLength();
         }
-        sourcesChanged(false);
+        sourcesChanged();
     }
 
     /**
      * Releases the references to sstables that are no longer pending, and turns the entries of the sstables that have
      * left the table, and that nothing references any more, into ranges to check. Guarded by this.
-     *
-     * @param isReportStale whether the entries have changed before
      */
-    private void sourcesChanged(boolean isReportStale)
+    private void sourcesChanged()
     {
         Set<SSTableId> pending = journal.read(JournalState::pendingSources);
         arriving.keySet().retainAll(pending);
@@ -875,6 +877,7 @@ final class SSTableRecords implements BuildRecords
             gone.addAll(state.goneSources(referenced));
             return gone.isEmpty() ? null : new JournalRecord.Pending(gone, null);
         });
+        isReportStale |= !gone.isEmpty();
         for (ReplacingEntry entry : gone)
         {
             // one that no notification told of was in the table until now at most
@@ -883,7 +886,7 @@ final class SSTableRecords implements BuildRecords
                 unread.add(new Unread(entry.entry(), inTableSince.get(entry.replaces().get(0))));
         }
         inTableSince.keySet().retainAll(pending);
-        if (isReportStale || !gone.isEmpty())
+        if (isReportStale)
             report();
     }
 
@@ -978,7 +981,7 @@ final class SSTableRecords implements BuildRecords
                     if (!live.contains(id))
                         references.remove(id).release();
                 }
-                sourcesChanged(false);
+                sourcesChanged();
             }
             await(sequence, FlushBudget.RECORD_NANOS);
             return sequence;
@@ -1031,6 +1034,12 @@ final class SSTableRecords implements BuildRecords
         return new Begin(nextSequence(), ++order);
     }
 
+    /** @return the {@link #order} of a look at the table that comes next, for {@link #tableIsEmpty} */
+    synchronized long look()
+    {
+        return ++order;
+    }
+
     /** @return the sequence of the next record */
     long nextSequence()
     {
@@ -1060,6 +1069,8 @@ final class SSTableRecords implements BuildRecords
                     return;
                 Set<SSTableId> built = journal.read(JournalState::pendingSources);
                 built.retainAll(read);
+                // also when a part of this fails: a later change then makes up for it
+                isReportStale = true;
                 if (!built.isEmpty())
                     journal.append(new JournalRecord.Built(CodedValue.of(JournalRecord.BuiltKind.SOURCE_SCAN), TARGET,
                                                            List.of(slice), List.copyOf(built), begun.sequence));
@@ -1068,7 +1079,7 @@ final class SSTableRecords implements BuildRecords
                     recordRangeBuilt(slice, begun.sequence);
                     lastRead.merge(slice, begun.order, Math::max);
                 }
-                sourcesChanged(true);
+                sourcesChanged();
             }
         }
         catch (Throwable t)
@@ -1079,9 +1090,12 @@ final class SSTableRecords implements BuildRecords
     }
 
     /**
-     * The table was found without a row while the index listened to it: there was nothing to build.
+     * The table was found without a row while the index listened to it: there was nothing to build. An sstable that
+     * came after the look is not read by it, also when a compaction has replaced it since.
+     *
+     * @param looked given by {@link #look} before the look at the table
      */
-    void tableIsEmpty()
+    void tableIsEmpty(long looked)
     {
         try
         {
@@ -1093,10 +1107,7 @@ final class SSTableRecords implements BuildRecords
                 {
                     recordRangeBuilt(ring, nextSequence());
                     lastRead.clear();
-                    lastRead.put(ring, ++order);
-                    // an sstable that comes meanwhile is pending by itself
-                    for (SSTableReader sstable : table.getTracker().getView().liveSSTables())
-                        inTableSince.replace(sstable.descriptor.id, ++order);
+                    lastRead.put(ring, looked);
                     report();
                 }
             }
@@ -1130,7 +1141,7 @@ final class SSTableRecords implements BuildRecords
             return false;
         try
         {
-            sourcesChanged(false);
+            sourcesChanged();
         }
         catch (Throwable t)
         {

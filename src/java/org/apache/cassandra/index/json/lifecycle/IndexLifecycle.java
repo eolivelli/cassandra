@@ -584,7 +584,7 @@ public final class IndexLifecycle
                 }
                 if (checkWritesWithoutIndexer(barrier))
                 {
-                    earlierWritesEnded(opened, voids, holdsNoRow(table));
+                    earlierWritesEnded(opened, voids, opened.sstableRecords().look(), holdsNoRow(table));
                     ended();
                     return;
                 }
@@ -657,10 +657,10 @@ public final class IndexLifecycle
         return ++voids;
     }
 
-    private synchronized void earlierWritesEnded(LiveShards open, long voids, boolean holdsNoRow)
+    private synchronized void earlierWritesEnded(LiveShards open, long voids, long looked, boolean holdsNoRow)
     {
         earlierWritesEnded = true;
-        checked(open, voids, holdsNoRow);
+        checked(open, voids, looked, holdsNoRow);
     }
 
     private synchronized boolean haveEarlierWritesEnded()
@@ -674,8 +674,9 @@ public final class IndexLifecycle
      *
      * @param open the shards when the check started
      * @param voids before the check
+     * @param looked given by {@link SSTableRecords#look} before the look at the table
      */
-    private synchronized void checked(LiveShards open, long voids, boolean holdsNoRow)
+    private synchronized void checked(LiveShards open, long voids, long looked, boolean holdsNoRow)
     {
         // what failed shards miss is not in the table: no build ends what their journal says of it
         if (voids != this.voids || shards != open || open.queues().failure() != null)
@@ -683,7 +684,7 @@ public final class IndexLifecycle
         endFailure();
         if (holdsNoRow)
         {
-            open.sstableRecords().tableIsEmpty();
+            open.sstableRecords().tableIsEmpty(looked);
         }
         else
         {
@@ -1497,7 +1498,7 @@ public final class IndexLifecycle
             }
             else if (haveEarlierWritesEnded())
             {
-                checked(open, voids, holdsNoRow(table));
+                checked(open, voids, open.sstableRecords().look(), holdsNoRow(table));
             }
             else
             {
