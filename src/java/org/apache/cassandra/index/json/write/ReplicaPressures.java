@@ -1,0 +1,82 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.write;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.locator.InetAddressAndPort;
+
+/**
+ * The last pressure that each replica of a table has reported to this node for each token slice, in its answers to
+ * writes. A replica reports only a pressure over its mark, so a figure is forgotten once it is older than a time that
+ * the caller gives: no figure means no pressure.
+ * <p>
+ * Times are in nanoseconds, of one clock of the caller. Thread-safe, without a lock.
+ */
+final class ReplicaPressures
+{
+    private final Map<InetAddressAndPort, Map<Range<Token>, Figure>> replicas = new ConcurrentHashMap<>();
+    /** When the last figure came; only read once there is one. */
+    private volatile long lastNanos;
+
+    void add(InetAddressAndPort replica, Index.ReportedPressure pressure, long now, long ttl)
+    {
+        Map<Range<Token>, Figure> slices = replicas.computeIfAbsent(replica, key -> new ConcurrentHashMap<>());
+        // the slices of a replica change only when its shards do: those that it no longer has go when one is new
+        if (slices.put(pressure.slice, new Figure(pressure.percent, now)) == null)
+            slices.values().removeIf(figure -> now - figure.nanos >= ttl);
+        lastNanos = now;
+    }
+
+    /** @return whether every figure is too old, at the cost of one look for the writes of a table without pressure */
+    boolean isEmpty(long now, long ttl)
+    {
+        return replicas.isEmpty() || now - lastNanos >= ttl;
+    }
+
+    /** @return the highest pressure that the replica reported for the token, in percent, 0 without a figure */
+    int percent(InetAddressAndPort replica, Token token, long now, long ttl)
+    {
+        Map<Range<Token>, Figure> slices = replicas.get(replica);
+        if (slices == null)
+            return 0;
+        int highest = 0;
+        for (Map.Entry<Range<Token>, Figure> slice : slices.entrySet())
+        {
+            Figure figure = slice.getValue();
+            if (now - figure.nanos < ttl && figure.percent > highest && slice.getKey().contains(token))
+                highest = figure.percent;
+        }
+        return highest;
+    }
+
+    private static final class Figure
+    {
+        final int percent;
+        final long nanos;
+
+        Figure(int percent, long nanos)
+        {
+            this.percent = percent;
+            this.nanos = nanos;
+        }
+    }
+}

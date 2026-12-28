@@ -232,6 +232,25 @@ public class IndexWritesQueuesTest extends CQLTester
         assertThat(opened.queues.failure()).endsWith("broken");
     }
 
+    /** What this node reports to the coordinators: the pressure on the shard of the key, from the mark on. */
+    @Test
+    public void testPressureThatIsReported() throws Throwable
+    {
+        JsonIndex index = index();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        PartitionUpdate update = PartitionUpdate.simpleBuilder(table.metadata(), 1).build();
+        assertThat(index.reportsPressure()).isTrue();
+        assertThat(index.reportedPressure(update)).isNull();
+        opened = new QueueFixture.OnTable(table, index, pool(), folder.getRoot().toPath());
+        opened.queue.setPressureFloor(59);
+        assertThat(index.reportedPressure(update)).isNull();
+        opened.queue.setPressureFloor(60);
+        Index.ReportedPressure pressure = index.reportedPressure(update);
+        assertThat(pressure.percent).isEqualTo(60);
+        assertThat(pressure.slice).isEqualTo(opened.queue.slice());
+        assertThat(pressure.slice.contains(update.partitionKey().getToken())).isTrue();
+    }
+
     private static PreparedEntry prepare(JsonIndex index, ColumnFamilyStore table, WriteOptions options,
                                          WriteOrigin origin)
     {

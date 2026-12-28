@@ -1187,19 +1187,6 @@ public class PressureTest
         assertThat(first.queue.pressure().isFull()).isTrue();
     }
 
-    /** A write is refused when more than half of the replicas of its key in the datacenter are over the mark. */
-    @Test
-    public void testAdmissionNeedsMoreThanHalfOfTheReplicas()
-    {
-        assertThat(IndexWrites.isMajority(0, 1)).isFalse();
-        assertThat(IndexWrites.isMajority(1, 1)).isTrue();
-        assertThat(IndexWrites.isMajority(1, 2)).isFalse();
-        assertThat(IndexWrites.isMajority(2, 2)).isTrue();
-        assertThat(IndexWrites.isMajority(1, 3)).isFalse();
-        assertThat(IndexWrites.isMajority(2, 3)).isTrue();
-        assertThat(IndexWrites.isMajority(0, 0)).isFalse();
-    }
-
     /**
      * Merges far slower than the writes: the shard stops taking entries once its backlog passes 3 times the effective
      * limit, so its segments stay under the limit, but for what was queued.

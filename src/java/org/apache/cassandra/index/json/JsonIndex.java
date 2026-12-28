@@ -477,8 +477,7 @@ public class JsonIndex implements Index
     @Override
     public boolean reportsPressure()
     {
-        // off until the admission of writes counts the pressures of the replicas
-        return false;
+        return true;
     }
 
     @Override

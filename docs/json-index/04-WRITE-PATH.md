@@ -320,13 +320,38 @@ never creates a hint.
 
   A coordinator keeps the last value per replica, table and slice for
   `admission_pressure_ttl` (default 1 s), also from an answer that comes after the write has ended. A refused write
-  brings no answer, so once per `admission_pressure_ttl` the writes of one round trip pass and renew the values.
+  brings no answer, so once per `admission_pressure_ttl` the writes of one round trip pass and renew the values: for
+  each slice, and on each coordinator, which learns only from the answers to its own writes.
 - **What counts.** A coordinator that is a replica reads the pressure of its own shard directly, and it counts as one
-  report like the others. A replica without a recent report, a joining node and the replicas of other datacenters do not
-  count. A coordinator whose datacenter has no replica of the table refuses nothing.
-- **A minority falls behind alone.** One slow replica, or an overloaded remote datacenter, does not close admission: its
-  queues fill and its shards get gaps, for as long as the load lasts. Its base table stays complete, its index is
-  reported not indexed there, and one sstable scan per epoch brings it back.
+  report like the others. A replica without a report in the last `admission_pressure_ttl`, a joining node and the
+  replicas of other datacenters do not count. A coordinator whose datacenter has no replica of the table refuses
+  nothing.
+  - **A replica whose index has failed** (`BUILD_FAILED`) serves no query, so the others must be kept from failing too:
+    it counts as overloaded, but only once another replica is over the mark. Alone it never closes admission, or the
+    writes would be refused until its index is rebuilt. Its own pressure counts for nothing: it has no index to save.
+  - **An index that is being built** does not count for that. Its replica counts by its pressure, as any other: what it
+    drops makes the build fail.
+  - With RF 3, and the replicas in the order that suits:
+
+    | Failed | Over the mark | Under it | Writes |
+    | :--- | :--- | :--- | :--- |
+    | 0 | 1 | 2 | accepted |
+    | 0 | 2 | 1 | refused |
+    | 1 | 0 | 2 | accepted |
+    | 1 | 1 | 1 | refused |
+    | 2 | 0 | 1 | accepted |
+    | 2 | 1 | 0 | refused |
+
+    With RF 1 a write is refused by the pressure of the only replica, and never once its index has failed.
+- **A minority falls behind alone.** One slow replica of three, or an overloaded remote datacenter, does not close
+  admission. **What it costs**: the slow replica queues up to its ceiling, then drops writes, and its index fails: it
+  refuses its queries until `nodetool rebuild_index` has built its whole table again, which is to be run once it is no
+  longer slow. Meanwhile the two others answer at `LOCAL_QUORUM`, index queries fail at `ALL`, and **no other replica
+  may fail or stop**: with two gone, index queries fail at `LOCAL_QUORUM` too. From then on the writes are refused as
+  soon as one of the two is over the mark. Its base table stays complete, and nothing is hinted.
+- **A coordinator of another datacenter** counts the replicas of its own only. It never refuses a write for the
+  replicas here, which take it up to their ceiling as any other: a datacenter that receives its load from another one
+  is not protected by admission.
 - A test covers every constant of `WriteOptions`, and fails when one is added.
 - Metrics: `WritesRefusedByCoordinator`, `EntriesDropped`, `Gaps`.
 

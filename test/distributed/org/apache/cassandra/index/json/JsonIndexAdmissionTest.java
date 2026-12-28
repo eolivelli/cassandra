@@ -1,0 +1,360 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.cassandra.index.json;
+
+import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.Test;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DurationSpec;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.distributed.Cluster;
+import org.apache.cassandra.distributed.api.ConsistencyLevel;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexStatusManager;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.FBUtilities;
+import org.awaitility.Awaitility;
+
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
+import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
+import static org.apache.cassandra.distributed.api.Feature.NETWORK;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * A coordinator refuses the writes of a key when more than half of its replicas in the datacenter are overloaded, from
+ * the pressures that these report in their answers. A refused write reaches no replica; what a slow replica drops
+ * leaves its base table complete, and no hint.
+ * <p>
+ * A coordinator knows the pressure of a replica for a token slice once a write of its own to that slice was answered.
+ * Each node has one shard here, so that the first answer counts for every key.
+ */
+public class JsonIndexAdmissionTest extends TestBaseImpl
+{
+    private static final String INDEX = "docs_index";
+    private static final String REFUSED = "is overloaded on more than half of the replicas";
+    /** Over the mark of 60%, and under the ceiling of the work that a shard takes. */
+    private static final int OVER_THE_MARK = 70;
+    /** Over the ceiling: the shard drops what it is given. */
+    private static final int OVER_THE_CEILING = 300;
+
+    private final List<Integer> accepted = new ArrayList<>();
+    private int nextKey;
+
+    private static Cluster start(Cluster.Builder builder, String variant, String replication) throws Exception
+    {
+        // one shard on a node: there is one at least for each directory, and more with more threads
+        Cluster cluster = builder.withDynamicPortAllocation(true)
+                                 .withDataDirCount(1)
+                                 .withConfig(config -> config.with(NETWORK, GOSSIP)
+                                                             .set("storage_compatibility_mode", "NONE")
+                                                             .set("paxos_variant", variant)
+                                                             .set("json_index", Map.of("allow_create", true,
+                                                                                       "indexer_threads", 1,
+                                                                                       "refresh_interval_ms", 100,
+                                                                                       "refresh_max_interval_ms", 200)))
+                                 .start();
+        cluster.schemaChange("CREATE KEYSPACE " + KEYSPACE + " WITH replication = " + replication);
+        cluster.schemaChange(withKeyspace("CREATE TABLE %s.docs (k int PRIMARY KEY, doc text)"));
+        cluster.schemaChange(withKeyspace("CREATE CUSTOM INDEX " + INDEX + " ON %s.docs (doc) USING 'JsonIndex'"));
+        for (int seen = 1; seen <= cluster.size(); seen++)
+            awaitStatus(cluster, seen, Index.Status.BUILD_SUCCEEDED);
+        return cluster;
+    }
+
+    /** Every coordinator sees this status of the index of the node. */
+    private static void awaitStatus(Cluster cluster, int node, Index.Status status)
+    {
+        String name = status.name();
+        InetSocketAddress address = cluster.get(node).broadcastAddress();
+        for (IInvokableInstance coordinator : cluster)
+        {
+            Awaitility.await().atMost(2, TimeUnit.MINUTES).until(() -> coordinator.callOnInstance(() -> {
+                InetAddressAndPort peer = InetAddressAndPort.getByAddressOverrideDefaults(address.getAddress(),
+                                                                                          address.getPort());
+                return IndexStatusManager.instance.getIndexStatus(peer, KEYSPACE, INDEX).name();
+            }).equals(name));
+        }
+    }
+
+    private static void setPressure(Cluster cluster, int node, int percent)
+    {
+        cluster.get(node).runOnInstance(() -> {
+            JsonIndex index = (JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs")
+                                                  .indexManager.getIndexByName(INDEX);
+            for (ShardQueue queue : index.lifecycle().shards().queues().queues())
+                queue.setPressureFloor(percent);
+        });
+    }
+
+    /** How long the coordinators remember a pressure. */
+    private static void setTtl(Cluster cluster, String ttl)
+    {
+        cluster.forEach(node -> node.runOnInstance(
+            () -> DatabaseDescriptor.getRawConfig().json_index.admission_pressure_ttl =
+                  new DurationSpec.LongMillisecondsBound(ttl)));
+    }
+
+    private static void insert(Cluster cluster, int coordinator, int key, ConsistencyLevel level)
+    {
+        cluster.coordinator(coordinator).execute(withKeyspace("INSERT INTO %s.docs (k, doc) VALUES (?, '{\"a\": 1}')"),
+                                                 level, key);
+    }
+
+    private void write(Cluster cluster, int coordinator)
+    {
+        insert(cluster, coordinator, nextKey, ALL);
+        accepted.add(nextKey++);
+    }
+
+    private void assertRefused(Cluster cluster, int coordinator)
+    {
+        int key = nextKey++;
+        assertThatThrownBy(() -> insert(cluster, coordinator, key, ALL)).hasMessageContaining(REFUSED);
+        for (IInvokableInstance node : cluster)
+            assertThat(node.executeInternal(withKeyspace("SELECT k FROM %s.docs WHERE k = ?"), key)).isEmpty();
+    }
+
+    /** Every node is a replica of every row. */
+    private void assertBaseTableIsComplete(Cluster cluster)
+    {
+        for (IInvokableInstance node : cluster)
+            assertThat(node.executeInternal(withKeyspace("SELECT k FROM %s.docs"))).hasNumberOfRows(accepted.size());
+        assertNoHint(cluster);
+    }
+
+    private static void assertNoHint(Cluster cluster)
+    {
+        for (IInvokableInstance node : cluster)
+            assertThat(node.callOnInstance(() -> StorageMetrics.totalHints.getCount())).isZero();
+    }
+
+    @Test
+    public void testReplicasOverTheMark() throws Exception
+    {
+        try (Cluster cluster = start(Cluster.build(3), "v2", "{'class': 'SimpleStrategy', 'replication_factor': 3}"))
+        {
+            setTtl(cluster, "1h");
+            setPressure(cluster, 3, OVER_THE_MARK);
+            for (int i = 0; i < 5; i++)
+            {
+                write(cluster, 1);
+                write(cluster, 3);
+            }
+
+            // the answers to one write tell that a second replica is over the mark
+            setPressure(cluster, 2, OVER_THE_MARK);
+            write(cluster, 1);
+            assertRefused(cluster, 1);
+            assertRefused(cluster, 1);
+            // a coordinator learns the figure of the third replica from the answers to its own writes
+            write(cluster, 2);
+            assertRefused(cluster, 2);
+
+            setPressure(cluster, 2, 0);
+            setPressure(cluster, 3, 0);
+            assertRefused(cluster, 1);
+            setTtl(cluster, "1ms");
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions().until(() -> {
+                insert(cluster, 1, nextKey, ALL);
+                return true;
+            });
+            accepted.add(nextKey++);
+            assertBaseTableIsComplete(cluster);
+        }
+    }
+
+    /**
+     * A replica that is over its ceiling alone drops its writes and its index fails; the writes go on. A failed index
+     * counts once another replica is over the mark, and {@code rebuild_index} brings it back.
+     */
+    @Test
+    public void testReplicasWhoseIndexFailed() throws Exception
+    {
+        try (Cluster cluster = start(Cluster.build(3), "v2", "{'class': 'SimpleStrategy', 'replication_factor': 3}"))
+        {
+            setTtl(cluster, "1h");
+            setPressure(cluster, 2, OVER_THE_CEILING);
+            for (int i = 0; i < 5; i++)
+                write(cluster, 1);
+            awaitStatus(cluster, 2, Index.Status.BUILD_FAILED);
+            write(cluster, 1);
+            assertBaseTableIsComplete(cluster);
+            for (int coordinator : new int[]{ 1, 3 })
+                assertThat(count(cluster, coordinator, QUORUM)).isEqualTo(accepted.size());
+            setPressure(cluster, 2, 0);
+
+            setPressure(cluster, 3, OVER_THE_MARK);
+            write(cluster, 1);
+            assertRefused(cluster, 1);
+
+            // the third one fails too, with the writes that a coordinator without its figure lets pass
+            setTtl(cluster, "1ms");
+            setPressure(cluster, 3, OVER_THE_CEILING);
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions().until(() -> {
+                insert(cluster, 1, nextKey, ALL);
+                return true;
+            });
+            accepted.add(nextKey++);
+            awaitStatus(cluster, 3, Index.Status.BUILD_FAILED);
+            setTtl(cluster, "1h");
+            for (int i = 0; i < 3; i++)
+                write(cluster, 1);
+            setPressure(cluster, 1, OVER_THE_MARK);
+            assertRefused(cluster, 1);
+
+            for (int node = 1; node <= 3; node++)
+                setPressure(cluster, node, 0);
+            write(cluster, 1);
+            assertBaseTableIsComplete(cluster);
+            for (int node = 2; node <= 3; node++)
+            {
+                cluster.get(node).nodetoolResult("rebuild_index", KEYSPACE, "docs", INDEX).asserts().success();
+                awaitStatus(cluster, node, Index.Status.BUILD_SUCCEEDED);
+            }
+            assertThat(count(cluster, 1, ALL)).isEqualTo(accepted.size());
+        }
+    }
+
+    /** The rows that the index finds, with the writes acknowledged before. */
+    private static long count(Cluster cluster, int coordinator, ConsistencyLevel level)
+    {
+        String query = withKeyspace("SELECT json_index_count(doc) FROM %s.docs WHERE expr(" + INDEX +
+                                    ", '{\"refresh\": \"wait_for\"}')");
+        return (Long) cluster.coordinator(coordinator).execute(query, level)[0][0];
+    }
+
+    /** One round of writes passes for each time that the figures are kept: a refused write brings no answer. */
+    @Test
+    public void testCoordinatorThatIsNotAReplica() throws Exception
+    {
+        try (Cluster cluster = start(Cluster.build(3), "v2", "{'class': 'SimpleStrategy', 'replication_factor': 2}"))
+        {
+            List<Integer> keys = keysOfTheOthers(cluster);
+            setTtl(cluster, "1h");
+            for (int node = 2; node <= 3; node++)
+                setPressure(cluster, node, OVER_THE_MARK);
+            insert(cluster, 1, keys.get(0), ALL);
+            for (int key : keys.subList(1, 10))
+                assertThatThrownBy(() -> insert(cluster, 1, key, ALL)).hasMessageContaining(REFUSED);
+            assertThat(cluster.get(1).callOnInstance(
+                () -> ((JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager
+                                           .getIndexByName(INDEX)).writes().metrics().writesRefused.getCount()))
+            .isEqualTo(9);
+            assertNoHint(cluster);
+        }
+    }
+
+    /** Keys that the first node is no replica of. */
+    private static List<Integer> keysOfTheOthers(Cluster cluster)
+    {
+        List<Integer> keys = new ArrayList<>();
+        for (int key = 0; keys.size() < 10; key++)
+        {
+            int candidate = key;
+            if (cluster.get(1).callOnInstance(() -> {
+                ByteBuffer bytes = Int32Type.instance.decompose(candidate);
+                return !StorageService.instance.getNaturalReplicasForToken(KEYSPACE, bytes).endpoints()
+                                               .contains(FBUtilities.getBroadcastAddressAndPort());
+            }))
+                keys.add(key);
+        }
+        return keys;
+    }
+
+    @Test
+    public void testLwtsOfPaxosV1() throws Exception
+    {
+        checkLwts("v1");
+    }
+
+    @Test
+    public void testLwtsOfPaxosV2() throws Exception
+    {
+        checkLwts("v2");
+    }
+
+    /** A table that only LWTs write has the figures of the answers to their commits. */
+    private void checkLwts(String variant) throws Exception
+    {
+        try (Cluster cluster = start(Cluster.build(3), variant, "{'class': 'SimpleStrategy', 'replication_factor': 2}"))
+        {
+            List<Integer> keys = keysOfTheOthers(cluster);
+            setTtl(cluster, "1h");
+            for (int node = 1; node <= 3; node++)
+                setPressure(cluster, node, OVER_THE_MARK);
+            // the first node is no replica of these keys, and one of the others is the coordinator of its own
+            for (int coordinator = 1; coordinator <= 2; coordinator++)
+            {
+                int first = keys.remove(0);
+                insertIfAbsent(cluster, coordinator, first);
+                for (int key : List.of(keys.remove(0), keys.remove(0)))
+                {
+                    int refusing = coordinator;
+                    assertThatThrownBy(() -> insertIfAbsent(cluster, refusing, key)).hasMessageContaining(REFUSED);
+                    assertThat(cluster.coordinator(3).execute(withKeyspace("SELECT k FROM %s.docs WHERE k = ?"),
+                                                              ConsistencyLevel.SERIAL, key)).isEmpty();
+                }
+            }
+            assertNoHint(cluster);
+        }
+    }
+
+    private static void insertIfAbsent(Cluster cluster, int coordinator, int key)
+    {
+        Object[][] rows = cluster.coordinator(coordinator).execute(
+            withKeyspace("INSERT INTO %s.docs (k, doc) VALUES (?, '{\"a\": 1}') IF NOT EXISTS"), QUORUM, key);
+        assertThat(rows[0][0]).isEqualTo(true);
+    }
+
+    /** The replicas of a remote datacenter do not count, though they are the most: over their ceiling they fail. */
+    @Test
+    public void testOtherDatacenter() throws Exception
+    {
+        try (Cluster cluster = start(Cluster.build().withRack("datacenter1", "rack1", 1)
+                                                    .withRack("datacenter2", "rack1", 2), "v2",
+                                     "{'class': 'NetworkTopologyStrategy', 'datacenter1': 1, 'datacenter2': 2}"))
+        {
+            setTtl(cluster, "1h");
+            for (int percent : new int[]{ OVER_THE_MARK, OVER_THE_CEILING })
+            {
+                setPressure(cluster, 2, percent);
+                setPressure(cluster, 3, percent);
+                for (int i = 0; i < 10; i++)
+                    write(cluster, 1);
+            }
+            awaitStatus(cluster, 2, Index.Status.BUILD_FAILED);
+            awaitStatus(cluster, 3, Index.Status.BUILD_FAILED);
+            write(cluster, 1);
+            assertBaseTableIsComplete(cluster);
+            assertThat(count(cluster, 1, ConsistencyLevel.LOCAL_QUORUM)).isEqualTo(accepted.size());
+        }
+    }
+}

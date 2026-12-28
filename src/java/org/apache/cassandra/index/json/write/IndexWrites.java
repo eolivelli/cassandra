@@ -39,6 +39,7 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentValidator;
@@ -48,7 +49,6 @@ import org.apache.cassandra.index.json.space.ParseBounds;
 import org.apache.cassandra.index.json.space.ParseSpace;
 import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.locator.AbstractReplicationStrategy;
-import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.service.ClientState;
@@ -68,6 +68,7 @@ public final class IndexWrites
     private final boolean inert;
     private final Supplier<ParseSpace> space;
     private final WriteMetrics metrics = new WriteMetrics();
+    private final ReplicaPressures pressures = new ReplicaPressures();
     /** Null while no shard is open. */
     @Nullable
     private volatile TableQueues queues;
@@ -137,9 +138,9 @@ public final class IndexWrites
 
     /**
      * Refuses the write as overloaded when more than half of the replicas of its key in the datacenter of this node
-     * are at or over {@code admission_high_mark}: this node, when it is one of them, by the pressure of its own shard;
-     * another replica by the pressure it reported (none is kept yet, so another replica never counts as over the
-     * mark). Nothing is persisted on any replica then, and nothing is hinted.
+     * are at or over {@code admission_high_mark}, those whose index has failed included once one is: this node, when it
+     * is one of them, by the pressure of its own shard; another replica by the last one it reported, for
+     * {@code admission_pressure_ttl}. Nothing is persisted on any replica then, and nothing is hinted.
      * <p>
      * Then rejects a document that is not valid JSON, is over a limit of the index or breaks one of its rules. Before
      * it parses a document it takes a permit for the heap of the parse from the space of the validation, and waits for
@@ -184,37 +185,66 @@ public final class IndexWrites
     }
 
     /**
-     * @return whether more than half of the replicas of the key in the datacenter of this node are at or over the mark
+     * @return whether the replicas of the key in the datacenter of this node are overloaded, see
+     * {@link #isOverloaded(int, int, int)}: a replica that serves its index, or builds it, by its pressure
      */
     private boolean isOverloaded(PartitionUpdate update, int highMark)
     {
         TableQueues current = writableQueues();
         DecoratedKey key = update.partitionKey();
-        // only this node can count: most writes end here, without a look at the replicas
-        if (current == null || current.queueOf(key).reportedPressure() < highMark)
+        boolean isSelfOver = current != null && current.queueOf(key).reportedPressure() >= highMark;
+        long now = nanoTime();
+        long ttl = pressureTtlNanos();
+        // most writes end here, without a look at the replicas
+        if (!isSelfOver && pressures.isEmpty(now, ttl))
             return false;
 
-        AbstractReplicationStrategy strategy = Keyspace.open(update.metadata().keyspace).getReplicationStrategy();
-        IEndpointSnitch snitch = DatabaseDescriptor.getEndpointSnitch();
-        String datacenter = DatabaseDescriptor.getLocalDataCenter();
+        String keyspace = update.metadata().keyspace;
+        String name = view.get().metadata().name;
+        AbstractReplicationStrategy strategy = Keyspace.open(keyspace).getReplicationStrategy();
         int replicas = 0;
         int overMark = 0;
+        int failed = 0;
         for (Replica replica : strategy.getNaturalReplicasForToken(key.getToken()))
         {
-            if (!datacenter.equals(snitch.getDatacenter(replica)))
+            InetAddressAndPort endpoint = replica.endpoint();
+            if (!isInLocalDatacenter(endpoint))
                 continue;
             replicas++;
-            if (replica.isSelf())
+            if (IndexStatusManager.instance.getIndexStatus(endpoint, keyspace, name) == Index.Status.BUILD_FAILED)
+                failed++;
+            else if (replica.isSelf() ? isSelfOver : pressures.percent(endpoint, key.getToken(), now, ttl) >= highMark)
                 overMark++;
         }
-        return isMajority(overMark, replicas);
+        return isOverloaded(overMark, failed, replicas);
     }
 
-    /** @return whether the replicas over the mark are more than half of the replicas */
+    /**
+     * Decides which replicas count as overloaded. One whose index has failed serves no query, so the others must be
+     * kept from failing too: it counts once another is over the mark, and never alone, or the writes would be refused
+     * until its index is rebuilt. That an index is being built counts for nothing.
+     *
+     * @param overMark the replicas whose index has not failed, with a pressure at or over the mark
+     * @param failed the replicas whose index has failed
+     * @param replicas all the replicas of the key in the datacenter
+     * @return whether more than half of the replicas count
+     */
     @VisibleForTesting
-    static boolean isMajority(int overMark, int replicas)
+    static boolean isOverloaded(int overMark, int failed, int replicas)
     {
-        return 2L * overMark > replicas;
+        return overMark > 0 && 2L * (overMark + failed) > replicas;
+    }
+
+    private static boolean isInLocalDatacenter(InetAddressAndPort endpoint)
+    {
+        return DatabaseDescriptor.getLocalDataCenter()
+                                 .equals(DatabaseDescriptor.getEndpointSnitch().getDatacenter(endpoint));
+    }
+
+    private static long pressureTtlNanos()
+    {
+        return TimeUnit.MILLISECONDS.toNanos(
+            DatabaseDescriptor.getRawConfig().json_index.admission_pressure_ttl.toMilliseconds());
     }
 
     private void validate(ByteBuffer document, IndexView current, long deadline)
@@ -349,16 +379,32 @@ public final class IndexWrites
             ((PreparedEntry) prepared).abort();
     }
 
-    /** @see Index#reportedPressure */
+    /**
+     * @return the pressure on the shard of the key, null when it is under {@code admission_high_mark}
+     * @see Index#reportedPressure
+     */
     @Nullable
     public Index.ReportedPressure reportedPressure(PartitionUpdate update)
     {
-        return null;
+        TableQueues current = writableQueues();
+        if (current == null)
+            return null;
+        ShardQueue queue = current.queueOf(update.partitionKey());
+        int percent = queue.reportedPressure();
+        if (percent < DatabaseDescriptor.getRawConfig().json_index.admission_high_mark)
+            return null;
+        return new Index.ReportedPressure(queue.slice(), percent);
     }
 
-    /** @see Index#onReplicaPressure */
+    /**
+     * Keeps the pressure for the admission of the next writes, unless the replica is in another datacenter.
+     *
+     * @see Index#onReplicaPressure
+     */
     public void onReplicaPressure(InetAddressAndPort replica, Index.ReportedPressure pressure)
     {
+        if (isInLocalDatacenter(replica))
+            pressures.add(replica, pressure, nanoTime(), pressureTtlNanos());
     }
 
     /** @see Index#notifyIndexerAboutRowsInFullyExpiredSSTables() */
