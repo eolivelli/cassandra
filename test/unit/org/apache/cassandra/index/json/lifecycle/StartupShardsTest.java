@@ -17,6 +17,8 @@
 package org.apache.cassandra.index.json.lifecycle;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -24,6 +26,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -35,9 +38,12 @@ import org.junit.Test;
 
 import org.awaitility.Awaitility;
 
+import org.apache.cassandra.cache.ChunkCache;
+import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.builds.UnbuiltRanges;
@@ -49,6 +55,7 @@ import org.apache.cassandra.index.json.journal.JournalFiles;
 import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.io.sstable.IScrubber;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.streaming.StreamOperation;
@@ -65,6 +72,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class StartupShardsTest extends CQLTester
 {
     private static final int ROWS = 200;
+    private static final int LARGE_ROWS = 100;
 
     private StorageCompatibilityMode mode;
     private boolean allowCreate;
@@ -261,6 +269,79 @@ public class StartupShardsTest extends CQLTester
         start();
         assertThat(opened.startupRebuilds()).isZero();
         assertThat(documents()).isEqualTo(ROWS);
+    }
+
+    /** The way out of an sstable whose builds fail, with the rows that are left of it. */
+    @Test
+    public void testBrokenSSTableScrubbedWhileStopped() throws Throwable
+    {
+        SSTableReader broken = failBuildOfABrokenSSTable();
+        // the mark of a failed read does not outlive the process
+        broken.unmarkSuspect();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        assertThat(table.scrub(true, true, IScrubber.OverwriteTTLMode.NONE, true, 1))
+        .isEqualTo(CompactionManager.AllSSTableOpStatus.SUCCESSFUL);
+        assertThat(table.getLiveSSTables()).doesNotContain(broken).hasSize(2);
+        assertEveryRowIsBuilt();
+        assertThat(documents()).isBetween(ROWS + 1L, ROWS + LARGE_ROWS - 1L);
+    }
+
+    @Test
+    public void testBrokenSSTableRemovedWhileStopped() throws Throwable
+    {
+        getCurrentColumnFamilyStore().getTracker().removeUnsafe(Set.of(failBuildOfABrokenSSTable()));
+        assertEveryRowIsBuilt();
+        assertThat(documents()).isEqualTo(ROWS);
+    }
+
+    /** @return an sstable of {@link #LARGE_ROWS} rows that no build can read, with the shards closed after a try */
+    private SSTableReader failBuildOfABrokenSSTable() throws Throwable
+    {
+        stop();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> others = Set.copyOf(table.getLiveSSTables());
+        Random random = new Random(1);
+        for (int key = ROWS; key < ROWS + LARGE_ROWS; key++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key,
+                    "{\"b\":\"" + new BigInteger(20_000, random).toString(36) + "\"}");
+        flush();
+        Set<SSTableReader> added = new HashSet<>(table.getLiveSSTables());
+        added.removeAll(others);
+        assertThat(added).hasSize(1);
+        SSTableReader broken = added.iterator().next();
+        try (RandomAccessFile file = new RandomAccessFile(broken.getFilename(), "rw"))
+        {
+            file.seek(file.length() / 2);
+            file.write(new byte[200]);
+        }
+        if (ChunkCache.instance != null)
+            ChunkCache.instance.clear();
+
+        start();
+        Config.DiskFailurePolicy policy = DatabaseDescriptor.getDiskFailurePolicy();
+        DatabaseDescriptor.setDiskFailurePolicy(Config.DiskFailurePolicy.ignore);
+        try
+        {
+            opened.startBuilds();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> opened.failedBuilds() > 0);
+        }
+        finally
+        {
+            DatabaseDescriptor.setDiskFailurePolicy(policy);
+        }
+        assertThat(broken.isMarkedSuspect()).isTrue();
+        assertThat(opened.unbuilt().notIndexed()).isNotEqualTo(TokenIntervals.NONE);
+        opened.close(1, TimeUnit.MINUTES, false);
+        return broken;
+    }
+
+    private void assertEveryRowIsBuilt() throws Throwable
+    {
+        start();
+        build();
+        assertThat(opened.failedBuilds()).isZero();
+        assertThat(opened.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
+        assertThat(documents()).isEqualTo(execute("SELECT k FROM %s").size());
     }
 
     /** The table has dropped its sstables, and the node stops before the shards are emptied. */
