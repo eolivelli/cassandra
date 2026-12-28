@@ -571,7 +571,7 @@ public class PressureTest
     /**
      * One batch at most doubles the estimate of the time of an entry, which starts at the average of the node: a new
      * shard whose batches are all a hundred times slower is known to be slow after eight of them. One that was fast
-     * before is known once the entries measured then are few in the measure: after half a minute of its work.
+     * before is measured anew after as many, and known after about as many more.
      */
     @Test
     public void testSlowShardIsKnown() throws Exception
@@ -594,7 +594,53 @@ public class PressureTest
         for (; estimateOfOneEntry(queue) < 5_000_000; batches++)
             served(queue, 64, 64 * 10_000_000L);
         // of 0.64 seconds each
-        assertThat(batches).isBetween(40, 65);
+        assertThat(batches).isBetween(ShardQueue.SLOW_BATCHES, 2 * ShardQueue.SLOW_BATCHES);
+    }
+
+    /**
+     * A shard that took 5,000 writes a second at 100 us each becomes 10 times slower for good: its pressure is at the
+     * mark of the admission after a second and a half of its work, with 7 seconds of it queued.
+     */
+    @Test
+    public void testShardThatBecomesSlowReachesTheMark() throws Exception
+    {
+        ShardQueue queue = open(1, ShardRole.SERVING).queue;
+        fixture.table.enqueue(QueueEntry.of(QueueFixture.update(1, "{}", 1), COLUMN), false);
+        for (int batch = 0; batch < 10_000; batch++)
+            served(queue, 64, 64 * 100_000L);
+        long nanos = 0;
+        long held = 0;
+        // 60% of a third of the time that a flush waits
+        while (held * estimateOfOneEntry(queue) < 6_000_000_000L)
+        {
+            served(queue, 64, 64 * 1_000_000L);
+            nanos += 64 * 1_000_000L;
+            // 5,000 a second come, and the batch leaves
+            held += 5 * 64 - 64;
+        }
+        assertThat(TimeUnit.NANOSECONDS.toMillis(nanos)).isBetween(1_000L, 2_000L);
+        assertThat(held).isBetween(6_000L, 8_000L);
+    }
+
+    /** Slow batches with a fast one among them, as those that write out segments, leave the measure as long as it was. */
+    @Test
+    public void testSlowBatchesApartDoNotRestartTheMeasure() throws Exception
+    {
+        ShardQueue queue = open(1, ShardRole.SERVING).queue;
+        fixture.table.enqueue(QueueEntry.of(QueueFixture.update(1, "{}", 1), COLUMN), false);
+        for (int batch = 0; batch < 10_000; batch++)
+            served(queue, 64, 64 * 100_000L);
+        for (int round = 0; round < 3; round++)
+        {
+            for (int batch = 1; batch < ShardQueue.SLOW_BATCHES; batch++)
+                served(queue, 64, 64 * 1_000_000L);
+            served(queue, 64, 64 * 100_000L);
+        }
+        // 1.3 of the 5 to 10 seconds measured are of the slow ones
+        assertThat(estimateOfOneEntry(queue)).isBetween(100_000L, 130_000L);
+        for (int batch = 0; batch < ShardQueue.SLOW_BATCHES + 2; batch++)
+            served(queue, 64, 64 * 1_000_000L);
+        assertThat(estimateOfOneEntry(queue)).isGreaterThan(400_000L);
     }
 
     /**

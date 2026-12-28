@@ -200,11 +200,12 @@ measure is short: neither a cold start nor a pause at the start closes admission
 
 - a pause of the process counts in full once the measure is long: 3 seconds of it in the batches of both threads of a
   shard make the estimate 1.5 to 2.3 times as long, until the shard has worked for two windows;
-- **a shard that becomes slower for good is known late**, as the many fast entries of before stay in the mean. One that
-  is 3 times slower is known, to half of its true time, after 5 seconds of its work; 10 times slower, after 16; 100
-  times slower, after 35. By a simulation, a shard 10 times slower that takes 2,000 to 5,000 writes per second holds 14
-  to 27 seconds of work when admission closes, and one 100 times slower 180 to 310: more than a flush waits for, which
-  then leaves the shard out, and more than the ceiling (below).
+- **a shard that becomes slower for good**: after 8 batches in a row that take over twice their estimated time the
+  measure starts again from the present estimate, as the many fast entries of before would stay in the mean for long. The
+  batches that write out a segment come alone and do not do that. By a simulation with 2,000 to 5,000 writes per second,
+  a shard 10 times slower holds 6 to 7 seconds of work when admission closes, 2 to 6 seconds after the change. One 100
+  times slower holds 110 to 250 seconds of it, since its 8 batches alone last 5: more than a flush waits for, which then
+  leaves the shard out, and more than the ceiling (below).
 
 The shares of the lanes have a window of their own, of one second. A refresh entry whose read waits for a stalled
 directory is no work of the shard until the stall ends.

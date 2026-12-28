@@ -105,6 +105,13 @@ public final class ShardQueue
     @VisibleForTesting
     static final long SHARE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(1);
 
+    /**
+     * The batches in a row that take over twice their estimated time after which the service times are measured anew.
+     * A batch that writes out a segment is alone, or beside the one of another thread.
+     */
+    @VisibleForTesting
+    static final int SLOW_BATCHES = 8;
+
     /** The kinds of entries that share the indexer time of the shard. */
     @VisibleForTesting
     enum Served
@@ -165,6 +172,8 @@ public final class ShardQueue
     private final double[] measuredEntries = new double[Served.values().length];
     /** The indexer time of {@link #measuredEntries}, see {@link #addMeasured}. Guarded by this. */
     private final double[] measuredNanos = new double[Served.values().length];
+    /** The batches in a row, the last one included, that took over twice their estimated time. Guarded by this. */
+    private int slowBatches;
     /** The service time of an entry of a kind that is not measured. Guarded by this. */
     private double unmeasuredNanos = IndexerPool.UNMEASURED_SERVICE_NANOS;
     /**
@@ -1215,7 +1224,8 @@ public final class ShardQueue
      * each base read going to the kind of its entry alone. The times are halved once they add up to more than
      * {@link #SHARE_WINDOW_NANOS}, so the shares follow the recent load, and those of the service times once they add
      * up to more than a third of {@code flush_wait_timeout}: one batch in hundreds takes as long as a hundred others,
-     * as it writes out a segment, and it counts for them all.
+     * as it writes out a segment, and it counts for them all. After {@link #SLOW_BATCHES} slow ones in a row the shard
+     * is another one than the measure knows, and the measure starts again.
      *
      * @param entries the entries of the batch by {@link Served} kind
      * @param nanos the time of the batch, its base reads included
@@ -1233,6 +1243,9 @@ public final class ShardQueue
         }
         if (count == 0)
             return;
+        slowBatches = nanos > 2 * estimatedNanos(entries) ? slowBatches + 1 : 0;
+        if (slowBatches == SLOW_BATCHES)
+            restartMeasure();
         long rest = Math.max(0, nanos - reads);
         long total = 0;
         double measured = 0;
@@ -1260,6 +1273,29 @@ public final class ShardQueue
             }
         }
         updateDrain();
+    }
+
+    /** @return the time that a batch of these entries, by {@link Served} kind, is expected to take. Guarded by this. */
+    private double estimatedNanos(long[] entries)
+    {
+        double nanos = 0;
+        for (int i = 0; i < entries.length; i++)
+            nanos += entries[i] * serviceNanos(i);
+        return nanos;
+    }
+
+    /** Leaves in the measure one entry of each kind, at its estimate: the next batches decide. Guarded by this. */
+    private void restartMeasure()
+    {
+        slowBatches = 0;
+        for (int i = 0; i < measuredEntries.length; i++)
+        {
+            if (measuredEntries[i] > 1)
+            {
+                measuredNanos[i] /= measuredEntries[i];
+                measuredEntries[i] = 1;
+            }
+        }
     }
 
     /**
