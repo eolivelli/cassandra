@@ -281,8 +281,8 @@ public class CassandraStreamReceiver implements StreamReceiver
                 {
                     // nothing aborts the transaction of a stream that failed here: its sstables are live after a
                     // restart if its log committed, and a stream whose sstables reached the tracker reports no abort
-                    if (toldId != null && !inTracker(readers))
-                        cfs.indexManager.onTransactionAborted(toldId);
+                    if (toldId != null)
+                        cfs.getTracker().tellIndexesOfFailedAddition(toldId, readers, t);
                     throw t;
                 }
 
@@ -313,21 +313,6 @@ public class CassandraStreamReceiver implements StreamReceiver
                 }
             }
         }
-    }
-
-    /**
-     * @return whether the sstables reached the tracker: they are live, or a compaction or a removal that only the
-     * tracker could start has already made them obsolete
-     */
-    private boolean inTracker(Collection<SSTableReader> readers)
-    {
-        Set<SSTableReader> live = cfs.getTracker().getView().liveSSTables();
-        for (SSTableReader reader : readers)
-        {
-            if (live.contains(reader) || reader.isMarkedCompacted())
-                return true;
-        }
-        return false;
     }
 
     @Override

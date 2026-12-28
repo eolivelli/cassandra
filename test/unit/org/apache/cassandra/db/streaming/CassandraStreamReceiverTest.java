@@ -83,6 +83,16 @@ import static org.junit.Assert.assertTrue;
                                        "org.apache.cassandra.db.streaming.CassandraStreamReceiverTest.COMPACTED)",
                            action = "org.apache.cassandra.db.streaming.CassandraStreamReceiverTest.obsolete($0, $1);" +
                                     "throw new RuntimeException(\"injected failure\")"),
+                   @BMRule(name = "while a compaction commits the sstables of a stream",
+                           targetClass = "org.apache.cassandra.db.lifecycle.Tracker",
+                           targetMethod = "addSSTables",
+                           targetLocation = "AT EXIT",
+                           condition = "$0.metadata.keyspace.equals(\"" + CQLTester.KEYSPACE + "\") && " +
+                                       "org.apache.cassandra.db.streaming.CassandraStreamReceiverTest.failsAt(" +
+                                       "org.apache.cassandra.db.streaming.CassandraStreamReceiverTest.COMPACTING)",
+                           action = "org.apache.cassandra.db.streaming.CassandraStreamReceiverTest." +
+                                    "holdCompaction($0, $1);" +
+                                    "throw new RuntimeException(\"injected failure\")"),
                    @BMRule(name = "before the sstables of a stream enter the view",
                            targetClass = "org.apache.cassandra.db.lifecycle.Tracker",
                            targetMethod = "addSSTablesInternal",
@@ -109,10 +119,12 @@ public class CassandraStreamReceiverTest extends CQLTester
     static final String FINISH = "the end of the transaction of a stream";
     static final String AFTER_TRACKER = "after the sstables of a stream reached the tracker";
     static final String COMPACTED = "after the sstables of a stream reached the tracker and were compacted away";
+    static final String COMPACTING = "while a compaction commits the sstables of a stream";
     static final String VIEW = "before the sstables of a stream enter the view";
 
     private static volatile String failure;
     private static volatile int hooked;
+    private static volatile LifecycleTransaction heldCompaction;
     public static volatile boolean interruptBefore;
     private static volatile boolean interruptedAfterTheHook;
 
@@ -131,6 +143,22 @@ public class CassandraStreamReceiverTest extends CQLTester
         }
     }
 
+    /** Starts a compaction without outputs and stops it before its commit: its inputs have left the live set. */
+    public static void holdCompaction(Tracker tracker, Collection<SSTableReader> sstables)
+    {
+        heldCompaction = tracker.tryModify(sstables, OperationType.COMPACTION);
+        heldCompaction.obsoleteOriginals();
+        heldCompaction.checkpoint();
+    }
+
+    private static void endHeldCompaction()
+    {
+        LifecycleTransaction held = heldCompaction;
+        heldCompaction = null;
+        if (held != null)
+            held.close();
+    }
+
     public static void hooked()
     {
         hooked++;
@@ -146,10 +174,12 @@ public class CassandraStreamReceiverTest extends CQLTester
     {
         failure = null;
         hooked = 0;
+        endHeldCompaction();
         interruptBefore = false;
         interruptedAfterTheHook = false;
         HookGroup.interrupt = false;
         HookGroup.failure = null;
+        HookGroup.abortFailure = null;
         Thread.interrupted();
     }
 
@@ -269,6 +299,38 @@ public class CassandraStreamReceiverTest extends CQLTester
         assertEquals(OperationType.COMPACTION, calls.get(1).get(1));
         assertEquals(received, sstables(calls.get(1).get(3)));
         assertTrue(group.calls.to("onTransactionAborted").isEmpty());
+    }
+
+    @Test
+    public void streamThatFailsWhileACompactionCommitsItsSSTablesDoesNotTellOfAnAbort() throws Throwable
+    {
+        HookGroup group = createIndexedTable();
+        SSTableReader source = writeSSTable();
+        failure = COMPACTING;
+        Assertions.assertThatThrownBy(() -> stream(source, false)).hasStackTraceContaining("injected failure");
+        failure = null;
+        assertEquals(Set.of(source), live());
+
+        // the compaction gives up
+        endHeldCompaction();
+        Set<SSTableReader> received = received(source);
+        assertEquals(1, received.size());
+        assertAdding(group, received);
+        assertTrue(group.calls.to("onTransactionAborted").isEmpty());
+    }
+
+    @Test
+    public void outOfMemoryInTheAbortOfAStreamIsAddedToItsFailure() throws Throwable
+    {
+        HookGroup group = createIndexedTable();
+        SSTableReader source = writeSSTable();
+        failure = FINISH;
+        HookGroup.abortFailure = new OutOfMemoryError("index out of memory");
+        TrackerIndexHookTest.assertOutOfMemory(() -> stream(source, false)).hasStackTraceContaining("injected failure");
+
+        assertEquals(Set.of(source), live());
+        TimeUUID id = assertAdding(group, null);
+        assertEquals(List.of(List.of(id)), group.calls.to("onTransactionAborted"));
     }
 
     @Test

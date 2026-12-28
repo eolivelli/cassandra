@@ -48,6 +48,7 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
+import org.apache.cassandra.db.lifecycle.Tracker;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
@@ -60,6 +61,8 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.notifications.INotificationConsumer;
+import org.apache.cassandra.notifications.SSTableAddedNotification;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.service.DefaultFSErrorHandler;
 import org.apache.cassandra.streaming.StreamOperation;
@@ -67,6 +70,7 @@ import org.apache.cassandra.utils.JVMKiller;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
+import org.assertj.core.api.AbstractThrowableAssert;
 import org.assertj.core.api.Assertions;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.jboss.byteman.contrib.bmunit.BMRule;
@@ -81,7 +85,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * Tests that the tracker of a table tells the index groups that observe its transactions of the sstables that an import
  * adds and that a truncate or a drop removes, once, before the sstables enter or once they have left the view, and
- * that a removal that fails and puts the sstables back tells them of the abort.
+ * that an import whose sstables do not enter it, and a removal that fails and puts them back, tell of the abort.
  */
 @RunWith(BMUnitRunner.class)
 @BMRules(rules = { @BMRule(name = "the hook",
@@ -207,6 +211,14 @@ public class TrackerIndexHookTest extends CQLTester
         interruptedAfterTheHook = Thread.currentThread().isInterrupted();
     }
 
+    /** Starts a compaction without outputs and stops it before its commit: its inputs have left the live set. */
+    private static void holdCommittingCompaction(Tracker tracker, Set<SSTableReader> sstables)
+    {
+        heldCompaction = tracker.tryModify(sstables, OperationType.COMPACTION);
+        heldCompaction.obsoleteOriginals();
+        heldCompaction.checkpoint();
+    }
+
     public static void endHeldCompaction()
     {
         LifecycleTransaction held = heldCompaction;
@@ -225,6 +237,7 @@ public class TrackerIndexHookTest extends CQLTester
         endHeldCompaction();
         HookGroup.interrupt = false;
         HookGroup.failure = null;
+        HookGroup.abortFailure = null;
         HookGroup.duringCall = null;
         HookGroup.told.clear();
         interruptedAfterTheHook = false;
@@ -843,7 +856,7 @@ public class TrackerIndexHookTest extends CQLTester
     }
 
     @Test
-    public void importThatFailsAfterTheCallDoesNotTellOfAnAbort() throws IOException
+    public void importThatFailsBeforeItsSSTablesReachTheViewTellsOfTheAbort() throws IOException
     {
         HookGroup group = createIndexedTable();
         Path directory = moveOut(writeSSTables(1));
@@ -851,22 +864,74 @@ public class TrackerIndexHookTest extends CQLTester
         Assertions.assertThatThrownBy(() -> importFrom(directory)).hasStackTraceContaining("injected failure");
         failure = null;
 
+        assertImportAborted(group);
+    }
+
+    @Test
+    public void importThatFailsWhileACompactionCommitsItsSSTablesDoesNotTellOfAnAbort() throws IOException
+    {
+        HookGroup group = createIndexedTable();
+        Tracker tracker = getCurrentColumnFamilyStore().getTracker();
+        Path directory = moveOut(writeSSTables(1));
+        INotificationConsumer compactsAndFails = (notification, sender) -> {
+            if (!(notification instanceof SSTableAddedNotification))
+                return;
+            holdCommittingCompaction(tracker, live());
+            throw new RuntimeException("injected failure");
+        };
+        tracker.subscribe(compactsAndFails);
+        try
+        {
+            Assertions.assertThatThrownBy(() -> importFrom(directory)).hasStackTraceContaining("injected failure");
+        }
+        finally
+        {
+            tracker.unsubscribe(compactsAndFails);
+        }
         assertTrue(live().isEmpty());
-        assertEquals(1, group.calls.to("onSSTablesCommitting").size());
+
+        // the compaction gives up
+        endHeldCompaction();
+        Set<SSTableReader> imported = live();
+        assertEquals(1, imported.size());
+        assertAdding(group, imported);
         assertTrue(group.calls.to("onTransactionAborted").isEmpty());
     }
 
     @Test
-    public void outOfMemoryInTheCallOfAnImportFailsItWithoutAnAbort() throws IOException
+    public void outOfMemoryInTheAbortOfAnImportIsAddedToItsFailure() throws IOException
+    {
+        HookGroup group = createIndexedTable();
+        Path directory = moveOut(writeSSTables(1));
+        failure = IMPORT;
+        HookGroup.abortFailure = new OutOfMemoryError("index out of memory");
+        assertOutOfMemory(() -> importFrom(directory)).hasStackTraceContaining("injected failure");
+
+        assertImportAborted(group);
+    }
+
+    @Test
+    public void sameOutOfMemoryInTheCallAndInTheAbortOfAnImportFailsIt() throws IOException
+    {
+        HookGroup group = createIndexedTable();
+        Path directory = moveOut(writeSSTables(1));
+        HookGroup.failure = new OutOfMemoryError("index out of memory");
+        HookGroup.abortFailure = HookGroup.failure;
+        assertOutOfMemory(() -> importFrom(directory))
+        .satisfies(e -> assertFalse(Throwables.getStackTraceAsString(e).contains("Self-suppression")));
+
+        assertImportAborted(group);
+    }
+
+    @Test
+    public void outOfMemoryInTheCallOfAnImportFailsItAndTellsOfTheAbort() throws IOException
     {
         HookGroup group = createIndexedTable();
         Path directory = moveOut(writeSSTables(1));
         HookGroup.failure = new OutOfMemoryError("index out of memory");
         assertOutOfMemory(() -> importFrom(directory));
 
-        assertTrue(live().isEmpty());
-        assertEquals(1, group.calls.to("onSSTablesCommitting").size());
-        assertTrue(group.calls.to("onTransactionAborted").isEmpty());
+        assertImportAborted(group);
     }
 
     @Test
@@ -887,7 +952,7 @@ public class TrackerIndexHookTest extends CQLTester
      * default handler of an {@link OutOfMemoryError} removes the shutdown hooks of the process: this one only rethrows
      * it.
      */
-    public static void assertOutOfMemory(ThrowingCallable operation)
+    public static AbstractThrowableAssert<?, ? extends Throwable> assertOutOfMemory(ThrowingCallable operation)
     {
         BiConsumer<Throwable, Boolean> handler = JVMStabilityInspector.getGlobalErrorHandler();
         // as the default handler, without its heap dump and forced error
@@ -899,7 +964,7 @@ public class TrackerIndexHookTest extends CQLTester
         });
         try
         {
-            Assertions.assertThatThrownBy(operation).hasStackTraceContaining("index out of memory");
+            return Assertions.assertThatThrownBy(operation).hasStackTraceContaining("index out of memory");
         }
         finally
         {
@@ -1022,8 +1087,16 @@ public class TrackerIndexHookTest extends CQLTester
         assertEquals(added, sstables(call.get(4)));
         assertNull(call.get(5));
         assertEquals(List.of(), group.unexpectedAtTheCall);
-        // an import has no transaction, and so no abort
+        // the sstables reached the view
         assertTrue(group.calls.to("onTransactionAborted").isEmpty());
+    }
+
+    /** The group was told of one import, whose sstables are not live, and of its abort. */
+    private void assertImportAborted(HookGroup group)
+    {
+        assertTrue(live().isEmpty());
+        Object id = Iterables.getOnlyElement(group.calls.to("onSSTablesCommitting")).get(0);
+        assertEquals(List.of(List.of(id)), group.calls.to("onTransactionAborted"));
     }
 
     public static class HookIndex extends StubIndex
@@ -1070,6 +1143,7 @@ public class TrackerIndexHookTest extends CQLTester
     {
         public static volatile boolean interrupt;
         public static volatile Error failure;
+        public static volatile Error abortFailure;
         /** Run by every call, inside it, with the operation. */
         public static volatile Consumer<OperationType> duringCall;
         /** The group and the operation of every call, in order. */
@@ -1117,6 +1191,14 @@ public class TrackerIndexHookTest extends CQLTester
                 inCall = null;
                 depth--;
             }
+        }
+
+        @Override
+        public void onTransactionAborted(TimeUUID transactionId)
+        {
+            super.onTransactionAborted(transactionId);
+            if (abortFailure != null)
+                throw abortFailure;
         }
 
         private void check(OperationType operation,

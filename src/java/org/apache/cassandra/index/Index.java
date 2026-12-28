@@ -1660,26 +1660,27 @@ public interface Index
          * readers.
          * <p>
          * If the transaction fails after this call, {@link #onTransactionAborted} follows; an import has no
-         * transaction, and so no abort, and a removal reports one only when it put the sstables back in the live set.
-         * An abort can be reported for a transaction whose COMMIT record became durable before the commit of its log
-         * failed, and for a flush or a stream that fails after its transaction committed but before its sstables
-         * reached the tracker; after a restart, the live sstables tell which side won. A flush or a stream whose
-         * sstables reached the tracker reports no abort, even if it fails later. A failure of this method is logged and
-         * does not fail the transaction, assertion errors included; only an {@link OutOfMemoryError} does. The other
-         * failures are handed to {@link org.apache.cassandra.utils.JVMStabilityInspector}, with the disk failure
-         * policy, once every group has been told of the event and before the transaction goes on: a removal of
-         * unreadable sstables that a failure leads to then tells the groups as any removal, and no group is called
-         * again on the same thread, by this method or by the tracker, while it is in a call. A group must therefore
-         * throw its failures, not hand them to {@code JVMStabilityInspector} during the call nor on a thread that the
-         * call waits for; a call that leads back into this method on the same thread is logged as an error. The method
-         * never runs on an interrupted thread: an interrupt from before the call is set again right after the groups,
-         * so the transaction goes on as on a table without observers, and an interrupt that arrives during the call,
-         * set by this method or by another thread, or that is in the chain of its failure, is dropped with a warning,
-         * and one that arrives while its failure is handled stays set during the handling and is dropped after it;
-         * nobody interrupts these threads to cancel the transaction (only the stop of the node or of a task that the
-         * transaction is not part of interrupts some, and the transaction then completes), and a group that wants to
-         * stop work of its own needs its own means. A group can be told of a transaction that began before its first
-         * index was registered.
+         * transaction, so the id is only that of this call and of the abort that follows when it fails, and a removal
+         * reports an abort only when it put the sstables back in the live set. An abort can be reported for a
+         * transaction whose COMMIT record became durable before the commit of its log failed, for a flush or a stream
+         * that fails after its transaction committed but before its sstables reached the tracker, and for an import,
+         * whose files stay in the directory of the table; after a restart, the live sstables tell which side won. A
+         * flush, a stream or an import whose sstables reached the tracker reports no abort, even if it fails later. A
+         * failure of this method is logged and does not fail the transaction, assertion errors included; only an
+         * {@link OutOfMemoryError} does. The other failures are handed to
+         * {@link org.apache.cassandra.utils.JVMStabilityInspector}, with the disk failure policy, once every group has
+         * been told of the event and before the transaction goes on: a removal of unreadable sstables that a failure
+         * leads to then tells the groups as any removal, and no group is called again on the same thread, by this
+         * method or by the tracker, while it is in a call. A group must therefore throw its failures, not hand them to
+         * {@code JVMStabilityInspector} during the call nor on a thread that the call waits for; a call that leads back
+         * into this method on the same thread is logged as an error. The method never runs on an interrupted thread: an
+         * interrupt from before the call is set again right after the groups, so the transaction goes on as on a table
+         * without observers, and an interrupt that arrives during the call, set by this method or by another thread, or
+         * that is in the chain of its failure, is dropped with a warning, and one that arrives while its failure is
+         * handled stays set during the handling and is dropped after it; nobody interrupts these threads to cancel the
+         * transaction (only the stop of the node or of a task that the transaction is not part of interrupts some, and
+         * the transaction then completes), and a group that wants to stop work of its own needs its own means. A group
+         * can be told of a transaction that began before its first index was registered.
          *
          * @param transactionId the id of the transaction
          * @param operation the type of the operation
@@ -1698,9 +1699,9 @@ public interface Index
         }
 
         /**
-         * Called when a transaction aborts after {@link #onSSTablesCommitting}. A group registered in between is told
-         * of an abort it was never told of the commit of, and must ignore it. A failure of this method is handled as
-         * one of {@link #onSSTablesCommitting}, and does not stop the abort.
+         * Called when a transaction aborts, or an import fails, after {@link #onSSTablesCommitting}. A group registered
+         * in between is told of an abort it was never told of the commit of, and must ignore it. A failure of this
+         * method is handled as one of {@link #onSSTablesCommitting}, and does not stop the abort.
          *
          * @param transactionId the id of the transaction
          */

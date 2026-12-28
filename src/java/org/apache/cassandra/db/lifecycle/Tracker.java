@@ -281,11 +281,67 @@ public class Tracker
 
     public void addSSTables(Collection<SSTableReader> sstables, OperationType operationType)
     {
-        // a stream tells the indexes before its transaction finishes; an import has no transaction, and so no abort
-        if (operationType != OperationType.STREAM && !isDummy() && cfstore.indexManager.observesSSTableTransactions())
-            cfstore.indexManager.onSSTablesCommitting(LifecycleTransaction.newId(), operationType, null, List.of(),
-                                                      sstables, null);
-        addSSTablesInternal(sstables, operationType, false, true, true);
+        TimeUUID toldId = null;
+        try
+        {
+            // a stream tells the indexes by itself, before its transaction finishes; an import has no transaction
+            if (operationType != OperationType.STREAM && !isDummy()
+                && cfstore.indexManager.observesSSTableTransactions())
+            {
+                toldId = LifecycleTransaction.newId();
+                cfstore.indexManager.onSSTablesCommitting(toldId, operationType, null, List.of(), sstables, null);
+            }
+            addSSTablesInternal(sstables, operationType, false, true, true);
+        }
+        catch (Throwable t)
+        {
+            if (toldId != null)
+                tellIndexesOfFailedAddition(toldId, sstables, t);
+            throw t;
+        }
+    }
+
+    /**
+     * Tells the index groups of the abort of an addition of sstables that they were told of, unless its sstables have
+     * reached the view. The caller then throws the failure of the addition again.
+     *
+     * @param toldId the id that the groups were given
+     * @param sstables those that were to be added
+     * @param failure why the addition failed; a failure of this method is added to it
+     */
+    public void tellIndexesOfFailedAddition(TimeUUID toldId, Collection<SSTableReader> sstables, Throwable failure)
+    {
+        try
+        {
+            if (!hasReceived(sstables))
+                cfstore.indexManager.onTransactionAborted(toldId);
+        }
+        catch (Throwable t)
+        {
+            // the JVM can throw the same OutOfMemoryError twice
+            if (t != failure)
+                failure.addSuppressed(t);
+        }
+    }
+
+    /**
+     * @return whether any of the sstables that were to be added has reached the view: it is live, or a compaction or a
+     * removal that only this tracker could start is replacing it or has made it obsolete
+     */
+    @VisibleForTesting
+    boolean hasReceived(Collection<SSTableReader> sstables)
+    {
+        View current = getView();
+        for (SSTableReader sstable : sstables)
+        {
+            // a compaction takes its inputs out of the live set before it commits, and marks them compacted after that;
+            // a removal does the same without holding them as compacting: they are missed here until it marks them,
+            // which matters only if its log then fails to commit and it puts them back
+            if (current.liveSSTables().contains(sstable) || current.compacting.contains(sstable)
+                || sstable.isMarkedCompacted())
+                return true;
+        }
+        return false;
     }
 
     private void addSSTablesInternal(Collection<SSTableReader> sstables,

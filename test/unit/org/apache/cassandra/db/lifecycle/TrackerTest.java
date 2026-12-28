@@ -140,6 +140,38 @@ public class TrackerTest
     }
 
     @Test
+    public void testHasReceived()
+    {
+        ColumnFamilyStore cfs = MockSchema.newCFS();
+        Tracker tracker = cfs.getTracker();
+        SSTableReader added = MockSchema.sstable(0, true, cfs);
+        SSTableReader other = MockSchema.sstable(1, true, cfs);
+        Assert.assertFalse(tracker.hasReceived(ImmutableList.of()));
+        Assert.assertFalse(tracker.hasReceived(ImmutableList.of(added, other)));
+
+        tracker.addInitialSSTables(ImmutableList.of(added));
+        Assert.assertTrue(tracker.hasReceived(ImmutableList.of(added)));
+        Assert.assertTrue(tracker.hasReceived(ImmutableList.of(other, added)));
+        Assert.assertFalse(tracker.hasReceived(ImmutableList.of(other)));
+        Assert.assertFalse(tracker.hasReceived(ImmutableList.of()));
+
+        try (LifecycleTransaction txn = tracker.tryModify(added, OperationType.COMPACTION))
+        {
+            txn.obsoleteOriginals();
+            txn.checkpoint();
+            Assert.assertTrue(tracker.getView().liveSSTables().isEmpty());
+            Assert.assertFalse(added.isMarkedCompacted());
+            Assert.assertTrue(tracker.hasReceived(ImmutableList.of(other, added)));
+            Assert.assertFalse(tracker.hasReceived(ImmutableList.of(other)));
+            txn.finish();
+        }
+        Assert.assertTrue(added.isMarkedCompacted());
+        Assert.assertTrue(tracker.getCompacting().isEmpty());
+        Assert.assertTrue(tracker.hasReceived(ImmutableList.of(other, added)));
+        other.selfRef().release();
+    }
+
+    @Test
     public void testAddInitialSSTables()
     {
         ColumnFamilyStore cfs = MockSchema.newCFS(metadata -> metadata.caching(CachingParams.CACHE_KEYS));
