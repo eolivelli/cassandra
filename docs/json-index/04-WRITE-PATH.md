@@ -757,21 +757,25 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
     2. the shard holds no entry of an epoch up to E, those parked for a stalled directory included;
     3. a commit that started after that has succeeded;
     4. the shard has not failed, and has dropped no write, of any epoch, since it was last emptied; nor was it emptied
-       since the wait ended.
+       since the wait ended;
+    5. the shard has had no gap for the epoch, also when the gap came after the end of the epoch: a gap raises a refresh
+       entry that stands for a later write too, which then no longer counts for rule 2, although its row is not read.
 
     A `built` record of the sstables of the flush, a source scan of that slice, says so. It ends nothing that was
     recorded after the `flush` record, such as a gap. The index looks once a second, only while such a flush is left,
     and asks for the commit itself: a table without writes does not wait for its next flush. A shard that breaks rule 4
-    keeps its entries, which a start, `nodetool rebuild_index` or a truncate end.
-  - **A stop or a crash before that record** leaves the entries: the start builds the sstables, and refuses the index
-    queries until then. A crash between the commit and the record costs that build, and loses nothing.
+    or 5 keeps its entries, which a start, `nodetool rebuild_index` or a truncate end.
+  - **A stop before that commit, or a crash before that record,** leaves the entries: the start builds the sstables, and
+    refuses the index queries until then. A crash between the commit and the record costs that build, and loses nothing.
+    A stop looks at the commits once more before it closes the shards, and waits for none.
   - **Limit: an sstable over `build_window_bytes` (2 GiB) that is compacted before the shard commits costs a build of the
     index at the next start.** A compacted sstable of at most that size stays referenced until its entries end, up to
     `build_threads` × `build_window_bytes` in all, and its disk space is not given back until then. A larger one, or one
     over that total, is gone: what was pending for it becomes a range to check, which no commit ends. So the next start
     empties the shards that the sstable met and builds them: all of them for an sstable that covers the ring. The same
-    holds for an sstable of any size when the node stops after the compaction and before the record, as the reference is
-    in memory only. The node refuses its index queries until the build ends; the answers are right before and after.
+    holds for an sstable of any size when the node, after the compaction, stops before the commit or crashes before the
+    record, as the reference is in memory only. The node refuses its index queries until the build ends; the answers are
+    right before and after.
 - **While a shard has a gap for an epoch, the other entries of that epoch are dropped too**, queued ones included:
   their sstable will be scanned for the shard anyway. This frees an overloaded shard at once instead of making it read
   each row. Entries of later epochs are queued as usual, so the shard is current again from the next memtable on.

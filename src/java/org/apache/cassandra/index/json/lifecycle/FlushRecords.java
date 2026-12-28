@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -142,8 +143,13 @@ final class FlushRecords implements TableQueues.GapListener
         final long truncates;
         /** The flush, once it is recorded. */
         Flush flush;
+        /**
+         * Set when the shard has a gap for the epoch: it may have no entry of the epoch left and yet miss a row, as a
+         * refresh entry that also stands for a later write takes the epoch of that one.
+         */
+        volatile boolean hasGap;
         /** The changes that a commit must hold, -1 while the shard holds entries of the epoch. Used by the check. */
-        long target = -1;
+        volatile long target = -1;
 
         LeftOut(ShardQueue queue, long epoch)
         {
@@ -166,11 +172,11 @@ final class FlushRecords implements TableQueues.GapListener
 
         /**
          * Whether a commit may never hold the whole epoch: its sstables then stay pending. Read after
-         * {@link #isCommitted}, as a write that is dropped is told before it leaves the queue.
+         * {@link #isCommitted}, as a gap, and a write that is dropped, is told before the entries leave the queue.
          */
         boolean isLost()
         {
-            return queue.hasFailed() || queue.isClosed() || queue.missesWrites()
+            return hasGap || queue.hasFailed() || queue.isClosed() || queue.missesWrites()
                    || queue.startedTruncates() != truncates;
         }
     }
@@ -184,10 +190,22 @@ final class FlushRecords implements TableQueues.GapListener
     {
         if (isClosed)
             return;
-        List<LeftOut> left = leftOut.get(epoch);
-        if (left != null)
-            left.removeIf(shard -> shard.queue == queue);
+        setGap(leftOut.getOrDefault(epoch, List.of()), queue, epoch);
+        Flush flush = recorded.get(epoch);
+        if (flush != null)
+            setGap(flush.leftOut, queue, epoch);
+        // the journal ignores the gap of an epoch that has ended
+        setGap(uncommitted, queue, epoch);
         mark(queue, epoch);
+    }
+
+    private static void setGap(List<LeftOut> shards, ShardQueue queue, long epoch)
+    {
+        for (LeftOut shard : shards)
+        {
+            if (shard.queue == queue && shard.epoch == epoch)
+                shard.hasGap = true;
+        }
     }
 
     @Override
@@ -568,12 +586,7 @@ final class FlushRecords implements TableQueues.GapListener
     {
         try
         {
-            checkCommitted();
-        }
-        catch (Throwable t)
-        {
-            // the sstables stay pending, or are looked at again
-            logger.error("The commits that the flushes of {} did not wait for are not checked", table, t);
+            checkCommitted(true);
         }
         finally
         {
@@ -587,10 +600,33 @@ final class FlushRecords implements TableQueues.GapListener
     }
 
     /**
-     * Ends the pending entries of the flushes for the shards that have committed since, and asks the others for the
-     * commit that is missing.
+     * Before the queues close: a shard that has committed since the last check has nothing left to build at the next
+     * start. Waits for no commit.
      */
-    private void checkCommitted()
+    void closing()
+    {
+        checkCommitted(false);
+    }
+
+    private void checkCommitted(boolean asksForCommits)
+    {
+        try
+        {
+            endCommitted(asksForCommits);
+        }
+        catch (Throwable t)
+        {
+            // the sstables stay pending, or are looked at again
+            logger.error("The commits that the flushes of {} did not wait for are not checked", table, t);
+        }
+    }
+
+    /**
+     * Ends the pending entries of the flushes for the shards that have committed since.
+     *
+     * @param asksForCommits whether to ask the other shards for the commit that is missing
+     */
+    private void endCommitted(boolean asksForCommits)
     {
         List<LeftOut> shards;
         synchronized (this)
@@ -614,7 +650,7 @@ final class FlushRecords implements TableQueues.GapListener
                 sstableRecords.built(shard.queue.slice(), false, new HashSet<>(shard.flush.sstables), begun);
                 done.add(shard);
             }
-            else if (shard.target >= 0)
+            else if (asksForCommits && shard.target >= 0)
             {
                 flushes.requestCommit(shard.queue);
             }
@@ -623,6 +659,13 @@ final class FlushRecords implements TableQueues.GapListener
         {
             uncommitted.removeAll(done);
         }
+    }
+
+    /** @return the epochs that keep shards for a flush without a record */
+    @VisibleForTesting
+    synchronized int unrecordedLeftOut()
+    {
+        return leftOut.size();
     }
 
     /** Nothing is written from now on, and no record is waited for. */

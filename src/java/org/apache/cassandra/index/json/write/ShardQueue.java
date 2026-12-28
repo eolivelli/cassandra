@@ -938,9 +938,22 @@ public final class ShardQueue
     public synchronized void endEpoch(long epoch)
     {
         gaps.remove(epoch);
-        endedEpochs.removeIf(ended -> pendingEpochs.count(ended) == 0);
-        if (pendingEpochs.count(epoch) > 0)
+        endedEpochs.removeIf(ended -> !holds(ended));
+        if (holds(epoch))
             endedEpochs.add(epoch);
+    }
+
+    /** @return whether an entry has this epoch, those of {@link #waitingReads} included. Guarded by this. */
+    private boolean holds(long epoch)
+    {
+        if (pendingEpochs.count(epoch) > 0)
+            return true;
+        for (QueueEntry entry : waitingReads)
+        {
+            if (entry.epoch() == epoch)
+                return true;
+        }
+        return false;
     }
 
     /**

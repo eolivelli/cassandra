@@ -723,6 +723,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     {
         stopBackground();
         refreshes.close(0, TimeUnit.NANOSECONDS);
+        records.closing();
         writes.close();
         queues.close();
         flushes.close(0, TimeUnit.NANOSECONDS);

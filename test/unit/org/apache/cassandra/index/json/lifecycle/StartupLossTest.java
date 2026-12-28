@@ -50,7 +50,12 @@ import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.WriteOptions;
 import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.ShardReader;
@@ -59,9 +64,11 @@ import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
+import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableQueues;
+import org.apache.cassandra.index.json.write.TableQueuesAccess;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -130,10 +137,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     StartupLossTest.APPLY + "\")"),
-                   @BMRule(name = "the record that sstables are built",
+                   @BMRule(name = "the record that sstables are built, by the periodic check",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.SSTableRecords",
                            targetMethod = "built",
                            targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "Thread.currentThread().getName().startsWith(\"OptionalTasks\")",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     StartupLossTest.BUILT + "\")"),
                    @BMRule(name = "shards about to be emptied",
@@ -683,6 +691,156 @@ public class StartupLossTest extends CQLTester
         assertNothingBuiltAtStart();
     }
 
+    /** As above, but the node crashes after the compaction, before the record: the start does not find the sstable. */
+    @Test
+    public void testCrashAfterACompactionOfWhatAFlushDidNotWaitFor() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        Map<Path, Path> crashed;
+        try (Fault built = FaultPoints.stop(BUILT))
+        {
+            flushWithoutTheShards(shards, false);
+            built.awaitHit();
+            compactTable();
+            assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+            crashed = copyFiles(shards);
+        }
+        awaitNothingPending(shards);
+        index.lifecycle().closeShards(false);
+        restore(crashed);
+        start();
+        assertThat(opened.startupRebuilds()).isEqualTo(opened.shards().size());
+        assertThat(documents(opened)).isZero();
+        build();
+        assertRowsOfTheFlush(opened);
+    }
+
+    /** As above, but the node stops between the commit and the periodic check: the stop looks at the commits itself. */
+    @Test
+    public void testStopBeforeTheCheckOfTheCommits() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        try (Fault built = FaultPoints.stop(BUILT))
+        {
+            flushWithoutTheShards(shards, false);
+            // the shard of the check is committed, and the others are soon
+            built.awaitHit();
+            awaitCommitted(shards);
+            compactTable();
+            assertThat(shards.pending()).isNotEmpty();
+            index.lifecycle().closeShards(false);
+        }
+        assertNothingBuiltAtStart();
+    }
+
+    private static void awaitCommitted(LiveShards shards)
+    {
+        awaitApplied(shards);
+        shards.flushes().requestCommits();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.queues().queues().stream()
+                                     .allMatch(queue -> queue.committedChanges() == queue.appliedChanges()));
+    }
+
+    /** A shard fails with writes of the flush queued: it never commits them, and the next start builds them. */
+    @Test
+    public void testFailureOfAShardThatAFlushDidNotWaitFor() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        ShardQueue failed = shards.queues().queues().get(0);
+        flushWithoutTheShards(shards, false, () -> failed.fail(new IOException("Input/output error")));
+        // that of the shards that did not fail
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> {
+            for (PendingEntry entry : shards.pending())
+            {
+                for (ShardQueue queue : shards.queues().queues())
+                {
+                    if (queue != failed && queue.slice().intersects(entry.ranges()))
+                        return false;
+                }
+            }
+            return true;
+        });
+        assertThat(shards.pending()).isNotEmpty();
+        assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+        index.lifecycle().closeShards(false);
+        assertBuiltAtStart();
+    }
+
+    /**
+     * A refresh entry stands for a write that a flush did not wait for and for a later one. A gap leaves it the later
+     * epoch only, the shard commits, and the node crashes before the entry reads its row, which the first write made.
+     */
+    @Test
+    public void testCrashBeforeTheReadOfAWriteThatAFlushDidNotWaitFor() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        DecoratedKey key = table.decorateKey(Int32Type.instance.decompose(ROWS));
+        ShardQueue queue = shards.queues().queueOf(key);
+        ShardQueue other = shards.queues().queues().stream().filter(shard -> shard != queue).findFirst().get();
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        DurationSpec.LongMillisecondsBound timeout = settings.flush_wait_timeout;
+        settings.flush_wait_timeout = new DurationSpec.LongMillisecondsBound("6s");
+        Map<Path, Path> crashed;
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            TableQueuesAccess.refresh(shards.queues(), key, 0);
+            apply.awaitHit();
+            long epoch = shards.queues().epochOf(table.getCurrentMemtable());
+            writeWithoutTheIndex(ROWS, "{\"b\":1}");
+            TableQueuesAccess.refresh(shards.queues(), key, epoch);
+            Set<SSTableReader> before = table.getLiveSSTables();
+            flush();
+            assertThat(shards.expiredFlushWaits()).isEqualTo(1);
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.queues().epochs().hasEnded(epoch));
+            TableQueuesAccess.refresh(shards.queues(), key, epoch + 1);
+            queue.gap(epoch);
+            assertThat(queue.pending()).isEqualTo(2);
+
+            // what a later flush left for another shard ends in a check that has looked at this one
+            Set<SSTableReader> flushed = table.getLiveSSTables();
+            assertThat(flushed).hasSize(before.size() + 1);
+            writeWithoutTheIndex(0, "{\"a\":0}");
+            other.notCommitted(shards.queues().epochOf(table.getCurrentMemtable()));
+            flush();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> {
+                for (PendingEntry entry : shards.pending())
+                {
+                    if (other.slice().intersects(entry.ranges()))
+                        return false;
+                }
+                return table.getLiveSSTables().size() == flushed.size() + 1;
+            });
+            assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+            crashed = copyFiles(shards);
+        }
+        finally
+        {
+            settings.flush_wait_timeout = timeout;
+        }
+        index.lifecycle().closeShards(false);
+        restore(crashed);
+        start();
+        assertThat(opened.startupRebuilds()).isZero();
+        build();
+        assertThat(documents(opened)).isEqualTo(ROWS + 1);
+        assertThat(LiveShardsTest.count(index, opened, "{\"b\":1}")).isEqualTo(1);
+    }
+
+    private void writeWithoutTheIndex(int key, String document)
+    {
+        PartitionUpdate.SimpleBuilder update =
+            PartitionUpdate.simpleBuilder(getCurrentColumnFamilyStore().metadata(), key);
+        update.row().add("doc", document);
+        getCurrentColumnFamilyStore().keyspace.apply(new Mutation(update.build()),
+                                                     WriteOptions.SKIP_INDEXES_AND_COMMITLOG);
+    }
+
     private static void assertReferenced(LiveShards shards, int count)
     {
         try (Refs<SSTableReader> pending = shards.sstableRecords().referencePending())
@@ -786,6 +944,13 @@ public class StartupLossTest extends CQLTester
      */
     private Map<Path, Path> flushWithoutTheShards(LiveShards shards, boolean isCopied) throws Throwable
     {
+        return flushWithoutTheShards(shards, isCopied, () -> {});
+    }
+
+    /** @param afterFlush runs before the other half is applied */
+    private Map<Path, Path> flushWithoutTheShards(LiveShards shards, boolean isCopied, Runnable afterFlush)
+    throws Throwable
+    {
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
         DurationSpec.LongMillisecondsBound timeout = settings.flush_wait_timeout;
         int pending = shards.pending().size();
@@ -805,6 +970,7 @@ public class StartupLossTest extends CQLTester
             Awaitility.await().atMost(1, TimeUnit.MINUTES)
                       .until(() -> shards.queues().queues().stream()
                                          .allMatch(queue -> queue.committedChanges() == queue.appliedChanges()));
+            afterFlush.run();
             return isCopied ? copyFiles(shards) : Map.of();
         }
         finally

@@ -39,6 +39,8 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.fault.Fault;
@@ -48,11 +50,14 @@ import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.journal.Checkpoint;
 import org.apache.cassandra.index.json.journal.CheckpointEntry;
 import org.apache.cassandra.index.json.journal.Journal;
+import org.apache.cassandra.index.json.journal.JournalRecord;
 import org.apache.cassandra.index.json.journal.JournalState;
 import org.apache.cassandra.index.json.journal.KnownSSTable;
 import org.apache.cassandra.index.json.journal.PendingEntry;
+import org.apache.cassandra.index.json.journal.ReplacingEntry;
 import org.apache.cassandra.index.json.write.MemtableEpochs;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableQueuesAccess;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.utils.JVMKiller;
@@ -109,10 +114,11 @@ import static org.assertj.core.api.Assertions.assertThat;
                            condition = "$0 == org.apache.cassandra.index.json.lifecycle.FlushRecordsTest.held",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     FlushRecordsTest.APPLY_BATCH + "\")"),
-                   @BMRule(name = "the record that sstables are built",
+                   @BMRule(name = "the record that sstables are built, by the periodic check",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.SSTableRecords",
                            targetMethod = "built",
                            targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "Thread.currentThread().getName().startsWith(\"OptionalTasks\")",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     FlushRecordsTest.BUILT + "\")"),
                    @BMRule(name = "a failure handed to the inspector by the hook or by a thread of the journal",
@@ -485,6 +491,210 @@ public class FlushRecordsTest extends CQLTester
         }
     }
 
+    /** Queues writes of keys of the shard alone. */
+    private void insertInto(LiveShards shards, ShardQueue queue, int count) throws Throwable
+    {
+        int inserted = 0;
+        for (int key = 0; inserted < count; key++)
+        {
+            if (shards.queues().queueOf(decorated(key)) != queue)
+                continue;
+            insert(key, key + 1);
+            inserted++;
+        }
+    }
+
+    private DecoratedKey decorated(int key)
+    {
+        return getCurrentColumnFamilyStore().decorateKey(Int32Type.instance.decompose(key));
+    }
+
+    /** Queues a refresh of a key of the shard. */
+    private void refresh(LiveShards shards, ShardQueue queue, int index, long epoch)
+    {
+        int found = 0;
+        for (int key = 0; ; key++)
+        {
+            if (shards.queues().queueOf(decorated(key)) == queue && found++ == index)
+            {
+                TableQueuesAccess.refresh(shards.queues(), decorated(key), epoch);
+                return;
+            }
+        }
+    }
+
+    /**
+     * Waits for a check that has looked at every flush until now: one that ends what the next flush, which did not wait
+     * for this shard, left pending.
+     */
+    private void awaitCheck(LiveShards shards, ShardQueue healthy) throws Throwable
+    {
+        Set<String> before = liveSSTables();
+        insertInto(shards, healthy, 10);
+        long epoch = currentEpoch(shards);
+        healthy.notCommitted(epoch);
+        flush();
+        awaitEnd(shards, epoch);
+        Set<String> last = liveSSTables();
+        last.removeAll(before);
+        assertThat(last).hasSize(1);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !pendingShards(shards, last).contains(healthy));
+    }
+
+    /**
+     * A refresh entry that stands for a write of the epoch, and for a later one, outlives a gap of the epoch with the
+     * later epoch: the shard holds nothing of the epoch any more, drops no write, commits, and has not read the row.
+     */
+    @Test
+    public void testGapThatDropsNothing() throws Throwable
+    {
+        for (String gapAt : List.of("before the wait ends", "before the record", "after the epoch"))
+        {
+            LiveShards shards = live(createJsonIndex());
+            ShardQueue queue = shards.queues().queues().get(0);
+            ShardQueue other = shards.queues().queues().get(1);
+            held = queue;
+            shortenFlushWait();
+            try (Fault apply = FaultPoints.stop(APPLY_BATCH))
+            {
+                refresh(shards, queue, 0, 0);
+                apply.awaitHit();
+                insertInto(shards, other, 10);
+                long epoch = currentEpoch(shards);
+                refresh(shards, queue, 1, epoch);
+                refresh(shards, queue, 1, epoch + 1);
+                if (gapAt.equals("before the wait ends"))
+                {
+                    queue.gap(epoch);
+                    queue.notCommitted(epoch);
+                }
+                else if (gapAt.equals("before the record"))
+                {
+                    queue.notCommitted(epoch);
+                    queue.gap(epoch);
+                }
+                flush();
+                awaitEnd(shards, epoch);
+                if (gapAt.equals("after the epoch"))
+                {
+                    assertThat(shards.expiredFlushWaits()).isEqualTo(1);
+                    assertThat(queue.holdsUpTo(epoch)).isTrue();
+                    queue.gap(epoch);
+                }
+                Set<String> flushed = liveSSTables();
+                assertThat(queue.holdsUpTo(epoch)).as(gapAt).isFalse();
+                assertThat(queue.holdsUpTo(epoch + 1)).as(gapAt).isTrue();
+                assertThat(queue.missesWrites()).as(gapAt).isFalse();
+                awaitCheck(shards, other);
+                assertThat(pendingShards(shards, flushed)).as(gapAt).containsExactly(queue);
+            }
+        }
+    }
+
+    /**
+     * A shard that fails, closes or is emptied drops what it holds of the epoch without a gap nor a missed write: the
+     * sstables stay pending for it, although all that it has applied is committed.
+     */
+    @Test
+    public void testShardThatLosesItsQueue() throws Throwable
+    {
+        for (String lossBy : List.of("a failure", "a close", "a truncate"))
+        {
+            LiveShards shards = live(createJsonIndex());
+            ShardQueue queue = shards.queues().queues().get(0);
+            ShardQueue other = shards.queues().queues().get(1);
+            held = queue;
+            shortenFlushWait();
+            try (Fault apply = FaultPoints.stop(APPLY_BATCH))
+            {
+                refresh(shards, queue, 0, 0);
+                apply.awaitHit();
+                insert(0, 100);
+                long epoch = currentEpoch(shards);
+                flush();
+                awaitEnd(shards, epoch);
+                Set<String> flushed = liveSSTables();
+                assertThat(queue.holdsUpTo(epoch)).isTrue();
+                if (lossBy.equals("a failure"))
+                    queue.fail(new IOException("Input/output error"));
+                else if (lossBy.equals("a close"))
+                    queue.close();
+                else
+                    queue.truncating();
+                assertThat(queue.holdsUpTo(epoch)).as(lossBy).isFalse();
+                assertThat(queue.missesWrites()).as(lossBy).isFalse();
+                assertThat(queue.committedChanges()).as(lossBy).isEqualTo(queue.appliedChanges());
+                awaitCheck(shards, other);
+                assertThat(pendingShards(shards, flushed)).as(lossBy).containsExactly(queue);
+            }
+            if (lossBy.equals("a truncate"))
+                queue.truncate(shards.journal().bootCounter(), shards.journal().durableSequence());
+        }
+    }
+
+    /**
+     * A flush whose record failed is recorded late, for shards that may lack more than what they hold: all that it
+     * wrote stays pending.
+     */
+    @Test
+    public void testLateRecordOfAFlushThatDidNotWait() throws Throwable
+    {
+        LiveShards shards = live(createJsonIndex());
+        ShardQueue queue = shards.queues().queues().get(0);
+        insert(0, 10);
+        long epoch = currentEpoch(shards);
+        queue.notCommitted(epoch);
+        try (Fault record = FaultPoints.fail(RECORD, () -> new AssertionError("test")))
+        {
+            flush();
+            assertThat(record.hits()).isEqualTo(1);
+        }
+        awaitEnd(shards, epoch);
+        Set<String> flushed = liveSSTables();
+        awaitCheck(shards, shards.queues().queues().get(1));
+        assertThat(pendingShards(shards, flushed)).containsExactlyInAnyOrderElementsOf(shards.queues().queues());
+    }
+
+    /**
+     * An entry of the same sstable and shard, recorded between the flush and the commit, is not ended by the commit.
+     */
+    @Test
+    public void testEntryRecordedAfterTheFlush() throws Throwable
+    {
+        LiveShards shards = live(createJsonIndex());
+        ShardQueue queue = shards.queues().queues().get(0);
+        Set<String> flushed;
+        try (Fault built = FaultPoints.stop(BUILT))
+        {
+            insert(0, 10);
+            queue.notCommitted(currentEpoch(shards));
+            flush();
+            built.awaitHit();
+            flushed = liveSSTables();
+            PendingEntry entry = state(shards).pending().get(0).entry();
+            shards.journal().journal().append(
+                new JournalRecord.Pending(List.of(new ReplacingEntry(entry, List.of())), null));
+        }
+        awaitCheck(shards, shards.queues().queues().get(1));
+        assertThat(pendingShards(shards, flushed)).containsExactly(queue);
+    }
+
+    /**
+     * Nothing is kept for a flush that is told, once its epoch has ended, not to have waited: no record would free it.
+     */
+    @Test
+    public void testNotCommittedAfterTheEpoch() throws Throwable
+    {
+        LiveShards shards = live(createJsonIndex());
+        insert(0, 10);
+        long epoch = currentEpoch(shards);
+        flush();
+        awaitEnd(shards, epoch);
+        shards.queues().queues().get(0).notCommitted(epoch);
+        assertThat(shards.records().unrecordedLeftOut()).isZero();
+        assertThat(state(shards).pending()).isEmpty();
+    }
+
     /**
      * A truncate, and the record that the shards are about to be emptied, come between the commit and its record.
      */
@@ -518,7 +728,7 @@ public class FlushRecordsTest extends CQLTester
     }
 
     /**
-     * The index is dropped between the commit and its record, which is not written.
+     * The index is dropped between the commit and its record by the periodic check, which then writes nothing.
      */
     @Test
     public void testDropBeforeTheRecordOfTheCommit() throws Throwable

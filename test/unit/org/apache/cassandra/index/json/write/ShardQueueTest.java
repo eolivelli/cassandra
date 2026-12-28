@@ -822,6 +822,12 @@ public class ShardQueueTest
         assertThat(drained.isPassed()).isTrue();
         assertThat(queue.holdsUpTo(4)).isFalse();
         assertThat(queue.holdsUpTo(5)).isTrue();
+
+        // nothing would forget the gap once the epoch has ended
+        queue.endEpoch(5);
+        queue.gap(5);
+        assertThat(queue.pending()).isZero();
+        assertThat(queue.hasGaps()).isFalse();
     }
 
     /**
