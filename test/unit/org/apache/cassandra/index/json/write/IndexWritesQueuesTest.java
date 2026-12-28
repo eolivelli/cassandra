@@ -32,6 +32,8 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.db.CassandraWriteContext;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.WriteOptions;
+import org.apache.cassandra.db.WriteOrigin;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.Index;
@@ -143,6 +145,37 @@ public class IndexWritesQueuesTest extends CQLTester
         assertThat(index.writes().close()).isNull();
         assertThatThrownBy(() -> opened.queues.open(List.of(opened.queue), table.getPartitioner()))
         .isInstanceOf(IllegalStateException.class);
+    }
+
+    /**
+     * The shard is full by time when the put of a write returns: that of a client of this node, which was admitted, is
+     * queued, and that of another node is dropped.
+     */
+    @Test
+    public void testAdmittedWriteOfAShardThatIsFullSince() throws Throwable
+    {
+        JsonIndex index = index();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        opened = new QueueFixture.OnTable(table, index, pool(), folder.getRoot().toPath());
+        PreparedEntry admitted = prepare(index, table, WriteOrigin.LOCAL);
+        PreparedEntry other = prepare(index, table, WriteOrigin.UNKNOWN);
+        opened.queue.setPressureFloor(100);
+        Memtable memtable = table.getTracker().getView().getCurrentMemtable();
+        admitted.indexer(memtable).completed(true);
+        assertThat(opened.queue.pending()).isEqualTo(1);
+        assertThat(opened.queues.droppedEntries()).isZero();
+
+        // the gap drops the write that was queued too
+        other.indexer(memtable).completed(true);
+        assertThat(opened.queue.pending()).isZero();
+        assertThat(opened.queues.droppedEntries()).isEqualTo(2);
+    }
+
+    private static PreparedEntry prepare(JsonIndex index, ColumnFamilyStore table, WriteOrigin origin)
+    {
+        PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(table.metadata(), 1).timestamp(1);
+        builder.row().add("doc", "{\"a\":1}");
+        return (PreparedEntry) index.writes().prepareWrite(builder.build(), WriteOptions.DEFAULT, origin);
     }
 
     /**

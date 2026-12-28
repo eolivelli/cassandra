@@ -330,7 +330,7 @@ public final class IndexWrites
     public Index.PreparedWrite prepareWrite(PartitionUpdate update, WriteOptions options, WriteOrigin origin)
     {
         TableQueues current = writableQueues();
-        return current == null ? null : current.prepare(update, waitsForRoom(options));
+        return current == null ? null : current.prepare(update, waitsForRoom(options), isAdmitted(options, origin));
     }
 
     /**
@@ -341,6 +341,17 @@ public final class IndexWrites
     static boolean waitsForRoom(WriteOptions options)
     {
         return options == WriteOptions.FOR_COMMITLOG_REPLAY;
+    }
+
+    /**
+     * @return whether the write has passed the admission of {@link #validate} on this node: that of a client, or the
+     * commit of an LWT, which this node coordinates. The others were not refused here, whatever the pressure.
+     */
+    static boolean isAdmitted(WriteOptions options, @Nullable WriteOrigin origin)
+    {
+        return origin == WriteOrigin.LOCAL
+               && (options == WriteOptions.DEFAULT || options == WriteOptions.FOR_PAXOS_COMMIT)
+               && !DatabaseDescriptor.getRawConfig().json_index.skip_validation;
     }
 
     /** @see Index#abortWrite */

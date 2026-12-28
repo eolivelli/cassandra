@@ -173,6 +173,54 @@ public class PressureTest
     }
 
     /**
+     * The estimate of the time of an entry doubles after two slow batches in a row, while a write that was admitted and
+     * charged is on its way to the queue: it is queued although the shard is full by time now, without a gap. A write
+     * that was not admitted here is dropped, and so is one that finds the merge backlog full.
+     */
+    @Test
+    public void testAdmittedWriteIsQueuedAfterTheEstimateDoubles() throws Exception
+    {
+        QueueFixture.Shard shard = open(1, ShardRole.SERVING);
+        ShardQueue queue = shard.queue;
+        serviceOfOneMillisecond(queue);
+        offer(shard, 590);
+        assertThat(queue.reportedPressure()).isEqualTo(59);
+        PreparedEntry admitted = prepare(shard, 1, true);
+        PreparedEntry other = prepare(shard, 2, false);
+
+        served(queue, 42, TimeUnit.SECONDS.toNanos(2));
+        served(queue, 42, TimeUnit.SECONDS.toNanos(2));
+        assertThat(queue.pressure().drain).isGreaterThanOrEqualTo(100);
+        assertThat(queue.dropsLiveEntries()).isTrue();
+        long queued = queue.pending();
+        complete(admitted, 5);
+        assertThat(queue.pending()).isEqualTo(queued + 1);
+        assertThat(queue.hasGap(5)).isFalse();
+        assertThat(fixture.table.droppedEntries()).isZero();
+
+        complete(other, 6);
+        assertThat(queue.pending()).isEqualTo(queued + 1);
+        assertThat(queue.hasGap(6)).isTrue();
+        assertThat(fixture.table.droppedEntries()).isEqualTo(1);
+
+        PreparedEntry late = prepare(shard, 3, true);
+        shard.statistics = statistics(1000, 1000, 0);
+        measure();
+        assertThat(queue.isBacklogFull()).isTrue();
+        complete(late, 7);
+        assertThat(queue.hasGap(7)).isTrue();
+        assertThat(fixture.table.droppedEntries()).isEqualTo(2);
+    }
+
+    private PreparedEntry prepare(QueueFixture.Shard shard, int key, boolean admitted)
+    {
+        PreparedEntry prepared = fixture.table.prepare(QueueFixture.update(shard.key(100_000 * key), "{}", 1), false,
+                                                       admitted);
+        assertThat(prepared.isReserved()).isTrue();
+        return prepared;
+    }
+
+    /**
      * A live entry that a full shard drops opens a gap for its epoch: the queued entries of that epoch are dropped
      * too, and so are the later ones when the shard is no longer full. Those of the next epoch are queued.
      */
@@ -234,7 +282,7 @@ public class PressureTest
 
     private PreparedEntry prepareReplayed(QueueFixture.Shard shard, int key)
     {
-        return fixture.table.prepare(QueueFixture.update(shard.key(key * 1000), "{}", 1), true);
+        return fixture.table.prepare(QueueFixture.update(shard.key(key * 1000), "{}", 1), true, false);
     }
 
     private static void complete(PreparedEntry prepared, long epoch)

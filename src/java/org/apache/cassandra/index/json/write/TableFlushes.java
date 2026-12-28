@@ -206,10 +206,10 @@ public final class TableFlushes
                         iterator.remove();
                         settled.add(shard.shard);
                         ShardQueue queue = shard.shard.queue;
-                        // marked by the queue, which does not hold the flush for a read of a stalled directory
+                        // marked by the queue: the flush has nothing to wait for
                         if (!queue.hasFailed() && queue.hasGap(epoch))
-                            countGap(shard.shard, epoch, "a refresh entry of the epoch waits for a stalled data " +
-                                                         "directory");
+                            countGap(shard.shard, epoch, "it has dropped writes of the epoch, or a refresh entry of " +
+                                                         "the epoch waits for a stalled data directory");
                     }
                     else if (node.isStalled(shard.shard.queue.dataDirectory()))
                     {
@@ -317,7 +317,7 @@ public final class TableFlushes
         gaps.increment();
         notWaitedFor.add(epoch);
         noSpamLogger.warn("The flush of {} did not wait for the JSON index shard {}, which has a gap for the epoch " +
-                          "{} from now on: {}", table, shard.queue, epoch, reason);
+                          "{}: {}", table, shard.queue, epoch, reason);
     }
 
     private synchronized boolean isClosed()

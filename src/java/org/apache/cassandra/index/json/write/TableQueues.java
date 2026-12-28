@@ -323,7 +323,7 @@ public final class TableQueues implements AutoCloseable
      */
     PreparedEntry prepare(PartitionUpdate update)
     {
-        return prepare(update, false);
+        return prepare(update, false, false);
     }
 
     /**
@@ -333,17 +333,19 @@ public final class TableQueues implements AutoCloseable
      * {@code flush_wait_timeout}.
      *
      * @param replayed whether the write comes from the commit log replay
+     * @param admitted whether this node coordinates the write and has admitted it: once charged, it is queued whatever
+     * the time that its shard needs by then
      */
-    PreparedEntry prepare(PartitionUpdate update, boolean replayed)
+    PreparedEntry prepare(PartitionUpdate update, boolean replayed, boolean admitted)
     {
         pool.writePrepared(replayed);
         QueueEntry entry = QueueEntry.of(update, column);
         if (entry == null)
-            return new PreparedEntry(this, null, false, replayed);
+            return new PreparedEntry(this, null, false, replayed, admitted);
         boolean reserved = replayed ? reserveReplayed(entry) : writes.tryReserve(entry.bytes());
         if (reserved)
             entry.charge = writes;
-        return new PreparedEntry(this, entry, reserved, replayed);
+        return new PreparedEntry(this, entry, reserved, replayed, admitted);
     }
 
     private boolean reserveReplayed(QueueEntry entry)
@@ -396,13 +398,13 @@ public final class TableQueues implements AutoCloseable
      * Queues a charged write entry in the live lane of its shard, or drops it when the shard is full, has failed or has
      * a gap for its epoch.
      *
-     * @param replayed whether the write comes from the commit log replay: it has waited until the shard was not full by
-     * the time that it needs, so only the merge backlog drops it
+     * @param accepted whether the time that the shard needs was looked at before the write, by the admission or by the
+     * wait of the commit log replay: the estimate of that time can double since, so only the merge backlog drops it
      */
-    void enqueue(QueueEntry entry, boolean replayed)
+    void enqueue(QueueEntry entry, boolean accepted)
     {
         ShardQueue queue = queueOf(entry.key());
-        if (replayed ? queue.isBacklogFull() : queue.dropsLiveEntries())
+        if (accepted ? queue.isBacklogFull() : queue.dropsLiveEntries())
             dropWithGap(entry);
         else
             dropRefused(queue.place(entry, Lane.LIVE), entry);

@@ -239,7 +239,14 @@ merge policy allows.
   node then reports `ShardLimitReached`, and logs a warning at startup.
 - The metric `MergeBacklogLimit` gives the value. Section 6.7 has it for the reference nodes.
 
-Live entries of a full shard are lost to it: write entries are dropped with a gap, refresh entries as for a full space.
+**A write that this node admitted is always queued.** The estimated time refuses new writes only: it can double while a
+write is on its way to the queue, after two slow batches in a row. So a client write or the commit of an LWT that this
+node coordinates, and that got its room in `queue_space` before the commit log, is queued although its shard is full by
+time since. Only the merge backlog still drops it. The writes in this state are at most those that the node executes at
+once. With `skip_validation` nothing is admitted, and the estimate drops these writes as the others.
+
+The other live entries of a full shard are lost to it: write entries are dropped with a gap, refresh entries as for a
+full space.
 Once what is already queued has been applied, no new segment is made until the merges have caught up.
 
 - **Builds stop earlier.** Builds into the shard, the other tasks inside `build_queue_space` and the replacements of the
@@ -274,7 +281,7 @@ never creates a hint.
 | :--- | :--- |
 | Client write, **on its coordinator**, in `Index.validate` | refused with `OverloadedException` when **more than half of the key's replicas in the coordinator's datacenter** are at or above `admission_high_mark` (default 60%): nothing is persisted on any replica, nothing is hinted, the client backs off |
 | Commit log replay (`FOR_COMMITLOG_REPLAY`) | waits for space while the shard makes progress: nothing else uses the mutation stage then. It waits too while the shard is full by the time it needs, so what a flush finds queued fits in its wait; only the merge backlog drops an entry that has its room. The writes of a table get their space in the order in which they asked, so small ones do not hold up a large one for ever. When a directory the shard needs is stalled (below), or when the shard has applied nothing for `flush_wait_timeout`, measured per shard and not per entry, the entry is dropped and marks a gap, as for any other write: a stuck index disk does not stop the node from starting. Another shard of the table that is stuck gets a gap for the epochs it holds, which gives its space to the writes of the healthy shards |
-| Every other write that reaches a replica: client writes, hints, batchlog, read repair, Paxos commits, streams through the write path | applied, and never waits. When the queue is full the entry is dropped and the shard has a **gap** (section 6.5) |
+| Every other write that reaches a replica: client writes, hints, batchlog, read repair, Paxos commits, streams through the write path | applied, and never waits. When the queue is full the entry is dropped and the shard has a **gap** (section 6.5), but for a write that this node admitted and that has its room: only the merge backlog drops it (above) |
 
 - **When it is tested.** A statement or a batch calls `Index.validate` before its first message, a logged batch before
   its batchlog write. An LWT calls it inside the Paxos round, after the prepare and the read and **before the
