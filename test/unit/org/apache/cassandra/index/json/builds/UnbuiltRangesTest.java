@@ -83,7 +83,7 @@ public class UnbuiltRangesTest
         })).containsExactly("The JSON index of ks.t refuses no token range any more");
     }
 
-    /** Else nothing but the warnings of the clients shows a repair that failed and that nothing builds. */
+    /** Else nothing but the warnings of the clients shows a small repair or import that failed. */
     @Test
     public void testIncompleteTokensAreLoggedOnce()
     {
@@ -91,14 +91,15 @@ public class UnbuiltRangesTest
         assertThat(messages(() -> {
             ranges.set(TokenIntervals.NONE, intervals(0, 10, 20, 30));
             ranges.set(TokenIntervals.NONE, intervals(0, 30));
-        })).containsExactly("The answers of the JSON index of ks.t can miss rows of 2 token ranges, those of a " +
-                            "repair, until they are built");
+        })).containsExactly("The answers of the JSON index of ks.t can miss rows of 2 token ranges, received by a " +
+                            "repair or an import, until they are built");
         assertThat(ranges.tokens()).isEqualTo(TokenIntervals.NONE);
         assertThat(ranges.incomplete()).isEqualTo(intervals(0, 30));
         assertThat(messages(() -> {
             ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
             ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
-        })).containsExactly("The answers of the JSON index of ks.t miss no row of a repair any more");
+        })).containsExactly("The answers of the JSON index of ks.t miss no row of a repair or an import any " +
+                            "more");
     }
 
     private static List<String> messages(Runnable changes)
