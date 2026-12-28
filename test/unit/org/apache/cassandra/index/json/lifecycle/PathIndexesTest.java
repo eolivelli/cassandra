@@ -766,7 +766,8 @@ public class PathIndexesTest extends CQLTester
         LiveShards shards = docs.lifecycle().shards();
         SSTableReader received = table.getLiveSSTables().iterator().next();
         SSTableRecords records = shards.sstableRecords();
-        records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, StreamOperation.DECOMMISSION,
+        // the queries go on: they find in the records only what is reported by its tokens
+        records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, StreamOperation.BOOTSTRAP,
                            List.of(), List.of(received));
         records.added(List.of(received), false);
         List<PendingEntry> pending = shards.pending();
