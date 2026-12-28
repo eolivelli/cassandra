@@ -188,10 +188,10 @@ public final class TableFlushes
                     gap(shard, epoch, "its data directory is stalled");
                     settled.add(shard);
                 }
-                else if (shard.queue.workNanos() > deadline - node.now())
+                else if (shard.neededNanos() > deadline - node.now())
                 {
-                    leaveOut(shard, epoch, "it needs " + TimeUnit.NANOSECONDS.toSeconds(shard.queue.workNanos()) +
-                                           " s to apply what it holds, more than the flush can wait");
+                    leaveOut(shard, epoch, "it needs " + TimeUnit.NANOSECONDS.toSeconds(shard.neededNanos()) +
+                                           " s to apply and commit what it holds, more than the flush can wait");
                     settled.add(shard);
                 }
                 else
@@ -579,6 +579,10 @@ public final class TableFlushes
         long commitsStarted;
         /** {@link #commitsStarted} when it last expired. Guarded by the flushes. */
         long expiredAfter;
+        /** When the commit that runs was submitted. Written by the thread that submits it, before. */
+        private volatile long submittedNanos;
+        /** What the last commit that wrote took, with its wait for a thread. */
+        private volatile long commitNanos;
 
         ShardFlush(ShardQueue queue)
         {
@@ -609,6 +613,14 @@ public final class TableFlushes
             }
         }
 
+        /** @return the time until the shard has applied and committed what it holds, as last estimated */
+        long neededNanos()
+        {
+            if (queue.pending() == 0 && queue.committedChanges() == queue.appliedChanges())
+                return 0;
+            return queue.workNanos() + commitNanos;
+        }
+
         void requestCommit()
         {
             synchronized (TableFlushes.this)
@@ -628,6 +640,7 @@ public final class TableFlushes
 
         private void submit()
         {
+            submittedNanos = node.now();
             try
             {
                 node.commitExecutor(queue.dataDirectory()).execute(this::commit);
@@ -666,6 +679,8 @@ public final class TableFlushes
                         committed = queue.commit(bootCounter, journalSequence.getAsLong());
                     }
                     caughtUp = true;
+                    if (committed)
+                        commitNanos = node.now() - submittedNanos;
                 }
             }
             catch (Throwable t)

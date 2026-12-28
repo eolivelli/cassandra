@@ -925,11 +925,10 @@ parked write does not end the wait of a flush.
     above a `flush_wait_timeout` of 22.5 seconds: at its least value, 15 seconds, both are 10 seconds. Either way a
     flush thread waits for the index at most `flush_wait_timeout`, the record included.
   - **Limit: with one flush writer the flushes of the other tables, those without an index too, can wait up to
-    `flush_wait_timeout` (30 seconds) behind a slow table**: 25 seconds for its shards and 5 for the record. For a shard
-    with too much queued it happens once: the flushes after it leave the shard out at once, until it has recovered. **For
-    a shard whose commits alone take longer it happens at each flush**, as the time that a shard needs does not count
-    its commit. A write parked for memtable space ends the wait for the shards sooner, 500 ms later, once the sstables of
-    the flush are written.
+    `flush_wait_timeout` (30 seconds) behind a slow table**: 25 seconds for its shards and 5 for the record. It happens
+    once: the flushes after it leave the slow shard out at once, until it has recovered. That holds for a shard with too
+    much queued and for one with slow commits, as a flush counts what the last commit of the shard took. A write parked
+    for memtable space ends the wait for the shards sooner, 500 ms later, once the sstables of the flush are written.
 - **What it costs other tables.** Every flush of an indexed table holds its flush thread while the queues drain and the
   shards commit: an estimated 2 to 5 seconds for 8 to 26 shards on 8 commit threads. With `memtable_flush_writers` at
   1, **the default with more than one data directory**, every other table of the node waits behind it, about 10 seconds

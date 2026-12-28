@@ -506,6 +506,48 @@ public class TableFlushesTest
         }
     }
 
+    /**
+     * A shard with little to apply, whose commits take longer than a flush waits, holds one flush: the next ones leave
+     * it out at once, until it has committed in time again.
+     */
+    @Test
+    public void testSlowCommitsHoldOneFlush() throws Exception
+    {
+        TableFlushes flushes = flushes(1);
+        for (int i = 1; i <= 4; i++)
+        {
+            Memtable memtable = memtable();
+            write(memtable, first);
+            holdCommits = true;
+            Future<?> flush = flush(flushes, memtable);
+            if (i == 1)
+            {
+                awaitLooks();
+                applyAll(first);
+                awaitLooks();
+                assertThat(flush.isDone()).isFalse();
+                clock.addAndGet(TOTAL);
+            }
+            await(flush);
+            assertThat(flushes.gaps()).isEqualTo(i);
+            applyAll(first);
+            if (i > 1 && i < 4)
+                clock.addAndGet(TOTAL);
+            holdCommits = false;
+            commitHeld(flushes);
+        }
+        // the last commit took no time
+        Memtable last = memtable();
+        write(last, first);
+        Future<?> waiting = flush(flushes, last);
+        awaitLooks();
+        assertThat(waiting.isDone()).isFalse();
+        applyAll(first);
+        await(waiting);
+        assertThat(flushes.gaps()).isEqualTo(4);
+        assertThat(fixture.table.droppedEntries()).isZero();
+    }
+
     /** Runs the commits held so far, and waits for those that they start. */
     private void commitHeld(TableFlushes flushes)
     {
@@ -1027,8 +1069,8 @@ public class TableFlushesTest
     }
 
     /**
-     * A commit slower than the wait for its shard is left out by one flush: the commit that the end of the wait asks
-     * for ends the expiry, and the next flush waits for the shard.
+     * A commit slower than the wait for its shard is left out by its flush and by the next one, which cannot expect a
+     * faster one: the commit that the next one asks for is in time, and the flush after it waits for the shard.
      */
     @Test
     public void testFlushAfterASlowCommitWaits() throws Exception
@@ -1057,13 +1099,21 @@ public class TableFlushesTest
 
         Memtable next = memtable();
         write(next, first);
-        Future<?> waiting = flush(flushes, next);
+        applyAll(first);
+        await(flush(flushes, next));
+        assertThat(flushes.gaps()).isEqualTo(2);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> flushes.committing() == 0);
+        assertThat(first.committedChanges()).isEqualTo(2);
+
+        Memtable last = memtable();
+        write(last, first);
+        Future<?> waiting = flush(flushes, last);
         awaitLooks();
         assertThat(waiting.isDone()).isFalse();
         applyAll(first);
         await(waiting);
-        assertThat(flushes.gaps()).isEqualTo(1);
-        assertThat(toBuild.get(first)).containsExactly(fixture.table.epochOf(memtable));
+        assertThat(flushes.gaps()).isEqualTo(2);
+        assertThat(toBuild.get(first)).containsExactly(fixture.table.epochOf(memtable), fixture.table.epochOf(next));
         assertThat(fixture.table.droppedEntries()).isZero();
     }
 
