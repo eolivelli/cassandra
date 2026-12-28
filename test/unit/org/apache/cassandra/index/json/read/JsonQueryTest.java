@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -57,6 +58,7 @@ import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.BootStrapper;
+import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexBuildInProgressException;
@@ -217,7 +219,12 @@ public class JsonQueryTest extends CQLTester
 
     private void createIndexOnDocuments() throws Exception
     {
-        indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'");
+        createIndexOnDocuments("");
+    }
+
+    private void createIndexOnDocuments(String options) throws Exception
+    {
+        indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex' " + options);
         index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(indexName);
         index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
         awaitStatus(Index.Status.BUILD_SUCCEEDED);
@@ -1188,6 +1195,76 @@ public class JsonQueryTest extends CQLTester
             settings().search_max_limit = maxLimit;
             settings().max_rejected_candidates = maxRejected;
         }
+    }
+
+    /**
+     * The pages of sorts whose filter only the rows decide for most documents, some of them written since the last
+     * refresh, have every matching row once and in order, with ties and without.
+     */
+    @Test
+    public void testPagesOfSortsOfLongStrings() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text, other int)");
+        createIndexOnDocuments("WITH OPTIONS = {'sort_paths': 'n'}");
+        Random random = new Random(7);
+        String head = "p".repeat(1100);
+        Set<Integer> matching = new HashSet<>();
+        for (int k = 0; k < 600; k++)
+        {
+            boolean matches = random.nextInt(12) == 0;
+            if (matches)
+                matching.add(k);
+            writeForSort(k, random.nextInt(4) > 0 ? head : "q", matches);
+        }
+        refresh();
+        for (int k = 0; k < 60; k += 3)
+        {
+            // one that starts to match is found only after a refresh
+            boolean matches = matching.contains(k) && random.nextBoolean();
+            if (!matches)
+                matching.remove(k);
+            writeForSort(k, head, matches);
+        }
+        IPartitioner partitioner = currentTableMetadata().partitioner;
+        Comparator<Integer> byToken = Comparator.comparing(k -> partitioner.getToken(Int32Type.instance.decompose(k)));
+        Comparator<Integer> byN = Comparator.comparing(k -> k % 3);
+        Map<String, Comparator<Integer>> orders = Map.of("{\"_id\": 1}", Comparator.naturalOrder(),
+                                                         "{\"_id\": -1}", Comparator.reverseOrder(),
+                                                         "{\"n\": 1}", byN.thenComparing(byToken),
+                                                         "{\"n\": -1}", byN.reversed().thenComparing(byToken));
+        int maxLimit = settings().search_max_limit;
+        settings().search_max_limit = 60;
+        try
+        {
+            for (Map.Entry<String, Comparator<Integer>> order : orders.entrySet())
+            {
+                List<Integer> sorted = new ArrayList<>(matching);
+                sorted.sort(order.getValue());
+                for (int pageSize : new int[]{ 1, 3, 7, 20, 50 })
+                {
+                    for (int skip : new int[]{ 0, 9 })
+                    {
+                        String query = "SELECT k FROM %s WHERE expr(" + indexName + ", '{\"filter\": {\"s\": " +
+                                       "{\"$wildcard\": \"*zz\"}}, \"sort\": " + order.getKey() + ", \"skip\": " +
+                                       skip + "}') LIMIT 50";
+                        List<Integer> keys = new ArrayList<>();
+                        executeNetWithPaging(query, pageSize).forEach(row -> keys.add(row.getInt(0)));
+                        assertThat(keys).as("%s, pages of %s, skip %s", order.getKey(), pageSize, skip)
+                                        .isEqualTo(sorted.subList(skip, Math.min(sorted.size(), skip + 50)));
+                    }
+                }
+            }
+        }
+        finally
+        {
+            settings().search_max_limit = maxLimit;
+        }
+    }
+
+    private void writeForSort(int k, String head, boolean matches) throws Throwable
+    {
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k,
+                "{\"n\": " + k % 3 + ", \"s\": \"" + head + k + (matches ? "zz" : "yy") + "\"}");
     }
 
     /** The clients look for the first two parts of the message. */

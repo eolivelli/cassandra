@@ -74,6 +74,15 @@ final class SortMerge<R>
         }
     }
 
+    /** The rows read in vain can be those of documents that the indexes cannot decide on: there are too many. */
+    static final class TooManyUndecidedException extends RuntimeException
+    {
+        private TooManyUndecidedException(String message)
+        {
+            super(message);
+        }
+    }
+
     interface Replicas
     {
         /**
@@ -268,8 +277,9 @@ final class SortMerge<R>
     }
 
     /**
-     * @throws IndexResultTooLargeException if the page needs too much memory, or too many rows of documents that the
-     * indexes cannot decide on
+     * @throws IndexResultTooLargeException if the page needs too much memory
+     * @throws TooManyUndecidedException if too many of the rows read are not in the page and the indexes could not
+     * decide on more documents than the page may read for them
      * @throws OldRowsException if too many of the rows read are not in the page though the indexes decided on them
      */
     Page<R> run()
@@ -441,12 +451,13 @@ final class SortMerge<R>
         if (seen.size() <= most)
             return;
         if (undecided > maxUndecidedReads)
-            throw new IndexResultTooLargeException("its filter matches or not by values that the index does not have " +
-                                                   "in full, such as long strings, and a page of its sort may read " +
-                                                   "json_index.max_rejected_candidates (" + maxUndecidedReads +
-                                                   " on the coordinator) rows for them: add a selective condition " +
-                                                   "that the index can decide");
-        throw new OldRowsException("read more than " + most + " rows for " + wanted + ", most of them old versions");
+            throw new TooManyUndecidedException("its filter matches or not by values that the index does not have in " +
+                                                "full, such as long strings, and a page of its sort may read " +
+                                                "json_index.max_rejected_candidates (" + maxUndecidedReads +
+                                                " on the coordinator) rows for them: add a selective condition that " +
+                                                "the index can decide");
+        throw new OldRowsException("read more than " + most + " rows for " + wanted + ", and the index could not " +
+                                   "decide on " + undecided + " documents: many of the other rows are old versions");
     }
 
     /** Only the keys are kept of the entries whose rows do not match. */

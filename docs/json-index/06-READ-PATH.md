@@ -565,13 +565,14 @@ such entry, and a count reads only the rows of the documents that the index cann
   that the index cannot decide on, such as those with a string longer than `max_exact_bytes`, are read beside them, up
   to `max_rejected_candidates`: a replica counts these documents in each request that continues another
   (`UNDECIDED_DOCUMENTS`), so the coordinator knows how many of the rows it may read in vain for them. When they are
-  more, the query is too expensive ([section 5.2](03-CQL.md)). When the index decided on them, beyond the limit the
-  query fails with the read failure `INDEX_NOT_AVAILABLE`: the query is not at fault. The replica searched has old
-  versions of most of these rows, because it missed writes that the others have; a write that only waits for a refresh
-  is not such a case, since the replica reads those rows itself (`max_recheck_rows`). The coordinator finds this itself,
-  so it asks no other replica, and starts again only when the ring has changed; its log says why. Hints or a repair of
-  the table cure it, once the index is refreshed. The statement's deadline ends the loop too, with a timeout. When the
-  statement ends in any way, the searches not answered are cancelled on their replicas.
+  more, the query is too expensive ([section 5.2](03-CQL.md)), also when old versions of rows are the cause, since the
+  coordinator cannot tell the two apart; its log names the replicas searched. When the index decided on them, beyond the
+  limit the query fails with the read failure `INDEX_NOT_AVAILABLE`: the query is not at fault. The replica searched has
+  old versions of most of these rows, because it missed writes that the others have; a write that only waits for a
+  refresh is not such a case, since the replica reads those rows itself (`max_recheck_rows`). The coordinator finds this
+  itself, so it asks no other replica, and starts again only when the ring has changed; its log says why. Hints or a
+  repair of the table cure it, once the index is refreshed. The statement's deadline ends the loop too, with a timeout.
+  When the statement ends in any way, the searches not answered are cancelled on their replicas.
 
 **Memory of a sort by path, as built.** A page reserves from `search_space`, and may hold `search_merge_space`: its
 entries, the rows kept, and the window being read, at the size of the largest row so far. The first window, of 32 rows

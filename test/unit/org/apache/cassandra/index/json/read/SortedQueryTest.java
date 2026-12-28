@@ -524,6 +524,13 @@ public class SortedQueryTest extends CQLTester
                             Dispatcher.RequestTime.forImmediateExecution()).close();
         }
 
+        void assertRefused(String reason)
+        {
+            assertThatThrownBy(this::execute).isInstanceOf(InvalidRequestException.class)
+                                             .hasMessageContaining(" is too expensive: ")
+                                             .hasMessageContaining(reason);
+        }
+
         void assertFailure(RequestFailureReason reason)
         {
             assertThatThrownBy(this::execute)
@@ -583,7 +590,7 @@ public class SortedQueryTest extends CQLTester
     }
 
     /** Answers of ten entries each whose rows are gone. */
-    private FakeSearches oldRows(int sortKeyBytes)
+    private FakeSearches oldRows(int sortKeyBytes, long undecided)
     {
         settings().search_max_limit = 10;
         List<Integer> deleted = new ArrayList<>();
@@ -598,36 +605,63 @@ public class SortedQueryTest extends CQLTester
                 entries.add(new SortAnswer.Entry(new SortPosition(List.of(Bytes.wrap(new byte[sortKeyBytes])), token(k),
                                                                   Bytes.wrap(Int32Type.instance.decompose(k).array())),
                                                  false));
-            searches.answers.add(reply -> reply.answer(SortReplicasTest.answer(entries, entries.get(9).position,
-                                                                               List.of(), List.of())));
+            SortAnswer answer = new SortAnswer(entries, entries.get(9).position, List.of(), List.of(),
+                                               Map.of(SortAnswer.Note.UNDECIDED_DOCUMENTS, undecided),
+                                               SortAnswer.Counters.NONE);
+            searches.answers.add(reply -> reply.answer(answer));
         }
         return searches;
     }
 
-    /** The query is not at fault: the replica searched has rows that the ones read do not have any more. */
-    @Test
-    public void testReplicaWithOldRows()
+    /** @return the only line that says why a read was refused */
+    private static String logOf(Runnable read)
     {
-        FakeSearches searches = oldRows(1);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         Logger logger = (Logger) LoggerFactory.getLogger(ExpectedReadFailure.class);
         logger.addAppender(appender);
         try
         {
-            searches.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
+            read.run();
         }
         finally
         {
             logger.detachAppender(appender);
         }
-        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage).singleElement().asString()
-                                 .contains(KEYSPACE + '.' + currentTable(), "its JSON index " + indexName(),
-                                           "more than 110 rows for 10",
-                                           "searched on [" + FBUtilities.getBroadcastAddressAndPort() + ']');
+        assertThat(appender.list).hasSize(1);
+        return appender.list.get(0).getFormattedMessage();
+    }
+
+    /** The query is not at fault: the replica searched has rows that the ones read do not have any more. */
+    @Test
+    public void testReplicaWithOldRows()
+    {
+        FakeSearches searches = oldRows(1, 0);
+        assertThat(logOf(() -> searches.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE)))
+            .contains(KEYSPACE + '.' + currentTable(), "its JSON index " + indexName(), "more than 110 rows for 10",
+                      "searched on [" + FBUtilities.getBroadcastAddressAndPort() + ']');
         // no other one is asked, and it is not asked again from the start
         assertThat(searches.requests).hasSizeLessThan(searches.answers.size());
         assertThat(searches.requests.stream().filter(request -> request.continueAfter == null)).hasSize(1);
+    }
+
+    /** The two causes cannot be told apart: the client gets the one of its query, the log names the replicas. */
+    @Test
+    public void testReplicaWithOldRowsAndTooManyUndecidedDocuments()
+    {
+        int maxRejected = settings().max_rejected_candidates;
+        settings().max_rejected_candidates = 20;
+        try
+        {
+            FakeSearches searches = oldRows(1, 21);
+            assertThat(logOf(() -> searches.assertRefused("max_rejected_candidates (20 on the coordinator)")))
+                .contains(KEYSPACE + '.' + currentTable(), "its JSON index " + indexName(),
+                          "searched on [" + FBUtilities.getBroadcastAddressAndPort() + ']', "Old versions of rows");
+        }
+        finally
+        {
+            settings().max_rejected_candidates = maxRejected;
+        }
     }
 
     /** They do not take the memory of the page: a lower LIMIT would not help. */
@@ -635,7 +669,7 @@ public class SortedQueryTest extends CQLTester
     public void testReplicaWithOldRowsOfLargeSortKeys()
     {
         // those of the rows read are more than the space
-        oldRows(45_000).assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        oldRows(45_000, 0).assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
     }
 
     /** A node that joins during the page can take rows that the search did not see: the page is read again. */

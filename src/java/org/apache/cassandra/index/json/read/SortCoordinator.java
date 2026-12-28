@@ -163,6 +163,15 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
         {
             throw ExpensiveQuery.refused(expression, e.getMessage(), e);
         }
+        catch (SortMerge.TooManyUndecidedException e)
+        {
+            // the client is told to change the query, the operator that a replica can be behind
+            String reason = "A sort of " + table + " by its JSON index " + expression.getTargetIndex().name +
+                            ", searched on " + replicas.searched() + ", was refused: " + e.getMessage() +
+                            ". Old versions of rows on these replicas have the same effect";
+            ExpectedReadFailure.logAtLimitedRate(new IndexResultTooLargeException(reason));
+            throw ExpensiveQuery.refused(expression, e.getMessage(), e);
+        }
         catch (SortMerge.OldRowsException e)
         {
             RuntimeException refusal =

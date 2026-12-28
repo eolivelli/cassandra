@@ -352,14 +352,15 @@ public class SortMergeTest
         read.clear();
         undecided = 20;
         assertThatThrownBy(() -> page(null, 0, 1, 60)).isInstanceOf(SortMerge.OldRowsException.class)
-                                                      .hasMessageContaining("read more than 90 rows for 1");
+                                                      .hasMessageContaining("read more than 90 rows for 1, and ")
+                                                      .hasMessageContaining("not decide on 20 documents");
         read.clear();
         undecided = 50;
         assertThat(page(null, 0, 1, 60).rows).isEmpty();
         assertThat(read).hasSize(120);
         read.clear();
         maxUndecidedReads = 40;
-        assertThatThrownBy(() -> page(null, 0, 1, 60)).isInstanceOf(IndexResultTooLargeException.class)
+        assertThatThrownBy(() -> page(null, 0, 1, 60)).isInstanceOf(SortMerge.TooManyUndecidedException.class)
                                                       .hasMessageContaining("max_rejected_candidates (40 ");
     }
 
