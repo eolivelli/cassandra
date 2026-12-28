@@ -1055,6 +1055,62 @@ Estimates per document, to be measured:
   node has left.
 - Changed vectors are bounded separately, by graph construction ([section 14.2](07-SEARCH.md)).
 
+**A scaled first run on a shared machine**, not the one-hour run of 100 million documents, which is still owed (row
+2.22 of the [plan](IMPLEMENTATION-PLAN.md)). One node, 4 GB of heap, the shipped `cassandra.yaml` with
+`storage_compatibility_mode: NONE` and `allow_create`, on 10 of the 16 hardware threads of a Ryzen 7 7735HS (5 cores),
+the client of 64 threads on the other 6; one NVMe disk; JDK 21. New keys only, one sort path, 10 minutes after one
+minute of load on a cold JVM. Other processes used up to 5 hardware threads during some runs. Means of two runs, one
+for SAI, which has one indexed text column of 65,536 values:
+
+| Saturated writes | 1 KB, no index | 1 KB, SAI | 1 KB, JSON index | 4 KB, no index | 4 KB, SAI | 4 KB, JSON index |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Writes per second | 73,300 | 64,400 | 20,800 | 33,200 | 28,600 | 5,500 |
+| Ratio to the table without the index | | 0.88 | **0.28** | | 0.86 | **0.17** |
+| Latency p50 / p99 of the accepted writes, ms | 0.65 / 3.9 | 0.65 / 4.6 | 0.99 / 6.8 | 0.60 / 4.5 | 0.62 / 5.1 | 1.9 / 16.5 |
+| CPU of the node per write, µs | 98 | 145 | 453 | 137 | 165 | 1,590 |
+| Attempts refused as overloaded | 0 | 0 | 7% | 0 | 0 | 29% |
+| Entries dropped, by run | | | **75,724; 65,046** | | | **44,892; 0** |
+| Refreshes p50 / p99 / longest, s | | | 0.56 / 1.8 / 3.3 | | | 0.41 / 1.4 / 2.4 |
+| Commit of a shard at a flush p50 / longest, s | | | 1.2 / 3.4 | | | 1.0 / 4.1 |
+| Age of the oldest write not visible, median / longest, s | | | 8.7 / 14.7 | | | 7.2 / 12.8 |
+| Bytes per document at the end: sstables; index | 710 | 690 | 640; 800 | 3,150 | 2,910 | 2,940; 4,050 |
+| Bytes written by merges per byte of document | | | 0.75 | | | 0.86 |
+
+| Fixed rate, half of the saturated one | 1 KB, no index | 1 KB, JSON index | 4 KB, no index | 4 KB, JSON index |
+| :--- | :--- | :--- | :--- | :--- |
+| Writes per second | 10,391 | 10,391 | 2,750 | 2,750 |
+| Latency p50 / p99, ms | 0.16 / 0.24 | 0.21 / 2.4 | 0.19 / 0.30 | 0.29 / 4.3 |
+| Longest, of each run, ms | 233; 39 | 497; 590 | 543; 241 | 817; 512 |
+| CPU of the node per write, µs | 80 | 393 | 153 | 1,300 |
+| Refused; dropped | 0 | 0; 0 | 0 | 0; 0 |
+| Age of the oldest write not visible, median / longest, s | | 1.1 / 2.2 | | 1.1 / 2.3 |
+| Index bytes per document; merge bytes per byte of document | | 690; 1.7 | | 4,380; 2.0 |
+
+| `indexer_threads`, saturated, 1 KB | 2 | 5 (default) | 10 |
+| :--- | :--- | :--- | :--- |
+| Writes per second | 18,900 | 20,800 | 20,100 |
+| The same, first and last 100 seconds | 20,300; 17,700 | 22,500; 19,200 | 24,900; 10,600 |
+| CPU of the node per write, µs | 338 | 453 | 459 |
+| Largest merge backlog, GB | 0.6 | 3.6 | 6.6 |
+
+- **The goal of one fifth is met for 1 KB in this run, and no throughput is lower by an order of magnitude**: 3.5 times
+  lower for 1 KB, 6 times for 4 KB. The CPU per write of the 4 KB document is: 8.5 times at the fixed rate, 11.6 times
+  at saturation. So is, in proportion, the p99 at the fixed rate, 10 and 14 times, which stays under 5 ms.
+- **10 minutes are not a steady state.** The backlog of the merges grew to several gigabytes in all 10-minute saturated
+  runs with 5 or 10 threads. In those with 10, and in one of 4 KB, the pressure reached 100% and the rate of the last
+  100 seconds fell to 10,600 and 4,000. In a longer run the merges decide the rate. The compactions of the tables
+  without the index were behind too: the 4 KB one ended at 24,300 writes per second.
+- **Where the time goes**, from a profile of two minutes of each document, in samples of Java code: 52% and 58% in the
+  indexer threads, 21% and 24% in the 2 merge threads, which are always busy. Of the indexer threads, 24 and 20 points
+  are Lucene writing out a segment when its buffer is full, inside the batch of an indexer thread, and 16 and 24 are
+  adding the documents to the buffer; parsing and describing the 4 KB document is 9.
+- **More indexer threads do not help, the merges do not follow**: two threads give 90% of the rate of the default with
+  three quarters of its CPU. This run confirms no default: the one of `merge_threads` counts as much.
+- **Entries were dropped in 9 of the 10 saturated runs of the index**, the shorter ones of the profile included. The
+  index then refuses its queries, and `nodetool rebuild_index` fails. Two batches slow in a row, such as those in which
+  Lucene writes out a segment, double the estimated time of an entry: a shard held at `admission_high_mark` (60%) passes
+  100% with no new write, and drops a write that its coordinator has admitted. The one-hour run needs this fixed.
+
 **Merge throughput is what bounds sustained ingest.** Index bytes written per second ≈ ingest bytes × the bytes that
 merges write per byte flushed, estimated at 2 to 4 for inserts, 3 to 5.5 for uniform updates and up to 9 with half
 updates and half deletes, the higher figures with small flushes (to be measured, with the CPU of merges). At 20,000
