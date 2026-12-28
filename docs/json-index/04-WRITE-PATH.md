@@ -1146,10 +1146,19 @@ for SAI, which has one indexed text column of 65,536 values:
   dropped a write that its coordinator had admitted. Such a write is queued since (section 6.3). Three saturated runs
   of 10 minutes were repeated: the two of 1 KB dropped nothing, although the pressure reached 118% in one, and the index
   counted every write accepted.
-- **A slow commit still makes the index fail.** The repeated run of 4 KB dropped 18,882 entries. A commit syncs the
-  files of the shard on the disk that the compactions use too; flushes waited 7 to 8 s, the longest 25 s, which is all
-  they may, and the shards then had a gap. The next flush came before a commit had ended, did not wait for these shards
-  (section 6.5) and dropped all they held. The one-hour run needs this decided.
+- **A slow commit no longer makes the index fail.** The first repeated run of 4 KB dropped 18,882 entries. A commit
+  syncs the files of the shard on the disk that the compactions use too; flushes waited 7 to 8 s, the longest 25 s,
+  which is all they may, and each dropped then what the shards held. Since then a flush that stops waiting leaves the
+  entries queued (section 6.5). Three runs from a cold JVM, each with an exact count:
+
+  | 4 KB, saturated | Writes per second | Accepted | Highest pressure | Flush waits, median / p90 / longest | Flushes that gave up | Dropped |
+  | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+  | 10 minutes | 4,996 | 3,277,066 | 95% | 6.6 / 7.8 / 10.3 s | 0 | 0 |
+  | 10 minutes | 4,729 | 3,125,764 | 114% | 7.4 / 8.8 / 14.5 s | 0 | 0 |
+  | 2 minutes, every commit held for 35 s once | 4,491 | 645,718 | 70% | 7.6 / 25.0 / 25.0 s | 1 | 0 |
+
+  Only the held run has a flush that gave up; with the rule of before, the same hold dropped 18,677 entries and the
+  index failed.
 
 **Merge throughput is what bounds sustained ingest.** Index bytes written per second ≈ ingest bytes × the bytes that
 merges write per byte flushed, estimated at 2 to 4 for inserts, 3 to 5.5 for uniform updates and up to 9 with half
