@@ -21,7 +21,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.google.common.base.Throwables;
 import org.junit.Test;
@@ -29,6 +31,8 @@ import org.junit.Test;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
@@ -38,6 +42,8 @@ import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.locator.Replica;
+import org.apache.cassandra.service.StorageService;
 import org.awaitility.Awaitility;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
@@ -309,10 +315,7 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
             }
             long lastBuilt = bound;
             for (IInvokableInstance node : added)
-                Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> node.callOnInstance(() -> {
-                    TokenIntervals left = index().lifecycle().shards().notIndexed();
-                    return !left.intervals().isEmpty() && left.intervals().get(0).first() > lastBuilt;
-                }));
+                awaitLastShardLeft(node, lastBuilt);
 
             Set<Integer> built = keys(cluster.coordinator(1).execute("SELECT k FROM " + TABLE + " WHERE token(k) <= " +
                                                                      lastBuilt, ALL));
@@ -322,8 +325,7 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
                 assertThat(keys(cluster.coordinator(coordinator).execute(QUERY + " AND token(k) <= " + lastBuilt,
                                                                          LOCAL_QUORUM)))
                 .as("coordinator %s", coordinator).isEqualTo(built);
-                assertThatThrownBy(() -> cluster.coordinator(coordinator).execute(QUERY, LOCAL_QUORUM))
-                .satisfies(e -> assertThat(Throwables.getStackTraceAsString(e)).contains("INDEX_NOT_AVAILABLE"));
+                assertNotIndexed(cluster, coordinator);
             }
             assertThat(keys(cluster.coordinator(1).execute(QUERY, LOCAL_QUORUM))).isEqualTo(expected);
 
@@ -332,6 +334,149 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
             Awaitility.await().atMost(3, TimeUnit.MINUTES).ignoreExceptions()
                       .until(() -> keys(cluster.coordinator(2).execute(QUERY, LOCAL_QUORUM)).equals(expected));
         }
+    }
+
+    /**
+     * The nodes of a new datacenter that have received a part of their ranges answer for the others as a read of the
+     * table does: without the rows, and without an error or a warning.
+     */
+    @Test
+    public void testQueriesAfterARebuildOfAPartOfTheRanges() throws Throwable
+    {
+        String replication = "{'class': 'NetworkTopologyStrategy', 'dc1': 1";
+        try (Cluster cluster = cluster(Cluster.build().withDC("dc1", 1).withDC("dc2", 2), replication + '}'))
+        {
+            for (int key = 0; key < 300; key++)
+                cluster.coordinator(1).execute(insert(key, 1, 10), ALL);
+            cluster.schemaChange("ALTER KEYSPACE " + KEYSPACE + " WITH replication = " + replication + ", 'dc2': 2}");
+            assertAnswersOfTheTable(cluster, Set.of());
+
+            // every node of the datacenter has every range
+            long[] part = cluster.get(2).callOnInstance(() -> {
+                for (Replica replica : StorageService.instance.getLocalReplicas(KEYSPACE))
+                {
+                    Range<Token> range = replica.range();
+                    if (!range.isTrulyWrapAround() && !range.left.isMinimum() && !range.right.isMinimum())
+                        return new long[]{ range.left.getLongValue(), range.right.getLongValue() };
+                }
+                throw new IllegalStateException();
+            });
+            for (IInvokableInstance node : List.of(cluster.get(2), cluster.get(3)))
+            {
+                node.nodetoolResult("rebuild", "--keyspace", KEYSPACE, "--tokens", "(" + part[0] + ',' + part[1] + ']',
+                                    "--", "dc1").asserts().success();
+                awaitNothingLeft(node);
+            }
+            String query = "SELECT k FROM " + TABLE + " WHERE token(k) > " + part[0] + " AND token(k) <= " + part[1];
+            Set<Integer> received = keys(cluster.coordinator(1).execute(query, LOCAL_QUORUM));
+            assertThat(received).isNotEmpty().hasSizeLessThan(300);
+            assertAnswersOfTheTable(cluster, received);
+        }
+    }
+
+    /** The coordinators of the second datacenter find these rows, with the index and without it. */
+    private static void assertAnswersOfTheTable(Cluster cluster, Set<Integer> expected)
+    {
+        for (int coordinator : new int[]{ 2, 3 })
+        {
+            for (String query : List.of("SELECT k FROM " + TABLE, QUERY, SORTED))
+            {
+                SimpleQueryResult result = cluster.coordinator(coordinator).executeWithResult(query, LOCAL_QUORUM);
+                assertThat(keys(result.toObjectArrays())).as("coordinator %s, %s", coordinator, query)
+                                                         .isEqualTo(expected);
+                assertThat(result.warnings()).as("coordinator %s, %s", coordinator, query).isEmpty();
+            }
+            assertThat(cluster.coordinator(coordinator).execute(COUNT, LOCAL_QUORUM)[0][0])
+            .as("coordinator %s", coordinator).isEqualTo((long) expected.size());
+        }
+    }
+
+    /**
+     * A node that crashes before it has built what a rebuild gave it: its queries are refused before the crash, and no
+     * answer lacks a row while it starts again and builds the rest.
+     */
+    @Test
+    public void testCrashBeforeTheEndOfTheBuildOfARebuild() throws Throwable
+    {
+        String replication = "{'class': 'NetworkTopologyStrategy', 'dc1': 1";
+        try (Cluster cluster = cluster(Cluster.build().withDC("dc1", 1).withDC("dc2", 2), replication + '}'))
+        {
+            Set<Integer> expected = new TreeSet<>();
+            for (int key = 0; key < 300; key++)
+            {
+                cluster.coordinator(1).execute(insert(key, 1, 10), ALL);
+                expected.add(key);
+            }
+            cluster.schemaChange("ALTER KEYSPACE " + KEYSPACE + " WITH replication = " + replication + ", 'dc2': 2}");
+            IInvokableInstance crashed = cluster.get(2);
+            long lastBuilt = holdLastShard(crashed, true);
+            for (IInvokableInstance node : List.of(crashed, cluster.get(3)))
+                node.nodetoolResult("rebuild", "--keyspace", KEYSPACE, "--", "dc1").asserts().success();
+            awaitNothingLeft(cluster.get(3));
+            awaitLastShardLeft(crashed, lastBuilt);
+            assertNotIndexed(cluster, 3);
+
+            ClusterUtils.stopAbrupt(cluster, crashed);
+            Set<Set<Integer>> answers = ConcurrentHashMap.newKeySet();
+            AtomicBoolean ended = new AtomicBoolean();
+            Thread reads = new Thread(() -> {
+                while (!ended.get())
+                {
+                    try
+                    {
+                        answers.add(keys(cluster.coordinator(3).execute(QUERY, LOCAL_QUORUM)));
+                    }
+                    catch (Throwable t)
+                    {
+                        // refused
+                    }
+                }
+            });
+            reads.start();
+            try
+            {
+                crashed.startup();
+                Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> !answers.isEmpty());
+                awaitNothingLeft(crashed);
+                awaitLocalRows(crashed, 300);
+            }
+            finally
+            {
+                ended.set(true);
+                reads.join(TimeUnit.MINUTES.toMillis(1));
+            }
+            assertThat(reads.isAlive()).isFalse();
+            assertThat(answers).containsExactly(expected);
+            assertThat(keys(cluster.coordinator(3).execute(SORTED, LOCAL_QUORUM))).isEqualTo(expected);
+        }
+    }
+
+    /**
+     * A range that no replica left has indexed fails the queries, and the reason is not that of a range which is
+     * searched although it lacks rows.
+     */
+    private static void assertNotIndexed(Cluster cluster, int coordinator)
+    {
+        assertThatThrownBy(() -> cluster.coordinator(coordinator).execute(QUERY, LOCAL_QUORUM))
+        .satisfies(e -> assertThat(Throwables.getStackTraceAsString(e)).contains("INDEX_NOT_AVAILABLE")
+                                                                       .doesNotContain("INDEX_RANGE_INCOMPLETE")
+                                                                       .doesNotContain("INDEX_BUILD_IN_PROGRESS"));
+    }
+
+    /** Waits until the node has built all that it received. */
+    private static void awaitNothingLeft(IInvokableInstance node)
+    {
+        Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> node.callOnInstance(
+            () -> index().lifecycle().shards().notIndexed().equals(TokenIntervals.NONE)));
+    }
+
+    /** Waits until the node has built all that it received but for its last shard, whose rows it has still to build. */
+    private static void awaitLastShardLeft(IInvokableInstance node, long lastBuilt)
+    {
+        Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> node.callOnInstance(() -> {
+            TokenIntervals left = index().lifecycle().shards().notIndexed();
+            return !left.intervals().isEmpty() && left.intervals().get(0).first() > lastBuilt;
+        }));
     }
 
     /** A node that crashes before the end of a build has every row in its index once it has started again. */

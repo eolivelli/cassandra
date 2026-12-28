@@ -237,7 +237,7 @@ recorded once the table has its sstables, and needs none.
 | Operation | Nodes that refuse while they build | Index queries |
 | :--- | :--- | :--- |
 | bootstrap, replace | the new node | served at `QUORUM` with RF 3 when the other replicas are up |
-| `nodetool rebuild` | none: the node that runs it reports the ranges received not indexed | `LOCAL_QUORUM` fails for the ranges that too few replicas of the datacenter have built: in a new datacenter where every node runs it, the nodes stay queryable and `LOCAL_QUORUM` queries fail on the ranges still missing |
+| `nodetool rebuild` | none: the node that runs it reports the ranges received not indexed | `LOCAL_QUORUM` fails for the ranges received that too few replicas of the datacenter have built. **The ranges not received yet, or left out by a rebuild that failed or was given a part of them, are answered without their rows and without a warning**, as by a read of the table without the index: see the rule below |
 | `decommission` | none: every node that takes a range reports it not indexed | served at `QUORUM` with RF 3 when the other replicas are up |
 | `removenode` | the same | the same |
 | `move` | the same | the same |
@@ -247,6 +247,11 @@ recorded once the table has its sstables, and needs none.
 
   So restart one node at a time, and wait until every JSON index of the cluster is built before the next restart or
   topology operation.
+- **A new datacenter: rebuild, then query.** While its nodes run `nodetool rebuild` they stay queryable, and only what
+  they have received and not built fails: the absence of errors does not show that nothing is missing. Send no `LOCAL_*`
+  query to the datacenter until `nodetool rebuild` has ended without a failure, for all the ranges, on **every** node of
+  it, and `UnindexedRanges` is then 0 on each. `rebuild_marks_index_building`, which is to refuse these queries, has no
+  effect yet ([section 10.6](06-READ-PATH.md)).
 - **Import, then wait for the build.** Bulk loads and imports bring the same rows to every replica, so no replica is
   left for the queries of the ranges they touch, and with random keys these are most of the ring: also once they are
   reported by range (below) a large import fails most queries at every level. Import when the queries can stop, one

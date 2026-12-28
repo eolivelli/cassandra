@@ -1106,9 +1106,11 @@ final class SSTableRecords implements BuildRecords
             {
                 if (!isClosed)
                 {
-                    recordRangeBuilt(ring, nextSequence());
+                    // the rows are read, also when this cannot be recorded: a later change then makes up for it
                     lastRead.clear();
                     lastRead.put(ring, looked);
+                    isReportStale = true;
+                    recordRangeBuilt(ring, nextSequence());
                     report();
                 }
             }

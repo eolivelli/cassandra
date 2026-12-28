@@ -1135,8 +1135,13 @@ The real state and its reason are in `system_views.json_index_status` ([section 
   another says that nothing is sent ([section 21.1](09-OPERATIONS.md)).
 - **A node receiving a datacenter rebuild** (`nodetool rebuild`) reports its JSON indexes as building until the
   operation ends when `rebuild_marks_index_building` is set, so `LOCAL_*` queries fail instead of returning partial
-  results. By default it behaves as base reads do for the ranges not received yet: no traffic before the rebuild
-  completes. The ranges received are reported not indexed until they are built, in both cases.
+  results. **The setting has no effect yet.** By default the node behaves as base reads do for the ranges not received
+  yet, which are answered without their rows and without a warning: no traffic before the rebuild has ended on every
+  node of the datacenter ([section 9.1](05-BUILDS-LIFECYCLE.md)). The ranges received are reported not indexed until
+  they are built, in both cases. A query that finds no other replica for one of them fails with `INDEX_NOT_AVAILABLE`,
+  as for any range that no replica has indexed (section 10.4): the index of the node is queryable, so the reason is not
+  `INDEX_BUILD_IN_PROGRESS`, and `INDEX_RANGE_INCOMPLETE` is for a range that is searched although rows are missing,
+  which `"strict": true` refuses.
 - **Availability arithmetic**, 200 nodes, RF 3, one shard failure per node per month repaired in 30 minutes:
   with per-range reporting a `QUORUM` query fails only when two replicas of the **same shard-sized range** are
   out together, minutes per year; with whole-node status it was about 5 hours a month.

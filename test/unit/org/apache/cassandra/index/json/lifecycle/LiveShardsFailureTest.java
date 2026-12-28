@@ -1744,6 +1744,29 @@ public class LiveShardsFailureTest extends CQLTester
         assertThatThrownBy(() -> index.rebuild().get(1, TimeUnit.MINUTES)).hasMessageContaining("no open shard");
     }
 
+    /** The same for the record of a table that was found without a row. */
+    @Test
+    public void testFailureToRecordATableFoundEmpty() throws Throwable
+    {
+        JsonIndex index = createIndexOfSSTables(1);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> sstables = smallSSTables().get(0);
+        committing(StreamOperation.DECOMMISSION, sstables);
+        SSTableRecords records = index.lifecycle().shards().sstableRecords();
+        // the table is found to have the sstable, then not to have it any more
+        records.begin();
+        table.getTracker().removeUnsafe(sstables);
+        try (Fault record = FaultPoints.fail(RECORD_RANGE_BUILT, () -> new IllegalStateException("no record")))
+        {
+            records.tableIsEmpty(records.look());
+            assertThat(record.hits()).isEqualTo(1);
+        }
+        assertThat(unbuilt(index)).isEqualTo(tokens(sstables));
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\":1}')");
+        table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        awaitNothingUnbuilt(index);
+    }
+
     /** An import that fails before the table has its sstables leaves nothing to wait for, and can be made again. */
     @Test
     public void testImportThatDoesNotReachTheTable() throws Throwable
