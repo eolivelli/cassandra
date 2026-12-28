@@ -274,7 +274,9 @@ Phases 1 and 2 together are the **first release**. Phase 1 alone is an internal 
 `json_index.allow_create`, with no format promise: it cannot build a table that already has data or receive a stream.
 On a replica that already holds data for the table the index reports `BUILD_FAILED` with that reason; so does an index
 that was dropped and created again under the same name. **Format 1.0 is
-frozen at the first release** and already contains the document fields of the later phases
+frozen at the first release**, which is the one where the whole feature, lexical and vector search included, is
+considered ready for production: the phases are steps of the work, not releases, and no format is frozen before
+that. It already contains the document fields of the later phases
 ([section 4.6](02-DOCUMENT-MODEL.md)), so adding those features later changes no schema. The terms of `_any` below an
 array were changed before this freeze, so that a condition on some element of an array does not cost a lookup for each
 position (K174); after it that would be a new generation of every table. The vector stores have a format
@@ -308,7 +310,10 @@ in phase 2.
    added later, generations, the build record and the `builds` commands.
 4. The search verb: sorted queries with search-then-fetch and the cursor, `json_index_count`.
 5. Aggregations.
-6. Vector search with jvector ([section 14.2](07-SEARCH.md)), BM25, similarity and score functions.
+6. Vector search with jvector ([section 14.2](07-SEARCH.md)), BM25, similarity and score functions. After BM25 on one
+   path, ranking over several paths with weights, the sort `$search` ([section 14.1](07-SEARCH.md)): about three to five
+   weeks, a guess that includes tests, measurements and review. It adds no field to the documents and depends on none of
+   the vector work.
 7. Native CQL syntax.
 
 A second on-disk format brings the cluster-wide format command with it, in the release that introduces that format

@@ -478,7 +478,7 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 | `an:p`, `at:p` | `SortedNumericDocValuesField` | 0–many | numeric and date aggregations ([section 11](06-READ-PATH.md)) |
 | `as:p` | `SortedSetDocValuesField` | 0–many | terms and cardinality aggregations: **every** scalar but null, typed, so that large integers keep distinct keys |
 | `s:_id` `d:_id` `l:_id` `b:_id` `t:_id` `o:_id` | as `s d l b t o` | 0–1 | ranges and sort on `_id`, for the key types of [section 5.4](03-CQL.md) |
-| `x:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, norms | 0–many | `$match`, `$phrase`, `$word`, BM25 |
+| `x:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, norms | 0–many | `$match`, `$phrase`, `$word`, BM25; a ranked path of `$search` ([section 5.5](03-CQL.md)) |
 | `xp:<n>` | analyzed text: `DOCS_AND_FREQS_AND_POSITIONS`, no norms; only for an index that lists two or more paths | 0–many | `$match`, `$phrase` and `$word` on one path of the list |
 | `g:<n>:p` | terms; only on a path of a wildcard index ([section 5.6](03-CQL.md)) | 0–many | `$wildcard` with a run of three or more literal characters, or two at its end |
 
@@ -496,6 +496,12 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
   of two paths or containers would hide a row from it, and one of two cell values in `_ver` would make the index skip a
   write. A secret key would have to be frozen with the index and shared by all the replicas, and those functions are
   not designed to resist collisions even with one.
+- **The unit of ranking is a whole path index with an analyzer**, that is one field `x:<n>`: it has the frequencies and,
+  in its norms, the length of the text, one byte per document. Paths that are to be ranked with a weight each are
+  therefore indexed apart, one analyzer index per path, and each has document frequencies and an average length of its
+  own ([section 5.5](03-CQL.md)). `xp:<n>` has no norms: all the entries of a list share that field, so its length would
+  be that of all of them together, which `x:<n>` already has. Ranking over several paths is designed and not built; the
+  format keeps it possible, with no field to add.
 - One similarity, BM25. No stored fields (Lucene still writes their empty files).
 - **No compound files.** Lucene's compound format swallows every file of a segment, per-field formats included,
   so the key and version files could not stay separate. Small segments are instead bounded by the refresh policy
