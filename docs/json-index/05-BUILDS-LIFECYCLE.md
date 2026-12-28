@@ -241,7 +241,7 @@ recorded once the table has its sstables, and needs none.
 | a stream or an import failed once the table had its sstables, for example because their backup failed | the same three | the same |
 
   The index is listed as built all the while, as it answers for the rest. `IncompleteRanges` and `UnindexedRanges` stay
-  over 0, and `json_index_status` has the numbers and, for the first two states, the reason
+  over 0, and `json_index_status` has the numbers and the reason, that of the third state while no build runs
   ([section 21](09-OPERATIONS.md)).
 - **Which queries are refused.** The index of a node refuses **all** its queries during its first build, from the commit
   of a bootstrap until it has built the rows, and from that of a stream or an import whose record in the journal could

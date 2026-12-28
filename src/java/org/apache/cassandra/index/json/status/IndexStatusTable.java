@@ -197,6 +197,9 @@ public final class IndexStatusTable extends AbstractVirtualTable
             reason = "The build was stopped: nodetool rebuild_index starts it again";
         else if (builds != null && builds.failure() != null)
             reason = "The last build failed, and is tried again: " + builds.failure();
+        else if (built && shards != null && shards.hasRangesWithoutABuild())
+            reason = "No build is to read some of the rows received, as after a stream or an import that failed: " +
+                     "nodetool rebuild_index does";
 
         rows.row(table.getKeyspaceName(), table.name, name)
             .column(KIND, path == null ? "document" : "path")

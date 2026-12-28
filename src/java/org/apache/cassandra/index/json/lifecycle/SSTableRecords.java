@@ -195,6 +195,32 @@ final class SSTableRecords implements BuildRecords
     }
 
     /**
+     * @return whether some of the {@link #reported} tokens are not only those of streams and imports that still run,
+     * whose sstables the table does not have
+     */
+    synchronized boolean isAnyReportedInTheTable()
+    {
+        TokenIntervals tokens = TokenIntervals.union(reported.tokens(), reported.incomplete());
+        if (tokens.intervals().isEmpty() || arriving.isEmpty())
+            return !tokens.intervals().isEmpty();
+        Set<SSTableId> committing = new HashSet<>();
+        for (Map.Entry<SSTableId, SSTableReader> sstable : arriving.entrySet())
+        {
+            // a compaction has replaced one whose files are closed
+            if (sstable.getValue().selfRef().globalCount() > 0)
+                committing.add(sstable.getKey());
+        }
+        committing.removeAll(ids(table.getLiveSSTables()));
+        List<Range<Token>> ranges = new ArrayList<>();
+        for (PendingEntry entry : pending())
+        {
+            if (committing.contains(entry.source()))
+                ranges.addAll(entry.ranges());
+        }
+        return !TokenIntervals.difference(tokens, UnbuiltRanges.tokensOf(ranges)).intervals().isEmpty();
+    }
+
+    /**
      * After an entry was removed, cut or read. This goes over all of them: what adds an entry only adds its tokens, see
      * {@link #reportAdded}. Guarded by this.
      */

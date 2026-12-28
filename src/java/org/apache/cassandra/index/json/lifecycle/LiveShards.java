@@ -1176,6 +1176,15 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         return sstables.reported().incomplete();
     }
 
+    /**
+     * @return whether ranges are reported that no build is to read, as those of a stream or an import that failed once
+     * the table had its sstables
+     */
+    public boolean hasRangesWithoutABuild()
+    {
+        return builds.isIdle() && sstables.isAnyReportedInTheTable();
+    }
+
     @Override
     public int unindexedRanges()
     {

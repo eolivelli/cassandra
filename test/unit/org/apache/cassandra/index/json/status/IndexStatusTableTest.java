@@ -63,6 +63,7 @@ import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @RunWith(BMUnitRunner.class)
 @BMRule(name = "a row read by any build",
@@ -265,6 +266,42 @@ public class IndexStatusTableTest extends CQLTester
         rebuild("docs");
         assertThat(row("docs").getInt("incomplete_ranges")).isZero();
         assertThat(row("docs").has("reason")).isFalse();
+    }
+
+    /** A stream that fails once the table has its sstables is built by nothing: the reason says what does. */
+    @Test
+    public void testStreamThatFailsAfterItsSSTablesAreLive() throws Throwable
+    {
+        createRows();
+        createDocumentIndex();
+        awaitState("docs", "built");
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        // the flush backs it up, and so the backup of the stream fails
+        alterTable("ALTER TABLE %s WITH incremental_backups = true");
+        execute("INSERT INTO %s (k, doc) VALUES (1000, '{\"a\":1}')");
+        Set<SSTableReader> before = Set.copyOf(table.getLiveSSTables());
+        flush();
+        Set<SSTableReader> received = new HashSet<>(table.getLiveSSTables());
+        received.removeAll(before);
+        for (StreamOperation stream : List.of(StreamOperation.REPAIR, StreamOperation.DECOMMISSION))
+        {
+            table.getTracker().removeUnsafe(received);
+            assertThat(reason("docs")).isNull();
+            table.indexManager.onSSTablesCommitting(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, stream,
+                                                    List.of(), received, null);
+            // it still runs
+            String ranges = stream == StreamOperation.REPAIR ? "incomplete_ranges" : "pending_ranges";
+            assertThat(row("docs").getInt(ranges)).isEqualTo(1);
+            assertThat(reason("docs")).isNull();
+            assertThatThrownBy(() -> table.addSSTables(received, OperationType.STREAM))
+            .hasMessageContaining("backups");
+            assertState("docs", "built", true);
+            assertThat(row("docs").getInt(ranges)).isEqualTo(1);
+            assertThat(reason("docs")).contains("No build").contains("nodetool rebuild_index");
+            rebuild("docs");
+            assertThat(row("docs").getInt(ranges)).isZero();
+            assertThat(reason("docs")).isNull();
+        }
     }
 
     private String reason(String index) throws Exception

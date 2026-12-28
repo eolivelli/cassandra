@@ -1129,6 +1129,7 @@ public class LiveShardsFailureTest extends CQLTester
         TimeUUID running = committing(StreamOperation.RELOCATION, small.get(1));
         ColumnFamilyStore.rebuildSecondaryIndex(KEYSPACE, currentTable(), "docs");
         assertThat(unbuilt(index)).isEqualTo(tokens(small.get(1)));
+        assertThat(index.lifecycle().shards().hasRangesWithoutABuild()).isFalse();
         table.indexManager.onTransactionAborted(running);
         assertThat(unbuilt(index)).isEqualTo(TokenIntervals.NONE);
 
@@ -1139,6 +1140,7 @@ public class LiveShardsFailureTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         Set<SSTableReader> compacted = Set.copyOf(table.getLiveSSTables());
         assertThat(compacted).doesNotContainAnyElementsOf(small.get(0));
+        assertThat(index.lifecycle().shards().hasRangesWithoutABuild()).isTrue();
         for (int key = 1; key <= 200; key++)
             execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":1}");
         table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);

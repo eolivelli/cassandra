@@ -276,6 +276,12 @@ public final class TableBuilds implements AutoCloseable
                                  waitsToRetry ? String.valueOf(lastFailure) : null);
     }
 
+    /** @return whether no build runs, is asked for or waits to be tried again, and none was stopped */
+    public synchronized boolean isIdle()
+    {
+        return running == null && !stopped && !waitsToRetry && !whole && slices.isEmpty() && added.isEmpty();
+    }
+
     /** @return the rows that the builds have read so far */
     public long rowsRead()
     {
