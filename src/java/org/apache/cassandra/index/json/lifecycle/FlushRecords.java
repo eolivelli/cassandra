@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.index.json.builds.BuildRecords;
 import org.apache.cassandra.index.json.journal.CodedValue;
 import org.apache.cassandra.index.json.journal.Gap;
 import org.apache.cassandra.index.json.journal.Journal;
@@ -59,6 +60,10 @@ import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
  * then ends later, which a scheduled poll sees. Nothing here hands a failure to the
  * {@link org.apache.cassandra.utils.JVMStabilityInspector}, as the hook runs inside the commit of the flush.
  * <p>
+ * The sstables of a flush that did not wait for a shard stay pending for it only until the shard has committed what it
+ * holds of the epoch, which a scheduled check sees, and asks for. A crash before the record of that leaves them
+ * pending.
+ * <p>
  * Thread-safe. The locks are taken in this order: that of a queue, that of this object, that of the journal.
  */
 final class FlushRecords implements TableQueues.GapListener
@@ -67,19 +72,28 @@ final class FlushRecords implements TableQueues.GapListener
 
     /** How often it looks whether a record that a flush did not wait for is durable. */
     private static final long POLL_MILLIS = 100;
+    /** How often it looks whether the shards that a flush did not wait for have committed. */
+    private static final long CHECK_MILLIS = 1000;
 
     private final String table;
     private final Journal journal;
     private final TableQueues queues;
     private final TableFlushes flushes;
+    private final SSTableRecords sstableRecords;
     private final Unrecorded unrecorded;
     private final MemtableEpochs epochs;
     /** The flushes whose record is written and whose epoch has not ended, by epoch. Guarded by this. */
     private final Map<Long, Flush> recorded = new HashMap<>();
     /** The epochs of the memtables that truncates dropped. Guarded by this. */
     private final Set<Long> truncated = new HashSet<>();
+    /** The shards that a flush did not wait for and whose flush has no record yet, by epoch. Guarded by this. */
+    private final Map<Long, List<LeftOut>> leftOut = new HashMap<>();
+    /** The shards that a flush did not wait for, once its epoch has ended, until they commit. Guarded by this. */
+    private final List<LeftOut> uncommitted = new ArrayList<>();
     /** Guarded by this. */
     private boolean isPolling;
+    /** Whether a check of {@link #uncommitted} is scheduled or runs. Guarded by this. */
+    private boolean isChecking;
     /** Guarded by this. */
     private boolean isClosed;
 
@@ -87,12 +101,14 @@ final class FlushRecords implements TableQueues.GapListener
      * @param unrecorded told of a gap that is not recorded; a flush that is not leaves its epoch open, and its rows
      * are in the shards
      */
-    FlushRecords(String table, Journal journal, TableQueues queues, TableFlushes flushes, Unrecorded unrecorded)
+    FlushRecords(String table, Journal journal, TableQueues queues, TableFlushes flushes,
+                 SSTableRecords sstableRecords, Unrecorded unrecorded)
     {
         this.table = table;
         this.journal = journal;
         this.queues = queues;
         this.flushes = flushes;
+        this.sstableRecords = sstableRecords;
         this.unrecorded = unrecorded;
         this.epochs = queues.epochs();
     }
@@ -103,14 +119,59 @@ final class FlushRecords implements TableQueues.GapListener
         final TimeUUID transaction;
         final long sequence;
         final List<SSTableId> sstables;
+        /** The shards that it did not wait for. */
+        final List<LeftOut> leftOut;
         /** Whether its sstables are in the table. Guarded by the records. */
         boolean isLive;
 
-        Flush(TimeUUID transaction, long sequence, List<SSTableId> sstables)
+        Flush(TimeUUID transaction, long sequence, List<SSTableId> sstables, List<LeftOut> leftOut)
         {
             this.transaction = transaction;
             this.sequence = sequence;
             this.sstables = sstables;
+            this.leftOut = leftOut;
+        }
+    }
+
+    /** A shard that a flush did not wait for. */
+    private static final class LeftOut
+    {
+        final ShardQueue queue;
+        final long epoch;
+        /** Those of the queue when the wait ended. */
+        final long truncates;
+        /** The flush, once it is recorded. */
+        Flush flush;
+        /** The changes that a commit must hold, -1 while the shard holds entries of the epoch. Used by the check. */
+        long target = -1;
+
+        LeftOut(ShardQueue queue, long epoch)
+        {
+            this.queue = queue;
+            this.epoch = epoch;
+            this.truncates = queue.startedTruncates();
+        }
+
+        /** @return whether the shard has committed every entry of the epoch that it took */
+        boolean isCommitted()
+        {
+            if (target < 0)
+            {
+                if (queue.holdsUpTo(epoch))
+                    return false;
+                target = queue.appliedChanges();
+            }
+            return queue.committedChanges() >= target;
+        }
+
+        /**
+         * Whether a commit may never hold the whole epoch: its sstables then stay pending. Read after
+         * {@link #isCommitted}, as a write that is dropped is told before it leaves the queue.
+         */
+        boolean isLost()
+        {
+            return queue.hasFailed() || queue.isClosed() || queue.missesWrites()
+                   || queue.startedTruncates() != truncates;
         }
     }
 
@@ -123,12 +184,36 @@ final class FlushRecords implements TableQueues.GapListener
     {
         if (isClosed)
             return;
+        List<LeftOut> left = leftOut.get(epoch);
+        if (left != null)
+            left.removeIf(shard -> shard.queue == queue);
+        mark(queue, epoch);
+    }
+
+    @Override
+    public synchronized void notCommitted(ShardQueue queue, long epoch)
+    {
+        if (isClosed)
+            return;
+        // its flush records it: one that is recorded already does not wait for the shards any more
+        if (mark(queue, epoch) && !isRecorded(epoch))
+            leftOut.computeIfAbsent(epoch, e -> new ArrayList<>()).add(new LeftOut(queue, epoch));
+    }
+
+    /**
+     * Guarded by this.
+     *
+     * @return whether the gap is marked
+     */
+    private boolean mark(ShardQueue queue, long epoch)
+    {
         try
         {
             markGap(queue, epoch);
             Flush flush = recorded.get(epoch);
             if (flush != null)
                 recordGaps(flush, epoch);
+            return true;
         }
         catch (Throwable t)
         {
@@ -136,6 +221,7 @@ final class FlushRecords implements TableQueues.GapListener
             failed("A gap", t);
             unrecorded.mark("A gap");
             SSTableRecords.recordUnknown(journal, queue.slice().left.getPartitioner());
+            return false;
         }
     }
 
@@ -241,7 +327,11 @@ final class FlushRecords implements TableQueues.GapListener
             for (ShardQueue queue : missing)
                 markGap(queue, epoch);
             long sequence = journal.append(new JournalRecord.Flush(transaction, epoch, known, journal.gaps(epoch)));
-            Flush flush = new Flush(transaction, sequence, ids);
+            List<LeftOut> left = leftOut.remove(epoch);
+            // when the flush did not wait at all, a shard may lack writes that came before it opened
+            Flush flush = new Flush(transaction, sequence, ids, left == null || !isWaitedFor ? List.of() : left);
+            for (LeftOut shard : flush.leftOut)
+                shard.flush = flush;
             recorded.put(epoch, flush);
             return flush;
         }
@@ -406,6 +496,7 @@ final class FlushRecords implements TableQueues.GapListener
             for (long epoch : retired)
                 journal.append(new JournalRecord.Retired(CodedValue.of(JournalRecord.RetiredKind.EPOCH), epoch));
             truncated.removeAll(retired);
+            leftOut.keySet().removeAll(retired);
         }
         for (long epoch : retired)
             flushes.epochEnded(epoch);
@@ -435,8 +526,9 @@ final class FlushRecords implements TableQueues.GapListener
             for (long epoch : confirmed)
             {
                 journal.append(new JournalRecord.Confirmed(epoch));
-                recorded.remove(epoch);
+                uncommitted.addAll(recorded.remove(epoch).leftOut);
             }
+            scheduleCheck();
             if (isAnyLeft && !isPolling)
             {
                 isPolling = true;
@@ -463,9 +555,81 @@ final class FlushRecords implements TableQueues.GapListener
         }
     }
 
+    /** Guarded by this. */
+    private void scheduleCheck()
+    {
+        if (isChecking || uncommitted.isEmpty())
+            return;
+        isChecking = true;
+        ScheduledExecutors.optionalTasks.schedule(this::check, CHECK_MILLIS, TimeUnit.MILLISECONDS);
+    }
+
+    private void check()
+    {
+        try
+        {
+            checkCommitted();
+        }
+        catch (Throwable t)
+        {
+            // the sstables stay pending, or are looked at again
+            logger.error("The commits that the flushes of {} did not wait for are not checked", table, t);
+        }
+        finally
+        {
+            synchronized (this)
+            {
+                isChecking = false;
+                if (!isClosed)
+                    scheduleCheck();
+            }
+        }
+    }
+
+    /**
+     * Ends the pending entries of the flushes for the shards that have committed since, and asks the others for the
+     * commit that is missing.
+     */
+    private void checkCommitted()
+    {
+        List<LeftOut> shards;
+        synchronized (this)
+        {
+            shards = new ArrayList<>(uncommitted);
+        }
+        List<LeftOut> done = new ArrayList<>();
+        // takes the locks of the queues: without the lock
+        for (LeftOut shard : shards)
+        {
+            boolean isCommitted = shard.isCommitted();
+            if (shard.isLost())
+            {
+                done.add(shard);
+            }
+            else if (isCommitted)
+            {
+                // what is recorded after the flush stays pending, as when the shards are about to be emptied; the
+                // order only counts for a build of every row
+                BuildRecords.Begin begun = new BuildRecords.Begin(shard.flush.sequence + 1, 0);
+                sstableRecords.built(shard.queue.slice(), false, new HashSet<>(shard.flush.sstables), begun);
+                done.add(shard);
+            }
+            else if (shard.target >= 0)
+            {
+                flushes.requestCommit(shard.queue);
+            }
+        }
+        synchronized (this)
+        {
+            uncommitted.removeAll(done);
+        }
+    }
+
     /** Nothing is written from now on, and no record is waited for. */
     synchronized void close()
     {
         isClosed = true;
+        uncommitted.clear();
+        leftOut.clear();
     }
 }

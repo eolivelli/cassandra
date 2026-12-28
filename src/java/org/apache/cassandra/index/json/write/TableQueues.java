@@ -349,6 +349,15 @@ public final class TableQueues implements AutoCloseable
          * for the two. The lock of the queue is held: takes no lock of a queue, and touches no file.
          */
         void gapMarked(ShardQueue queue, long epoch);
+
+        /**
+         * The flush of the epoch did not wait for the commit of the shard, which has no gap for the epoch so far. Told
+         * as {@link #gapMarked}.
+         */
+        default void notCommitted(ShardQueue queue, long epoch)
+        {
+            gapMarked(queue, epoch);
+        }
     }
 
     /** Before the first write is queued. */
@@ -360,6 +369,11 @@ public final class TableQueues implements AutoCloseable
     void gapMarked(ShardQueue queue, long epoch)
     {
         gapListener.gapMarked(queue, epoch);
+    }
+
+    void notCommitted(ShardQueue queue, long epoch)
+    {
+        gapListener.notCommitted(queue, epoch);
     }
 
     /**

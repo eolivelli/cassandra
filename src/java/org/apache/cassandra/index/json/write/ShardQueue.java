@@ -729,12 +729,30 @@ public final class ShardQueue
 
     /**
      * The flush of the epoch does not wait for the shard to commit what it holds of it. The record of the flush says
-     * so, and a start of the node builds the sstables of the flush for the shard. The entries stay queued: unlike after
-     * a {@linkplain #gap gap}, the open shard misses nothing.
+     * so, and a start of the node before that commit builds the sstables of the flush for the shard. The entries stay
+     * queued: unlike after a {@linkplain #gap gap}, the open shard misses nothing.
      */
     public synchronized void notCommitted(long epoch)
     {
-        table.gapMarked(this, epoch);
+        // else the listener has its gap, which says more
+        if (!gaps.contains(epoch))
+            table.notCommitted(this, epoch);
+    }
+
+    /**
+     * @return whether the shard holds an entry of an epoch above 0 and up to this one, those of {@link #waitingReads}
+     * included. Once false for an epoch whose memtable takes no write any more, it stays so
+     */
+    public synchronized boolean holdsUpTo(long epoch)
+    {
+        if (pendingEpochs.anyUpTo(epoch))
+            return true;
+        for (QueueEntry entry : waitingReads)
+        {
+            if (entry.epoch() != 0 && entry.epoch() <= epoch)
+                return true;
+        }
+        return false;
     }
 
     /**
@@ -903,7 +921,7 @@ public final class ShardQueue
      * @return whether an entry of the shard was dropped since a truncate last emptied it: true before the entry stops
      * holding {@link #visibleBefore}, and before the table counts it as dropped
      */
-    boolean missesWrites()
+    public boolean missesWrites()
     {
         return missesWrites;
     }

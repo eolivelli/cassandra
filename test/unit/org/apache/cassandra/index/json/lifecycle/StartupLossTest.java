@@ -74,6 +74,7 @@ import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.concurrent.Refs;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
@@ -129,6 +130,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     StartupLossTest.APPLY + "\")"),
+                   @BMRule(name = "the record that sstables are built",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.SSTableRecords",
+                           targetMethod = "built",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    StartupLossTest.BUILT + "\")"),
                    @BMRule(name = "shards about to be emptied",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.LiveShards",
                            targetMethod = "truncate",
@@ -144,6 +151,7 @@ public class StartupLossTest extends CQLTester
     static final String CLOSE_FILES = "close of shards";
     static final String LOSE_ROLE = "loss of the documents";
     static final String APPLY = "apply of a batch";
+    static final String BUILT = "record that sstables are built";
     static final String EMPTY = "emptying of the shards";
     private static final int ROWS = 1000;
 
@@ -616,42 +624,83 @@ public class StartupLossTest extends CQLTester
         assertBuiltAtStart();
     }
 
-    /** The shards have applied and committed what the flush did not wait for: its sstables are built all the same. */
+    /** The files are those of a crash after the shards commit what the flush did not wait for, before the record. */
+    @Test
+    public void testCrashBeforeTheRecordOfACommitThatAFlushDidNotWaitFor() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        Map<Path, Path> crashed;
+        try (Fault built = FaultPoints.stop(BUILT))
+        {
+            flushWithoutTheShards(shards, false);
+            built.awaitHit();
+            crashed = copyFiles(shards);
+        }
+        awaitNothingPending(shards);
+        index.lifecycle().closeShards(false);
+        restore(crashed);
+        assertBuiltAtStart();
+    }
+
+    /** The shards have committed what the flush did not wait for, with no other flush: nothing is built. */
     @Test
     public void testStopAfterAFlushThatDidNotWait() throws Throwable
     {
         createIndexedRows();
         LiveShards shards = index.lifecycle().shards();
         flushWithoutTheShards(shards, false);
-        awaitApplied(shards);
+        awaitNothingPending(shards);
         assertRowsOfTheFlush(shards);
         assertThat(shards.droppedEntries()).isZero();
         assertThat(index.status().failure()).isNull();
         assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
         index.lifecycle().closeShards(false);
-        assertBuiltAtStart();
+        assertNothingBuiltAtStart();
     }
 
     /**
-     * As above, but a compaction replaces the sstable before the stop: the next start does not find it, and builds the
-     * shards again.
+     * As above, but a compaction replaces the sstable before the shards have committed. It stays referenced until then.
      */
     @Test
     public void testStopAfterACompactionOfWhatAFlushDidNotWaitFor() throws Throwable
     {
         createIndexedRows();
         LiveShards shards = index.lifecycle().shards();
-        flushWithoutTheShards(shards, false);
-        awaitApplied(shards);
-        compactTable();
+        try (Fault built = FaultPoints.stop(BUILT))
+        {
+            flushWithoutTheShards(shards, false);
+            built.awaitHit();
+            compactTable();
+            assertReferenced(shards, 1);
+        }
+        awaitNothingPending(shards);
+        assertReferenced(shards, 0);
         assertRowsOfTheFlush(shards);
         assertThat(index.status().failure()).isNull();
         assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
         index.lifecycle().closeShards(false);
+        assertNothingBuiltAtStart();
+    }
+
+    private static void assertReferenced(LiveShards shards, int count)
+    {
+        try (Refs<SSTableReader> pending = shards.sstableRecords().referencePending())
+        {
+            assertThat(pending).hasSize(count);
+        }
+    }
+
+    private static void awaitNothingPending(LiveShards shards)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.pending().isEmpty());
+    }
+
+    private void assertNothingBuiltAtStart() throws Exception
+    {
         start();
-        assertThat(opened.startupRebuilds()).isEqualTo(opened.shards().size());
-        assertThat(documents(opened)).isZero();
-        build();
+        assertThat(opened.startupRebuilds()).isZero();
+        assertThat(opened.pending()).isEmpty();
         assertRowsOfTheFlush(opened);
     }
 

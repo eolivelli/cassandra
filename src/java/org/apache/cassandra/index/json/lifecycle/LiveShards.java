@@ -340,10 +340,10 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             queues = TableQueues.of(table, view, pool, journal.bootCounter(), writes.metrics());
             queues.open(shardQueues, partitioner);
             flushes = new TableFlushes(queues, NodeFlushes.node(), journal.bootCounter(), journal::durableSequence);
-            records = new FlushRecords(name, journal.journal(), queues, flushes, unrecorded);
+            sstables = new SSTableRecords(table, journal.journal(), unrecorded);
+            records = new FlushRecords(name, journal.journal(), queues, flushes, sstables, unrecorded);
             // before the first write, which a shard may drop
             queues.listenToGaps(records);
-            sstables = new SSTableRecords(table, journal.journal(), unrecorded);
             if (sstables.hasRangesToCheck())
                 // every shard that may hold a document of them has just been replaced by an empty one
                 sstables.emptied(sstables.nextSequence());

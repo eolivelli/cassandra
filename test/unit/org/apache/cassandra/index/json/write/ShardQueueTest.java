@@ -799,6 +799,32 @@ public class ShardQueueTest
     }
 
     /**
+     * A refresh entry whose flush did not wait for it, then parked for a stalled directory, no longer holds the epoch
+     * barrier, but the shard still holds a write of the epoch.
+     */
+    @Test
+    public void testParkedRefreshEntryOfAFlushedEpoch() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        fixture.table.enqueueRefresh(decorated(1), 5);
+        queue.flushing(5);
+        queue.notCommitted(5);
+        queue.flushed(5);
+        ShardQueue.Barrier drained = queue.drained(5);
+        assertThat(drained.isPassed()).isFalse();
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 100, Long.MAX_VALUE);
+        assertThat(queue.holdsUpTo(5)).isTrue();
+        // its read did not start, as for a stalled directory
+        queue.release(part, batch, batch);
+        assertThat(queue.waitingReads()).isEqualTo(1);
+        assertThat(queue.hasGap(5)).isFalse();
+        assertThat(drained.isPassed()).isTrue();
+        assertThat(queue.holdsUpTo(4)).isFalse();
+        assertThat(queue.holdsUpTo(5)).isTrue();
+    }
+
+    /**
      * A request coalesced into a refresh entry that waits for a stalled directory, which gives the entry the epoch of
      * a memtable being flushed, gives the shard a gap for that epoch, as the flush does not wait for the entry.
      */
@@ -814,6 +840,7 @@ public class ShardQueueTest
         // its read did not start, as for a stalled directory
         queue.release(part, batch, batch);
         assertThat(queue.waitingReads()).isEqualTo(1);
+        assertThat(queue.holdsUpTo(Long.MAX_VALUE)).isFalse();
         queue.flushing(5);
         assertThat(queue.hasGap(5)).isFalse();
 

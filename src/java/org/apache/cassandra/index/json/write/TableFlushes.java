@@ -475,9 +475,8 @@ public final class TableFlushes
             shard.requestCommit();
     }
 
-    /** Asks for a commit of the shard of the queue, as a flush whose entries are drained does. */
-    @VisibleForTesting
-    void requestCommit(ShardQueue queue)
+    /** Asks for a commit of the shard of the queue, as a flush whose entries are drained does. Waits for nothing. */
+    public void requestCommit(ShardQueue queue)
     {
         for (ShardFlush shard : shards)
         {
