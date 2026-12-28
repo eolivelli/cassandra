@@ -236,6 +236,14 @@ public class PathIndexesTest extends CQLTester
         }
     }
 
+    /** The status does not wait for the build of an import, whose ranges are refused until it ends. */
+    private void awaitNothingUnbuilt()
+    {
+        LiveShards shards = docs.lifecycle().shards();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.unindexedRanges() == 0 && shards.incompleteRanges() == 0);
+    }
+
     private List<Integer> sorted(String path)
     {
         return sorted(path, 2000);
@@ -612,12 +620,13 @@ public class PathIndexesTest extends CQLTester
         {
             createPathIndex("by_a", "a");
             build.awaitHit();
-            // as an import gives them, which every query waits for
+            // as an import gives them
             Set<SSTableReader> live = new HashSet<>(table.getLiveSSTables());
             table.getTracker().removeUnsafe(live);
             table.addSSTables(live, OperationType.UNKNOWN);
             awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
             assertThat(docs.lifecycle().shards().builds().isDone()).isTrue();
+            awaitNothingUnbuilt();
             assertThat(matches()).isEqualTo(ROWS);
             assertThat(status("by_a")).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
         }
@@ -893,6 +902,7 @@ public class PathIndexesTest extends CQLTester
             LiveShards shards = docs.lifecycle().shards();
             Awaitility.await().atMost(1, TimeUnit.MINUTES)
                       .until(() -> shards.builds().isDone() && documents() >= rows.size());
+            awaitNothingUnbuilt();
             assertThat(sorted("a", 5)).isEqualTo(sorted("a").subList(0, 5));
             assertSorted();
             execute("DROP INDEX " + KEYSPACE + ".by_a");

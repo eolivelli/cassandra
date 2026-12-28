@@ -692,7 +692,8 @@ public final class IndexLifecycle
     }
 
     /**
-     * Reports whether the shards hold every row of the table, after a check, an sstable added or the end of a build.
+     * Reports whether the shards hold every row of the table, but for those whose tokens the reads report, after a
+     * check, an sstable added or the end of a build.
      */
     private synchronized void reportCoverage()
     {
