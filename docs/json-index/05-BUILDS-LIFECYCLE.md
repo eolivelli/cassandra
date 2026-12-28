@@ -230,9 +230,23 @@ recorded once the table has its sstables, and needs none.
   `nodetool stop INDEX_MAINTENANCE`, which stops the builds of every table, leaves the index refusing what it refused
   during the build until `nodetool rebuild_index` or a truncate; after a restart the node builds again.
   `nodetool rebuild_index` builds the whole table and waits for the end of the build, or for its first failure; an index
-  that is built goes on answering meanwhile.
-- **Which queries are refused.** The index of a node refuses **all** its queries from the commit of a stream or an
-  import until it has built its sstables, whatever their ranges, except for the operations reported by range below:
+  that is built goes on answering meanwhile, and also when that build fails or is stopped, with the same ranges
+  reported.
+- **What builds the rows of sstables received after a failure or a stop**, and what the queries of their ranges get
+  until then:
+
+| State | Built again by | Until then |
+| :--- | :--- | :--- |
+| the build failed | itself, after `shard_rebuild_backoff`, doubled up to 1 hour, and without end. **What the table receives meanwhile waits for it too, and one sstable that cannot be read stops the builds of all the later ones**: the reason in `json_index_status` has the error. **Only a restart ends this for a broken sstable**: stop the node, run `sstablescrub` on the table or remove the files of the sstable, and start it again. The start builds the ranges of the sstable from what the table then has; a repair of the table brings back the rows that were lost. On the running node `nodetool scrub` does not help: it skips an sstable whose read has failed, and still reports success. Neither does `nodetool rebuild_index`, which reads the broken sstable again, also once the table no longer has it: it can hold the only copy of a deletion. `nodetool stop` does nothing during the wait, as no build runs | the ranges stay as reported: refused, or answered with a warning |
+| the build was stopped by the operator | **nothing by itself on this node while it runs**: `nodetool rebuild_index`, a truncate or the next start. An sstable received meanwhile is not built either | the same, the ranges of the sstables received meanwhile included |
+| a stream or an import failed once the table had its sstables, for example because their backup failed | the same three | the same |
+
+  The index is listed as built all the while, as it answers for the rest. `IncompleteRanges` and `UnindexedRanges` stay
+  over 0, and `json_index_status` has the numbers and the reason, that of the third state while no build runs
+  ([section 21](09-OPERATIONS.md)).
+- **Which queries are refused.** The index of a node refuses **all** its queries during its first build, from the commit
+  of a bootstrap until it has built the rows, and from that of a stream or an import whose record in the journal could
+  not be written. For the others it reports the ranges received, and answers for the rest:
 
 | Operation | Nodes that refuse while they build | Index queries |
 | :--- | :--- | :--- |
@@ -241,9 +255,9 @@ recorded once the table has its sstables, and needs none.
 | `decommission` | none: every node that takes a range reports it not indexed | served at `QUORUM` with RF 3 when the other replicas are up |
 | `removenode` | the same | the same |
 | `move` | the same | the same |
-| `sstableloader`, or an import on each replica | every replica of the rows | **fail at every level** |
+| `sstableloader`, or an import on each replica | none: every replica of the rows reports the ranges received, incomplete up to `large_import_percent`, not indexed above | incomplete: answered with a warning, and **the rows can be missed at every level**; not indexed: **fail at every level** for these ranges |
 | restart | the restarted node while it was refusing before the stop, or when the startup builds a shard or the index again ([section 9.3](#93-journal-and-pending-set)) | fail at `LOCAL_QUORUM` when a second replica refuses too |
-| a large repair | every replica that it writes that many rows to | fail when too few of the others are left |
+| repair | none: the replicas it writes to report the ranges received, incomplete up to `large_repair_percent`, not indexed above | incomplete: answered with a warning; not indexed: fail when too few of the other replicas are left |
 
   So restart one node at a time, and wait until every JSON index of the cluster is built before the next restart or
   topology operation.
@@ -253,27 +267,25 @@ recorded once the table has its sstables, and needs none.
   it, and `UnindexedRanges` is then 0 on each. `rebuild_marks_index_building`, which is to refuse these queries, has no
   effect yet ([section 10.6](06-READ-PATH.md)).
 - **Import, then wait for the build.** Bulk loads and imports bring the same rows to every replica, so no replica is
-  left for the queries of the ranges they touch, and with random keys these are most of the ring: also once they are
-  reported by range (below) a large import fails most queries at every level. Import when the queries can stop, one
+  left for the queries of the ranges they touch, and with random keys these are most of the ring: a large import fails
+  most queries at every level, and a small one can miss its rows, with a warning. Import when the queries can stop, one
   table at a time, and send them again once the log of every node says `Built the JSON index of` the table and
-  `nodetool compactionstats` lists no build of it.
-- **Target**, with one rule for each source. The reads take what is reported from the entries of the journal
-  (section 9.2):
+  `UnindexedRanges` and `IncompleteRanges` are 0 there.
+- **One rule for each source.** The reads take what is reported from the entries of the journal (section 9.2):
 
-| Source | Now | Target |
-| :--- | :--- | :--- |
-| bootstrap, replace | by node | by node: nearly all the ranges of the node are missing, and reporting them would only add a round to each query |
-| `nodetool rebuild` | by range | by range, however large: it does not count toward `max_unindexed_percent` |
-| `decommission`, `removenode`, `move` | by range | by range |
-| `sstableloader`, import | by node | up to `large_import_percent`: the index answers, and reports the ranges incomplete; above: by range |
-| repair | by size, on the whole table; nothing is reported below the limit | by size in each range: incomplete below `large_repair_percent`, by range above |
-| restart | as before the stop; by node when an sstable received was compacted before its build | the same |
+| Source | Reported |
+| :--- | :--- |
+| bootstrap, replace | by node: nearly all the ranges of the node are missing, and reporting them would only add a round to each query |
+| `nodetool rebuild` | by range, not indexed, however large: it does not count toward `max_unindexed_percent` |
+| `decommission`, `removenode`, `move` | by range, not indexed |
+| `sstableloader`, import | by size in each range: incomplete up to `large_import_percent`, not indexed above |
+| repair | by size in each range: incomplete up to `large_repair_percent`, not indexed above |
+| an sstable that the start finds and the journal does not know | by range, not indexed, whatever its size: its rows can be acknowledged writes |
+| restart | as before the stop; by node when an sstable received was compacted before its build |
 
-  An import goes on refusing, whatever its size, until it is reported by range: every replica can lack the same rows,
-  which a query then misses at every level, `ALL` included.
 - **What the reads take from the journal.** The tokens not indexed and incomplete are computed again at each change of
   the pending entries, before the table has the sstables of a stream, and kept ready: a query copies nothing. When the
-  record of a stream or a repair is not written, the index refuses by node until the build, as for an import.
+  record of a stream or an import is not written, the index refuses by node until the build.
   - The tokens of an entry go from the first to the last key of its sstable, both included, without the pieces of the
     ring where it has no key. They are answered for again **shard by shard**, once the rows are visible in the shard.
   - An sstable that a compaction replaces before the end of its build stays the source of its entry while a build holds
@@ -303,25 +315,23 @@ recorded once the table has its sstables, and needs none.
     that a compaction has replaced the start empties the shards that its range meets, also when a build of the whole
     table has read its rows since, and the node refuses **every** query until it has built those shards again.
   - Each query pays one more round for them, since a coordinator does not remember what was reported.
-- **The exception: a small repair** (`REPAIR`, `REGION_REPAIR`), of at most `large_repair_percent` of the keys of the
-  sstables of the table on that node, counted with the repairs before it that are not built. The index goes on
-  answering: this replica lacked those rows, or had older versions of them, before the repair too, and otherwise all the
-  replicas that one repair writes to would refuse at once. The estimate counts at least one interval of the partition
-  index for each sstable, so a repair of a table of a few hundred keys passes for large. The first failure of its build
-  ends the exception.
+- **Few rows: a small repair or import.** Their ranges are incomplete: the index goes on answering for them, with a
+  warning to the client. After a repair this replica lacked those rows, or had older versions of them, before too, and
+  otherwise all the replicas that one repair writes to would refuse at once. After an import every replica can lack the
+  same rows, which a query then misses at every level, `ALL` included: only the warning tells. A failure or a stop of
+  the build changes nothing in this (table above). The sizes are those of section 9.2.
   - At `QUORUM`, `LOCAL_QUORUM` and `ALL` the coordinator reads from every replica it asked the rows that one of them
     returned, so a row that another replica finds is not missed. A query can still miss one, until the end of the build,
     when only this replica, of those asked, has the version that matches and has not indexed it: the others hold an older
     version, or none, and return nothing, while a base read finds it.
   - **At `ONE` and `LOCAL_ONE`** a query can miss, until the end of the build, rows that a base read on this replica
-    finds, up to all those of the repair.
+    finds, up to all those received.
   - From just before the commit of each sstable until its rows are visible to the readers, the replica reports as
     incomplete the parts of the ring where the sstable has a key. The client gets a warning, at every level
     ([section 10.6](06-READ-PATH.md)).
   - A sort has no such completion. It searches the ranges on another replica, and with a warning on this one when none
     is complete ([section 10.4](06-READ-PATH.md)).
-  - A repair that fails once the table has its sstables leaves the ranges incomplete until the end of a `nodetool
-    rebuild_index`, a truncate or a restart. The log says when the first ranges become incomplete and when none is left.
+  - The gauge `IncompleteRanges` counts the ranges, and the log says when there are some and when none is left.
 
 ### 9.2 Streaming, repair, import
 
@@ -333,7 +343,8 @@ tells coordinators which ranges it lacks ([section 10.6](06-READ-PATH.md)).
 | :--- | :--- |
 | `BOOTSTRAP` (a replace included), `DECOMMISSION`, `REGION_DECOMMISSION`, `RELOCATION`, `RESTORE_REPLICA_COUNT`, `REBUILD` | **not indexed**: the node acquired the range, and a base read on it would find rows its index has never seen |
 | `REPAIR`, `REGION_REPAIR` | **by size**, limit `large_repair_percent` (default 10). Incomplete below it: the rows are few, and were missing from this replica's base table too until now. Not indexed above it: the repair is restoring lost data, after a dead disk for instance |
-| `BULK_LOAD` (`sstableloader`), `OTHER`, `nodetool import` and `refresh`, sstables the journal never saw | **by size**, limit `large_import_percent` (default 1): not indexed above it, incomplete below. These sources can bring the same rows to every replica at once |
+| `BULK_LOAD` (`sstableloader`), `OTHER`, `nodetool import` and `refresh` | **by size**, limit `large_import_percent` (default 1): not indexed above it, incomplete below. These sources can bring the same rows to every replica at once |
+| sstables that the table has at the start and the journal never saw | **not indexed**, whatever their size: nothing says where they came from, and their rows can be acknowledged writes |
 | any constant of `StreamOperation` that is not listed | **not indexed**. A test over the enum fails when a constant has no row here |
 
 - **Which ranges.** The *local ranges* of the node are those of `ColumnFamilyStore.getLocalRanges()`: the pending ranges
@@ -344,15 +355,44 @@ tells coordinators which ranges it lacks ([section 10.6](06-READ-PATH.md)).
   - For each piece, `SSTableReader.firstKeyBeyond` tells whether a key exists and where the first one is, one index
     seek. The first and last token of the file alone would not do: a streamed sstable is cut at disk boundaries only, so
     with vnodes a few repaired rows would mark most of a directory.
-- **By size.** In each piece, the keys of **all** the pending sources under the same limit, the new ones included, are
-  compared with the keys the table holds there (`estimatedKeysForRanges`). When the sum passes the limit all of them
-  become not indexed, in the record that adds the last one: a backup loaded in a hundred small imports is one large
-  import. A report is never lowered before the build.
-  - This reads the partition indexes before the stream or the import commits, so it has 1 second for each: after that, or
-    when a read fails, the new sstables are not indexed, from their first to their last token when the pieces are not
-    known. Nothing is counted when a piece is not indexed already for the same limit.
-  - The keys of an sstable count at most as many as it has partitions: the estimate alone counts whole intervals of the
-    partition index, 128 keys for a single row.
+- **By size, piece by piece.** In each piece where a new sstable has a key, the keys of **all** the pending sources
+  under the same limit, the new ones included, are compared with the keys the table holds there
+  (estimates, see below). When the sum passes the limit, all that is pending under it **in that piece** becomes not
+  indexed, in the record that adds the last one: a backup loaded in a hundred small imports is one large import. The
+  other pieces of the same sstables stay incomplete. A report is never lowered before the build.
+  - **Up to 1,024 pending keys in a piece are few**, whatever the limit. A table of 100,000 partitions on a node with
+    768 local ranges has 130 keys in a piece: without this rule one row imported would be more than 1% of them. This
+    does not apply when the pending keys pass the limit **in the whole table**: a small table that a repair restores
+    has few keys in every piece, and lacks all of them. The pieces where only the earlier ones have keys are then
+    counted again too, after those of the new ones.
+  - This reads the sstables before the stream or the import commits, so it has 1 second for each. The pieces not counted
+    by then are not indexed, except those where only earlier sstables have keys and that were counted when the limit of
+    the table was passed already: they keep their report. When a read fails no piece of the new sstables is indexed;
+    while the pieces are not known, what is between the first and the last token of each. A piece that is not indexed
+    already for the same limit is not counted: what is added there is not indexed. Neither is one between the first and
+    the last token of a pending sstable that cannot be read any more, as a compaction has replaced it and it was too
+    large to be kept.
+  - The percentages come from **estimates**, of which none counts more keys than the sstable has partitions. For a
+    pending sstable the higher of two counts, or its number of partitions when all its keys are in one piece:
+    - *by bytes* (`estimatedKeysForRanges`). With BIG sstables it counts whole intervals of the partition index, so it
+      is too high, by 128 keys for a single row. With BTI ones it is the size of the piece divided by the mean size of a
+      partition: too low, without a limit, where the partitions are smaller than elsewhere, and too high where they are
+      larger;
+    - *by tokens*: the partitions of the sstable, shared out among the pieces where it has keys by the tokens of each.
+      The size of the partitions does not matter, and for keys spread evenly the error is that of a sample, about 3% for
+      1,000 keys. It is too low where the keys are denser than in its other pieces, as when a repair streams most rows
+      of a small part of one piece and a few of all of another; and too high where they are sparser, or when some shards
+      have built theirs already.
+
+    So **the error that is left has no strict bound**. Where one of the two is too high, the range is reported not
+    indexed and costs answers only. A range that lacks many of its keys is reported incomplete when both are too low,
+    that is, when its keys are both denser and smaller than elsewhere in the same sstables. The other sstables of the
+    table count by bytes alone: large partitions in the piece raise their count, and so lower the share of what is
+    pending. A key counts once for each sstable that has it, so versions not compacted yet lower that share too.
+  - That keys are few is never an estimate: when the sstables with a key in the piece have more than 1,024 partitions in
+    all, their keys there are read one by one, up to the 1,025th. With BIG sstables this reads the partition index. With
+    BTI ones each key comes from the data file: about 1 µs from the cache, but with partitions larger than a chunk and a
+    cold cache **a read of the disk for each key**, so the time can be over before the count.
 - **Order.** Builds take the entries of the local ranges first. When `nodetool cleanup` has finished, the pending set is
   cut to the ranges that are kept ([section 8.3](04-WRITE-PATH.md)): data that was given away is not built, and does not
   hold up the next ownership change.
@@ -530,7 +570,7 @@ happens when a record cannot be made durable.
 | `shard-failed` | shard, reason, whether its files are corrupt, attempts: the new count (below) | note | [section 6.6](04-WRITE-PATH.md) |
 | `shard-reopened` | shard. It keeps the attempts | note | a failed shard serves again from its last commit ([section 6.6](04-WRITE-PATH.md)) |
 | `flush` | transaction id, epoch, identities of the sstables (possibly none), a list of gaps, one per target: target, token ranges | note | before the flush transaction commits |
-| `add` | transaction id (a new one for an import, which has no transaction), cause; per sstable, once: identity, ranges, report; the pending sources whose report becomes not indexed. The entries apply to every generation, and to every shard being built whose slice they meet | note | before a stream transaction commits; before imported sstables become live |
+| `add` | transaction id (a new one for an import, which has no transaction), cause; per sstable, once: identity, ranges, report; the ranges in which all that is pending for the cause, these sstables included, becomes not indexed. The entries apply to every generation, and to every shard being built whose slice they meet | note | before a stream transaction commits; before imported sstables become live |
 | `replace` | transaction id, ids of the inputs, identities of the outputs (possibly none) | note | before the transaction of a compaction or another rewrite commits |
 | `drop` | transaction id, ids, pending entries added | note | before sstables are dropped without a rewrite. Outside a truncate and a drop of the table (an unreadable directory) their token ranges get a checked range entry, incomplete, which is built once the sstables have left the tracker or the drop has failed. That of a truncate holds a plain entry over the whole ring, *not indexed*, cause *truncate* ([section 12](05-BUILDS-LIFECYCLE.md)) |
 | `abort` | transaction id | lazy | the transaction failed after its record. The entries that name its new sstables are removed; those of a `drop` stay |
@@ -734,7 +774,7 @@ Tokens, ranges and sstable ids are not values [v]: they take no length, and no f
 | `shard-failed` | 6 | shard id, reason (string), corrupt (boolean), attempts |
 | `shard-reopened` | 7 | shard id |
 | `flush` | 8 | transaction id, part (number: part × 2, + 1 when more follow), epoch, sstables (list of known sstables [v]), gaps (list of [v]) |
-| `add` | 9 | transaction id, part (number: part × 2, + 1 when more follow), cause (code), sstables (list of added sstables [v]), sources not indexed (list of sstable ids) |
+| `add` | 9 | transaction id, part (number: part × 2, + 1 when more follow), cause (code), sstables (list of added sstables [v]), ranges not indexed (list of ranges) |
 | `replace` | 10 | transaction id, part (number: part × 2, + 1 when more follow), inputs (list of sstable ids), outputs (list of known sstables [v]) |
 | `drop` | 11 | transaction id, part (number: part × 2, + 1 when more follow), ids (list of sstable ids), pending entries added (list of [v]) |
 | `abort` | 12 | transaction id |
