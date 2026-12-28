@@ -351,6 +351,20 @@ never creates a hint.
   may fail or stop**: with two gone, index queries fail at `LOCAL_QUORUM` too. From then on the writes are refused as
   soon as one of the two is over the mark. Its base table stays complete, and nothing is hinted. **With RF 2 one slow
   replica is enough**: once its index has failed, index queries fail at `LOCAL_QUORUM`, which needs both.
+- **Limit: under a load that saturates the nodes, a healthy replica can fail too, and with it the index queries at
+  `LOCAL_QUORUM`.** One replica over the mark does not close admission, and its ceiling is compared with an estimate,
+  which can triple in 2 seconds while the queue stays as long as it was. Measured with RF 3, on three nodes of 4 CPUs
+  each on one machine that other work kept busy, documents of 4 KB, 64 clients at `LOCAL_QUORUM`, 10 minutes:
+  - with three equal nodes, the index of one of them failed after 26 seconds. The two others served until the end;
+  - with one node cut to 1 CPU after a minute, the index of that node had failed before, after 22 seconds, and the one
+    of a healthy node failed after 7 minutes, while its queue was getting shorter. From then on every index query
+    failed at `LOCAL_QUORUM`, until `nodetool rebuild_index` had built one of the two again, in 5 minutes for 1 million
+    documents.
+
+  In both runs about 6 writes of 10 were refused, none that was acknowledged was lost, and no count was wrong. In the
+  first one 22 of 57 queries with `"refresh": "wait_for"` failed, as the writes before them were not visible after
+  `refresh_max_interval_ms`. A client is to keep its rate under the one at which `WritesRefusedByCoordinator` grows for
+  long.
 - **A coordinator of another datacenter** counts the replicas of its own only. It never refuses a write for the
   replicas here, which take it up to their ceiling as any other: a datacenter that receives its load from another one
   is not protected by admission.
