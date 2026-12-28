@@ -360,11 +360,11 @@ tells coordinators which ranges it lacks ([section 10.6](06-READ-PATH.md)).
   (estimates, see below). When the sum passes the limit, all that is pending under it **in that piece** becomes not
   indexed, in the record that adds the last one: a backup loaded in a hundred small imports is one large import. The
   other pieces of the same sstables stay incomplete. A report is never lowered before the build.
-  - **Up to 1,024 pending keys in a piece are few**, whatever the limit. A table of 100,000 partitions on a node with 768
-    local ranges has 130 keys in a piece: without this rule one row imported would be more than 1% of them. This does not
-    apply when the pending keys pass the limit **in the whole table**: a small table that a repair restores has few keys
-    in every piece, and lacks all of them. The pieces where only the earlier ones have keys are then counted again too,
-    after those of the new ones.
+  - **Up to 1,024 pending keys in a piece are few**, whatever the limit. A table of 100,000 partitions on a node with
+    768 local ranges has 130 keys in a piece: without this rule one row imported would be more than 1% of them. This
+    does not apply when the pending keys pass the limit **in the whole table**: a small table that a repair restores
+    has few keys in every piece, and lacks all of them. The pieces where only the earlier ones have keys are then
+    counted again too, after those of the new ones.
   - This reads the sstables before the stream or the import commits, so it has 1 second for each. The pieces not counted
     by then are not indexed, except those where only earlier sstables have keys and that were counted when the limit of
     the table was passed already: they keep their report. When a read fails no piece of the new sstables is indexed;

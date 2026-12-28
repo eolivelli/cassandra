@@ -1913,8 +1913,8 @@ transparent_data_encryption_options:
   # build_window_bytes: 2147483648
   ## Longest time a first bootstrap waits for its index before the node joins; 0s is no wait.
   # bootstrap_index_wait: 0s
-  ## Percentage of keys added by imports, or by repairs, above which a range is not indexed until it is built. Up to 1024
-  ## keys never make it so, unless those added are above the percentage in the whole table.
+  ## Percentage of keys added by imports, or by repairs, above which a range is not indexed until it is built. Up to
+  ## 1024 keys never make it so, unless those added are above the percentage in the whole table.
   # large_import_percent: 1
   # large_repair_percent: 10
   # purge_interval: 10m

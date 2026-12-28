@@ -553,7 +553,8 @@ public class JournalRecordsTest
     }
 
     /**
-     * The sstable ids that development builds wrote in an {@code add}, where the ranges are now, are not read as ranges.
+     * The sstable ids that development builds wrote in an {@code add}, where the ranges are now, are not read as
+     * ranges.
      */
     @Test
     public void testSSTableIdsInsteadOfRanges()
@@ -563,16 +564,16 @@ public class JournalRecordsTest
         {
             for (int count : new int[]{ 1, 2, 100 })
             {
-                ByteBuffer empty = RecordSerializer.serialize(new JournalRecord.Add(TRANSACTION,
-                                                                                    CodedValue.of(PendingEntry.Cause.IMPORT),
-                                                                                    List.of(), List.of()));
+                CodedValue<PendingEntry.Cause> cause = CodedValue.of(PendingEntry.Cause.IMPORT);
+                JournalRecord noRanges = new JournalRecord.Add(TRANSACTION, cause, List.of(), List.of());
+                ByteBuffer empty = RecordSerializer.serialize(noRanges);
                 // a drop ends with its ids and no entry: its bytes from the count of the ids on, without the last count
-                ByteBuffer drop = RecordSerializer.serialize(new JournalRecord.Drop(TRANSACTION, Collections.nCopies(count, id),
-                                                                                    List.of()));
+                JournalRecord ofIds = new JournalRecord.Drop(TRANSACTION, Collections.nCopies(count, id), List.of());
+                ByteBuffer drop = RecordSerializer.serialize(ofIds);
                 byte[] ids = Arrays.copyOfRange(ByteBufferUtil.getArray(drop), 17, drop.remaining() - 1);
                 byte[] add = concat(Arrays.copyOf(ByteBufferUtil.getArray(empty), empty.remaining() - 1), ids);
-                assertThatThrownBy(() -> RecordSerializer.deserialize(JournalRecord.Type.ADD.code(), ByteBuffer.wrap(add),
-                                                                      PARTITIONER))
+                assertThatThrownBy(() -> RecordSerializer.deserialize(JournalRecord.Type.ADD.code(),
+                                                                      ByteBuffer.wrap(add), PARTITIONER))
                 .as("%d times %s", count, id)
                 .isInstanceOf(MalformedRecordException.class);
             }
