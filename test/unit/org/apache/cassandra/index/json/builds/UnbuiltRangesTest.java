@@ -127,6 +127,11 @@ public class UnbuiltRangesTest
         ranges.set(intervals(5, 15), TokenIntervals.NONE);
         assertThat(ranges.tokens().notIndexed()).isEqualTo(intervals(1, 15, 21, 30));
         assertThat(ranges.unbuilt().notIndexed()).isEqualTo(intervals(5, 15));
+        // received rows outside the slices stay apart
+        ranges.set(intervals(5, 15), intervals(40, 50));
+        assertThat(ranges.tokens().notIndexed()).isEqualTo(intervals(1, 15, 21, 30));
+        assertThat(ranges.tokens().incomplete()).isEqualTo(intervals(40, 50));
+        ranges.set(intervals(5, 15), TokenIntervals.NONE);
         ranges.setLossy(range(0, 10), false);
         assertThat(ranges.tokens().notIndexed()).isEqualTo(intervals(5, 15, 21, 30));
         ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);

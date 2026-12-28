@@ -16,10 +16,14 @@
 
 package org.apache.cassandra.index.json.write;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
 
 /**
- * Lets the tests of other packages ask for the refresh of a key, as a write that did not read its row does.
+ * What the tests of other packages do to the queues of a table.
  */
 public final class TableQueuesAccess
 {
@@ -27,8 +31,23 @@ public final class TableQueuesAccess
     {
     }
 
+    /** Asks for the refresh of a key, as a write that did not read its row does. */
     public static void refresh(TableQueues queues, DecoratedKey key, long epoch)
     {
         queues.enqueueRefresh(key, epoch);
+    }
+
+    /**
+     * Takes the room of the queued writes, for writes like this one that never come.
+     *
+     * @return gives the room back
+     */
+    public static Runnable takeRoom(TableQueues queues, PartitionUpdate update)
+    {
+        List<PreparedEntry> prepared = new ArrayList<>();
+        do
+            prepared.add(queues.prepare(update));
+        while (prepared.get(prepared.size() - 1).isReserved());
+        return () -> prepared.forEach(PreparedEntry::writeContextClosed);
     }
 }

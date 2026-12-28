@@ -74,16 +74,25 @@ public final class UnbuiltRanges
     }
 
     /**
+     * Logs when the first tokens of a kind come and when the last ones go. Without the lock, which a write can wait
+     * for.
+     *
      * @param notIndexed for which rows may be missing
      * @param ofFew for which few rows may be missing; they may have tokens of the others
      */
-    public synchronized void set(TokenIntervals notIndexed, TokenIntervals ofFew)
+    public void set(TokenIntervals notIndexed, TokenIntervals ofFew)
     {
-        boolean refused = !unbuilt.notIndexed().intervals().isEmpty();
-        boolean missed = !unbuilt.incomplete().intervals().isEmpty();
-        unbuilt = new UnbuiltTokens(notIndexed, ofFew);
-        updateTokens();
-        TokenIntervals incomplete = unbuilt.incomplete();
+        boolean refused;
+        boolean missed;
+        TokenIntervals incomplete;
+        synchronized (this)
+        {
+            refused = !unbuilt.notIndexed().intervals().isEmpty();
+            missed = !unbuilt.incomplete().intervals().isEmpty();
+            unbuilt = new UnbuiltTokens(notIndexed, ofFew);
+            updateTokens();
+            incomplete = unbuilt.incomplete();
+        }
         if (notIndexed.intervals().isEmpty() == refused)
             logger.info(refused ? "The JSON index of {} refuses no token range any more"
                                 : "The JSON index of {} lacks rows of {} token ranges and refuses their queries " +

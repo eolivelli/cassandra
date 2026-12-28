@@ -1022,6 +1022,7 @@ final class SSTableRecords implements BuildRecords
                 unread.add(new Unread(entry.entry(), inTableSince.get(entry.replaces().get(0))));
         }
         inTableSince.keySet().retainAll(pending);
+        // to keep the set small: nothing looks for an sstable that no entry tells of
         gapsLeft.retainAll(pending);
         if (isReportStale)
             report();

@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.google.common.base.Strings;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -53,10 +54,12 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.WriteOptions;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.engine.QueryDescription;
@@ -639,6 +642,111 @@ public class StartupLossTest extends CQLTester
         assertRowsOfHalf(opened);
     }
 
+    /** A shard whose table has no room for a write, or that drops it at the ceiling, reports its slice. */
+    @Test
+    public void testSliceOfAShardThatDropsTheWriteThatComes() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        TableQueues queues = shards.queues();
+        ShardQueue lossy = queues.queues().get(0);
+        TokenIntervals slice = UnbuiltRanges.tokensOf(List.of(lossy.slice()));
+
+        lossy.setLiveWaitFloor(25, TimeUnit.SECONDS);
+        insertInto(lossy, ROWS);
+        lossy.setLiveWaitFloor(0, TimeUnit.SECONDS);
+        assertThat(queues.droppedOverCeiling()).isEqualTo(1);
+        assertThat(shards.unbuilt().notIndexed()).as("at the ceiling").isEqualTo(slice);
+
+        ShardQueue full = queues.queues().get(1);
+        PartitionUpdate large = new RowUpdateBuilder(currentTableMetadata(), 1, 1)
+                                .add("doc", Strings.repeat("x", 1 << 20)).buildUpdate();
+        Runnable giveBack = TableQueuesAccess.takeRoom(queues, large);
+        try
+        {
+            insertInto(full, 2 * ROWS, "{\"a\":\"" + Strings.repeat("x", 1 << 20) + "\"}");
+        }
+        finally
+        {
+            giveBack.run();
+        }
+        assertThat(queues.droppedEntries()).isEqualTo(2);
+        assertThat(queues.failure()).contains("1 of them because the table had no room left");
+        assertThat(shards.unbuilt().notIndexed())
+            .as("without room").isEqualTo(TokenIntervals.union(slice, UnbuiltRanges.tokensOf(List.of(full.slice()))));
+    }
+
+    /** A gap that comes after the writes of its memtable were queued drops them: the slice is reported. */
+    @Test
+    public void testSliceOfAShardThatDropsQueuedWrites() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        ShardQueue lossy = shards.queues().queues().get(0);
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            insertInto(lossy, ROWS);
+            apply.awaitHit();
+            insertInto(lossy, 2 * ROWS);
+            assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
+            lossy.gap(shards.queues().epochOf(getCurrentColumnFamilyStore().getTracker().getView()
+                                                                           .getCurrentMemtable()));
+        }
+        assertThat(shards.queues().droppedEntries()).isEqualTo(1);
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(UnbuiltRanges.tokensOf(List.of(lossy.slice())));
+    }
+
+    /** What an import brought to another shard is reported beside the slice of the dropped writes, not in its place. */
+    @Test
+    public void testImportBesideTheSliceOfDroppedWrites() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        ShardQueue lossy = shards.queues().queues().get(0);
+        TokenIntervals slice = UnbuiltRanges.tokensOf(List.of(lossy.slice()));
+        int key = keyOf(shards.queues().queues().get(1), 5000);
+        SSTableReader imported = add(key, key + 1);
+        SSTableRecords records = shards.sstableRecords();
+        records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.UNKNOWN, StreamOperation.BULK_LOAD,
+                           List.of(), List.of(imported));
+        records.added(List.of(imported), false);
+        long token = tokenOf(key);
+        TokenIntervals ofImport = TokenIntervals.of(List.of(new TokenIntervals.Interval(token, token)));
+        assertThat(shards.unbuilt().incomplete()).isEqualTo(ofImport);
+
+        startAfterAGap(lossy, slice);
+        assertThat(opened.unbuilt().notIndexed()).isEqualTo(slice);
+        assertThat(opened.unbuilt().incomplete()).isEqualTo(ofImport);
+        build();
+        assertThat(opened.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
+        assertThat(opened.unbuilt().incomplete()).isEqualTo(TokenIntervals.NONE);
+        assertThat(documents(opened)).isEqualTo(ROWS + 1);
+    }
+
+    private long tokenOf(int key)
+    {
+        return getCurrentColumnFamilyStore().decorateKey(Int32Type.instance.decompose(key)).getToken().getLongValue();
+    }
+
+    /** @return the first key of the shard from this one on */
+    private int keyOf(ShardQueue queue, int from)
+    {
+        int key = from;
+        while (!queue.slice().contains(new LongToken(tokenOf(key))))
+            key++;
+        return key;
+    }
+
+    private void insertInto(ShardQueue queue, int from) throws Throwable
+    {
+        insertInto(queue, from, "{}");
+    }
+
+    private void insertInto(ShardQueue queue, int from, String document) throws Throwable
+    {
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", keyOf(queue, from), document);
+    }
+
     /** Nothing builds the sstable of the gap before a compaction replaces it: its rows are still reported. */
     @Test
     public void testSliceOfAGapWhoseSSTableIsCompactedAfterTheStart() throws Throwable
@@ -670,8 +778,7 @@ public class StartupLossTest extends CQLTester
             assertThat(TokenIntervals.difference(reported, slice)).isEqualTo(TokenIntervals.NONE);
             for (int key = ROWS; key < ROWS + 10; key++)
             {
-                long token = getCurrentColumnFamilyStore().decorateKey(Int32Type.instance.decompose(key)).getToken()
-                                                          .getLongValue();
+                long token = tokenOf(key);
                 TokenIntervals one = TokenIntervals.of(List.of(new TokenIntervals.Interval(token, token)));
                 assertThat(TokenIntervals.intersection(one, reported))
                     .isEqualTo(TokenIntervals.intersection(one, slice));
