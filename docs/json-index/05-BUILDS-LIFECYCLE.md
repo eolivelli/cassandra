@@ -218,7 +218,7 @@ checked entries of before. A truncate empties the shards too. The same rebuild i
 went on without its record (an error, not a slow journal): the pending set may then lack what the shards lack, so the
 index answers no query until it, or until a restart, which does the same. It is needed too after the shards have dropped
 writes ([section 6.5](04-WRITE-PATH.md)), which makes the index fail; a restart then builds only the sstables of the
-gaps, and serves the other shards meanwhile. A stream or an import whose hook failed is
+gaps, and meanwhile refuses only the token slices of the shards that have one. A stream or an import whose hook failed is
 recorded once the table has its sstables, and needs none.
 
 - **Cost.** A scan selects the sstables that meet the slice of its shard and references them until it ends, so those
