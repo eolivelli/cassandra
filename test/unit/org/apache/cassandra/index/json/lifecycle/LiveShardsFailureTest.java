@@ -1607,7 +1607,10 @@ public class LiveShardsFailureTest extends CQLTester
         try (Fault read = FaultPoints.stop(BUILD_ROW))
         {
             add(StreamOperation.DECOMMISSION, sstables);
-            read.awaitHit();
+            // a scan that starts after the stop can end before the others see it
+            assertThat(index.lifecycle().shards().shards()).hasSize(2);
+            assertThat(DatabaseDescriptor.getRawConfig().json_index.build_threads).isGreaterThan(1);
+            read.awaitHits(2);
             CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
         }
         awaitEndOfBuilds();
