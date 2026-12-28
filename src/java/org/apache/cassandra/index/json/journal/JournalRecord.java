@@ -746,16 +746,17 @@ public abstract class JournalRecord extends JournalValue
     {
         private final CodedValue<PendingEntry.Cause> cause;
         private final List<AddedSSTable> sstables;
-        private final List<SSTableId> notIndexed;
+        private final List<Range<Token>> notIndexed;
 
         /**
          * @param transaction a new one for an import, which has no transaction
-         * @param notIndexed the pending sources whose report becomes not indexed
+         * @param notIndexed the ranges where all that is pending for the cause, these sstables included, becomes
+         * reported as not indexed
          */
         public Add(TimeUUID transaction,
                    CodedValue<PendingEntry.Cause> cause,
                    List<AddedSSTable> sstables,
-                   List<SSTableId> notIndexed)
+                   List<Range<Token>> notIndexed)
         {
             this(transaction, 0, false, cause, sstables, notIndexed);
         }
@@ -769,7 +770,7 @@ public abstract class JournalRecord extends JournalValue
             boolean hasMore,
             CodedValue<PendingEntry.Cause> cause,
             List<AddedSSTable> sstables,
-            List<SSTableId> notIndexed)
+            List<Range<Token>> notIndexed)
         {
             super(transaction, part, hasMore);
             this.cause = Objects.requireNonNull(cause);
@@ -805,7 +806,7 @@ public abstract class JournalRecord extends JournalValue
             return sstables;
         }
 
-        public List<SSTableId> notIndexed()
+        public List<Range<Token>> notIndexed()
         {
             return notIndexed;
         }

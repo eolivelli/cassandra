@@ -76,7 +76,7 @@ public class TransactionPartsTest
         List<AddedSSTable> sstables = new ArrayList<>();
         for (KnownSSTable sstable : known(0, 900))
             sstables.add(new AddedSSTable(sstable, ranges(48), c(PendingEntry.Report.NOT_INDEXED)));
-        assertReadBack(new JournalRecord.Add(TRANSACTION, c(PendingEntry.Cause.BOOTSTRAP), sstables, uuids(100, 10)));
+        assertReadBack(new JournalRecord.Add(TRANSACTION, c(PendingEntry.Cause.BOOTSTRAP), sstables, ranges(10)));
     }
 
     /**
@@ -134,7 +134,7 @@ public class TransactionPartsTest
 
         List<AddedSSTable> sstables = List.of(added(0, 10), added(1, 100_000), added(2, 10));
         JournalRecord.Add add = new JournalRecord.Add(TRANSACTION, c(PendingEntry.Cause.REPAIR), sstables,
-                                                      uuids(50, 2));
+                                                      ranges(2));
         parts = assertReadBack(add);
         holding = 0;
         for (JournalRecord.TransactionRecord part : parts)

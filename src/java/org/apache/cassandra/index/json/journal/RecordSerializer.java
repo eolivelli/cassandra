@@ -57,6 +57,7 @@ final class RecordSerializer
     private static final PayloadOutput.Fields<PendingEntry> ENTRY_VALUE =
         (v, w) -> w.writeValue(v, RecordSerializer::writeEntry);
     private static final PayloadOutput.Fields<SSTableId> ID = (v, w) -> w.writeSSTableId(v);
+    private static final PayloadOutput.Fields<Range<Token>> RANGE = (v, w) -> w.writeRange(v);
 
     /** Makes a part of a transaction from its number, whether more follow, and a part of each of its two lists. */
     private interface PartFactory<A, B>
@@ -101,12 +102,12 @@ final class RecordSerializer
                 case ADD:
                 {
                     JournalRecord.Add add = (JournalRecord.Add) record;
-                    Packer<AddedSSTable, SSTableId> packer = new Packer<>(maxBytes, (part, more, a, b) ->
+                    Packer<AddedSSTable, Range<Token>> packer = new Packer<>(maxBytes, (part, more, a, b) ->
                         new JournalRecord.Add(add.transaction(), part, more, add.cause(), a, b));
                     for (AddedSSTable sstable : add.sstables())
                         packer.add(sstable, ADDED_VALUE, TransactionParts.ADDED, true);
-                    for (SSTableId id : add.notIndexed())
-                        packer.add(id, ID, null, false);
+                    for (Range<Token> range : add.notIndexed())
+                        packer.add(range, RANGE, null, false);
                     return packer.finish();
                 }
                 case REPLACE:
@@ -404,7 +405,7 @@ final class RecordSerializer
                 writePart(add, out);
                 out.writeCoded(add.cause());
                 out.writeList(add.sstables(), ADDED_VALUE);
-                out.writeList(add.notIndexed(), ID);
+                out.writeList(add.notIndexed(), RANGE);
                 break;
             }
             case REPLACE:
@@ -535,7 +536,7 @@ final class RecordSerializer
                                              (part & 1) == 1,
                                              in.readCoded(PendingEntry.Cause.class),
                                              readList(in, VALUE_BYTES, i -> readAddedSSTable(i.readValue())),
-                                             readList(in, ID_BYTES, PayloadInput::readSSTableId));
+                                             readList(in, RANGE_BYTES, PayloadInput::readRange));
             }
             case REPLACE:
             {

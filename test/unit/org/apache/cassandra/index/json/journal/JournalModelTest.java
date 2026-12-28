@@ -223,8 +223,8 @@ public class JournalModelTest
             }
         });
         SCENARIOS.put(Defect.NOT_INDEXED_IGNORED, model -> {
-            // until an add says that a pending source is not indexed
-            for (int i = 0; i < 20 && model.counts().getOrDefault("adds with sources not indexed", 0) == 0; i++)
+            // some of these say that what is pending is not indexed
+            for (int i = 0; i < 40; i++)
             {
                 assertTrue(model.streamBegin(0, 2, 1));
                 assertTrue(model.streamEnd(true));

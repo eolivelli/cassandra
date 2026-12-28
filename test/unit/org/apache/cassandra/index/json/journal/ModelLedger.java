@@ -546,18 +546,7 @@ final class ModelLedger
                     add(target, key, ModelTokens.and(ModelTokens.points(added.ranges()), slice(target)), sequence,
                         wallClock);
             }
-            // the sources it names become not indexed, in every target
-            for (Map<Key, List<Lack>> keys : pending.values())
-            {
-                for (Key key : new ArrayList<>(keys.keySet()))
-                {
-                    if (key.source() == null || !add.notIndexed().contains(key.source())
-                        || key.report == PendingEntry.Report.NOT_INDEXED)
-                        continue;
-                    for (Lack lack : keys.remove(key))
-                        add(keys, key.withReport(PendingEntry.Report.NOT_INDEXED), lack);
-                }
-            }
+            notIndexed(add);
         }
         else if (record instanceof JournalRecord.Replace)
         {
@@ -696,6 +685,7 @@ final class ModelLedger
                 JournalRecord.Add add = (JournalRecord.Add) record;
                 for (AddedSSTable added : add.sstables())
                     checkSpan(added.sstable(), add.cause().known(), added.report().known(), sequence);
+                notIndexed(add);
             }
         }
     }
@@ -869,6 +859,35 @@ final class ModelLedger
         for (int p = 0; p < POINTS; p++)
             lack.sequences[p] = Math.max(lack.sequences[p], added.sequences[p]);
         lack.since = Math.min(lack.since, added.since);
+    }
+
+    /**
+     * What is pending for the cause of the record becomes not indexed at the points that it says, in every target.
+     */
+    private void notIndexed(JournalRecord.Add add)
+    {
+        BitSet points = ModelTokens.points(add.notIndexed());
+        for (Target target : new ArrayList<>(pending.keySet()))
+        {
+            Map<Key, List<Lack>> keys = pending.get(target);
+            for (Key key : new ArrayList<>(keys.keySet()))
+            {
+                if (key.cause != add.cause().known() || key.report == PendingEntry.Report.NOT_INDEXED)
+                    continue;
+                for (Lack lack : keys.get(key))
+                {
+                    Lack moved = new Lack(new long[POINTS], lack.since);
+                    for (int p = points.nextSetBit(0); p >= 0; p = points.nextSetBit(p + 1))
+                    {
+                        moved.sequences[p] = lack.sequences[p];
+                        lack.sequences[p] = 0;
+                    }
+                    if (!moved.isEmpty())
+                        add(keys, key.withReport(PendingEntry.Report.NOT_INDEXED), moved);
+                }
+            }
+            removeEmpty(target);
+        }
     }
 
     private void removeEmpty(Target target)

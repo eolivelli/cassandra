@@ -288,12 +288,7 @@ final class ReferenceState implements ModelState
                                                                            : added.report().known());
                 }
             }
-            for (Entry entry : pending)
-            {
-                if (entry.source != null && add.notIndexed().contains(entry.source)
-                    && !has(JournalModel.Defect.NOT_INDEXED_IGNORED))
-                    entry.report = CodedValue.of(PendingEntry.Report.NOT_INDEXED);
-            }
+            notIndexed(add);
         }
         else if (record instanceof JournalRecord.Replace)
         {
@@ -667,6 +662,7 @@ final class ReferenceState implements ModelState
                 JournalRecord.Add add = (JournalRecord.Add) transaction.record;
                 for (AddedSSTable added : add.sstables())
                     checkSpan(added.sstable(), add.cause().known(), added.report().known());
+                notIndexed(add);
             }
         }
         isResolving = false;
@@ -1008,6 +1004,32 @@ final class ReferenceState implements ModelState
     }
 
     /**
+     * What is pending for the cause of the record becomes not indexed at the points that it says.
+     */
+    private void notIndexed(JournalRecord.Add add)
+    {
+        if (has(JournalModel.Defect.NOT_INDEXED_IGNORED))
+            return;
+        BitSet points = ModelTokens.points(add.notIndexed());
+        for (Entry entry : new ArrayList<>(pending))
+        {
+            if (entry.cause.code() != add.cause().code() || entry.report.is(PendingEntry.Report.NOT_INDEXED))
+                continue;
+            long[] moved = new long[POINTS];
+            for (int p = points.nextSetBit(0); p >= 0; p = points.nextSetBit(p + 1))
+            {
+                moved[p] = entry.sequences[p];
+                entry.sequences[p] = 0;
+            }
+            Entry notIndexed = new Entry(entry.target, moved, entry.source, entry.mode, entry.cause,
+                                         CodedValue.of(PendingEntry.Report.NOT_INDEXED), entry.since);
+            if (!notIndexed.isEmpty())
+                addEntry(notIndexed);
+        }
+        pending.removeIf(Entry::isEmpty);
+    }
+
+    /**
      * Adds an entry; it joins one of the same target, source or mode, cause and report.
      */
     private void addEntry(Entry added)
@@ -1231,7 +1253,7 @@ final class ReferenceState implements ModelState
         @Nullable
         final CodedValue<PendingEntry.Mode> mode;
         final CodedValue<PendingEntry.Cause> cause;
-        CodedValue<PendingEntry.Report> report;
+        final CodedValue<PendingEntry.Report> report;
         long since;
 
         Entry(PendingEntry entry, long[] sequences)

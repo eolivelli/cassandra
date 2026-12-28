@@ -495,24 +495,11 @@ final class SSTableRecords implements BuildRecords
         synchronized (receiving)
         {
             PendingEntry.Report report = PendingEntry.Report.NOT_INDEXED;
-            List<SSTableId> notIndexed = new ArrayList<>();
+            List<Range<Token>> notIndexed = List.of();
             if (kind.isBySize)
             {
-                List<PendingEntry> before = pendingFor(kind);
-                if (withKeys == null || isLargeNow(kind, withKeys, before, isExpired))
-                {
-                    Set<SSTableId> sources = new HashSet<>();
-                    for (PendingEntry entry : before)
-                    {
-                        if (!entry.report().is(PendingEntry.Report.NOT_INDEXED))
-                            sources.add(entry.source());
-                    }
-                    notIndexed.addAll(sources);
-                }
-                else
-                {
-                    report = PendingEntry.Report.INCOMPLETE;
-                }
+                report = PendingEntry.Report.INCOMPLETE;
+                notIndexed = withKeys == null ? wholeOf(received) : largeNow(kind, withKeys, isExpired);
             }
             synchronized (this)
             {
@@ -530,7 +517,7 @@ final class SSTableRecords implements BuildRecords
                     added.add(new AddedSSTable(SSTableIdentity.of(sstable), ranges, CodedValue.of(report)));
                 }
                 long sequence = journal.append(new JournalRecord.Add(transaction, CodedValue.of(kind.cause), added,
-                                                                     notIndexed));
+                                                                     Range.normalize(notIndexed)));
                 for (SSTableReader sstable : present)
                     arriving.put(sstable.descriptor.id, sstable);
                 reportAdded(kind.cause, added);
@@ -612,44 +599,60 @@ final class SSTableRecords implements BuildRecords
         return entries;
     }
 
-    /** @return as {@link #isLarge}, and true when it cannot be known in time */
-    private boolean isLargeNow(ReceivedSSTables.Kind kind, Map<SSTableReader, List<Range<Token>>> received,
-                               List<PendingEntry> before, BooleanSupplier isExpired)
+    /** @return as {@link #large}, and all the pieces of the sstables received when their keys cannot be counted */
+    private List<Range<Token>> largeNow(ReceivedSSTables.Kind kind, Map<SSTableReader, List<Range<Token>>> received,
+                                        BooleanSupplier isExpired)
     {
+        Set<Range<Token>> withKeys = new HashSet<>();
+        for (List<Range<Token>> ofSSTable : received.values())
+            withKeys.addAll(ofSSTable);
+        List<Range<Token>> pieces = new ArrayList<>(withKeys);
+        pieces.sort((a, b) -> a.left.compareTo(b.left));
         try
         {
-            return isLarge(kind, received, before, isExpired);
+            return large(kind, pieces, received.keySet(), isExpired);
         }
         catch (RuntimeException | IOError e)
         {
             logger.warn("The keys that {} receives cannot be counted: its JSON index does not answer for their " +
                         "ranges until they are built", table.metadata(), e);
-            return true;
+            return pieces;
         }
     }
 
     /**
-     * Whether the sstables received and those pending for the same kind, in the pieces of the first, hold more keys
-     * than the limit of the kind, or one of the pieces is not indexed already.
+     * @param pieces those where the sstables received have keys
+     * @return the pieces where these, with those pending for the same kind, hold more keys than its limit (see
+     * {@link ReceivedSSTables#large}), and those of which a part is not indexed for it already
      */
-    private boolean isLarge(ReceivedSSTables.Kind kind, Map<SSTableReader, List<Range<Token>>> received,
-                            List<PendingEntry> before, BooleanSupplier isExpired)
+    private List<Range<Token>> large(ReceivedSSTables.Kind kind, List<Range<Token>> pieces,
+                                     Collection<SSTableReader> received, BooleanSupplier isExpired)
     {
-        Set<Range<Token>> pieces = new HashSet<>();
-        for (List<Range<Token>> withKeys : received.values())
-            pieces.addAll(withKeys);
         Set<SSTableId> sources = new HashSet<>();
-        for (PendingEntry entry : before)
+        List<Range<Token>> notIndexed = new ArrayList<>();
+        for (PendingEntry entry : pendingFor(kind))
         {
             sources.add(entry.source());
-            if (!entry.report().is(PendingEntry.Report.NOT_INDEXED))
-                continue;
-            for (Range<Token> piece : pieces)
-            {
-                if (isExpired.getAsBoolean() || piece.intersects(entry.ranges()))
-                    return true;
-            }
+            if (entry.report().is(PendingEntry.Report.NOT_INDEXED))
+                notIndexed.addAll(entry.ranges());
         }
+        notIndexed = Range.normalize(notIndexed);
+        List<Range<Token>> large = new ArrayList<>();
+        List<Range<Token>> toCount = new ArrayList<>();
+        for (Range<Token> piece : pieces)
+            (piece.intersects(notIndexed) ? large : toCount).add(piece);
+        if (!toCount.isEmpty())
+            large.addAll(largeByKeys(kind, toCount, received, sources, isExpired));
+        return large;
+    }
+
+    /**
+     * @param sources those pending for the kind
+     */
+    private List<Range<Token>> largeByKeys(ReceivedSSTables.Kind kind, List<Range<Token>> pieces,
+                                           Collection<SSTableReader> received, Set<SSTableId> sources,
+                                           BooleanSupplier isExpired)
+    {
         Map<SSTableId, SSTableReader> all = new HashMap<>();
         List<Ref<SSTableReader>> referenced = new ArrayList<>();
         try (ColumnFamilyStore.RefViewFragment live =
@@ -666,14 +669,14 @@ final class SSTableRecords implements BuildRecords
             }
             for (SSTableReader sstable : live.sstables)
                 all.put(sstable.descriptor.id, sstable);
-            for (SSTableReader sstable : received.keySet())
+            for (SSTableReader sstable : received)
                 all.put(sstable.descriptor.id, sstable);
-            sources.addAll(ids(received.keySet()));
+            sources.addAll(ids(received));
             List<SSTableReader> pending = new ArrayList<>();
             List<SSTableReader> others = new ArrayList<>();
             for (Map.Entry<SSTableId, SSTableReader> sstable : all.entrySet())
                 (sources.contains(sstable.getKey()) ? pending : others).add(sstable.getValue());
-            return ReceivedSSTables.isLarge(pieces, pending, others, kind.limitPercent(options()), isExpired);
+            return ReceivedSSTables.large(pieces, pending, others, kind.limitPercent(options()), isExpired);
         }
         finally
         {

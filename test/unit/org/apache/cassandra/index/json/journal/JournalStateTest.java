@@ -272,6 +272,69 @@ public class JournalStateTest
     }
 
     /**
+     * An {@code add} makes what is pending for its cause not indexed in the ranges that it says, its own sstables
+     * included, and nothing else. A build that began before it still ends what it read.
+     */
+    @Test
+    public void testAddWithRangesNotIndexed()
+    {
+        JournalState state = new JournalState(checkpoint(), 1);
+        CodedValue<PendingEntry.Report> incomplete = CodedValue.of(PendingEntry.Report.INCOMPLETE);
+        PendingEntry.Cause imported = PendingEntry.Cause.IMPORT;
+        KnownSSTable[] sstables = { sstable(10, 0, 7), sstable(11, 0, 7), sstable(12, 4, 12), sstable(13, 0, 7) };
+        TimeUUID[] adds = { transaction(), transaction(), transaction() };
+        append(state, new JournalRecord.Add(adds[0], CodedValue.of(imported),
+                                            List.of(new AddedSSTable(sstables[0], List.of(ModelTokens.range(0, 7)),
+                                                                     incomplete),
+                                                    new AddedSSTable(sstables[3], List.of(ModelTokens.range(0, 7)),
+                                                                     incomplete)), List.of()));
+        append(state, new JournalRecord.Add(adds[1], CodedValue.of(PendingEntry.Cause.REPAIR),
+                                            List.of(new AddedSSTable(sstables[1], List.of(ModelTokens.range(0, 7)),
+                                                                     incomplete)), List.of()));
+        state.sstablesAdded(List.of(sstables[0].id(), sstables[3].id()));
+        state.sstablesAdded(List.of(sstables[1].id()));
+        // one is compacted, and its entry becomes a range to check
+        TimeUUID replace = transaction();
+        append(state, new JournalRecord.Replace(replace, List.of(sstables[3].id()), List.of(sstable(14, 0, 7))));
+        state.endTransaction(replace, true, Set.of());
+        append(state, new JournalRecord.Pending(state.goneSources(Set.of()), null));
+        long begun = state.lastSequence() + 1;
+        append(state, new JournalRecord.Add(adds[2], CodedValue.of(imported),
+                                            List.of(new AddedSSTable(sstables[2], List.of(ModelTokens.range(4, 12)),
+                                                                     incomplete)),
+                                            List.of(ModelTokens.range(6, 9))));
+
+        PendingEntry.Report few = PendingEntry.Report.INCOMPLETE;
+        PendingEntry.Report many = PendingEntry.Report.NOT_INDEXED;
+        PendingEntry.Mode checked = PendingEntry.Mode.CHECKED;
+        BitSet around = ModelTokens.slice(4, 5);
+        around.or(ModelTokens.slice(10, 12));
+        Map<String, BitSet> expected = new TreeMap<>();
+        expected.put(key(GENERATION_TARGET, sstables[0].id(), null, imported, few), ModelTokens.slice(0, 5));
+        expected.put(key(GENERATION_TARGET, sstables[0].id(), null, imported, many), ModelTokens.slice(6, 7));
+        expected.put(key(GENERATION_TARGET, null, checked, imported, few), ModelTokens.slice(0, 5));
+        expected.put(key(GENERATION_TARGET, null, checked, imported, many), ModelTokens.slice(6, 7));
+        expected.put(key(GENERATION_TARGET, sstables[1].id(), null, PendingEntry.Cause.REPAIR, few),
+                     ModelTokens.slice(0, 7));
+        expected.put(key(GENERATION_TARGET, sstables[2].id(), null, imported, few), around);
+        expected.put(key(GENERATION_TARGET, sstables[2].id(), null, imported, many), ModelTokens.slice(6, 9));
+        assertEquals(expected, pending(state));
+
+        append(state, new JournalRecord.Built(CodedValue.of(JournalRecord.BuiltKind.SOURCE_SCAN), GENERATION_TARGET,
+                                              List.of(ModelTokens.range(0, 15)), List.of(sstables[0].id()), begun));
+        expected.keySet().removeIf(key -> key.contains(' ' + sstables[0].id().toString() + ' '));
+        assertEquals(expected, pending(state));
+
+        // a start that does not find the sstable keeps the report of each range
+        state.resolve(Set.of());
+        assertEquals(ModelTokens.slice(6, 9),
+                     pending(state).get(key(GENERATION_TARGET, null, checked, imported, many)));
+        BitSet left = ModelTokens.slice(0, 5);
+        left.or(ModelTokens.slice(10, 12));
+        assertEquals(left, pending(state).get(key(GENERATION_TARGET, null, checked, imported, few)));
+    }
+
+    /**
      * An {@code add} whose sstable gets no tracker notification stays open, and a range build over its ranges leaves
      * its entries; a {@code replace} that names its sstable ends it, and its entries stay under their source.
      */

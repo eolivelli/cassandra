@@ -344,13 +344,19 @@ tells coordinators which ranges it lacks ([section 10.6](06-READ-PATH.md)).
   - For each piece, `SSTableReader.firstKeyBeyond` tells whether a key exists and where the first one is, one index
     seek. The first and last token of the file alone would not do: a streamed sstable is cut at disk boundaries only, so
     with vnodes a few repaired rows would mark most of a directory.
-- **By size.** In each piece, the keys of **all** the pending sources under the same limit, the new ones included, are
-  compared with the keys the table holds there (`estimatedKeysForRanges`). When the sum passes the limit all of them
-  become not indexed, in the record that adds the last one: a backup loaded in a hundred small imports is one large
-  import. A report is never lowered before the build.
-  - This reads the partition indexes before the stream or the import commits, so it has 1 second for each: after that, or
-    when a read fails, the new sstables are not indexed, from their first to their last token when the pieces are not
-    known. Nothing is counted when a piece is not indexed already for the same limit.
+- **By size, piece by piece.** In each piece where a new sstable has a key, the keys of **all** the pending sources
+  under the same limit, the new ones included, are compared with the keys the table holds there
+  (`estimatedKeysForRanges`). When the sum passes the limit, all that is pending under it **in that piece** becomes not
+  indexed, in the record that adds the last one: a backup loaded in a hundred small imports is one large import. The
+  other pieces of the same sstables stay incomplete. A report is never lowered before the build.
+  - **Up to 1,024 pending keys in a piece are few**, whatever the limit. A table of 100,000 partitions on a node with 768
+    local ranges has 130 keys in a piece: without this rule one row imported would be more than 1% of them. This does not
+    apply when the pending keys pass the limit **in the whole table**: a small table that a repair restores has few keys
+    in every piece, and lacks all of them.
+  - This reads the partition indexes before the stream or the import commits, so it has 1 second for each. The pieces
+    not counted by then are not indexed, nor is any piece of the new sstables when a read fails; while the pieces are
+    not known, what is between the first and the last token of each. A piece that is not indexed already for the same
+    limit is not counted: what is added there is not indexed.
   - The keys of an sstable count at most as many as it has partitions: the estimate alone counts whole intervals of the
     partition index, 128 keys for a single row.
 - **Order.** Builds take the entries of the local ranges first. When `nodetool cleanup` has finished, the pending set is
@@ -530,7 +536,7 @@ happens when a record cannot be made durable.
 | `shard-failed` | shard, reason, whether its files are corrupt, attempts: the new count (below) | note | [section 6.6](04-WRITE-PATH.md) |
 | `shard-reopened` | shard. It keeps the attempts | note | a failed shard serves again from its last commit ([section 6.6](04-WRITE-PATH.md)) |
 | `flush` | transaction id, epoch, identities of the sstables (possibly none), a list of gaps, one per target: target, token ranges | note | before the flush transaction commits |
-| `add` | transaction id (a new one for an import, which has no transaction), cause; per sstable, once: identity, ranges, report; the pending sources whose report becomes not indexed. The entries apply to every generation, and to every shard being built whose slice they meet | note | before a stream transaction commits; before imported sstables become live |
+| `add` | transaction id (a new one for an import, which has no transaction), cause; per sstable, once: identity, ranges, report; the ranges in which all that is pending for the cause, these sstables included, becomes not indexed. The entries apply to every generation, and to every shard being built whose slice they meet | note | before a stream transaction commits; before imported sstables become live |
 | `replace` | transaction id, ids of the inputs, identities of the outputs (possibly none) | note | before the transaction of a compaction or another rewrite commits |
 | `drop` | transaction id, ids, pending entries added | note | before sstables are dropped without a rewrite. Outside a truncate and a drop of the table (an unreadable directory) their token ranges get a checked range entry, incomplete, which is built once the sstables have left the tracker or the drop has failed. That of a truncate holds a plain entry over the whole ring, *not indexed*, cause *truncate* ([section 12](05-BUILDS-LIFECYCLE.md)) |
 | `abort` | transaction id | lazy | the transaction failed after its record. The entries that name its new sstables are removed; those of a `drop` stay |
@@ -734,7 +740,7 @@ Tokens, ranges and sstable ids are not values [v]: they take no length, and no f
 | `shard-failed` | 6 | shard id, reason (string), corrupt (boolean), attempts |
 | `shard-reopened` | 7 | shard id |
 | `flush` | 8 | transaction id, part (number: part × 2, + 1 when more follow), epoch, sstables (list of known sstables [v]), gaps (list of [v]) |
-| `add` | 9 | transaction id, part (number: part × 2, + 1 when more follow), cause (code), sstables (list of added sstables [v]), sources not indexed (list of sstable ids) |
+| `add` | 9 | transaction id, part (number: part × 2, + 1 when more follow), cause (code), sstables (list of added sstables [v]), ranges not indexed (list of ranges) |
 | `replace` | 10 | transaction id, part (number: part × 2, + 1 when more follow), inputs (list of sstable ids), outputs (list of known sstables [v]) |
 | `drop` | 11 | transaction id, part (number: part × 2, + 1 when more follow), ids (list of sstable ids), pending entries added (list of [v]) |
 | `abort` | 12 | transaction id |

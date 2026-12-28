@@ -161,9 +161,9 @@ final class JournalSamples
         records.add(flush());
         records.add(new JournalRecord.Add(TRANSACTION, c(PendingEntry.Cause.BOOTSTRAP),
                                           List.of(new AddedSSTable(known(), List.of(range(1, 2)), c(PendingEntry.Report.INCOMPLETE))),
-                                          List.of(MAX_SEQUENCE_ID)));
+                                          List.of(range(1, 2))));
         records.add(new JournalRecord.Replace(TRANSACTION, List.of(SEQUENCE_ID, UUID_ID), List.of()));
-        records.add(new JournalRecord.Drop(TRANSACTION, List.of(ULID_ID), List.of(ranged())));
+        records.add(new JournalRecord.Drop(TRANSACTION, List.of(ULID_ID, MAX_SEQUENCE_ID), List.of(ranged())));
         records.add(new JournalRecord.Abort(TRANSACTION));
         records.add(new JournalRecord.Built(c(JournalRecord.BuiltKind.RANGE_BUILD), generation, List.of(range(3, 4)),
                                             List.of(SEQUENCE_ID), Long.MAX_VALUE));
@@ -335,7 +335,7 @@ final class JournalSamples
         private JournalRecord.Add add()
         {
             List<AddedSSTable> added = unique(list(this::added), a -> a.sstable().id());
-            return new JournalRecord.Add(transaction(), coded(PendingEntry.Cause.class), added, list(this::sstableId));
+            return new JournalRecord.Add(transaction(), coded(PendingEntry.Cause.class), added, list(this::range));
         }
 
         /**

@@ -230,7 +230,7 @@ public final class TransactionParts
             case ADD:
             {
                 CodedValue<PendingEntry.Cause> cause = ((JournalRecord.Add) first).cause();
-                Lists<AddedSSTable, SSTableId> lists = new Lists<>();
+                Lists<AddedSSTable, Range<Token>> lists = new Lists<>();
                 Joiner<AddedSSTable> added = new Joiner<>(ADDED);
                 for (JournalRecord.TransactionRecord part : parts)
                 {

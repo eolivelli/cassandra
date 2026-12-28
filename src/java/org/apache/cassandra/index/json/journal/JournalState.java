@@ -350,7 +350,7 @@ public final class JournalState
                     addEntry(new Key(target, added.sstable().id(), null, add.cause(), added.report()),
                              met(target, ranges), time);
             }
-            notIndexed(add.notIndexed());
+            notIndexed(add);
         }
         else if (record instanceof JournalRecord.Replace)
         {
@@ -372,24 +372,27 @@ public final class JournalState
     }
 
     /**
-     * The sources whose report becomes not indexed keep their ranges and their sequences.
+     * All that is pending for the cause of the record, in the ranges that it says, becomes reported as not indexed. The
+     * ranges keep their sequences, as a build that has begun may have read them.
      */
-    private void notIndexed(List<SSTableId> sources)
+    private void notIndexed(JournalRecord.Add add)
     {
-        if (sources.isEmpty())
+        if (add.notIndexed().isEmpty())
             return;
-        Set<SSTableId> ids = new HashSet<>(sources);
+        TokenRanges ranges = TokenRanges.of(add.notIndexed(), 1);
         CodedValue<PendingEntry.Report> notIndexed = CodedValue.of(PendingEntry.Report.NOT_INDEXED);
         List<Key> changed = new ArrayList<>();
         for (Key key : pending.keySet())
         {
-            if (key.source != null && ids.contains(key.source) && !key.report.equals(notIndexed))
+            if (key.cause.equals(add.cause()) && !key.report.equals(notIndexed))
                 changed.add(key);
         }
         for (Key key : changed)
         {
-            Entry entry = pending.remove(key);
-            addEntry(new Key(key.target, key.source, null, key.cause, notIndexed), entry.ranges, entry.since);
+            Entry entry = pending.get(key);
+            put(key, entry.ranges.minus(ranges), entry.since);
+            addEntry(new Key(key.target, key.source, key.mode, key.cause, notIndexed),
+                     entry.ranges.intersection(ranges), entry.since);
         }
     }
 
@@ -711,7 +714,7 @@ public final class JournalState
     /**
      * Resolves every open transaction by the sstables that are live, as a startup does: an {@code abort} record never
      * wins over them. Each sstable of an {@code add} dropped gets a checked range entry from its first to its last
-     * token, with the cause of the add and its report, in place of its entries; the ids of a {@code drop} with an
+     * token, with the cause of the add and its reports, in place of its entries; the ids of a {@code drop} with an
      * {@code abort} record that are gone get a checked range entry, incomplete, as a known sstable gone without a
      * record. These entries take the newest time of the state.
      */
@@ -745,6 +748,7 @@ public final class JournalState
                 JournalRecord.Add add = (JournalRecord.Add) transaction.record;
                 for (AddedSSTable added : add.sstables())
                     checkGone(added.sstable(), add.cause(), added.report());
+                notIndexed(add);
             }
         }
     }

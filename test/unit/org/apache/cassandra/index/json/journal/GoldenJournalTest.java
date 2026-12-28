@@ -65,7 +65,7 @@ public class GoldenJournalTest
         assertThat(read.checkpoint()).isEqualTo(JournalSamples.checkpoint());
         assertThat(read.result.unknownRecords()).isEqualTo(3);
         // a code and a kind of sstable id that this release does not know
-        assertThat(golden()).contains("09 # cause", "03 # not indexed[0].kind");
+        assertThat(golden()).contains("09 # cause", "03 # ids[0].kind");
         // the parts of a transaction, passed on as one record
         for (String part : new String[]{ "00", "01", "03", "04", "02" })
             assertThat(golden()).contains(part + " # part times 2, plus 1 when more parts follow");
@@ -143,7 +143,10 @@ public class GoldenJournalTest
         List<JournalRecord> records = new ArrayList<>(JournalSamples.everyType());
         // codes that a later minor format may add: a cause and a kind of sstable id
         records.add(new JournalRecord.Add(JournalSamples.TRANSACTION, CodedValue.of(PendingEntry.Cause.class, 9), List.of(),
-                                          List.of(new UnknownSSTableId(3, ByteBuffer.wrap(new byte[]{ 1, 2, 3 })))));
+                                          List.of()));
+        records.add(new JournalRecord.Drop(JournalSamples.TRANSACTION,
+                                           List.of(new UnknownSSTableId(3, ByteBuffer.wrap(new byte[]{ 1, 2, 3 }))),
+                                           List.of()));
         // a transaction written in three parts
         records.addAll(RecordSerializer.split(new JournalRecord.Replace(JournalSamples.TRANSACTION,
                                                                         List.of(JournalSamples.SEQUENCE_ID, JournalSamples.ULID_ID, JournalSamples.SEQUENCE_ID),

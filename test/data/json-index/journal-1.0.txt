@@ -14,9 +14,9 @@
 # limitations under the License.
 #
 # A journal file in the format 1.0 with Murmur3 tokens: its header, a checkpoint with items of every kind and two of
-# kinds unknown to the format, one record of every other type, an `add` with a cause and an sstable id of kinds unknown
-# to the format, a `replace` written in three parts, a `flush` in two parts whose gap continues from the first to the
-# second, and one record of a type unknown to the format, each in its frame.
+# kinds unknown to the format, one record of every other type, an `add` with a cause and a `drop` with an sstable id of
+# kinds unknown to the format, a `replace` written in three parts, a `flush` in two parts whose gap continues from the
+# first to the second, and one record of a type unknown to the format, each in its frame.
 # One field by line: its bytes in hexadecimal, then its name. Each record says that the one before it was durable.
 4a534f4e4a524e4c # magic
 0001 # header version
@@ -473,12 +473,12 @@ fffffffffffffff9 # sstables[0].first
 00 # gaps[1].ranges count
 967b43d0 # frame checksum
 00 # padding
-00000057 # payload length
+00000069 # payload length
 09 # type add
 00000000000003ee # sequence
 00000000000003ed # durable sequence
 0000018bcfe56805 # wall clock
-1d0f9a5a # head checksum
+eecd5536 # head checksum
 0123456789ab1def8123456789abcdef # transaction
 00 # part times 2, plus 1 when more parts follow
 01 # cause
@@ -502,11 +502,12 @@ fffffffffffffff9 # sstables[0].first
 0000000000000002 # sstables[0].ranges[0].right
 01 # sstables[0].report
 01 # not indexed count
-00 # not indexed[0].kind
-04 # not indexed[0].length
-7fffffff # not indexed[0].bytes
-fb70f9f1 # frame checksum
-00000000 # padding
+00000008 # not indexed[0].left length
+0000000000000001 # not indexed[0].left
+00000008 # not indexed[0].right length
+0000000000000002 # not indexed[0].right
+f6f29a2b # frame checksum
+0000 # padding
 0000002b # payload length
 0a # type replace
 00000000000003ef # sequence
@@ -524,18 +525,21 @@ d8200d56 # head checksum
 01111111111111112222222222222222 # inputs[1].bytes
 00 # outputs count
 167eae14 # frame checksum
-0000006f # payload length
+00000075 # payload length
 0b # type drop
 00000000000003f0 # sequence
 00000000000003ef # durable sequence
 0000018bcfe56807 # wall clock
-8eb1a854 # head checksum
+6c445bd1 # head checksum
 0123456789ab1def8123456789abcdef # transaction
 00 # part times 2, plus 1 when more parts follow
-01 # ids count
+02 # ids count
 02 # ids[0].kind
 10 # ids[0].length
 0000018b2f5e3a401234567890abcdef # ids[0].bytes
+00 # ids[1].kind
+04 # ids[1].length
+7fffffff # ids[1].bytes
 01 # entries count
 49 # entries[0] length
 0a # entries[0].target length
@@ -555,8 +559,8 @@ fffffffffffffff6 # entries[0].ranges[1].right
 08 # entries[0].cause
 01 # entries[0].report
 fffffffffffffffffe # entries[0].since
-ad7d38e6 # frame checksum
-00000000 # padding
+0aeafbb6 # frame checksum
+000000000000 # padding
 00000010 # payload length
 0c # type abort
 00000000000003f1 # sequence
@@ -723,28 +727,40 @@ e282ac # settings.overrides[1].value
 c0ffff # settings.format.minor
 5b180c8f # frame checksum
 000000000000 # padding
-00000019 # payload length
+00000014 # payload length
 09 # type add
 00000000000003f8 # sequence
 00000000000003f7 # durable sequence
 0000018bcfe5680f # wall clock
-b02bbf4d # head checksum
+43a77df7 # head checksum
 0123456789ab1def8123456789abcdef # transaction
 00 # part times 2, plus 1 when more parts follow
 09 # cause
 00 # sstables count
-01 # not indexed count
-03 # not indexed[0].kind
-03 # not indexed[0].length
-010203 # not indexed[0].bytes
-1ac83b59 # frame checksum
-0000 # padding
-00000019 # payload length
-0a # type replace
+00 # not indexed count
+fa759477 # frame checksum
+00000000000000 # padding
+00000018 # payload length
+0b # type drop
 00000000000003f9 # sequence
 00000000000003f8 # durable sequence
 0000018bcfe56810 # wall clock
-acccf873 # head checksum
+af56b7e1 # head checksum
+0123456789ab1def8123456789abcdef # transaction
+00 # part times 2, plus 1 when more parts follow
+01 # ids count
+03 # ids[0].kind
+03 # ids[0].length
+010203 # ids[0].bytes
+00 # entries count
+b8722fde # frame checksum
+000000 # padding
+00000019 # payload length
+0a # type replace
+00000000000003fa # sequence
+00000000000003f9 # durable sequence
+0000018bcfe56811 # wall clock
+4ab4c9d9 # head checksum
 0123456789ab1def8123456789abcdef # transaction
 01 # part times 2, plus 1 when more parts follow
 01 # inputs count
@@ -752,14 +768,14 @@ acccf873 # head checksum
 04 # inputs[0].length
 00000007 # inputs[0].bytes
 00 # outputs count
-e663c0c7 # frame checksum
+f7add310 # frame checksum
 0000 # padding
 00000025 # payload length
 0a # type replace
-00000000000003fa # sequence
-00000000000003f9 # durable sequence
-0000018bcfe56811 # wall clock
-e22b0eab # head checksum
+00000000000003fb # sequence
+00000000000003fa # durable sequence
+0000018bcfe56812 # wall clock
+b7302d29 # head checksum
 0123456789ab1def8123456789abcdef # transaction
 03 # part times 2, plus 1 when more parts follow
 01 # inputs count
@@ -767,14 +783,14 @@ e22b0eab # head checksum
 10 # inputs[0].length
 0000018b2f5e3a401234567890abcdef # inputs[0].bytes
 00 # outputs count
-4d9a6b1e # frame checksum
+31147aae # frame checksum
 000000000000 # padding
 00000019 # payload length
 0a # type replace
-00000000000003fb # sequence
-00000000000003fa # durable sequence
-0000018bcfe56812 # wall clock
-1fafea5b # head checksum
+00000000000003fc # sequence
+00000000000003fb # durable sequence
+0000018bcfe56813 # wall clock
+83a8dc7c # head checksum
 0123456789ab1def8123456789abcdef # transaction
 04 # part times 2, plus 1 when more parts follow
 01 # inputs count
@@ -782,14 +798,14 @@ e22b0eab # head checksum
 04 # inputs[0].length
 00000007 # inputs[0].bytes
 00 # outputs count
-0cf9b15f # frame checksum
+22c25118 # frame checksum
 0000 # padding
 00000049 # payload length
 08 # type flush
-00000000000003fc # sequence
-00000000000003fb # durable sequence
-0000018bcfe56813 # wall clock
-4407c90f # head checksum
+00000000000003fd # sequence
+00000000000003fc # durable sequence
+0000018bcfe56814 # wall clock
+0849bfa1 # head checksum
 0123456789ab1def8123456789abcdef # transaction
 01 # part times 2, plus 1 when more parts follow
 05 # epoch
@@ -808,14 +824,14 @@ e22b0eab # head checksum
 0000000000000002 # gaps[0].ranges[1].left
 00000008 # gaps[0].ranges[1].right length
 0000000000000003 # gaps[0].ranges[1].right
-37fc438a # frame checksum
+8b2f57cd # frame checksum
 0000 # padding
 00000031 # payload length
 08 # type flush
-00000000000003fd # sequence
-00000000000003fc # durable sequence
-0000018bcfe56814 # wall clock
-5c9a47b4 # head checksum
+00000000000003fe # sequence
+00000000000003fd # durable sequence
+0000018bcfe56815 # wall clock
+bae2761e # head checksum
 0123456789ab1def8123456789abcdef # transaction
 02 # part times 2, plus 1 when more parts follow
 05 # epoch
@@ -830,14 +846,14 @@ e22b0eab # head checksum
 0000000000000004 # gaps[0].ranges[0].left
 00000008 # gaps[0].ranges[0].right length
 0000000000000005 # gaps[0].ranges[0].right
-d20c7b12 # frame checksum
+be2f53a2 # frame checksum
 0000 # padding
 00000005 # payload length
 c8 # type unknown
-00000000000003fe # sequence
-00000000000003fd # durable sequence
-0000018bcfe56815 # wall clock
-8ba7cd79 # head checksum
+00000000000003ff # sequence
+00000000000003fe # durable sequence
+0000018bcfe56816 # wall clock
+debceefb # head checksum
 0102030405 # payload of an unknown type
-3a1dd92d # frame checksum
+8ff5749f # frame checksum
 000000000000 # padding

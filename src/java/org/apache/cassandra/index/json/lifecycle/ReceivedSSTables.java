@@ -69,6 +69,13 @@ final class ReceivedSSTables
         }
     }
 
+    /**
+     * The keys in a piece, at most, that are few whatever the percentage. The count of an sstable can be too high by
+     * the 128 keys of an interval of its partition index.
+     */
+    @VisibleForTesting
+    static final long FEW_KEYS = 1024;
+
     @VisibleForTesting
     static final Map<StreamOperation, Kind> STREAMS = new EnumMap<>(StreamOperation.class);
 
@@ -163,38 +170,63 @@ final class ReceivedSSTables
     }
 
     /**
-     * Whether, in one of the pieces, the sstables that are pending hold more than the percentage of the keys of the
-     * table. The other sstables, the ones with the most keys first, are read only until they show that a piece is
-     * below it. Also true when the time is over before the answer: a report that is too high only costs answers.
+     * Counts the keys of the pending sstables in each piece. They are many there when they are more than the percentage
+     * of those of the table in the piece, and more than {@link #FEW_KEYS} or more than the percentage in the whole
+     * table: with many local ranges a piece has so few keys that a single one can pass the percentage, while a small
+     * table that has lost everything has few keys in every piece. The other sstables, the ones with the most keys
+     * first, are read only until they show that a piece is below it. The pieces that are left when the time is over are
+     * in the answer: a report that is too high only costs answers.
      *
      * @param pending those of one kind, the new ones included
      * @param others the other sstables of the table
+     * @return the pieces where the pending sstables have many keys, in the order given
      */
-    static boolean isLarge(Collection<Range<Token>> pieces, Collection<SSTableReader> pending,
-                           Collection<SSTableReader> others, int percent, BooleanSupplier isExpired)
+    static List<Range<Token>> large(List<Range<Token>> pieces, Collection<SSTableReader> pending,
+                                    Collection<SSTableReader> others, int percent, BooleanSupplier isExpired)
     {
         List<SSTableReader> largestFirst = new ArrayList<>(others);
         largestFirst.sort((a, b) -> Long.compare(b.estimatedKeys(), a.estimatedKeys()));
+        long allPendingKeys = keysOf(pending);
+        long fewKeys = isAbove(allPendingKeys, allPendingKeys + keysOf(others), percent) ? 0 : FEW_KEYS;
+        List<Range<Token>> large = new ArrayList<>();
         for (Range<Token> piece : pieces)
         {
-            long pendingKeys = 0;
-            for (SSTableReader sstable : pending)
-            {
-                if (isExpired.getAsBoolean())
-                    return true;
-                pendingKeys += keysIn(sstable, piece);
-            }
-            long keys = pendingKeys;
-            for (int i = 0; i < largestFirst.size() && isAbove(pendingKeys, keys, percent); i++)
-            {
-                if (isExpired.getAsBoolean())
-                    return true;
-                keys += keysIn(largestFirst.get(i), piece);
-            }
-            if (isAbove(pendingKeys, keys, percent))
-                return true;
+            if (isLarge(piece, pending, largestFirst, percent, fewKeys, isExpired))
+                large.add(piece);
         }
-        return false;
+        return large;
+    }
+
+    /** @return also true when the time was over before the answer */
+    private static boolean isLarge(Range<Token> piece, Collection<SSTableReader> pending,
+                                   List<SSTableReader> largestFirst, int percent, long fewKeys,
+                                   BooleanSupplier isExpired)
+    {
+        long pendingKeys = 0;
+        for (SSTableReader sstable : pending)
+        {
+            if (isExpired.getAsBoolean())
+                return true;
+            pendingKeys += keysIn(sstable, piece);
+        }
+        if (pendingKeys <= fewKeys)
+            return false;
+        long keys = pendingKeys;
+        for (int i = 0; i < largestFirst.size() && isAbove(pendingKeys, keys, percent); i++)
+        {
+            if (isExpired.getAsBoolean())
+                return true;
+            keys += keysIn(largestFirst.get(i), piece);
+        }
+        return isAbove(pendingKeys, keys, percent);
+    }
+
+    private static long keysOf(Collection<SSTableReader> sstables)
+    {
+        long keys = 0;
+        for (SSTableReader sstable : sstables)
+            keys += sstable.getEstimatedPartitionSize().count();
+        return keys;
     }
 
     private static boolean isAbove(long pendingKeys, long keys, int percent)

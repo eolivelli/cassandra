@@ -909,17 +909,13 @@ final class JournalModel
             added.add(new AddedSSTable(table.known, List.of(ModelTokens.range(table.first, table.last)),
                                        CodedValue.of(report)));
         }
-        // now and then a pending source of the generation becomes not indexed
-        List<SSTableId> notIndexed = new ArrayList<>();
+        // now and then a part of what is pending for the cause becomes not indexed
+        List<Range<Token>> notIndexed = new ArrayList<>();
         if (random.nextInt(4) == 0)
         {
-            for (Object key : ledger.ids(GENERATION_TARGET))
-            {
-                if (key instanceof SSTableId && notIndexed.isEmpty())
-                    notIndexed.add((SSTableId) key);
-            }
-            if (!notIndexed.isEmpty())
-                count("adds with sources not indexed");
+            int left = random.nextInt(POINTS);
+            notIndexed.add(ModelTokens.range(left, left + random.nextInt(POINTS - left)));
+            count("adds with ranges not indexed");
         }
         PendingEntry.Cause[] causes = { PendingEntry.Cause.BOOTSTRAP, PendingEntry.Cause.REPAIR,
                                         PendingEntry.Cause.IMPORT };

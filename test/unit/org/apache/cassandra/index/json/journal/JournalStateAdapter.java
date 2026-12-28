@@ -148,7 +148,7 @@ final class JournalStateAdapter implements ModelState
                                                      : added.report();
             sstables.add(new AddedSSTable(added.sstable(), ranges, report));
         }
-        List<SSTableId> notIndexed = has(JournalModel.Defect.NOT_INDEXED_IGNORED) ? List.of() : add.notIndexed();
+        List<Range<Token>> notIndexed = has(JournalModel.Defect.NOT_INDEXED_IGNORED) ? List.of() : add.notIndexed();
         return new JournalRecord.Add(add.transaction(), add.cause(), sstables, notIndexed);
     }
 

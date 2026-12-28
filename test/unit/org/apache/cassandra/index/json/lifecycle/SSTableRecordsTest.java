@@ -178,9 +178,38 @@ public class SSTableRecordsTest extends CQLTester
 
     private SSTableReader flushKeys(int keys) throws Throwable
     {
-        Set<SSTableReader> before = getCurrentColumnFamilyStore().getLiveSSTables();
         for (int i = 0; i < keys; i++, nextKey++)
-            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", nextKey, "{\"a\":" + nextKey + '}');
+            writeNextKey();
+        return flushed();
+    }
+
+    /**
+     * @param first the number of keys of a token up to 0
+     * @param second the number of the others
+     */
+    private SSTableReader flushKeys(int first, int second) throws Throwable
+    {
+        int leftInFirst = first;
+        int leftInSecond = second;
+        for (; leftInFirst > 0 || leftInSecond > 0; nextKey++)
+        {
+            boolean isFirst = DatabaseDescriptor.getPartitioner().getToken(Int32Type.instance.decompose(nextKey))
+                                                .getLongValue() <= 0;
+            if (isFirst ? leftInFirst-- > 0 : leftInSecond-- > 0)
+                writeNextKey();
+        }
+        return flushed();
+    }
+
+    private void writeNextKey() throws Throwable
+    {
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", nextKey, "{\"a\":" + nextKey + '}');
+    }
+
+    /** @return the sstable of a flush of the current table */
+    private SSTableReader flushed()
+    {
+        Set<SSTableReader> before = getCurrentColumnFamilyStore().getLiveSSTables();
         flush();
         Set<SSTableReader> flushed = new HashSet<>(getCurrentColumnFamilyStore().getLiveSSTables());
         flushed.removeAll(before);
@@ -980,11 +1009,108 @@ public class SSTableRecordsTest extends CQLTester
         Token minimum = one.getPartitioner().getMinimumToken();
         List<Range<Token>> ring = List.of(new Range<>(minimum, minimum));
         assertThat(ReceivedSSTables.piecesWithKeys(one, ring, () -> false)).isEqualTo(ring);
-        assertThat(ReceivedSSTables.isLarge(ring, List.of(one), List.of(large), 1, () -> false)).isFalse();
-        assertThat(ReceivedSSTables.isLarge(ring, List.of(large), List.of(one), 1, () -> false)).isTrue();
+        assertThat(ReceivedSSTables.large(ring, List.of(one), List.of(large), 1, () -> false)).isEmpty();
+        assertThat(ReceivedSSTables.large(ring, List.of(large), List.of(one), 1, () -> false)).isEqualTo(ring);
 
         assertThat(ReceivedSSTables.piecesWithKeys(one, ring, () -> true)).isNull();
-        assertThat(ReceivedSSTables.isLarge(ring, List.of(one), List.of(large), 1, () -> true)).isTrue();
+        assertThat(ReceivedSSTables.large(ring, List.of(one), List.of(large), 1, () -> true)).isEqualTo(ring);
+    }
+
+    /**
+     * With many local ranges a single key can be more than the percentage of those of its piece: it is not many keys.
+     * All the keys of the table are, however few a piece has.
+     */
+    @Test
+    public void testFewKeysInAPiece() throws Throwable
+    {
+        createDocuments();
+        SSTableReader table = flushKeys(8 * INTERVAL);
+        SSTableReader one = flushKeys(1);
+        Token token = one.getFirst().getToken();
+        Token minimum = token.minValue();
+        // the token of the key alone
+        List<Range<Token>> pieces = List.of(new Range<>(minimum, token.prevValidToken()),
+                                            new Range<>(token.prevValidToken(), token), new Range<>(token, minimum));
+        List<Range<Token>> withKey = pieces.subList(1, 2);
+        assertThat(ReceivedSSTables.piecesWithKeys(one, pieces, () -> false)).isEqualTo(withKey);
+        assertThat(ReceivedSSTables.large(withKey, List.of(one), List.of(table), 1, () -> false)).isEmpty();
+        assertThat(ReceivedSSTables.large(withKey, List.of(one), List.of(), 1, () -> false)).isEqualTo(withKey);
+        assertThat(ReceivedSSTables.large(pieces, List.of(table), List.of(one), 1, () -> false))
+        .containsExactly(pieces.get(0), pieces.get(2));
+    }
+
+    /**
+     * The imports that are many together in one local range are not indexed there, and incomplete in the other one,
+     * where a later import does not count them.
+     */
+    @Test
+    public void testReportOfEachPiece() throws Throwable
+    {
+        int few = 10;
+        int many = (int) ReceivedSSTables.FEW_KEYS + INTERVAL;
+        createDocuments();
+        LiveShards shards = createIndex();
+        flushKeys(2 * many, 2 * many);
+        List<SSTableReader> imports = new ArrayList<>();
+        createDocuments();
+        imports.add(flushKeys(many, few));
+        imports.add(flushKeys(many, few));
+        imports.add(flushKeys(few, 0));
+        imports.add(flushKeys(0, few));
+        options().large_import_percent = 40;
+
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort node = FBUtilities.getBroadcastAddressAndPort();
+        assertThat(ring.isMember(node)).isFalse();
+        ring.updateNormalTokens(List.of(new LongToken(0)), node);
+        try
+        {
+            // in the first range one is 33% of the keys, two are 50%; of the whole table two are 34%
+            String incomplete = "IMPORT INCOMPLETE";
+            String notIndexed = "IMPORT NOT_INDEXED";
+            commit(shards, imports.get(0));
+            assertThat(reports(shards, imports.get(0))).isEqualTo(Map.of("first", incomplete, "second", incomplete));
+            commit(shards, imports.get(1));
+            for (SSTableReader sstable : imports.subList(0, 2))
+                assertThat(reports(shards, sstable)).isEqualTo(Map.of("first", notIndexed, "second", incomplete));
+            commit(shards, imports.get(2));
+            assertThat(reports(shards, imports.get(2))).isEqualTo(Map.of("first", notIndexed));
+            commit(shards, imports.get(3));
+            assertThat(reports(shards, imports.get(3))).isEqualTo(Map.of("second", incomplete));
+            for (SSTableReader sstable : imports.subList(0, 2))
+                assertThat(reports(shards, sstable)).isEqualTo(Map.of("first", notIndexed, "second", incomplete));
+        }
+        finally
+        {
+            ring.removeEndpoint(node);
+        }
+    }
+
+    private static void commit(LiveShards shards, SSTableReader imported)
+    {
+        assertThat(shards.sstableRecords().committing(TimeUUID.Generator.nextTimeUUID(), OperationType.UNKNOWN, null,
+                                                      List.of(), List.of(imported))).isTrue();
+    }
+
+    /** @return the cause and the report of a pending sstable up to the token 0, the first range, and after it */
+    private static Map<String, String> reports(LiveShards shards, SSTableReader sstable)
+    {
+        Token minimum = sstable.getPartitioner().getMinimumToken();
+        Map<String, Range<Token>> pieces = Map.of("first", new Range<>(minimum, new LongToken(0)),
+                                                  "second", new Range<>(new LongToken(0), minimum));
+        Map<String, String> reports = new TreeMap<>();
+        for (PendingEntry entry : shards.pending())
+        {
+            if (!sstable.descriptor.id.equals(entry.source()))
+                continue;
+            for (Map.Entry<String, Range<Token>> piece : pieces.entrySet())
+            {
+                if (piece.getValue().intersects(entry.ranges()))
+                    assertThat(reports.put(piece.getKey(), entry.cause().known() + " " + entry.report().known()))
+                    .isNull();
+            }
+        }
+        return reports;
     }
 
     /**

@@ -226,7 +226,7 @@ final class JournalDump
                 number("part times 2, plus 1 when more parts follow");
                 code("cause");
                 list("sstables", n -> value(n, a -> { value(a + ".sstable", this::known); list(a + ".ranges", this::range); code(a + ".report"); }));
-                list("not indexed", this::sstableId);
+                list("not indexed", this::range);
                 break;
             case "replace":
                 transaction("transaction");
