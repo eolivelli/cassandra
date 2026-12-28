@@ -43,6 +43,7 @@ import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.builds.BuildProgress;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.LiveShards;
+import org.apache.cassandra.index.json.read.UnbuiltTokens;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
@@ -201,6 +202,7 @@ public final class IndexStatusTable extends AbstractVirtualTable
             reason = "No build is to read some of the rows received, as after a stream or an import that failed: " +
                      "nodetool rebuild_index does";
 
+        UnbuiltTokens unbuilt = shards == null ? null : shards.unbuilt();
         rows.row(table.getKeyspaceName(), table.name, name)
             .column(KIND, path == null ? "document" : "path")
             .column(PATH, path)
@@ -209,8 +211,8 @@ public final class IndexStatusTable extends AbstractVirtualTable
             .column(REASON, reason)
             .column(QUERYABLE, queryable)
             .column(PROGRESS, builds == null || path != null && built ? null : builds.percent())
-            .column(PENDING_RANGES, shards == null ? null : shards.unindexedRanges())
-            .column(INCOMPLETE_RANGES, shards == null ? null : shards.incompleteRanges())
+            .column(PENDING_RANGES, unbuilt == null ? null : unbuilt.notIndexed().intervals().size())
+            .column(INCOMPLETE_RANGES, unbuilt == null ? null : unbuilt.incomplete().intervals().size())
             .column(PLACEHOLDERS, shards == null ? null : shards.placeholders())
             .column(NODES, nodes(table.getKeyspaceName(), name));
     }

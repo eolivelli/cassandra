@@ -22,7 +22,6 @@ import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.engine.Bytes;
-import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.utils.concurrent.Future;
 
@@ -34,22 +33,16 @@ public interface ReadShards
     /**
      * @return the shards that serve, in any order. Their slices may overlap: shards of two generations, or a shard and
      * its halves during a split, whose keys the read merges. Each has every document of its slice but those of
-     * {@link #notIndexed}, so a read may also take a token from any one of them. A shard may be closed while a read
+     * {@link #unbuilt}, so a read may also take a token from any one of them. A shard may be closed while a read
      * uses it: the read then fails as if the index were not available
      */
     List<IndexShard> shards();
 
     /**
-     * @return the tokens for which the shards may lack rows that the table has. A read takes them before it acquires a
-     * reader of a shard, does not search them and reports them
+     * @return the tokens for which the shards may lack rows that the table has. A read takes them once, before it
+     * acquires a reader of a shard
      */
-    TokenIntervals notIndexed();
-
-    /**
-     * @return the tokens for which the shards may lack a few rows that the table has got lately. A read takes them
-     * before it acquires a reader of a shard, and reports those that it searches
-     */
-    TokenIntervals incomplete();
+    UnbuiltTokens unbuilt();
 
     /**
      * @return what the definition of the index says of the documents of the shards

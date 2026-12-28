@@ -265,15 +265,9 @@ public class IndexReadsTest extends CQLTester
             }
 
             @Override
-            public TokenIntervals notIndexed()
+            public UnbuiltTokens unbuilt()
             {
-                return notIndexed;
-            }
-
-            @Override
-            public TokenIntervals incomplete()
-            {
-                return incomplete;
+                return new UnbuiltTokens(notIndexed, incomplete);
             }
 
             @Override
@@ -819,15 +813,9 @@ public class IndexReadsTest extends CQLTester
             }
 
             @Override
-            public TokenIntervals notIndexed()
+            public UnbuiltTokens unbuilt()
             {
-                return notIndexed;
-            }
-
-            @Override
-            public TokenIntervals incomplete()
-            {
-                return incomplete;
+                return new UnbuiltTokens(notIndexed, incomplete);
             }
 
             @Override

@@ -26,6 +26,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.read.UnbuiltTokens;
 
 /**
  * The tokens for which the shards of a table may lack rows that the table has, or is about to have, kept ready for the
@@ -40,9 +41,7 @@ public final class UnbuiltRanges
 
     private final String table;
     /** Written with this held. */
-    private volatile TokenIntervals tokens = TokenIntervals.NONE;
-    /** Written with this held. */
-    private volatile TokenIntervals incomplete = TokenIntervals.NONE;
+    private volatile UnbuiltTokens tokens = UnbuiltTokens.NONE;
 
     /**
      * @param table for the log
@@ -70,14 +69,14 @@ public final class UnbuiltRanges
 
     /**
      * @param notIndexed for which rows may be missing
-     * @param incomplete for which few rows may be missing; they may have tokens of the others
+     * @param ofFew for which few rows may be missing; they may have tokens of the others
      */
-    public synchronized void set(TokenIntervals notIndexed, TokenIntervals incomplete)
+    public synchronized void set(TokenIntervals notIndexed, TokenIntervals ofFew)
     {
-        boolean refused = !tokens.intervals().isEmpty();
-        boolean missed = !this.incomplete.intervals().isEmpty();
-        tokens = notIndexed;
-        this.incomplete = incomplete;
+        boolean refused = !tokens.notIndexed().intervals().isEmpty();
+        boolean missed = !tokens.incomplete().intervals().isEmpty();
+        tokens = new UnbuiltTokens(notIndexed, ofFew);
+        TokenIntervals incomplete = tokens.incomplete();
         if (notIndexed.intervals().isEmpty() == refused)
             logger.info(refused ? "The JSON index of {} refuses no token range any more"
                                 : "The JSON index of {} lacks rows of {} token ranges and refuses their queries " +
@@ -90,15 +89,9 @@ public final class UnbuiltRanges
                         table, incomplete.intervals().size());
     }
 
-    /** @return the tokens to report as not indexed */
-    public TokenIntervals tokens()
+    /** @return the tokens to report now */
+    public UnbuiltTokens tokens()
     {
         return tokens;
-    }
-
-    /** @return the tokens to report as incomplete, of which {@link #tokens} may have some too */
-    public TokenIntervals incomplete()
-    {
-        return incomplete;
     }
 }

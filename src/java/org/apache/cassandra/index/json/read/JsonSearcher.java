@@ -172,8 +172,9 @@ final class JsonSearcher implements Index.Searcher
             ReadStop stop = new ReadStop(command, clock, () -> query.endedBecause() != null);
             ReadRanges keys = ReadRanges.of(command);
             // before any reader is acquired: a build removes its tokens once new readers show its rows
-            TokenIntervals unbuilt = shards.notIndexed();
-            TokenIntervals incomplete = TokenIntervals.intersection(keys.intervals(), shards.incomplete());
+            UnbuiltTokens reported = shards.unbuilt();
+            TokenIntervals unbuilt = reported.notIndexed();
+            TokenIntervals incomplete = TokenIntervals.intersection(keys.intervals(), reported.incomplete());
             TokenIntervals searched = TokenIntervals.difference(keys.intervals(), unbuilt);
             List<Part> parts = new ArrayList<>();
             List<TokenIntervals.Interval> covered = new ArrayList<>();

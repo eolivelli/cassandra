@@ -74,6 +74,7 @@ import org.apache.cassandra.index.json.journal.Shard;
 import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
 import org.apache.cassandra.index.json.read.IndexReads;
 import org.apache.cassandra.index.json.read.ReadShards;
+import org.apache.cassandra.index.json.read.UnbuiltTokens;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
@@ -1165,15 +1166,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     @Override
-    public TokenIntervals notIndexed()
+    public UnbuiltTokens unbuilt()
     {
         return sstables.reported().tokens();
-    }
-
-    @Override
-    public TokenIntervals incomplete()
-    {
-        return sstables.reported().incomplete();
     }
 
     /**
@@ -1188,13 +1183,13 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     @Override
     public int unindexedRanges()
     {
-        return notIndexed().intervals().size();
+        return unbuilt().notIndexed().intervals().size();
     }
 
     @Override
     public int incompleteRanges()
     {
-        return incomplete().intervals().size();
+        return unbuilt().incomplete().intervals().size();
     }
 
     @Override

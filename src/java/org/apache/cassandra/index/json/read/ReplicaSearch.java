@@ -142,9 +142,10 @@ abstract class ReplicaSearch implements AutoCloseable
     private TokenIntervals addParts(ReadShards shards, TokenIntervals tokensToSearch)
     {
         // before any reader is acquired: a build removes its tokens once new readers show its rows
-        TokenIntervals unbuilt = TokenIntervals.intersection(tokensToSearch, shards.notIndexed());
+        UnbuiltTokens reported = shards.unbuilt();
+        TokenIntervals unbuilt = TokenIntervals.intersection(tokensToSearch, reported.notIndexed());
         TokenIntervals left = TokenIntervals.difference(tokensToSearch, unbuilt);
-        TokenIntervals lacking = TokenIntervals.intersection(left, shards.incomplete());
+        TokenIntervals lacking = TokenIntervals.intersection(left, reported.incomplete());
         if (request.acceptIncomplete)
         {
             lackingRows = lacking;

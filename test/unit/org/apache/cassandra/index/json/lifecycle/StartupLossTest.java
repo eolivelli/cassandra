@@ -255,7 +255,7 @@ public class StartupLossTest extends CQLTester
     private void assertRefusedOrWhole(long rows) throws IOException
     {
         long documents = documents(opened);
-        if (opened.builds().isDone() && opened.notIndexed().equals(TokenIntervals.NONE))
+        if (opened.builds().isDone() && opened.unbuilt().notIndexed().equals(TokenIntervals.NONE))
             assertThat(documents).isEqualTo(rows);
     }
 
@@ -356,10 +356,10 @@ public class StartupLossTest extends CQLTester
         start();
         assertThat(opened.pending()).isNotEmpty();
         assertThat(opened.builds().isDone()).isTrue();
-        assertThat(opened.incomplete()).isEqualTo(tokenOf(imported));
-        assertThat(opened.notIndexed()).isEqualTo(TokenIntervals.NONE);
+        assertThat(opened.unbuilt().incomplete()).isEqualTo(tokenOf(imported));
+        assertThat(opened.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
         build();
-        assertThat(opened.incomplete()).isEqualTo(TokenIntervals.NONE);
+        assertThat(opened.unbuilt().incomplete()).isEqualTo(TokenIntervals.NONE);
         assertThat(documents(opened)).isEqualTo(ROWS + 1);
     }
 
@@ -373,10 +373,10 @@ public class StartupLossTest extends CQLTester
         start();
         assertThat(opened.pending()).isNotEmpty();
         assertThat(opened.builds().isDone()).isTrue();
-        assertThat(opened.notIndexed()).isEqualTo(tokenOf(unknown));
-        assertThat(opened.incomplete()).isEqualTo(TokenIntervals.NONE);
+        assertThat(opened.unbuilt().notIndexed()).isEqualTo(tokenOf(unknown));
+        assertThat(opened.unbuilt().incomplete()).isEqualTo(TokenIntervals.NONE);
         build();
-        assertThat(opened.notIndexed()).isEqualTo(TokenIntervals.NONE);
+        assertThat(opened.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
         assertThat(documents(opened)).isEqualTo(ROWS + 1);
     }
 

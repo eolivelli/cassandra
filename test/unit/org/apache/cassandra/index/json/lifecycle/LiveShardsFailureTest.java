@@ -47,6 +47,8 @@ import org.junit.runner.RunWith;
 
 import org.awaitility.Awaitility;
 
+import org.apache.cassandra.concurrent.ExecutorFactory;
+import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.config.JsonIndexOptions;
@@ -203,6 +205,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = "AT INVOKE commit" + FaultPointRule.COMPILE,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.TRUNCATE_COMMIT + "\")"),
+                   @BMRule(name = "a read that has taken the ranges to report",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.LiveShards",
+                           targetMethod = "unbuilt",
+                           targetLocation = FaultPointRule.AT_EXIT,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.TAKE_REPORT + "\")"),
                    @BMRule(name = "a row read by a build",
                            targetClass = "org.apache.cassandra.index.json.write.TableQueues",
                            targetMethod = "enqueueBuild",
@@ -307,6 +315,7 @@ public class LiveShardsFailureTest extends CQLTester
     static final String START_TRUNCATE = "start of a truncate";
     static final String DELETE_ALL = "deletion of every document";
     static final String TRUNCATE_COMMIT = "commit of a truncate";
+    static final String TAKE_REPORT = "ranges to report taken by a read";
     static final String BUILD_ROW = "row read by a build";
     static final String FLUSH = "flush of the test keyspace";
     static final String CLOSE_DROPPED = "close of the shards of a dropped index";
@@ -915,7 +924,7 @@ public class LiveShardsFailureTest extends CQLTester
     {
         assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
         assertThat(unbuilt(index)).isEqualTo(notIndexed);
-        assertThat(incomplete(index)).isEqualTo(incomplete);
+        assertThat(incomplete(index)).isEqualTo(TokenIntervals.difference(incomplete, notIndexed));
         for (TokenIntervals.Interval interval : notIndexed.intervals())
             assertRefused(QUERY + " AND " + tokens(interval), RequestFailureReason.INDEX_NOT_AVAILABLE);
         for (TokenIntervals.Interval interval : TokenIntervals.difference(incomplete, notIndexed).intervals())
@@ -970,12 +979,12 @@ public class LiveShardsFailureTest extends CQLTester
 
     private static TokenIntervals unbuilt(JsonIndex index)
     {
-        return index.lifecycle().shards().notIndexed();
+        return index.lifecycle().shards().unbuilt().notIndexed();
     }
 
     private static TokenIntervals incomplete(JsonIndex index)
     {
-        return index.lifecycle().shards().incomplete();
+        return index.lifecycle().shards().unbuilt().incomplete();
     }
 
     /** @return the tokens from the first to the last key of each sstable, in which the ring has no bound */
@@ -1664,6 +1673,56 @@ public class LiveShardsFailureTest extends CQLTester
         finally
         {
             DatabaseDescriptor.getRawConfig().json_index.large_repair_percent = percent;
+            ring.updateNormalTokens(nodeTokens, node);
+        }
+    }
+
+    /**
+     * An import makes the ranges of an earlier one not indexed while a query runs: rows that were in the table before
+     * the query are not missed without a warning.
+     */
+    @Test
+    public void testRangeThatIsNoLongerIncompleteDuringAQuery() throws Throwable
+    {
+        requireNetwork();
+        JsonIndex index = createIndexOfSSTables(2);
+        List<Set<SSTableReader>> small = smallSSTables();
+        Set<SSTableReader> both = Sets.union(small.get(0), small.get(1)).immutableCopy();
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort node = FBUtilities.getBroadcastAddressAndPort();
+        Collection<Token> nodeTokens = ring.getTokens(node);
+        ring.updateNormalToken(new Murmur3Partitioner.LongToken(0), node);
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        int percent = settings.large_import_percent;
+        settings.large_import_percent = 25;
+        ExecutorPlus reader = ExecutorFactory.Global.executorFactory().sequential("reader");
+        try
+        {
+            for (String query : new String[]{ QUERY.replace("SELECT k", "SELECT count(*)"), QUERY })
+            {
+                getCurrentColumnFamilyStore().getTracker().removeUnsafe(both);
+                Future<ResultSet> answer;
+                try (Fault build = FaultPoints.stop(BUILD_ROW))
+                {
+                    add(null, small.get(0));
+                    build.awaitHit();
+                    try (Fault read = FaultPoints.stop(TAKE_REPORT))
+                    {
+                        answer = reader.submit(() -> executeNet(query));
+                        read.awaitHit();
+                        add(null, small.get(1));
+                    }
+                    assertThat(answer.get(1, TimeUnit.MINUTES).getExecutionInfo().getWarnings())
+                    .anyMatch(warning -> warning.contains("can miss rows received by an import"));
+                    assertReported(index, tokens(both), TokenIntervals.NONE);
+                }
+                awaitNothingUnbuilt(index);
+            }
+        }
+        finally
+        {
+            reader.shutdownNow();
+            settings.large_import_percent = percent;
             ring.updateNormalTokens(nodeTokens, node);
         }
     }

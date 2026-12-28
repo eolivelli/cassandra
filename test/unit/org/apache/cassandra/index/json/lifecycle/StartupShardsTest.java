@@ -216,10 +216,10 @@ public class StartupShardsTest extends CQLTester
         assertThat(opened.pending()).isNotEmpty();
         // its ranges are refused at once, and built when the node has started
         assertThat(opened.builds().isDone()).isTrue();
-        assertThat(opened.notIndexed())
+        assertThat(opened.unbuilt().notIndexed())
         .isEqualTo(TokenIntervals.of(sstable.getFirst().getToken().getLongValue(),
                                      sstable.getLast().getToken().getLongValue()));
-        assertThat(opened.incomplete()).isEqualTo(TokenIntervals.NONE);
+        assertThat(opened.unbuilt().incomplete()).isEqualTo(TokenIntervals.NONE);
         assertThat(documents()).isEqualTo(ROWS);
         assertThat(opened.rowsReadByBuilds()).isZero();
         build();
@@ -319,14 +319,14 @@ public class StartupShardsTest extends CQLTester
         start();
         assertThat(opened.pending()).isNotEmpty();
         List<PendingEntry> pending = opened.pending();
-        assertThat(opened.notIndexed())
+        assertThat(opened.unbuilt().notIndexed())
         .isEqualTo(UnbuiltRanges.tokensOf(pending.stream().flatMap(entry -> entry.ranges().stream())
                                                  .collect(Collectors.toList())))
         .isNotEqualTo(TokenIntervals.NONE);
         assertThat(opened.builds().isDone()).isTrue();
         opened.startBuilds();
         Awaitility.await().atMost(1, TimeUnit.MINUTES)
-                  .until(() -> opened.notIndexed().equals(TokenIntervals.NONE));
+                  .until(() -> opened.unbuilt().notIndexed().equals(TokenIntervals.NONE));
         assertThat(opened.pending()).isEmpty();
         assertThat(opened.startupRebuilds()).isZero();
         assertThat(documents()).isEqualTo(ROWS);
@@ -339,7 +339,7 @@ public class StartupShardsTest extends CQLTester
         stop();
         start();
         assertThat(opened.pending()).isNotEmpty();
-        assertThat(opened.notIndexed()).isEqualTo(TokenIntervals.NONE);
+        assertThat(opened.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
         assertThat(opened.builds().isDone()).isFalse();
         build();
         assertThat(opened.startupRebuilds()).isZero();

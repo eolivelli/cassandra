@@ -69,14 +69,14 @@ public class UnbuiltRangesTest
     public void testRefusedTokensAreLoggedOnce()
     {
         UnbuiltRanges ranges = new UnbuiltRanges("ks.t");
-        assertThat(ranges.tokens()).isEqualTo(TokenIntervals.NONE);
+        assertThat(ranges.tokens().notIndexed()).isEqualTo(TokenIntervals.NONE);
         assertThat(messages(() -> {
             ranges.set(intervals(0, 10, 20, 30), TokenIntervals.NONE);
             ranges.set(intervals(0, 10), TokenIntervals.NONE);
         })).containsExactly("The JSON index of ks.t lacks rows of 2 token ranges and refuses their queries until " +
                             "they are built: if no build does it, nodetool rebuild_index is needed");
-        assertThat(ranges.tokens()).isEqualTo(intervals(0, 10));
-        assertThat(ranges.incomplete()).isEqualTo(TokenIntervals.NONE);
+        assertThat(ranges.tokens().notIndexed()).isEqualTo(intervals(0, 10));
+        assertThat(ranges.tokens().incomplete()).isEqualTo(TokenIntervals.NONE);
         assertThat(messages(() -> {
             ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
             ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
@@ -93,13 +93,23 @@ public class UnbuiltRangesTest
             ranges.set(TokenIntervals.NONE, intervals(0, 30));
         })).containsExactly("The answers of the JSON index of ks.t can miss rows of 2 token ranges, received by a " +
                             "repair or an import, until they are built");
-        assertThat(ranges.tokens()).isEqualTo(TokenIntervals.NONE);
-        assertThat(ranges.incomplete()).isEqualTo(intervals(0, 30));
+        assertThat(ranges.tokens().notIndexed()).isEqualTo(TokenIntervals.NONE);
+        assertThat(ranges.tokens().incomplete()).isEqualTo(intervals(0, 30));
         assertThat(messages(() -> {
             ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
             ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
         })).containsExactly("The answers of the JSON index of ks.t miss no row of a repair or an import any " +
                             "more");
+    }
+
+    /** A token that is not indexed for one cause is refused, whatever it is for another. */
+    @Test
+    public void testTokensOfBothParts()
+    {
+        UnbuiltRanges ranges = new UnbuiltRanges("ks.t");
+        ranges.set(intervals(5, 20), intervals(0, 10, 30, 40));
+        assertThat(ranges.tokens().notIndexed()).isEqualTo(intervals(5, 20));
+        assertThat(ranges.tokens().incomplete()).isEqualTo(intervals(0, 4, 30, 40));
     }
 
     private static List<String> messages(Runnable changes)

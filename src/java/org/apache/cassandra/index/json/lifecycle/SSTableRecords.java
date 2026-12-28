@@ -57,6 +57,7 @@ import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.journal.ReplacingEntry;
 import org.apache.cassandra.index.json.journal.SSTableIdentity;
 import org.apache.cassandra.index.json.journal.Target;
+import org.apache.cassandra.index.json.read.UnbuiltTokens;
 import org.apache.cassandra.index.json.write.FlushBudget;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -200,7 +201,8 @@ final class SSTableRecords implements BuildRecords
      */
     synchronized boolean isAnyReportedInTheTable()
     {
-        TokenIntervals tokens = TokenIntervals.union(reported.tokens(), reported.incomplete());
+        UnbuiltTokens unbuilt = reported.tokens();
+        TokenIntervals tokens = TokenIntervals.union(unbuilt.notIndexed(), unbuilt.incomplete());
         if (tokens.intervals().isEmpty() || arriving.isEmpty())
             return !tokens.intervals().isEmpty();
         Set<SSTableId> committing = new HashSet<>();
@@ -322,12 +324,13 @@ final class SSTableRecords implements BuildRecords
         if (!kind.isReported())
             return;
         TokenIntervals tokens = UnbuiltRanges.tokensOf(ranges);
+        UnbuiltTokens unbuilt = reported.tokens();
         if (!notIndexed.isEmpty())
             report();
         else if (report == PendingEntry.Report.INCOMPLETE)
-            reported.set(reported.tokens(), TokenIntervals.union(reported.incomplete(), tokens));
+            reported.set(unbuilt.notIndexed(), TokenIntervals.union(unbuilt.incomplete(), tokens));
         else
-            reported.set(TokenIntervals.union(reported.tokens(), tokens), reported.incomplete());
+            reported.set(TokenIntervals.union(unbuilt.notIndexed(), tokens), unbuilt.incomplete());
     }
 
     /** The table has these, or had them. Guarded by this. */

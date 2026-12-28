@@ -645,17 +645,17 @@ public class PathIndexesTest extends CQLTester
             table.getTracker().removeUnsafe(streamed);
             commit(streamed);
             // the ranges of the ring that have a row of it: all, or nearly
-            refused = shards.notIndexed();
+            refused = shards.unbuilt().notIndexed();
             assertThat(refused).isNotEqualTo(TokenIntervals.NONE);
         }
         // the end of the build of the path lifts nothing
         awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
-        assertThat(shards.notIndexed()).isEqualTo(refused);
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(refused);
         assertRefused("a", RequestFailureReason.INDEX_NOT_AVAILABLE);
         assertRefused("b", RequestFailureReason.INDEX_NOT_AVAILABLE);
         table.addSSTables(streamed, OperationType.STREAM);
         Awaitility.await().atMost(1, TimeUnit.MINUTES)
-                  .until(() -> shards.notIndexed().equals(TokenIntervals.NONE));
+                  .until(() -> shards.unbuilt().notIndexed().equals(TokenIntervals.NONE));
         assertSorted();
         assertThat(sorted("b")).hasSize(ROWS);
 
@@ -673,7 +673,7 @@ public class PathIndexesTest extends CQLTester
             assertRefused("c.d", RequestFailureReason.INDEX_NOT_AVAILABLE);
             table.addSSTables(streamed, OperationType.STREAM);
             Awaitility.await().atMost(1, TimeUnit.MINUTES)
-                      .until(() -> shards.notIndexed().equals(TokenIntervals.NONE));
+                      .until(() -> shards.unbuilt().notIndexed().equals(TokenIntervals.NONE));
             assertThat(sorted("b")).hasSize(ROWS);
             assertThat(sorted("c.d")).hasSize(ROWS);
             assertSortRefused();

@@ -184,7 +184,7 @@ public class DataApiSortedTopologyTest extends DataApiTopologyTester
 
     private static boolean lacksRows(IInvokableInstance node)
     {
-        return node.callOnInstance(() -> !shards().notIndexed().intervals().isEmpty());
+        return node.callOnInstance(() -> !shards().unbuilt().notIndexed().intervals().isEmpty());
     }
 
     private static LiveShards shards()

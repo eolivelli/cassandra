@@ -701,7 +701,7 @@ public class SSTableRecordsTest extends CQLTester
                 assertThat(toCheck(shards).values()).allMatch(ranges -> Range.normalize(ranges)
                                                                              .equals(wholeOf(received)));
             }
-            assertThat(shards.notIndexed()).isEqualTo(UnbuiltRanges.tokensOf(wholeOf(received)));
+            assertThat(shards.unbuilt().notIndexed()).isEqualTo(UnbuiltRanges.tokensOf(wholeOf(received)));
         }
     }
 
@@ -728,7 +728,7 @@ public class SSTableRecordsTest extends CQLTester
         records.built(new Range<>(minimum, minimum), true, Set.of(output.descriptor.id), records.begin());
         records.handedOver(List.of(received));
         assertThat(sources(shards)).isEmpty();
-        assertThat(shards.notIndexed()).isEqualTo(TokenIntervals.NONE);
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
     }
 
     /** An sstable that a start gives to the builds, and that they have built, counts as referenced no more. */
@@ -764,11 +764,11 @@ public class SSTableRecordsTest extends CQLTester
         SSTableRecords records = shards.sstableRecords();
         records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, StreamOperation.DECOMMISSION,
                            List.of(), List.of(received));
-        TokenIntervals reported = shards.notIndexed();
+        TokenIntervals reported = shards.unbuilt().notIndexed();
         assertThat(reported).isEqualTo(UnbuiltRanges.tokensOf(wholeOf(received)));
         records.added(List.of(received), false);
         records.handedOver(List.of(received));
-        assertThat(shards.notIndexed()).isSameAs(reported);
+        assertThat(shards.unbuilt().notIndexed()).isSameAs(reported);
         // a flush and a compaction of other sstables
         for (int i = 0; i < 2; i++)
         {
@@ -776,7 +776,7 @@ public class SSTableRecordsTest extends CQLTester
             table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
         }
         compact(table);
-        assertThat(shards.notIndexed()).isSameAs(reported);
+        assertThat(shards.unbuilt().notIndexed()).isSameAs(reported);
     }
 
     /** What comes after the close is not said to be recorded. */
@@ -993,11 +993,11 @@ public class SSTableRecordsTest extends CQLTester
         {
             ring.removeEndpoint(node);
         }
-        assertThat(shards.notIndexed())
+        assertThat(shards.unbuilt().notIndexed())
         .isEqualTo(TokenIntervals.of(List.of(new TokenIntervals.Interval(tokens[0], tokens[49]),
                                              new TokenIntervals.Interval(tokens[50], tokens[99]))));
         shards.sstableRecords().aborted(transaction);
-        assertThat(shards.notIndexed()).isEqualTo(TokenIntervals.NONE);
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
     }
 
     /**

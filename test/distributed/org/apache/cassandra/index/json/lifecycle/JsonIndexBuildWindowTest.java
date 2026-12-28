@@ -549,14 +549,14 @@ public class JsonIndexBuildWindowTest extends TestBaseImpl
     private static void awaitNothingLeft(IInvokableInstance node)
     {
         Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> node.callOnInstance(
-            () -> index().lifecycle().shards().notIndexed().equals(TokenIntervals.NONE)));
+            () -> index().lifecycle().shards().unbuilt().notIndexed().equals(TokenIntervals.NONE)));
     }
 
     /** Waits until the node has built all that it received but for its last shard, whose rows it has still to build. */
     private static void awaitLastShardLeft(IInvokableInstance node, long lastBuilt)
     {
         Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> node.callOnInstance(() -> {
-            TokenIntervals left = index().lifecycle().shards().notIndexed();
+            TokenIntervals left = index().lifecycle().shards().unbuilt().notIndexed();
             return !left.intervals().isEmpty() && left.intervals().get(0).first() > lastBuilt;
         }));
     }

@@ -1577,7 +1577,7 @@ public class SortSearchTest extends CQLTester
                                action = "org.apache.cassandra.index.json.read.SortSearchTest.looksAt(\"status\")"),
                        @BMRule(name = "tokens that are not built",
                                targetClass = "org.apache.cassandra.index.json.lifecycle.LiveShards",
-                               targetMethod = "notIndexed",
+                               targetMethod = "unbuilt",
                                targetLocation = "AT ENTRY",
                                action = "org.apache.cassandra.index.json.read.SortSearchTest.looksAt(\"unbuilt\")") })
     public void tokensThatTheNodeGetsDuringASearchAreNotSearched() throws Throwable
