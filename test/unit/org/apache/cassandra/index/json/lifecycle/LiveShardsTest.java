@@ -666,7 +666,7 @@ public class LiveShardsTest extends CQLTester
     public void testDropOfAnIndexThatBecomesTheDocumentIndex() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
-        int openBefore = NodeShards.node().openShards();
+        awaitNoOpenShard();
         IndexMetadata first = injectIndex("doc_a");
         IndexMetadata second = injectIndex("doc_b");
         IndexMetadata winner = first.id.compareTo(second.id) < 0 ? first : second;
@@ -679,7 +679,7 @@ public class LiveShardsTest extends CQLTester
         winning.lifecycle().closing().get(1, TimeUnit.MINUTES);
         losing.lifecycle().closing().get(1, TimeUnit.MINUTES);
         assertThat(losing.lifecycle().shards()).isNull();
-        assertThat(NodeShards.node().openShards()).isEqualTo(openBefore);
+        assertThat(NodeShards.node().openShards()).isZero();
     }
 
     private JsonIndex awaitInitialized(String name) throws Exception
@@ -712,7 +712,7 @@ public class LiveShardsTest extends CQLTester
     public void testUnloadKeepsTheFiles() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
-        int openBefore = NodeShards.node().openShards();
+        awaitNoOpenShard();
         JsonIndex index = createJsonIndex("docs");
         LiveShards shards = live(index);
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
@@ -723,7 +723,7 @@ public class LiveShardsTest extends CQLTester
         assertThat(index.lifecycle().shards()).isNull();
         assertThat(index.writes().queues()).isNull();
         assertThat(RefreshScheduler.node().tables()).doesNotContain(currentTableMetadata().toString());
-        assertThat(NodeShards.node().openShards()).isEqualTo(openBefore);
+        assertThat(NodeShards.node().openShards()).isZero();
         assertThat(QueueSpace.writes().used()).isZero();
         for (IndexShard shard : shards.shards())
             assertThatThrownBy(() -> shard.engine().acquireReader()).isInstanceOf(IllegalStateException.class);
@@ -1255,6 +1255,12 @@ public class LiveShardsTest extends CQLTester
         assertDropClosesEverything(() -> schemaChange("DROP TABLE " + table));
     }
 
+    /** The table of the test before is dropped in the background. */
+    private static void awaitNoOpenShard()
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> NodeShards.node().openShards() == 0);
+    }
+
     private interface Drop
     {
         void run() throws Throwable;
@@ -1262,13 +1268,13 @@ public class LiveShardsTest extends CQLTester
 
     private void assertDropClosesEverything(Drop drop) throws Throwable
     {
-        int openBefore = NodeShards.node().openShards();
+        awaitNoOpenShard();
         JsonIndex index = createJsonIndex("docs");
         LiveShards shards = live(index);
         TableQueues queues = shards.queues();
         List<Path> jsonIndex = jsonIndexDirectories();
         String name = currentTableMetadata().toString();
-        assertThat(NodeShards.node().openShards()).isEqualTo(openBefore + shards.shards().size());
+        assertThat(NodeShards.node().openShards()).isEqualTo(shards.shards().size());
         for (int key = 0; key < 100; key++)
             execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"a\":" + key + '}');
         awaitApplied(index);
@@ -1287,7 +1293,7 @@ public class LiveShardsTest extends CQLTester
         assertThat(queues.queues()).allSatisfy(queue -> assertThat(queue.pending()).isZero());
         assertThat(QueueSpace.writes().used()).isZero();
         assertThat(RefreshScheduler.node().tables()).doesNotContain(name);
-        assertThat(NodeShards.node().openShards()).isEqualTo(openBefore);
+        assertThat(NodeShards.node().openShards()).isZero();
         assertThat(shards.flushes().close(0, TimeUnit.NANOSECONDS)).isTrue();
         assertThat(index.lifecycle().getBlockingFlushTask(memtable, () -> true)).isNull();
         for (IndexShard shard : shards.shards())
