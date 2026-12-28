@@ -598,10 +598,12 @@ public class LiveShardsTest extends CQLTester
         ShardQueue queue = live(index).queues().queues().get(0);
         queue.fail(new IllegalStateException("broken"));
         refresh();
-        assertNotQueryable(index, "The shard " + queue + " failed and takes no entry any more");
+        String failure = "The shard " + queue + " failed and takes no entry any more: " +
+                         "java.lang.IllegalStateException: broken";
+        assertNotQueryable(index, failure);
         // a change of the schema keeps the failure
         alterTable("ALTER TABLE %s WITH comment = 'documents'");
-        assertNotQueryable(index, "The shard " + queue + " failed and takes no entry any more");
+        assertNotQueryable(index, failure);
     }
 
     /**
@@ -1148,7 +1150,8 @@ public class LiveShardsTest extends CQLTester
         queue.fail(new IOException("Input/output error"));
         assertQueryable(index);
         execute("TRUNCATE %s");
-        assertNotQueryable(index, "The shard " + queue + " failed and takes no entry any more");
+        assertNotQueryable(index, "The shard " + queue + " failed and takes no entry any more: " +
+                                  "java.io.IOException: Input/output error");
     }
 
     /**

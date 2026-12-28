@@ -1210,7 +1210,9 @@ public class RefreshSchedulerTest
         long watermark = idle.queue.visibleBefore();
         scheduler.tick(INTERVAL + 1);
         assertThat(idle.queue.hasFailed()).isTrue();
-        assertThat(failed).containsExactly("The shard " + idle.queue + " failed and takes no entry any more");
+        assertThat(failed).hasSize(1);
+        assertThat(failed.get(0)).startsWith("The shard " + idle.queue + " failed and takes no entry any more: ")
+                                 .contains("merge failed");
         assertThat(inspected).isEmpty();
         assertThat(pending).hasSize(2);
         runPending();
@@ -1760,11 +1762,28 @@ public class RefreshSchedulerTest
         shard.queue.fail(new IllegalStateException("broken"));
         Future<?> done = scheduler.tick(2 * INTERVAL);
         // told by the tick, before the refreshes it starts run
-        assertThat(failed).containsExactly("The shard " + shard.queue + " failed and takes no entry any more");
+        assertThat(failed).containsExactly("The shard " + shard.queue + " failed and takes no entry any more: " +
+                                           "java.lang.IllegalStateException: broken");
         runPending();
         assertThat(done.isDone()).isTrue();
         tick(3 * INTERVAL);
         assertThat(failed).hasSize(1);
+    }
+
+    /** What the operator has to do is not the same: the failure of a shard is told also after a dropped write. */
+    @Test
+    public void testFailedShardIsToldAfterADroppedWrite() throws Exception
+    {
+        register();
+        table.dropWithGap(QueueEntry.refresh(QueueFixture.decorated(fixture.shards.get(0).key(0)), 0));
+        tick(INTERVAL);
+        assertThat(failed).hasSize(1);
+        fixture.shards.get(1).queue.fail(new IllegalStateException("broken"));
+        tick(2 * INTERVAL);
+        assertThat(failed).hasSize(2);
+        assertThat(failed.get(1)).contains("failed and takes no entry any more").endsWith("broken");
+        tick(3 * INTERVAL);
+        assertThat(failed).hasSize(2);
     }
 
     @Test

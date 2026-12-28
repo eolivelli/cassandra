@@ -25,8 +25,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -121,7 +128,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetMethod = "apply",
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
-                                    StartupLossTest.APPLY + "\")") })
+                                    StartupLossTest.APPLY + "\")"),
+                   @BMRule(name = "shards about to be emptied",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.LiveShards",
+                           targetMethod = "truncate",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    StartupLossTest.EMPTY + "\")") })
 public class StartupLossTest extends CQLTester
 {
     static final String WRITE_JOURNAL = "file of a journal";
@@ -131,6 +144,7 @@ public class StartupLossTest extends CQLTester
     static final String CLOSE_FILES = "close of shards";
     static final String LOSE_ROLE = "loss of the documents";
     static final String APPLY = "apply of a batch";
+    static final String EMPTY = "emptying of the shards";
     private static final int ROWS = 1000;
 
     @Rule
@@ -576,8 +590,9 @@ public class StartupLossTest extends CQLTester
         failed.truncating();
         shards.queues().failTruncate("test");
         assertThat(failed.hasFailed()).isTrue();
-        assertThatThrownBy(() -> index.lifecycle().rebuild().get()).rootCause()
-                                                                   .hasMessageContaining("cannot be rebuilt");
+        assertThatThrownBy(() -> index.lifecycle().rebuild().get())
+            .rootCause().hasMessageContaining("cannot be rebuilt: The shard " + failed + " failed")
+                        .hasMessageContaining("A truncate could not empty the shard: test");
         assertThat(documents(shards)).isEqualTo(before).isPositive();
 
         flush();
@@ -608,8 +623,7 @@ public class StartupLossTest extends CQLTester
         createIndexedRows();
         LiveShards shards = index.lifecycle().shards();
         flushWithoutTheShards(shards, false);
-        Awaitility.await().atMost(1, TimeUnit.MINUTES)
-                  .until(() -> shards.queues().queues().stream().allMatch(queue -> queue.pending() == 0));
+        awaitApplied(shards);
         assertRowsOfTheFlush(shards);
         assertThat(shards.droppedEntries()).isZero();
         assertThat(index.status().failure()).isNull();
@@ -639,8 +653,7 @@ public class StartupLossTest extends CQLTester
         DurationSpec.LongMillisecondsBound timeout = settings.flush_wait_timeout;
         int pending = shards.pending().size();
         changeRows(0);
-        Awaitility.await().atMost(1, TimeUnit.MINUTES)
-                  .until(() -> shards.queues().queues().stream().allMatch(queue -> queue.pending() == 0));
+        awaitApplied(shards);
         try (Fault apply = FaultPoints.stop(APPLY))
         {
             changeRows(1);
@@ -682,14 +695,214 @@ public class StartupLossTest extends CQLTester
         assertThat(LiveShardsTest.count(index, shards, "{\"a\":{\"$gte\":" + ROWS + "}}")).isEqualTo(20);
     }
 
+    /** The shards may hold documents that the table lacks: the healthy ones are not emptied for that either. */
+    @Test
+    public void testRebuildWithRangesToCheckAfterAFailedShard() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        SSTableReader dropped = add(ROWS, ROWS + 1);
+        shards.sstableRecords().committing(TimeUUID.Generator.nextTimeUUID(), OperationType.REMOVE_UNREADEABLE, null,
+                                           List.of(dropped), List.of());
+        getCurrentColumnFamilyStore().getTracker().removeUnsafe(Set.of(dropped));
+        assertThat(shards.needsEmptyShards()).isTrue();
+        assertThat(shards.queues().queues()).hasSizeGreaterThan(1);
+        long before = documents(shards);
+        shards.queues().queues().get(0).fail(new IllegalStateException("broken"));
+        assertThatThrownBy(() -> index.lifecycle().rebuild().get()).rootCause()
+                                                                   .hasMessageContaining("cannot be rebuilt")
+                                                                   .hasMessageEndingWith("broken");
+        assertThat(documents(shards)).isEqualTo(before).isPositive();
+    }
+
+    /** The status tells what ends the failure: a start of the node, no longer a rebuild. */
+    @Test
+    public void testFailedShardAfterDroppedWrites() throws Throwable
+    {
+        createIndexedRows();
+        missWrites(0);
+        assertThat(index.status().failure()).contains("were dropped");
+        index.lifecycle().shards().queues().queues().get(0).fail(new IOException("Input/output error"));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> index.status().failure().contains("failed and takes no entry any more"));
+        assertThat(index.status().failure()).endsWith("Input/output error");
+        assertThatThrownBy(() -> index.lifecycle().rebuild().get()).rootCause()
+                                                                   .hasMessageContaining("cannot be rebuilt")
+                                                                   .hasMessageEndingWith("Input/output error");
+    }
+
+    /** The rebuild that misses writes again fails with the reason, and the next one ends it. */
+    @Test
+    public void testWritesDroppedDuringARebuild() throws Throwable
+    {
+        createIndexedRows();
+        missWrites(0);
+        TableQueues queues = index.lifecycle().shards().queues();
+        Future<?> rebuild;
+        int added = 0;
+        try (Fault apply = FaultPoints.stop(APPLY).mayBeMissed())
+        {
+            rebuild = index.lifecycle().rebuild();
+            // the flush of the rebuild can end the memtable of the gap before the write
+            while (queues.failure() == null)
+            {
+                giveGaps();
+                insert(5000 + added, 5001 + added);
+                added++;
+            }
+        }
+        assertThatThrownBy(() -> rebuild.get(1, TimeUnit.MINUTES))
+            .rootCause().hasMessageContaining("failed again while it was rebuilt")
+                        .hasMessageContaining("writes of the table were dropped");
+        index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+        assertServes(ROWS + added);
+    }
+
+    /** What told it had read the reason before the shards were emptied. */
+    @Test
+    public void testFailureToldAfterARebuildThatEndedIt() throws Throwable
+    {
+        createIndexedRows();
+        missWrites(0);
+        String reason = index.status().failure();
+        index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+        index.lifecycle().shardsToldFailed(reason);
+        assertServes(ROWS);
+    }
+
+    /** A tick of the refreshes tells the dropped writes just before a rebuild or a truncate ends what they caused. */
+    @Test
+    public void testFailureToldWhileTheShardsAreEmptied() throws Throwable
+    {
+        createIndexedRows();
+        List<Callable<?>> emptyings = List.of(() -> index.lifecycle().rebuild().get(1, TimeUnit.MINUTES),
+                                              index.lifecycle().getTruncateTask(0));
+        for (int round = 0; round < emptyings.size(); round++)
+        {
+            missWrites(round);
+            FutureTask<?> emptying = new FutureTask<>(emptyings.get(round));
+            try (Fault empty = FaultPoints.stop(EMPTY))
+            {
+                new Thread(emptying).start();
+                empty.awaitHit();
+                index.lifecycle().shardsToldFailed(index.status().failure());
+            }
+            emptying.get(1, TimeUnit.MINUTES);
+            assertServes(ROWS);
+        }
+    }
+
+    /** Neither is refused for the writes dropped before, which the first one ends. */
+    @Test
+    public void testTwoRebuildsAtOnce() throws Throwable
+    {
+        createIndexedRows();
+        missWrites(0);
+        List<FutureTask<?>> rebuilds = new ArrayList<>();
+        try (Fault empty = FaultPoints.stop(EMPTY))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                FutureTask<?> rebuild = new FutureTask<>(() -> index.lifecycle().rebuild().get(1, TimeUnit.MINUTES));
+                rebuilds.add(rebuild);
+                new Thread(rebuild).start();
+            }
+            empty.awaitHit();
+        }
+        for (FutureTask<?> rebuild : rebuilds)
+            rebuild.get(2, TimeUnit.MINUTES);
+        assertServes(ROWS);
+    }
+
+    /** Rebuilds, two at once, and truncates that keep the rows, while the table takes writes and deletions. */
+    @Test
+    public void testRebuildsAndTruncatesUnderWrites() throws Throwable
+    {
+        createIndexedRows();
+        ExecutorService threads = Executors.newCachedThreadPool();
+        AtomicBoolean stop = new AtomicBoolean();
+        try
+        {
+            for (int round = 0; round < 6; round++)
+            {
+                giveGaps();
+                insert(ROWS + round, ROWS + round + 1);
+                execute("DELETE FROM %s WHERE k = ?", round);
+                assertThat(index.lifecycle().shards().queues().failure()).isNotNull();
+                stop.set(false);
+                AtomicInteger next = new AtomicInteger();
+                List<Future<?>> writers = new ArrayList<>();
+                for (int writer = 0; writer < 4; writer++)
+                    writers.add(threads.submit(() -> {
+                        while (!stop.get())
+                            write(next.incrementAndGet() % 3000);
+                    }));
+                Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> next.get() > 100);
+                if (round % 3 == 0)
+                {
+                    index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+                }
+                else if (round % 3 == 1)
+                {
+                    index.lifecycle().getTruncateTask(0).call();
+                }
+                else
+                {
+                    Future<Future<?>> other = threads.submit(() -> index.lifecycle().rebuild());
+                    index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+                    other.get(1, TimeUnit.MINUTES).get(1, TimeUnit.MINUTES);
+                }
+                stop.set(true);
+                for (Future<?> writer : writers)
+                    writer.get(1, TimeUnit.MINUTES);
+                assertServes(execute("SELECT k FROM %s").size());
+                awaitApplied(index.lifecycle().shards());
+            }
+        }
+        finally
+        {
+            stop.set(true);
+            threads.shutdown();
+        }
+    }
+
+    private static void awaitApplied(LiveShards shards)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.queues().queues().stream().allMatch(queue -> queue.pending() == 0));
+    }
+
+    private void write(int number)
+    {
+        try
+        {
+            int key = 100000 + number;
+            if (number % 3 == 0)
+                execute("DELETE FROM %s WHERE k = ?", key);
+            else
+                insert(key, key + 1);
+        }
+        catch (Throwable t)
+        {
+            throw new AssertionError(t);
+        }
+    }
+
+    /** Gives every shard a gap for the memtable. */
+    private void giveGaps()
+    {
+        TableQueues queues = index.lifecycle().shards().queues();
+        long epoch = queues.epochOf(getCurrentColumnFamilyStore().getTracker().getView().getCurrentMemtable());
+        for (ShardQueue queue : queues.queues())
+            queue.gap(epoch);
+    }
+
     /** Gives every shard a gap for the memtable, which drops one new row and one deletion: as many rows as before. */
     private void missWrites(int round) throws Throwable
     {
         ColumnFamilyStore table = getCurrentColumnFamilyStore();
         TableQueues queues = index.lifecycle().shards().queues();
-        long epoch = queues.epochOf(table.getTracker().getView().getCurrentMemtable());
-        for (ShardQueue queue : queues.queues())
-            queue.gap(epoch);
+        giveGaps();
         insert(ROWS + round, ROWS + round + 1);
         execute("DELETE FROM %s WHERE k = ?", round);
         assertThat(queues.failure()).startsWith("2 writes of the table were dropped");

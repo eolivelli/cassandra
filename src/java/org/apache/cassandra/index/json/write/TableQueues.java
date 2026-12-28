@@ -27,6 +27,7 @@ import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Throwables;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -47,8 +48,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * <p>
  * The entries of a write are made on the write thread before the write, charged to the share of the table in
  * {@code queue_space} when there is room, and queued once the memtable holds the write (see {@link PreparedEntry}).
- * What finds no room, a full shard or a shard that has failed is dropped and counted, and a dropped write entry is a
- * gap of its epoch in the memory of its shard. Only the commit log replay waits for room.
+ * What finds no room, a shard that has failed or a full one, unless it was admitted before the shard was full, is
+ * dropped and counted, and a dropped write entry is a gap of its epoch in the memory of its shard. Only the commit log
+ * replay waits for room.
  * <p>
  * Its life: {@link #of}, then {@link #open} with the queues of the open shards, which the threads of the pool serve
  * from then on, then {@link #close}, after which every entry is dropped. {@code IndexWrites} opens and closes it with
@@ -241,7 +243,8 @@ public final class TableQueues implements AutoCloseable
      * An entry that is dropped is told here before it stops holding the watermark of its shard: a caller that reads
      * {@link ShardQueue#visibleBefore} first and this next misses no drop.
      *
-     * @return why the shards of the table miss documents, null when they miss none
+     * @return why the shards of the table miss documents, null when they miss none: the failure of a shard, if one has
+     * failed, before the writes dropped, whose number can be off by those dropped while a truncate started
      */
     @Nullable
     public String failure()
@@ -249,7 +252,8 @@ public final class TableQueues implements AutoCloseable
         for (ShardQueue queue : queues())
         {
             if (queue.hasFailed())
-                return "The shard " + queue + " failed and takes no entry any more";
+                return "The shard " + queue + " failed and takes no entry any more: " +
+                       Throwables.getRootCause(queue.failure());
         }
         for (ShardQueue queue : queues())
         {
@@ -267,17 +271,28 @@ public final class TableQueues implements AutoCloseable
         return null;
     }
 
-    /** @return whether the shards miss writes, which {@link #truncating} ends, and none has failed */
-    public boolean canRecover()
+    /** @return whether a shard has failed, which only a new start of the node ends */
+    public boolean hasFailedShard()
     {
-        boolean missesWrites = false;
         for (ShardQueue queue : queues())
         {
             if (queue.hasFailed())
-                return false;
-            missesWrites |= queue.missesWrites();
+                return true;
         }
-        return missesWrites;
+        return false;
+    }
+
+    /** @return whether the shards miss writes, which {@link #truncating} ends, and none has failed */
+    public boolean canRecover()
+    {
+        if (hasFailedShard())
+            return false;
+        for (ShardQueue queue : queues())
+        {
+            if (queue.missesWrites())
+                return true;
+        }
+        return false;
     }
 
     /** @return changes once a truncate has ended the {@link #failure} of before, but for that of a failed shard */
@@ -425,8 +440,8 @@ public final class TableQueues implements AutoCloseable
     }
 
     /**
-     * Queues a charged write entry in the live lane of its shard, or drops it when the shard is full, has failed or has
-     * a gap for its epoch.
+     * Queues a charged write entry in the live lane of its shard, or drops it when the shard has failed or has a gap
+     * for its epoch, or is full in a way that counts for the entry.
      *
      * @param accepted whether the time that the shard needs was looked at before the write, by the admission or by the
      * wait of the commit log replay: the estimate of that time can double since, so only the merge backlog drops it

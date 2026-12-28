@@ -745,6 +745,8 @@ public final class RefreshScheduler
         private int running;
         /** The {@link TableQueues#truncates} for which {@link #failed} was told. Used by the ticks only. */
         private long toldFailed = -1;
+        /** Whether {@link #failed} was told of the failure of a shard, which nothing ends. Used by the ticks only. */
+        private boolean toldFailedShard;
         /** Added to under this, before the close. */
         private final Set<VisibilityWait> waits = ConcurrentHashMap.newKeySet();
         /** Whether the timer has a wake of the table to run: one serves all the reads that wait. */
@@ -1015,13 +1017,16 @@ public final class RefreshScheduler
         private void tellFailure()
         {
             long truncates = queues.truncates();
-            if (toldFailed == truncates || isClosed())
+            // before the reason, which may then be told once too often, never too few
+            boolean hasFailedShard = queues.hasFailedShard();
+            if (isClosed() || (toldFailed == truncates && (toldFailedShard || !hasFailedShard)))
                 return;
             String failure = queues.failure();
             if (failure == null)
                 return;
             failed.accept(failure);
             toldFailed = truncates;
+            toldFailedShard = hasFailedShard;
         }
 
         /**

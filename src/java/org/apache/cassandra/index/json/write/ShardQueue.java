@@ -221,6 +221,9 @@ public final class ShardQueue
     private int takenParts;
     /** Guarded by this. */
     private boolean failed;
+    /** What {@link #fail} got, null for a shard that has not failed. Guarded by this. */
+    @Nullable
+    private Throwable failure;
     /** Guarded by this. */
     private boolean closed;
     /** Set while a truncate empties the shard: no thread takes an entry. Guarded by this. */
@@ -968,6 +971,13 @@ public final class ShardQueue
     public synchronized boolean hasFailed()
     {
         return failed;
+    }
+
+    /** @return why the shard has failed, null when it has not */
+    @Nullable
+    synchronized Throwable failure()
+    {
+        return failure;
     }
 
     /** @return whether a truncate has started and has not emptied the shard yet */
@@ -2485,9 +2495,9 @@ public final class ShardQueue
     }
 
     /**
-     * @return whether a live entry is dropped rather than queued: the shard is full for the time it needs to apply
-     * what it holds, for what the node holds, or for its merge backlog. The room in the space is checked when an entry
-     * is charged to it. Asked for every write: it takes no lock and makes no object.
+     * @return whether a live entry that no admission has looked at is dropped rather than queued: the shard is full for
+     * the time it needs to apply what it holds, for what the node holds, or for its merge backlog. The room in the
+     * space is checked when an entry is charged to it. It takes no lock and makes no object.
      */
     boolean dropsLiveEntries()
     {
@@ -2566,6 +2576,7 @@ public final class ShardQueue
             if (failed)
                 return;
             failed = true;
+            failure = cause;
             dropped = dropQueued();
         }
         logger.error("The shard {} takes no entry any more; {} queued entries are dropped", shard, dropped.size(),

@@ -160,6 +160,8 @@ public final class IndexLifecycle
      * ended. Guarded by this.
      */
     private boolean earlierWritesEnded;
+    /** Held by a rebuild while it empties the shards. Taken before the lock of this. */
+    private final Object rebuildLock = new Object();
     /** Completed once the shards that the last drop closed are closed and their files deleted. */
     private volatile Future<?> closing = ImmediateFuture.success(null);
     /**
@@ -167,11 +169,14 @@ public final class IndexLifecycle
      * and since the last truncate. Guarded by this.
      */
     private boolean checked;
-    /** The truncates and failures so far, each of which voids the checks that started before. Guarded by this. */
+    /**
+     * The truncates, rebuilds from empty shards and closes so far, each of which voids the checks that started before.
+     * Guarded by this.
+     */
     private long voids;
     /** Whether the shards hold every row of the table. Guarded by this. */
     private boolean covered;
-    /** Why the shards miss documents for good; nothing clears it. Guarded by this. */
+    /** Why the shards miss documents, until they are emptied. Guarded by this. */
     @Nullable
     private String shardsFailure;
     /** The role of the index at the end of its last initialization, null before. Guarded by this. */
@@ -552,7 +557,7 @@ public final class IndexLifecycle
     private final class WritesCheck implements Runnable
     {
         private final LiveShards opened;
-        /** The truncates and failures before the check. */
+        /** The {@link IndexLifecycle#voids} before the check. */
         private final long voids;
         private final AsyncPromise<Void> checked;
         private final OpOrder.Barrier barrier = Keyspace.writeOrder.newBarrier();
@@ -910,17 +915,28 @@ public final class IndexLifecycle
      * Builds the rows of the table again, and goes on after a build that was stopped, also one of path indexes. When the
      * shards may hold documents that the table lacks, miss rows that the journal does not know of or have dropped
      * writes, they are emptied first, and the index refuses its queries until the build ends; they are not, and this
-     * fails, while the journal cannot say so. That of a path index makes every document of the table again.
+     * fails, while the journal cannot say so or when one of them has failed. That of a path index makes every document
+     * of the table again.
      *
-     * @return completed when they are built, or with the reason why they are not
+     * @return completed when they are built, or with the reason why they are not: also when they dropped writes again
+     * during the build
      * @see Index#rebuild()
      */
     public Future<?> rebuild()
     {
         if (view.role() == IndexView.Role.PATH)
             return rebuildPathIndexes();
-        LiveShards open = shards;
-        if (open == null || !open.needsEmptyShards())
+        // one that comes while another empties the shards finds them emptied, and does not end the build of the other
+        synchronized (rebuildLock)
+        {
+            return rebuildDocuments(shards);
+        }
+    }
+
+    /** Guarded by {@link #rebuildLock}. */
+    private Future<?> rebuildDocuments(@Nullable LiveShards open)
+    {
+        if (open == null || refusesRebuild(open) || !open.needsEmptyShards())
             return rebuild(open, false);
         if (open.journalFailure() != null || !open.recordEmptying(closeTimeoutMillis(), TimeUnit.MILLISECONDS))
         {
@@ -938,27 +954,35 @@ public final class IndexLifecycle
         return rebuildEmptied(open, voids);
     }
 
+    /** A shard that has failed is not emptied, and nothing ends the failure of the index. */
+    private synchronized boolean refusesRebuild(LiveShards open)
+    {
+        if (!open.queues().hasFailedShard())
+            return false;
+        // not left to the next tick of the refreshes: this rebuild tells it
+        shardsFailed(open.queues().failure());
+        return true;
+    }
+
     /** At once: the index must not be reported as built between the two. */
     private synchronized Future<?> rebuildEmptied(LiveShards open, long voids)
     {
         String failure = open.queues().failure();
         if (failure != null)
+        {
             shardsFailed(failure);
-        else
-            emptied(open, voids);
-        return rebuild(open, true);
-    }
-
-    /** Guarded by this. */
-    private void emptied(LiveShards open, long voids)
-    {
+            return rebuild(open, true);
+        }
         if (voids != this.voids || shards != open)
-            return;
+            return ImmediateFuture.failure(new IllegalStateException(
+                "A truncate, a drop or the close of the index ended the rebuild"));
+
         endFailure();
         checked = haveEarlierWritesEnded();
         // the check that ran was voided, and asks for a build of its own
         if (!checked)
             new WritesCheck(open, voids, new AsyncPromise<>()).schedule();
+        return rebuild(open, true);
     }
 
     private synchronized Future<?> rebuild(@Nullable LiveShards open, boolean isEmptied)
@@ -975,7 +999,19 @@ public final class IndexLifecycle
         Future<?> rebuild = open.builds().rebuild(missesRows);
         reportCoverage();
         // no build reads a row for the documents of the writes that the table has lost
-        return FutureCombiner.allOf(List.of(rebuild, open.refreshPlaceholders()));
+        return FutureCombiner.allOf(List.of(rebuild, open.refreshPlaceholders()))
+                             .flatMap(ended -> missesNothing(open));
+    }
+
+    /** @return failed when the shards miss writes that they dropped during a rebuild */
+    private Future<Void> missesNothing(LiveShards open)
+    {
+        String failure = open.queues().failure();
+        return failure == null
+               ? ImmediateFuture.success(null)
+               : ImmediateFuture.failure(new IllegalStateException(
+                   "JSON index " + view.metadata().name + " on " + table.metadata() + " failed again while it was " +
+                   "rebuilt: " + failure));
     }
 
     private Future<?> rebuildPathIndexes()
@@ -1043,13 +1079,16 @@ public final class IndexLifecycle
     }
 
     /**
-     * As {@link #shardsFailed}, unless the shards were emptied since they missed something.
+     * As {@link #shardsFailed}, with what the shards miss now: they may have been emptied, or one may have failed,
+     * since the reason was read.
      */
-    private synchronized void shardsToldFailed(String reason)
+    @VisibleForTesting
+    synchronized void shardsToldFailed(String reason)
     {
         LiveShards open = shards;
-        if (open == null || open.queues().failure() != null)
-            shardsFailed(reason);
+        String failure = open == null ? reason : open.queues().failure();
+        if (failure != null)
+            shardsFailed(failure);
     }
 
     /**
@@ -1068,13 +1107,14 @@ public final class IndexLifecycle
     /**
      * The shards miss documents: the index fails until {@link #rebuild} or a truncate empties the shards or, when one
      * of them failed, until the node restarts or the index is dropped.
+     *
+     * @param reason replaces an earlier one, as that a shard has failed comes after the writes that it dropped
      */
     private synchronized void shardsFailed(String reason)
     {
-        voids++;
+        // no check is voided: each looks for a failure at its end, and only what empties the shards ends one
         covered = false;
-        if (shardsFailure == null)
-            shardsFailure = reason;
+        shardsFailure = reason;
         reportStatus();
     }
 
