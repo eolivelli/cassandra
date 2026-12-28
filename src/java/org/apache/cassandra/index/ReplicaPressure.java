@@ -67,12 +67,13 @@ import static java.util.concurrent.TimeUnit.MINUTES;
  * <p>
  * The value is a version byte ({@link #VERSION}), then the number of items as an unsigned vint, then the items. Each
  * item is its length as an unsigned vint, then the table id (16 bytes), the start and the end of the token slice, each
- * as its length in an unsigned vint followed by the bytes of the token factory of the table's partitioner, and the
- * percent as an unsigned vint. A reader ignores the whole value when it does not know its version, which a writer
- * changes only for a change that older readers cannot skip; it ignores the bytes of an item after the fields it knows,
- * an item whose table it does not have, and the bytes of the value after the last item. A value that cannot be read
- * is ignored whole. The value takes at most {@link #MAX_BYTES}: beyond, the items of the lowest percents are dropped.
- * A node that does not know the parameter ignores it, as any custom parameter.
+ * as its length in an unsigned vint followed by the bytes of the token factory of the table's partitioner, the percent
+ * as an unsigned vint, and whether to refuse the writes for this replica alone as a boolean. A reader ignores the
+ * whole value when it does not know its version, which a writer changes only for a change that older readers cannot
+ * skip; it ignores the bytes of an item after the fields it knows, an item whose table it does not have, and the bytes
+ * of the value after the last item. A value that cannot be read is ignored whole. The value takes at most
+ * {@link #MAX_BYTES}: beyond, the items of the lowest percents are dropped. A node that does not know the parameter
+ * ignores it, as any custom parameter.
  */
 public final class ReplicaPressure
 {
@@ -313,6 +314,7 @@ public final class ReplicaPressure
                 out.writeUnsignedVInt32(tokens.byteSize(item.pressure.slice.right));
                 tokens.serialize(item.pressure.slice.right, out);
                 out.writeUnsignedVInt32(item.pressure.percent);
+                out.writeBoolean(item.pressure.refuseForThisReplica);
             }
         }
         return value;
@@ -357,8 +359,9 @@ public final class ReplicaPressure
                     Token start = tokens.fromByteArray(ByteBuffer.wrap(readBytes(item)));
                     Token end = tokens.fromByteArray(ByteBuffer.wrap(readBytes(item)));
                     int percent = item.readUnsignedVInt32();
+                    boolean refuse = item.readBoolean();
                     pressure.items.add(new Item(table, partitioner,
-                                                new Index.ReportedPressure(new Range<>(start, end), percent)));
+                                                new Index.ReportedPressure(new Range<>(start, end), percent, refuse)));
                 }
             }
             return pressure;
@@ -394,7 +397,8 @@ public final class ReplicaPressure
             this.size = table.serializedSize()
                         + TypeSizes.sizeofUnsignedVInt(start) + start
                         + TypeSizes.sizeofUnsignedVInt(end) + end
-                        + TypeSizes.sizeofUnsignedVInt(pressure.percent);
+                        + TypeSizes.sizeofUnsignedVInt(pressure.percent)
+                        + TypeSizes.sizeof(pressure.refuseForThisReplica);
         }
     }
 }

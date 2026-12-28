@@ -1777,10 +1777,22 @@ public interface Index
         /** The load of the index, in percent of the load at which it is full. It can pass 100. */
         public final int percent;
 
+        /**
+         * Whether the replica asks the coordinators to refuse the writes of the slice for it alone, however the other
+         * replicas are. What an index does with it is its own matter, as with the percent.
+         */
+        public final boolean refuseForThisReplica;
+
         public ReportedPressure(Range<Token> slice, int percent)
+        {
+            this(slice, percent, false);
+        }
+
+        public ReportedPressure(Range<Token> slice, int percent, boolean refuseForThisReplica)
         {
             this.slice = slice;
             this.percent = percent;
+            this.refuseForThisReplica = refuseForThisReplica;
         }
     }
 
