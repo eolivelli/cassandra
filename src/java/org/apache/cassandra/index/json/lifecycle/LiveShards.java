@@ -821,11 +821,11 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     /**
      * @return whether a build of the whole table would leave the index unable to answer: the shards may hold documents
      * that the table lacks, which a build does not remove, as after a deletion that they dropped, or lack what is not
-     * known
+     * known. Not once they were emptied, although that build still runs
      */
     boolean needsEmptyShards()
     {
-        return unrecorded.change() != null || sstables.hasRangesToCheck() || queues.canRecover();
+        return unrecorded.change() != null || sstables.hasRangesToEmpty() || queues.canRecover();
     }
 
     @Override

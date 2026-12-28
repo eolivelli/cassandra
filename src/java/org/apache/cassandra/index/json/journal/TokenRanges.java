@@ -163,6 +163,17 @@ final class TokenRanges
         return new TokenRanges(lefts, rights, all).joined();
     }
 
+    /** @return whether one of the ranges has this sequence or a higher one */
+    boolean anyFrom(long sequence)
+    {
+        for (long present : sequences)
+        {
+            if (present >= sequence)
+                return true;
+        }
+        return false;
+    }
+
     int size()
     {
         return sequences.length;

@@ -701,7 +701,7 @@ An epoch is in one of three states:
 | State | Meaning | How it gets there |
 | :--- | :--- | :--- |
 | **open** | the versions of this memtable are not in an sstable yet: a crash can lose them | the initial state. The epoch of a failed flush stays open until the node restarts and replays its data (below) |
-| **confirmed** | its data is in live sstables, and every shard either indexed it durably or is recorded with a gap | its flush record is durable, the flush transaction has committed and its sstables are in the table's tracker, which happens a moment later |
+| **confirmed** | its data is in live sstables, and every shard either indexed it durably or is recorded with a gap or as not committed | its flush record is durable, the flush transaction has committed and its sstables are in the table's tracker, which happens a moment later |
 | **retired** | nothing will ever confirm it, and no document carries it | a memtable that was clean, when it is discarded; a memtable dropped by a truncate, when the truncate is recorded as applied ([section 12](05-BUILDS-LIFECYCLE.md)); every epoch of earlier boots, once startup has committed their placeholders in every shard |
 
 Confirmed and retired epochs have **ended**. The set of ended epochs stays small: a low-water mark, every epoch up to
@@ -713,8 +713,9 @@ in both cases.
 **Gaps.** A shard has a gap for an epoch when it did not receive, or did not keep, every write of that memtable. The
 data is not lost: it is in the memtable, then in its sstable. So the rule is:
 
-> The sstables of an epoch are **pending** for every token slice that has a gap for it, and no later commit of the
-> shard covers them. Only their build does ([section 9.2](05-BUILDS-LIFECYCLE.md)).
+> The sstables of an epoch are **pending** for every token slice that has a gap for it, or that is recorded as not
+> committed (*A flush that stops waiting* below), and no later commit of the shard covers them. Only their build does
+> ([section 9.2](05-BUILDS-LIFECYCLE.md)).
 
 | A gap opens when | Epochs it covers |
 | :--- | :--- |
@@ -752,11 +753,16 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
     index fails.
   - **What ends the pending entries.** A start of the node builds the sstables, and refuses the index queries until
     then; `nodetool rebuild_index` and a truncate end the entries too. **Nothing else does yet on a node that keeps
-    running**: the index answers in full, and `FlushWaitsExpired` counts such flushes. An sstable of at most
-    `build_window_bytes` stays referenced, so its disk space is not given back after its compaction, up to
-    `build_threads` × `build_window_bytes` in all. One beyond that limit becomes, once compacted away, a range to check,
-    and the next start empties the shards that it meets, all of them for an sstable that covers the ring. Ending the
-    entry once the shard has committed is part of the builds of gaps.
+    running**: the index answers in full, and `FlushWaitsExpired` counts such flushes. Ending the entry once the shard
+    has committed is part of the builds of gaps.
+  - **Limit: once such an sstable is compacted, the next start builds the index again.** The start no longer finds the
+    sstable, so it empties the shards that the sstable met and builds them: all of them for an sstable that covers the
+    ring. One flush that stopped waiting, then an ordinary compaction, thus cost a build of the whole index of a healthy
+    node at its next restart. It refuses its index queries until the build ends; the answers are right before and after.
+    On the node that runs, a compacted sstable of at most
+    `build_window_bytes` stays referenced, so that `nodetool rebuild_index` need not empty the shards: its disk space
+    is not given back until the node stops, up to `build_threads` × `build_window_bytes` in all. The reference is in
+    memory only, and ends with the process.
 - **While a shard has a gap for an epoch, the other entries of that epoch are dropped too**, queued ones included:
   their sstable will be scanned for the shard anyway. This frees an overloaded shard at once instead of making it read
   each row. Entries of later epochs are queued as usual, so the shard is current again from the next memtable on.

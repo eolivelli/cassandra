@@ -632,6 +632,94 @@ public class StartupLossTest extends CQLTester
         assertBuiltAtStart();
     }
 
+    /**
+     * As above, but a compaction replaces the sstable before the stop: the next start does not find it, and builds the
+     * shards again.
+     */
+    @Test
+    public void testStopAfterACompactionOfWhatAFlushDidNotWaitFor() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        flushWithoutTheShards(shards, false);
+        awaitApplied(shards);
+        compactTable();
+        assertRowsOfTheFlush(shards);
+        assertThat(index.status().failure()).isNull();
+        assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+        index.lifecycle().closeShards(false);
+        start();
+        assertThat(opened.startupRebuilds()).isEqualTo(opened.shards().size());
+        assertThat(documents(opened)).isZero();
+        build();
+        assertRowsOfTheFlush(opened);
+    }
+
+    /** The system tables of the test are those of its own mode. */
+    private void compactTable()
+    {
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        compact();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+    }
+
+    /**
+     * A rebuild that finds the shards emptied by another one, whose build runs, joins it: also when they had ranges to
+     * check, which that build ends. One that finds new ranges to check empties them again.
+     */
+    @Test
+    public void testRebuildDuringARebuildOfRangesToCheck() throws Throwable
+    {
+        createIndexedRows();
+        LiveShards shards = index.lifecycle().shards();
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        long window = settings.build_window_bytes;
+        // its sstable is too large to stay referenced once it is compacted
+        settings.build_window_bytes = 1;
+        try
+        {
+            flushWithoutTheShards(shards, false);
+        }
+        finally
+        {
+            settings.build_window_bytes = window;
+        }
+        awaitApplied(shards);
+        compactTable();
+        assertThat(shards.needsEmptyShards()).isTrue();
+        ShardQueue queue = shards.queues().queues().get(0);
+        long truncates = queue.startedTruncates();
+        Future<?> first;
+        Future<?> second;
+        try (Fault apply = FaultPoints.stop(APPLY).mayBeMissed())
+        {
+            first = index.lifecycle().rebuild();
+            apply.awaitHit();
+            assertThat(shards.sstableRecords().hasRangesToCheck()).isTrue();
+            second = index.lifecycle().rebuild();
+            assertThat(queue.startedTruncates()).isEqualTo(truncates + 1);
+        }
+        first.get(1, TimeUnit.MINUTES);
+        second.get(1, TimeUnit.MINUTES);
+        assertThat(shards.sstableRecords().hasRangesToCheck()).isFalse();
+        assertServes(ROWS);
+
+        loseSSTable(shards, 1000);
+        index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+        assertThat(queue.startedTruncates()).isEqualTo(truncates + 2);
+        assertServes(ROWS);
+    }
+
+    /** The table loses an sstable with this row: the shards may have documents that it lacks. */
+    private void loseSSTable(LiveShards shards, int row) throws Throwable
+    {
+        SSTableReader dropped = add(row, row + 1);
+        shards.sstableRecords().committing(TimeUUID.Generator.nextTimeUUID(), OperationType.REMOVE_UNREADEABLE, null,
+                                           List.of(dropped), List.of());
+        getCurrentColumnFamilyStore().getTracker().removeUnsafe(Set.of(dropped));
+        assertThat(shards.needsEmptyShards()).isTrue();
+    }
+
     private void assertBuiltAtStart() throws Exception
     {
         start();
@@ -701,11 +789,7 @@ public class StartupLossTest extends CQLTester
     {
         createIndexedRows();
         LiveShards shards = index.lifecycle().shards();
-        SSTableReader dropped = add(ROWS, ROWS + 1);
-        shards.sstableRecords().committing(TimeUUID.Generator.nextTimeUUID(), OperationType.REMOVE_UNREADEABLE, null,
-                                           List.of(dropped), List.of());
-        getCurrentColumnFamilyStore().getTracker().removeUnsafe(Set.of(dropped));
-        assertThat(shards.needsEmptyShards()).isTrue();
+        loseSSTable(shards, ROWS);
         assertThat(shards.queues().queues()).hasSizeGreaterThan(1);
         long before = documents(shards);
         shards.queues().queues().get(0).fail(new IllegalStateException("broken"));

@@ -720,6 +720,35 @@ public class ShardQueueTest
     }
 
     /**
+     * An epoch can end while the shard still holds entries of it, which its flush did not wait for: what drops them
+     * later leaves no gap of an epoch that nothing ends any more.
+     */
+    @Test
+    public void testNoGapStaysForAnEpochThatEnded() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        TableQueues table = fixture.table;
+        for (long epoch = 5; epoch <= 6; epoch++)
+        {
+            QueueEntry entry = QueueEntry.of(update((int) epoch, "{}", 1), QueueFixture.COLUMN);
+            entry.setEpoch(epoch);
+            table.enqueue(entry, false);
+        }
+        queue.notCommitted(5);
+        queue.endEpoch(5);
+        assertThat(queue.hasGaps()).isFalse();
+        assertThat(queue.pending()).isEqualTo(2);
+
+        queue.gapHeldEpochs();
+        assertThat(queue.pending()).isZero();
+        assertThat(table.droppedEntries()).isEqualTo(2);
+        assertThat(queue.hasGap(5)).isFalse();
+        assertThat(queue.hasGap(6)).isTrue();
+        queue.endEpoch(6);
+        assertThat(queue.hasGaps()).isFalse();
+    }
+
+    /**
      * A gap drops a queued refresh entry whose writes are all of its epoch, raises the lowest epoch of one whose lowest
      * only is, past the epochs with a gap, out of the lane of the flush, and leaves one whose lowest epoch is earlier;
      * a request of an epoch with a gap is dropped, also when the entry of its key is queued.

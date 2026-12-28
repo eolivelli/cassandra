@@ -888,7 +888,14 @@ final class SSTableRecords implements BuildRecords
     /** @return whether the shards may hold documents of rows that the table lacks */
     boolean hasRangesToCheck()
     {
-        return journal.read(state -> state.hasRangesToCheck(TARGET));
+        return journal.read(state -> state.hasRangesToCheck(TARGET, 0));
+    }
+
+    /** @return as {@link #hasRangesToCheck}, but for the ranges that the shards were emptied after */
+    synchronized boolean hasRangesToEmpty()
+    {
+        long since = emptiedBefore;
+        return journal.read(state -> state.hasRangesToCheck(TARGET, since));
     }
 
     /** Guarded by this. */

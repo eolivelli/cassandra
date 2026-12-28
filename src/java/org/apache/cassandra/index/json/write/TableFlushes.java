@@ -93,7 +93,7 @@ public final class TableFlushes
     private final Map<Long, FlushBudget> budgets = new ConcurrentHashMap<>();
     private final LongAdder gaps = new LongAdder();
     private final LongAdder failedCommits = new LongAdder();
-    /** The epochs of the flushes that run and gave a gap to a shard. */
+    /** The epochs of the flushes that run and left out a shard. */
     private final Set<Long> notWaitedFor = ConcurrentHashMap.newKeySet();
     private final LongAdder expiredWaits = new LongAdder();
     /** Guarded by this. */

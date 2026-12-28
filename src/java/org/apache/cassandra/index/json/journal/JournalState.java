@@ -910,9 +910,9 @@ public final class JournalState
     }
 
     /**
-     * A shard has dropped a write of an open epoch: marks a gap over the ranges for the target of the shard, and for
-     * its target before each switch that waits. A shard that is not in the state, and an epoch that has ended, mark
-     * nothing.
+     * A shard has dropped a write of an open epoch, or a flush left it out: marks a gap over the ranges for the target
+     * of the shard, and for its target before each switch that waits. A shard that is not in the state, and an epoch
+     * that has ended, mark nothing.
      */
     public void markGap(long epoch, long shard, List<Range<Token>> ranges)
     {
@@ -1234,12 +1234,17 @@ public final class JournalState
         return left.ranges();
     }
 
-    /** @return whether the target has ranges to check, but for those of sstables */
-    public boolean hasRangesToCheck(Target target)
+    /**
+     * @return whether the target has ranges to check, but for those of sstables, that a record of this sequence or
+     * later gave it
+     */
+    public boolean hasRangesToCheck(Target target, long sequence)
     {
-        for (Key key : pending.keySet())
+        for (Map.Entry<Key, Entry> entry : pending.entrySet())
         {
-            if (key.target.equals(target) && key.source == null && isChecked(key.mode))
+            Key key = entry.getKey();
+            if (key.target.equals(target) && key.source == null && isChecked(key.mode)
+                && entry.getValue().ranges.anyFrom(sequence))
                 return true;
         }
         return false;

@@ -158,6 +158,8 @@ public final class ShardQueue
     private volatile IllegalStateException inconsistency;
     /** The epochs whose writes the shard misses, see {@link #gap}. Guarded by this. */
     private final Set<Long> gaps = new HashSet<>();
+    /** The epochs that ended while the shard held entries of theirs, see {@link #notCommitted}. Guarded by this. */
+    private final Set<Long> endedEpochs = new HashSet<>();
     /** By part, the entries taken and not yet released or given back. Guarded by this. */
     private final List<QueueEntry>[] takenEntries;
     /** The entries applied, by {@link Served}, decayed with {@link #servedNanos}. Guarded by this. */
@@ -819,6 +821,9 @@ public final class ShardQueue
         leaveParked(parked);
         dropped.addAll(fromLanes);
         dropped.addAll(parked);
+        // nothing would forget it later
+        if (endedEpochs.contains(epoch))
+            gaps.remove(epoch);
     }
 
     /**
@@ -915,6 +920,9 @@ public final class ShardQueue
     public synchronized void endEpoch(long epoch)
     {
         gaps.remove(epoch);
+        endedEpochs.removeIf(ended -> pendingEpochs.count(ended) == 0);
+        if (pendingEpochs.count(epoch) > 0)
+            endedEpochs.add(epoch);
     }
 
     /**
