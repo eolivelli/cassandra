@@ -1285,6 +1285,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     @Override
+    public long admissionClosedMillis()
+    {
+        return TimeUnit.NANOSECONDS.toMillis(queues.admissionClosedNanos());
+    }
+
+    @Override
     public long refreshLagMillis()
     {
         return TimeUnit.NANOSECONDS.toMillis(queues.refreshLagNanos());

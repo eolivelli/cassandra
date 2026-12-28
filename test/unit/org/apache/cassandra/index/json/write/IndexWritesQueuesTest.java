@@ -251,6 +251,16 @@ public class IndexWritesQueuesTest extends CQLTester
         assertThat(pressure.percent).isEqualTo(60);
         assertThat(pressure.slice).isEqualTo(opened.queue.slice());
         assertThat(pressure.slice.contains(update.partitionKey().getToken())).isTrue();
+        assertThat(pressure.refuseForThisReplica).isFalse();
+
+        opened.queues.setSpaceFloor(79);
+        assertThat(index.reportedPressure(update).refuseForThisReplica).isFalse();
+        opened.queues.setSpaceFloor(80);
+        pressure = index.reportedPressure(update);
+        assertThat(pressure.percent).isEqualTo(80);
+        assertThat(pressure.refuseForThisReplica).isTrue();
+        opened.queues.setSpaceFloor(59);
+        assertThat(index.reportedPressure(update).refuseForThisReplica).isFalse();
     }
 
     private static PreparedEntry prepare(JsonIndex index, ColumnFamilyStore table, WriteOptions options,

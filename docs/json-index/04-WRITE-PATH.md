@@ -302,7 +302,7 @@ never creates a hint.
 
 | Write | Shard under pressure |
 | :--- | :--- |
-| Client write, **on its coordinator**, in `Index.validate` | refused with `OverloadedException` when **more than half of the key's replicas in the coordinator's datacenter** are at or above `admission_high_mark` (default 60%): nothing is persisted on any replica, nothing is hinted, the client backs off |
+| Client write, **on its coordinator**, in `Index.validate` | refused with `OverloadedException` when **more than half of the key's replicas in the coordinator's datacenter** are at or above `admission_high_mark` (default 60%), or when one of them has little room left (below): nothing is persisted on any replica, nothing is hinted, the client backs off |
 | Commit log replay (`FOR_COMMITLOG_REPLAY`) | waits for space while the shard makes progress: nothing else uses the mutation stage then. It waits too while the shard is full by the time it needs, so what a flush finds queued fits in its wait; only the merge backlog drops an entry that has its room, whatever the ceiling of the live writes. The writes of a table get their space in the order in which they asked, so small ones do not hold up a large one for ever. When a directory the shard needs is stalled (below), or when the shard has applied nothing for `flush_wait_timeout`, measured per shard and not per entry, the entry is dropped and marks a gap, as for any other write: a stuck index disk does not stop the node from starting. Another shard of the table that is stuck gets a gap for the epochs it holds, which gives its space to the writes of the healthy shards |
 | Every other write that reaches a replica: client writes, hints, batchlog, read repair, Paxos commits, streams through the write path | applied, and never waits. Without room, or over the ceiling (above), the entry is dropped and the shard has a **gap** (section 6.5) |
 
@@ -324,6 +324,7 @@ never creates a hint.
   | item: table id | 16 bytes |
   | item: token slice, start (exclusive) and end (inclusive), each as its length and its bytes in the token factory of the table's partitioner | 2 × (unsigned vint + 8 bytes for Murmur3) |
   | item: pressure in percent | unsigned vint |
+  | item: whether to refuse the writes for this replica alone (below) | 1 byte, 0 or 1 |
 
   The first byte is the version of the layout: a reader ignores the whole value when it does not know the version, and
   a writer changes it only for a change that older readers cannot skip. Each item starts with its length. A reader
@@ -357,6 +358,15 @@ never creates a hint.
 
     With RF 1 a write is refused by the pressure of the only replica, and never once its index has failed. With RF 2 one
     replica over the mark is not more than half, so the writes go on; one failed and the other over it refuse.
+- **One replica with little room left** (a proposal, to be confirmed by the owner). A replica whose table holds 80% of
+  what it can hold in `queue_space` asks for the refusal of its writes, whatever the other replicas are: a write that
+  finds no room is dropped, and its index fails. It asks until the table is back under `admission_high_mark`, and **for
+  30 seconds at most**; after that the replica counts by its pressure as above, and it asks again only once the table has
+  been under the mark. So a replica that stays full does not hold up the writes, and falls behind alone as below, but
+  one that empties its queue each time slows the writes down to about its own speed. A coordinator does not listen to a
+  replica whose index has failed. The answers carry the request for the token slices written, and the space is one for
+  all the shards of the table on the node, so all its slices ask in the end. The two numbers are constants, in
+  `SpaceAdmission`; with a mark over 80% the mark is the limit. `AdmissionClosedForSpace` is the time that it lasted.
 - **A minority falls behind alone.** One slow replica of three, or an overloaded remote datacenter, does not close
   admission. **What it costs**: the slow replica queues up to its ceiling, then drops writes, and its index fails: it
   refuses its queries until `nodetool rebuild_index` has built its whole table again, which is to be run once it is no
@@ -385,7 +395,7 @@ never creates a hint.
   replicas here, which take it up to their ceiling as any other: a datacenter that receives its load from another one
   is not protected by admission.
 - A test covers every constant of `WriteOptions`, and fails when one is added.
-- Metrics: `WritesRefusedByCoordinator`, `EntriesDropped`, `Gaps`.
+- Metrics: `WritesRefusedByCoordinator`, `AdmissionClosedForSpace`, `EntriesDropped`, `Gaps`.
 
 **Completion.** `prepareWrite` returns a handle with the entry and its reservation, or with no reservation when the
 queue is full. `indexerFor` takes the handle and notes the epoch of the memtable it receives.

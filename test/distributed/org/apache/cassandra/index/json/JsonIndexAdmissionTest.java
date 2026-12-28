@@ -66,6 +66,8 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
     /** Over the mark, with a write that has waited as long as a flush waits: the shard drops what it is given. */
     private static final int OVER_THE_CEILING = 300;
 
+    private static final String NO_ROOM = "has little room left for more writes on a replica of the key";
+
     private final List<Integer> accepted = new ArrayList<>();
     private int nextKey;
 
@@ -149,8 +151,13 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
 
     private void assertRefused(Cluster cluster, int coordinator)
     {
+        assertRefused(cluster, coordinator, REFUSED);
+    }
+
+    private void assertRefused(Cluster cluster, int coordinator, String reason)
+    {
         int key = nextKey++;
-        assertThatThrownBy(() -> insert(cluster, coordinator, key, ALL)).hasMessageContaining(REFUSED);
+        assertThatThrownBy(() -> insert(cluster, coordinator, key, ALL)).hasMessageContaining(reason);
         for (IInvokableInstance node : cluster)
             assertThat(node.executeInternal(withKeyspace("SELECT k FROM %s.docs WHERE k = ?"), key)).isEmpty();
     }
@@ -211,6 +218,69 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
             });
             accepted.add(nextKey++);
             assertBaseTableIsComplete(cluster);
+        }
+    }
+
+    /** The part of the space of the queued writes that the table holds on the node, in percent, 0 for its own. */
+    private static void setSpace(Cluster cluster, int node, int percent)
+    {
+        cluster.get(node).runOnInstance(
+            () -> ((JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager.getIndexByName(INDEX))
+                  .lifecycle().shards().queues().setSpaceFloor(percent));
+    }
+
+    /** The writes that wait for their admission, as a client does that tries again. */
+    private void awaitAdmission(Cluster cluster, int coordinator)
+    {
+        Awaitility.await().atMost(2, TimeUnit.MINUTES).ignoreExceptions().until(() -> {
+            insert(cluster, coordinator, nextKey, ALL);
+            return true;
+        });
+        accepted.add(nextKey++);
+    }
+
+    /**
+     * One replica with little room left closes the admission by itself, until it is under the mark or for a limited
+     * time, and never when its index has failed.
+     */
+    @Test
+    public void testReplicaWithLittleRoom() throws Exception
+    {
+        try (Cluster cluster = start(Cluster.build(3), "v2", "{'class': 'SimpleStrategy', 'replication_factor': 3}"))
+        {
+            setTtl(cluster, "1h");
+            setSpace(cluster, 3, 79);
+            for (int coordinator : new int[]{ 1, 1, 3, 3 })
+                write(cluster, coordinator);
+
+            // a coordinator that is that replica knows it at once, another one from the answers to one write
+            setSpace(cluster, 3, 80);
+            write(cluster, 1);
+            assertRefused(cluster, 1, NO_ROOM);
+            assertRefused(cluster, 3, NO_ROOM);
+
+            setStatus(cluster, 3, Index.Status.BUILD_FAILED);
+            write(cluster, 1);
+            write(cluster, 3);
+            setStatus(cluster, 3, Index.Status.BUILD_SUCCEEDED);
+            assertRefused(cluster, 1, NO_ROOM);
+
+            setSpace(cluster, 3, AT_THE_MARK - 1);
+            write(cluster, 3);
+            setTtl(cluster, "1ms");
+            awaitAdmission(cluster, 1);
+
+            // it stays as full as it is: the writes are refused for some time, and then no more
+            setSpace(cluster, 3, 80);
+            assertRefused(cluster, 3, NO_ROOM);
+            awaitAdmission(cluster, 3);
+            // the report that this coordinator still has of before is replaced
+            awaitAdmission(cluster, 1);
+            setTtl(cluster, "1h");
+            for (int coordinator : new int[]{ 1, 1, 3, 3 })
+                write(cluster, coordinator);
+            assertBaseTableIsComplete(cluster);
+            assertThat(count(cluster, 1, ALL)).isEqualTo(accepted.size());
         }
     }
 

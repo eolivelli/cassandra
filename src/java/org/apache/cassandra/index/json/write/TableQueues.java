@@ -29,6 +29,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Throwables;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.memtable.Memtable;
@@ -72,6 +73,9 @@ public final class TableQueues implements AutoCloseable
     private final ColumnMetadata column;
     private final BaseRows rows;
     private final WriteMetrics metrics;
+    private final SpaceAdmission spaceAdmission = new SpaceAdmission();
+    /** The least part of the space that the table holds, in percent, for tests. */
+    private volatile int spaceFloor;
     private final LongAdder dropped = new LongAdder();
     private final LongAdder droppedByGaps = new LongAdder();
     private final LongAdder droppedOverCeiling = new LongAdder();
@@ -607,7 +611,32 @@ public final class TableQueues implements AutoCloseable
      */
     public int spaceFill()
     {
-        return writes.fill();
+        return Math.max(writes.fill(), spaceFloor);
+    }
+
+    /**
+     * @return whether the writes are to be refused for this node alone, as the table has little room left, see
+     * {@link SpaceAdmission}
+     */
+    boolean closesAdmission()
+    {
+        return spaceAdmission.isClosed(spaceFill(), DatabaseDescriptor.getRawConfig().json_index.admission_high_mark,
+                                       nanoTime());
+    }
+
+    /** @return how long {@link #closesAdmission} was true so far, in nanoseconds */
+    public long admissionClosedNanos()
+    {
+        // it can have ended with no write since
+        closesAdmission();
+        return spaceAdmission.closedNanos(nanoTime());
+    }
+
+    /** Makes the table hold at least this part of the space, in percent. */
+    @VisibleForTesting
+    public void setSpaceFloor(int percent)
+    {
+        spaceFloor = percent;
     }
 
     /**

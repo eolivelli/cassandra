@@ -142,7 +142,8 @@ public final class IndexWrites
      * Refuses the write as overloaded when more than half of the replicas of its key in the datacenter of this node
      * are at or over {@code admission_high_mark}, those whose index has failed included once one is: this node, when it
      * is one of them, by the pressure of its own shard; another replica by the last one it reported, for
-     * {@code admission_pressure_ttl}. Nothing is persisted on any replica then, and nothing is hinted.
+     * {@code admission_pressure_ttl}. One replica is enough when it asks for it, as it has little room left, unless its
+     * index has failed. Nothing is persisted on any replica then, and nothing is hinted.
      * <p>
      * Then rejects a document that is not valid JSON, is over a limit of the index or breaks one of its rules. Before
      * it parses a document it takes a permit for the heap of the parse from the space of the validation, and waits for
@@ -160,11 +161,11 @@ public final class IndexWrites
             return;
 
         int highMark = DatabaseDescriptor.getRawConfig().json_index.admission_high_mark;
-        if (isOverloaded(update, highMark))
+        String overload = overload(update, highMark);
+        if (overload != null)
         {
             metrics.writesRefused.mark();
-            throw new OverloadedException("The JSON index " + current.metadata().name + " is overloaded or " +
-                                          "has failed on more than half of the replicas of the key in the datacenter");
+            throw new OverloadedException("The JSON index " + current.metadata().name + ' ' + overload);
         }
 
         for (Row row : update.rows())
@@ -187,24 +188,28 @@ public final class IndexWrites
     }
 
     /**
-     * @return whether the replicas of the key in the datacenter of this node are overloaded, see
-     * {@link #isOverloaded(int, int, int)}: a replica whose index has failed counts apart, every other by its pressure
+     * @return how the replicas of the key in the datacenter of this node are overloaded, null when they are not: one
+     * has little room left, or {@link #isOverloaded(int, int, int)}, where a replica whose index has failed counts
+     * apart, every other by its pressure
      */
-    private boolean isOverloaded(PartitionUpdate update, int highMark)
+    @Nullable
+    private String overload(PartitionUpdate update, int highMark)
     {
         TableQueues current = writableQueues();
         DecoratedKey key = update.partitionKey();
-        boolean isSelfOver = current != null && current.queueOf(key).reportedPressure() >= highMark;
+        ShardQueue own = current == null ? null : current.queueOf(key);
+        boolean isSelfOver = own != null && own.reportedPressure() >= highMark;
         long now = nanoTime();
         long ttl = pressureTtlNanos();
         // most writes end here, without a look at the replicas
         if (!isSelfOver && pressures.isEmpty(now, ttl))
-            return false;
+            return null;
 
         String keyspace = update.metadata().keyspace;
         AbstractReplicationStrategy strategy = Keyspace.open(keyspace).getReplicationStrategy();
         List<InetAddressAndPort> over = new ArrayList<>();
         List<InetAddressAndPort> under = new ArrayList<>();
+        List<InetAddressAndPort> withoutRoom = new ArrayList<>();
         for (Replica replica : strategy.getNaturalReplicasForToken(key.getToken()))
         {
             InetAddressAndPort endpoint = replica.endpoint();
@@ -213,14 +218,20 @@ public final class IndexWrites
             boolean isOver = replica.isSelf() ? isSelfOver
                                               : pressures.percent(endpoint, key.getToken(), now, ttl) >= highMark;
             (isOver ? over : under).add(endpoint);
+            if (isOver && (replica.isSelf() ? own.closesAdmission()
+                                            : pressures.refusesAlone(endpoint, key.getToken(), now, ttl)))
+                withoutRoom.add(endpoint);
         }
         // the lookups below take a lock of the node
         if (over.isEmpty())
-            return false;
+            return null;
         String name = view.get().metadata().name;
+        if (countFailed(withoutRoom, keyspace, name) < withoutRoom.size())
+            return "has little room left for more writes on a replica of the key";
         int failedOver = countFailed(over, keyspace, name);
         return isOverloaded(over.size() - failedOver, failedOver + countFailed(under, keyspace, name),
-                            over.size() + under.size());
+                            over.size() + under.size())
+               ? "is overloaded or has failed on more than half of the replicas of the key in the datacenter" : null;
     }
 
     private static int countFailed(List<InetAddressAndPort> replicas, String keyspace, String name)
@@ -408,7 +419,7 @@ public final class IndexWrites
         int percent = queue.reportedPressure();
         if (percent < DatabaseDescriptor.getRawConfig().json_index.admission_high_mark)
             return null;
-        return new Index.ReportedPressure(queue.slice(), percent);
+        return new Index.ReportedPressure(queue.slice(), percent, queue.closesAdmission());
     }
 
     /**

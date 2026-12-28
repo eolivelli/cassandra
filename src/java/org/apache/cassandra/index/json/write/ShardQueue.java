@@ -2550,6 +2550,13 @@ public final class ShardQueue
         return Math.max(Math.max(time, room), backlogClosesAdmission ? 100 : 0);
     }
 
+    /** @return whether the shard asks the coordinators to refuse its writes for this node alone */
+    boolean closesAdmission()
+    {
+        TableQueues current = table;
+        return current != null && shard.engine().role() == ShardRole.SERVING && current.closesAdmission();
+    }
+
     /**
      * @return whether a live entry is dropped rather than queued: the shard is over its ceiling, or full for its merge
      * backlog. The room in the space is checked when an entry is charged to it. It makes no object, and takes no lock

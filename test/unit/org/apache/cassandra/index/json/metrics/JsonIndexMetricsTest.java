@@ -78,7 +78,8 @@ public class JsonIndexMetricsTest extends CQLTester
      * Every metric of a table that is delivered. A new one is added here and to the table of the metrics in the
      * operations document, with its type and its unit, and leaves {@link #NOT_IN_THIS_RELEASE}.
      */
-    private static final Set<String> TABLE_METRICS = Set.of("BuildFailures",
+    private static final Set<String> TABLE_METRICS = Set.of("AdmissionClosedForSpace",
+                                                            "BuildFailures",
                                                             "EntriesDropped",
                                                             "EntriesDroppedOverCeiling",
                                                             "FailedShards",
@@ -422,7 +423,8 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("RowsReadByBuilds", 13L),
                                                      Map.entry("StartupRebuilds", 14L),
                                                      Map.entry("Placeholders", 15L),
-                                                     Map.entry("EntriesDroppedOverCeiling", 17L));
+                                                     Map.entry("EntriesDroppedOverCeiling", 17L),
+                                                     Map.entry("AdmissionClosedForSpace", 18L));
             for (String name : values.keySet())
                 assertThat(gauge(name, "values")).as(name).isZero();
             open.set(new FixedValues());
@@ -513,6 +515,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public int pressure()
         {
             return 2;
+        }
+
+        @Override
+        public long admissionClosedMillis()
+        {
+            return 18;
         }
 
         @Override

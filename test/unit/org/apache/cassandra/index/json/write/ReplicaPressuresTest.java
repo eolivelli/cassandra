@@ -148,6 +148,21 @@ public class ReplicaPressuresTest
         return new LongToken(value);
     }
 
+    /** For its slice, until its next report without the flag or until the report is too old. */
+    @Test
+    public void testReplicaThatRefusesAlone()
+    {
+        Range<Token> slice = new Range<>(token(0), token(10));
+        pressures.add(first, new Index.ReportedPressure(slice, 80, true), 0, TTL);
+        pressures.add(first, reported(10, 20, 90), 0, TTL);
+        assertThat(pressures.refusesAlone(first, token(10), TTL - 1, TTL)).isTrue();
+        assertThat(pressures.refusesAlone(first, token(10), TTL, TTL)).isFalse();
+        assertThat(pressures.refusesAlone(first, token(11), 0, TTL)).isFalse();
+        assertThat(pressures.refusesAlone(second, token(10), 0, TTL)).isFalse();
+        pressures.add(first, new Index.ReportedPressure(slice, 80), 1, TTL);
+        assertThat(pressures.refusesAlone(first, token(10), 1, TTL)).isFalse();
+    }
+
     private static Index.ReportedPressure reported(long start, long end, int percent)
     {
         return new Index.ReportedPressure(new Range<>(token(start), token(end)), percent);

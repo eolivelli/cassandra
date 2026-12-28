@@ -43,7 +43,7 @@ final class ReplicaPressures
     {
         Map<Range<Token>, Figure> slices = replicas.computeIfAbsent(replica, key -> new ConcurrentHashMap<>());
         // the replicas and their slices change only when a node or its shards do: the old ones go when one is new
-        if (slices.put(pressure.slice, new Figure(pressure.percent, now)) == null)
+        if (slices.put(pressure.slice, new Figure(pressure.percent, pressure.refuseForThisReplica, now)) == null)
         {
             for (Map<Range<Token>, Figure> known : replicas.values())
                 known.values().removeIf(figure -> now - figure.nanos >= ttl);
@@ -85,14 +85,31 @@ final class ReplicaPressures
         return highest;
     }
 
+    /** @return whether the replica asked lately to refuse the writes of the token for it alone */
+    boolean refusesAlone(InetAddressAndPort replica, Token token, long now, long ttl)
+    {
+        Map<Range<Token>, Figure> slices = replicas.get(replica);
+        if (slices == null)
+            return false;
+        for (Map.Entry<Range<Token>, Figure> slice : slices.entrySet())
+        {
+            Figure figure = slice.getValue();
+            if (figure.refusesAlone && now - figure.nanos < ttl && slice.getKey().contains(token))
+                return true;
+        }
+        return false;
+    }
+
     private static final class Figure
     {
         final int percent;
+        final boolean refusesAlone;
         final long nanos;
 
-        Figure(int percent, long nanos)
+        Figure(int percent, boolean refusesAlone, long nanos)
         {
             this.percent = percent;
+            this.refusesAlone = refusesAlone;
             this.nanos = nanos;
         }
     }

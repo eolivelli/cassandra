@@ -36,6 +36,9 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         /** @return the highest pressure that a shard reports, in percent: over 100 when it is beyond full */
         int pressure();
 
+        /** @return how long the node has asked to refuse the writes for it alone, in milliseconds */
+        long admissionClosedMillis();
+
         /** @return the time since the watermark of the shard that is the most behind, in milliseconds */
         long refreshLagMillis();
 
@@ -95,6 +98,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         register("IncompleteAnswers", reads.incompleteAnswers);
         gauge("QueueUsedPercent", open, Shards::queueUsedPercent);
         gauge("Pressure", open, Shards::pressure);
+        gauge("AdmissionClosedForSpace", open, Shards::admissionClosedMillis);
         gauge("RefreshLag", open, Shards::refreshLagMillis);
         gauge("EntriesDropped", open, Shards::droppedEntries);
         gauge("EntriesDroppedOverCeiling", open, Shards::droppedOverCeiling);
