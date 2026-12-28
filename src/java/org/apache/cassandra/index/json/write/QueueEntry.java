@@ -76,6 +76,8 @@ public final class QueueEntry
     long sequence;
     /** When it was queued, in nanoseconds. Set by the queue. */
     long enqueuedNanos;
+    /** When it was queued, in the time of the {@link WaitClock} of the pool. Set by the queue. */
+    long waitsSince;
     /** Set by the queue. */
     Lane lane;
     /** What the entry is charged to, set by the queue. */

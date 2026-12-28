@@ -602,10 +602,10 @@ public final class RefreshScheduler
          */
         static boolean isVisible(ShardQueue shard, long sinceNanos)
         {
-            if (shard.visibleBefore() > sinceNanos)
+            if (shard.visibleBefore() - sinceNanos > 0)
                 return true;
             shard.advanceIdleWatermark();
-            return shard.visibleBefore() > sinceNanos;
+            return shard.visibleBefore() - sinceNanos > 0;
         }
     }
 

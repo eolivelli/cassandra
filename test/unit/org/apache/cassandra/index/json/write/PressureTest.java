@@ -151,6 +151,18 @@ public class PressureTest
         return stopped;
     }
 
+    /** Lets the time pass with the ticks of the pool, one a second. */
+    private void pass(StoppedClock stopped, long time, TimeUnit unit)
+    {
+        long left = unit.toNanos(time);
+        for (; left > IndexerPool.TICK_NANOS; left -= IndexerPool.TICK_NANOS)
+        {
+            stopped.advance(IndexerPool.TICK_NANOS, TimeUnit.NANOSECONDS);
+            fixture.pool.tick(stopped.nanoTime());
+        }
+        stopped.advance(left, TimeUnit.NANOSECONDS);
+    }
+
     /** A monotonic clock that the test moves. */
     private static final class StoppedClock extends Clock.Default
     {
@@ -214,15 +226,15 @@ public class PressureTest
         // the live writes are applied first
         fixture.refreshShare.set(0);
         // an idle shard has nothing that waits
-        stopped.advance(1, TimeUnit.HOURS);
+        pass(stopped, 1, TimeUnit.HOURS);
         fixture.table.enqueue(live(shard, 0, 5), false);
-        stopped.advance(24_999, TimeUnit.MILLISECONDS);
+        pass(stopped, 24_999, TimeUnit.MILLISECONDS);
         fixture.table.enqueue(live(shard, 1, 6), false);
         fixture.table.enqueueRefresh(decorated(shard.key(2000)), 6);
         assertThat(queue.pending()).isEqualTo(3);
         assertThat(fixture.table.droppedEntries()).isZero();
 
-        stopped.advance(1, TimeUnit.MILLISECONDS);
+        pass(stopped, 1, TimeUnit.MILLISECONDS);
         assertThat(queue.pressure().percent()).isLessThan(1);
         fixture.table.enqueue(live(shard, 3, 7), false);
         fixture.table.enqueueRefresh(decorated(shard.key(4000)), 8);
@@ -253,14 +265,14 @@ public class PressureTest
         QueueFixture.Shard shard = open(1, ShardRole.SERVING);
         ShardQueue queue = shard.queue;
         fixture.table.enqueue(live(shard, 0, 5), false);
-        stopped.advance(10, TimeUnit.SECONDS);
+        pass(stopped, 10, TimeUnit.SECONDS);
         fixture.table.enqueue(live(shard, 1, 6), false);
         queue.flushing(6);
         int part = queue.claim(1, NO_TARGET);
         // the entry of the memtable that is flushed first
         List<QueueEntry> flushed = queue.take(part, 1, Long.MAX_VALUE);
         assertThat(flushed).extracting(QueueEntry::epoch).containsExactly(6L);
-        stopped.advance(15, TimeUnit.SECONDS);
+        pass(stopped, 15, TimeUnit.SECONDS);
         assertThat(queue.dropsLiveEntries()).as("queued").isTrue();
         queue.release(part, flushed);
         part = queue.claim(1, NO_TARGET);
@@ -273,13 +285,13 @@ public class PressureTest
         queue.flushed(6);
         queue.flushing(7);
         fixture.table.enqueue(live(shard, 2, 7), false);
-        stopped.advance(20, TimeUnit.SECONDS);
+        pass(stopped, 20, TimeUnit.SECONDS);
         fixture.table.enqueue(live(shard, 3, 8), false);
-        stopped.advance(5, TimeUnit.SECONDS);
+        pass(stopped, 5, TimeUnit.SECONDS);
         assertThat(queue.dropsLiveEntries()).as("of a memtable that is flushed").isTrue();
         applyOne(queue);
         assertThat(queue.dropsLiveEntries()).as("5 seconds old").isFalse();
-        stopped.advance(20, TimeUnit.SECONDS);
+        pass(stopped, 20, TimeUnit.SECONDS);
         assertThat(queue.dropsLiveEntries()).as("25 seconds old").isTrue();
     }
 
@@ -292,11 +304,135 @@ public class PressureTest
         ShardQueue queue = shard.queue;
         fixture.table.enqueueRefresh(decorated(shard.key(1)), 5);
         assertThat(queue.placeBuild(live(shard, 2, 0), 0)).isTrue();
-        stopped.advance(1, TimeUnit.HOURS);
+        pass(stopped, 1, TimeUnit.HOURS);
         fixture.table.enqueue(live(shard, 3, 6), false);
         fixture.table.enqueueRefresh(decorated(shard.key(4000)), 6);
         assertThat(queue.pending()).isEqualTo(4);
         assertThat(fixture.table.droppedEntries()).isZero();
+    }
+
+    /** While the whole process stands still nothing waits: the pause counts as one late tick. */
+    @Test
+    public void testPauseOfTheProcessDropsNothing() throws Exception
+    {
+        StoppedClock stopped = stopClock();
+        QueueFixture.Shard shard = open(1, ShardRole.SERVING);
+        fixture.table.enqueue(live(shard, 0, 5), false);
+        for (int pause = 0; pause < 3; pause++)
+        {
+            stopped.advance(25, TimeUnit.SECONDS);
+            // before the first tick, and after it
+            fixture.table.enqueue(live(shard, 1 + 2 * pause, 6), false);
+            fixture.pool.tick(stopped.nanoTime());
+            fixture.table.enqueue(live(shard, 2 + 2 * pause, 6), false);
+            assertThat(shard.queue.reportedPressure()).isEqualTo(20 * (pause + 1));
+        }
+        assertThat(fixture.table.droppedEntries()).isZero();
+        // the rest of the 25 seconds passes with the ticks
+        pass(stopped, 19, TimeUnit.SECONDS);
+        fixture.table.enqueue(live(shard, 10, 7), false);
+        assertThat(fixture.table.droppedOverCeiling()).isEqualTo(1);
+    }
+
+    /**
+     * A shard whose thread is stuck in a batch reaches the mark of the admission once a write has waited for 6 seconds,
+     * although by the estimate it holds the work of a moment, and leaves it once that write is applied.
+     */
+    @Test
+    public void testStuckShardClosesAdmissionByItsRealWait() throws Exception
+    {
+        StoppedClock stopped = stopClock();
+        QueueFixture.Shard shard = open(1, ShardRole.SERVING);
+        ShardQueue queue = shard.queue;
+        serviceOf(queue, 100_000);
+        fixture.table.enqueue(live(shard, 0, 5), false);
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 1, Long.MAX_VALUE);
+        fixture.table.enqueue(live(shard, 1, 5), false);
+        pass(stopped, 5, TimeUnit.SECONDS);
+        fixture.pool.tick(stopped.nanoTime());
+        assertThat(queue.reportedPressure()).isEqualTo(50);
+        pass(stopped, 1, TimeUnit.SECONDS);
+        fixture.pool.tick(stopped.nanoTime());
+        assertThat(queue.reportedPressure()).isEqualTo(60);
+        assertThat(queue.pressure().percent()).as("by the estimate").isLessThan(1);
+        fixture.table.enqueue(live(shard, 2, 6), false);
+        assertThat(fixture.table.droppedEntries()).isZero();
+
+        queue.release(part, batch);
+        applyOne(queue);
+        fixture.pool.tick(stopped.nanoTime());
+        assertThat(queue.reportedPressure()).isLessThan(1);
+    }
+
+    /**
+     * A shard that takes 1,000 writes a second at 100 us each becomes 30 times slower for good, or stands still for 24
+     * seconds: admission refuses the writes in time, but for one a second that asks how it is, and none is dropped.
+     */
+    @Test
+    public void testNoWriteIsDroppedWhileAdmissionCanRefuse() throws Exception
+    {
+        for (int still : new int[]{ 0, 24 })
+        {
+            StoppedClock stopped = stopClock();
+            ShardQueue queue = open(1, ShardRole.SERVING).queue;
+            serviceOf(queue, 100_000);
+            long start = stopped.nanoTime();
+            long tick = start;
+            long slowFrom = start + TimeUnit.SECONDS.toNanos(5);
+            long end = start + TimeUnit.SECONDS.toNanos(90);
+            long asked = start;
+            long refused = 0;
+            long lastWrite = start;
+            boolean stood = false;
+            int key = 0;
+            while (stopped.nanoTime() < end)
+            {
+                int part = queue.claim(1, NO_TARGET);
+                List<QueueEntry> batch = part < 0 ? List.of() : queue.take(part, 64, Long.MAX_VALUE);
+                long nanos = batch.size() * 100_000L;
+                if (stopped.nanoTime() >= slowFrom)
+                {
+                    if (still == 0)
+                        nanos *= 30;
+                    else if (!stood && part >= 0)
+                        nanos = TimeUnit.SECONDS.toNanos(still);
+                    stood |= part >= 0;
+                }
+                // the writes and the ticks that come while the batch is applied
+                long until = stopped.nanoTime() + Math.max(nanos, 1_000_000);
+                while (stopped.nanoTime() < until)
+                {
+                    stopped.advance(Math.min(until - stopped.nanoTime(), 1_000_000), TimeUnit.NANOSECONDS);
+                    long now = stopped.nanoTime();
+                    if (now - tick >= IndexerPool.TICK_NANOS)
+                    {
+                        tick = now;
+                        fixture.pool.tick(now);
+                    }
+                    if (now - lastWrite < 1_000_000)
+                        continue;
+                    lastWrite = now;
+                    if (queue.reportedPressure() >= 60)
+                    {
+                        refused++;
+                        if (now - asked < TimeUnit.SECONDS.toNanos(1))
+                            continue;
+                        asked = now;
+                    }
+                    fixture.table.enqueue(QueueEntry.of(QueueFixture.update(key++, "{}", 1), COLUMN), false);
+                    assertThat(fixture.table.droppedEntries()).as("after %s ms, still for %s s",
+                                                                  TimeUnit.NANOSECONDS.toMillis(now - start), still)
+                                                              .isZero();
+                }
+                if (part < 0)
+                    continue;
+                served(queue, batch.size(), nanos);
+                queue.release(part, batch);
+            }
+            assertThat(refused).isPositive();
+            close();
+        }
     }
 
     private static void applyOne(ShardQueue queue)
@@ -308,9 +444,9 @@ public class PressureTest
     }
 
     /**
-     * The estimate of the time of an entry grows with each slow batch of a short measure, while a write that got its room
-     * is on its way to the queue: it is queued although the shard is full by time now, without a gap. One that finds
-     * the merge backlog full is dropped.
+     * The estimate of the time of an entry grows with each slow batch of a short measure, while a write that got its
+     * room is on its way to the queue: it is queued although the shard is full by time now, without a gap. One that
+     * finds the merge backlog full is dropped.
      */
     @Test
     public void testWriteIsQueuedAfterTheEstimateGrows() throws Exception
@@ -363,9 +499,9 @@ public class PressureTest
         QueueFixture.Shard shard = open(1, ShardRole.SERVING);
         fixture.flushWaitNanos.set(TimeUnit.SECONDS.toNanos(flushWaitSeconds));
         fixture.table.enqueue(live(shard, 0, 5), false);
-        stopped.advance(TimeUnit.SECONDS.toNanos(seconds) - 1, TimeUnit.NANOSECONDS);
+        pass(stopped, TimeUnit.SECONDS.toNanos(seconds) - 1, TimeUnit.NANOSECONDS);
         assertThat(shard.queue.dropsLiveEntries()).as("%s s", flushWaitSeconds).isFalse();
-        stopped.advance(1, TimeUnit.NANOSECONDS);
+        pass(stopped, 1, TimeUnit.NANOSECONDS);
         assertThat(shard.queue.dropsLiveEntries()).as("%s s", flushWaitSeconds).isTrue();
         close();
     }
@@ -622,7 +758,9 @@ public class PressureTest
         assertThat(held).isBetween(6_000L, 8_000L);
     }
 
-    /** Slow batches with a fast one among them, as those that write out segments, leave the measure as long as it was. */
+    /**
+     * Slow batches with a fast one among them, as those that write out segments, leave the measure as long as it was.
+     */
     @Test
     public void testSlowBatchesApartDoNotRestartTheMeasure() throws Exception
     {

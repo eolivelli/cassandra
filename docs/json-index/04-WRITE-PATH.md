@@ -187,12 +187,16 @@ shard is the highest of:
   larger segments alone, so a large shard is not behind because of them. The term is 100% when the backlog is above
   1.5 × the **effective backlog limit** (below), which closes admission, and 0 below.
 
+What a shard **reports to the coordinators** has one more term: how long its oldest live write has really waited, over
+the same third. An estimate can be too low, as for a shard that has just become slow or whose thread is stuck, and the
+shard drops the writes that come once one has waited long enough (below). With this term admission closes after 6 to 8
+seconds of real waiting at the latest, well before.
+
 **The estimate of the time of an entry** is the mean over the last entries of its kind that the shard applied: their
-times are halved once those of all kinds pass a third of `flush_wait_timeout`, 10 seconds of indexer time by default. It
-has to be that long: the batch that fills the buffer of the shard writes out a segment, on the thread of the indexer.
-With documents of 4 KB that is one batch of 10 in 300, and it takes 0.4 seconds on an idle machine and 0.8 on a busy
-one, more than a third of the time of the shard. Over one second the estimate was too low between two such batches and
-several times too high after one.
+times are halved once those of all kinds pass a third of `flush_wait_timeout`, 10 seconds of indexer time by default. It has to be that long: the batch
+that fills the buffer of the shard writes out a segment, on the thread of the indexer. With documents of 4 KB that is
+one batch of 10 in 300, and it takes 0.4 seconds on an idle machine and 0.8 on a busy one, more than a third of the time
+of the shard. Over one second the estimate was too low between two such batches and several times too high after one.
 
 A kind that a shard has not measured lately counts for the average service time of the node, 100 µs while nothing is
 measured. One batch at most doubles the estimate, from that average for the first one. This matters only while the
@@ -201,17 +205,18 @@ measure is short: neither a cold start nor a pause at the start closes admission
 - a pause of the process counts in full once the measure is long: 3 seconds of it in the batches of both threads of a
   shard make the estimate 1.5 to 2.3 times as long, until the shard has worked for two windows;
 - **a shard that becomes slower for good**: after 8 batches in a row that take over twice their estimated time the
-  measure starts again from the present estimate, as the many fast entries of before would stay in the mean for long. The
-  batches that write out a segment come alone and do not do that. By a simulation with 2,000 to 5,000 writes per second,
-  a shard 10 times slower holds 6 to 7 seconds of work when admission closes, 2 to 6 seconds after the change. One 100
-  times slower holds 110 to 250 seconds of it, since its 8 batches alone last 5: more than a flush waits for, which then
-  leaves the shard out, and more than the ceiling (below).
+  measure starts again from the present estimate, as the many fast entries of before would stay in the mean for long.
+  The batches that write out a segment come alone and do not do that. By a simulation with 2,000 to 5,000 writes per
+  second, a shard 10 times slower holds 6 to 7 seconds of work when admission closes, 2 to 6 seconds after the change.
+  One 100 times slower holds 110 to 250 seconds of it, since its 8 batches alone last 5: more than a flush waits for,
+  which then leaves the shard out, and more than the ceiling (below).
 
 The shares of the lanes have a window of their own, of one second. A refresh entry whose read waits for a stalled
 directory is no work of the shard until the stall ends.
 
-The second and the fourth term are measured once a second by the indexer pool, with the statistics of the shards; the
-first and the third are kept ready by the threads that change them. A write reads them all without a lock.
+The second and the fourth term, and the real waiting, are measured once a second by the indexer pool, with the
+statistics of the shards; the first and the third are kept ready by the threads that change them. A write reads them all
+without a lock.
 
 A shard is **full** at 100% on the first or the third term, or on the second for the shards that hold more than the
 average of it. A serving shard also **counts as full** when its merge backlog passes 3 × the effective backlog limit,
@@ -247,10 +252,12 @@ merge policy allows.
 
 **A live write that has its room is queued unless the oldest live write of its shard has waited as long as a flush waits
 for the shard.** That is the **ceiling**: `flush_wait_timeout` less the 5 seconds of the record (section 6.5), 25
-seconds by default. It follows the setting. It is time that has really passed since that write was queued, by the monotonic
-clock, looked at when the next one is queued. Over it, the new write is dropped with a gap; `EntriesDroppedOverCeiling`
-counts these, and the reason of the failed index gives their number. *This rule is to be confirmed by the owner: the one
-accepted before has the same ceiling, on the estimated time to apply what the shard holds.*
+seconds by default. It follows the setting. It is time that has really passed since that write was queued, by the
+monotonic clock, looked at when the next one is queued. A **pause of the whole process**, such as a very long garbage
+collection or a frozen machine, does not count: the time between two ticks of the pool, one a second, counts for 2
+seconds at the most. Over the ceiling, the new write is dropped with a gap; `EntriesDroppedOverCeiling` counts these,
+and the reason of the failed index gives their number. *This rule is to be confirmed by the owner: the one accepted
+before has the same ceiling, on the estimated time to apply what the shard holds.*
 
 - **One ceiling for all of them**: client writes, whichever node or datacenter coordinates them, Paxos commits, hints,
   the batchlog, read repair and refresh entries. A gap drops every write of its memtable, so a lower ceiling for some,
@@ -390,9 +397,9 @@ never creates a hint.
 
   No healthy replica dropped a write for the ceiling: the space of these nodes holds less than 25 seconds of such
   documents, and `RefreshLag` was 13 to 16 seconds when it was full. A second replica never failed: once one has, the
-  writes are refused as soon as one of the two others is over the mark. Index queries went on at `LOCAL_QUORUM`, with exact
-  counts and every acknowledged write, and failed at `ALL`. About 55 writes of 100 were refused, and 5 to 20 of 100
-  queries with `"refresh": "wait_for"` failed, as the writes before them were not visible after
+  writes are refused as soon as one of the two others is over the mark. Index queries went on at `LOCAL_QUORUM`, with
+  exact counts and every acknowledged write, and failed at `ALL`. About 55 writes of 100 were refused, and 5 to 20 of
+  100 queries with `"refresh": "wait_for"` failed, as the writes before them were not visible after
   `refresh_max_interval_ms`. A client is to keep its rate under the one at which `WritesRefusedByCoordinator` grows for
   long; a larger `queue_space` gives a replica that is behind for a while more time.
 - **A coordinator of another datacenter** counts the replicas of its own only. It never refuses a write for the
@@ -1243,10 +1250,10 @@ for SAI, which has one indexed text column of 65,536 values:
   adding the documents to the buffer; parsing and describing the 4 KB document is 9.
 - **More indexer threads do not help, the merges do not follow**: two threads give 90% of the rate of the default with
   three quarters of its CPU. This run confirms no default: the one of `merge_threads` counts as much.
-- **Entries were dropped in 9 of the 10 saturated runs of the index**, the shorter ones of the profile included, and
-  the index then refused its queries. Two batches slow in a row, such as those in which Lucene writes out a segment,
-  doubled the estimated time of an entry then: a shard held at `admission_high_mark` (60%) passed 100% with no new
-  write, and dropped a write that its coordinator had admitted. Such a write is queued since, whatever the estimate (section 6.3).
+- **Entries were dropped in 9 of the 10 saturated runs of the index**, the shorter ones of the profile included, and the
+  index then refused its queries. Two batches slow in a row, such as those in which Lucene writes out a segment, doubled
+  the estimated time of an entry then: a shard held at `admission_high_mark` (60%) passed 100% with no new write, and
+  dropped a write that its coordinator had admitted. Such a write is queued since, whatever the estimate (section 6.3).
   Three saturated runs of 10 minutes were repeated: the two of 1 KB dropped nothing, although the pressure reached 118%
   in one, and the index counted every write accepted.
 - **A slow commit no longer makes the index fail.** The first repeated run of 4 KB dropped 18,882 entries. A commit

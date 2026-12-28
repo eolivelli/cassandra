@@ -206,10 +206,12 @@ public final class ShardQueue
     /** The least pressure of the shard, for tests. */
     private volatile int pressureFloor;
     /**
-     * No live write that the shard holds was queued before this time: when the oldest one was queued, as last looked
-     * for. Written under this, read without it by the writes.
+     * No live write that the shard holds was queued before this time of the {@link WaitClock}: when the oldest one was
+     * queued, as last looked for. Written under this, read without it by the writes.
      */
-    private volatile long noLiveWriteBefore = nanoTime();
+    private volatile long noLiveWriteBefore;
+    /** How long the oldest live write had waited, as last {@linkplain #measure measured}. */
+    private volatile long measuredWaitNanos;
     /** The least time that the oldest live write counts as having waited, for tests. */
     private volatile long liveWaitFloorNanos;
     /** By part, the bucket that the next batch starts with. Guarded by this. */
@@ -465,6 +467,7 @@ public final class ShardQueue
         pendingEpochs.add(entry.epoch());
         entry.sequence = nextSequence++;
         entry.enqueuedNanos = nanoTime();
+        entry.waitsSince = pool.waitClock().nanos();
         if (queuedCount + inFlight == 0)
             lastMoveNanos = entry.enqueuedNanos;
         entry.lane = laneOf(entry, lane);
@@ -1301,7 +1304,8 @@ public final class ShardQueue
     /**
      * Adds entries of one kind and their time to the measure of its service time, which is the mean. One batch makes it
      * at most twice as long, from the average of the node for the first one. This matters only while the measure is
-     * short: neither the slow batches of a cold start nor a pause in them fill the queue by themselves. Guarded by this.
+     * short: neither the slow batches of a cold start nor a pause in them fill the queue by themselves. Guarded by
+     * this.
      *
      * @param served the {@link Served} kind
      */
@@ -2182,7 +2186,7 @@ public final class ShardQueue
         pendingBytes.addAndGet(-pending);
         appliedAtRefresh = applied;
         writesAtRefresh = writes;
-        visibleBefore.accumulateAndGet(oldest, Math::max);
+        visibleBefore.accumulateAndGet(oldest, ShardQueue::later);
         return changed;
     }
 
@@ -2231,7 +2235,7 @@ public final class ShardQueue
         long oldest = oldestWriteNanos();
         // read again after: a batch applied before the oldest write was read is counted
         if (showsAppliedWrites())
-            visibleBefore.accumulateAndGet(oldest, Math::max);
+            visibleBefore.accumulateAndGet(oldest, ShardQueue::later);
     }
 
     private boolean showsAppliedWrites()
@@ -2245,7 +2249,18 @@ public final class ShardQueue
      */
     boolean hasAppliedUntil(long nanos)
     {
-        return oldestWriteNanos() > nanos;
+        return oldestWriteNanos() - nanos > 0;
+    }
+
+    /** Of two times of {@code Clock.Global.nanoTime()}, whose difference alone tells their order. */
+    private static long earlier(long first, long second)
+    {
+        return second - first < 0 ? second : first;
+    }
+
+    private static long later(long first, long second)
+    {
+        return second - first > 0 ? second : first;
     }
 
     /**
@@ -2269,7 +2284,7 @@ public final class ShardQueue
                 {
                     if (standsForWrite(entry))
                     {
-                        oldest = Math.min(oldest, entry.enqueuedNanos);
+                        oldest = earlier(oldest, entry.enqueuedNanos);
                         break;
                     }
                 }
@@ -2288,7 +2303,7 @@ public final class ShardQueue
         for (QueueEntry entry : entries)
         {
             if (standsForWrite(entry))
-                oldest = Math.min(oldest, entry.enqueuedNanos);
+                oldest = earlier(oldest, entry.enqueuedNanos);
         }
         return oldest;
     }
@@ -2406,6 +2421,7 @@ public final class ShardQueue
      */
     void measure()
     {
+        measuredWaitNanos = liveWaitNanos();
         long before = truncates;
         try
         {
@@ -2535,9 +2551,10 @@ public final class ShardQueue
     }
 
     /**
-     * @return the pressure that the shard reports to coordinators, in percent: none for a shard that does not serve
-     * yet, which is built beside the serving one. Asked for every write of a coordinator that is a replica: it takes
-     * no lock and makes no object.
+     * @return the pressure that the shard reports to coordinators, in percent: the highest term of {@link #pressure},
+     * or how long its oldest live write has really waited, when that is more. None for a shard that does not serve yet,
+     * which is built beside the serving one. Asked for every write of a coordinator that is a replica: it takes no lock
+     * and makes no object.
      */
     public int reportedPressure()
     {
@@ -2545,7 +2562,8 @@ public final class ShardQueue
             return 0;
         long thirdNanos = pool.flushWaitNanos() / 3;
         TableQueues current = table;
-        int time = Math.max(drainPercent(drainNanos, thirdNanos), nodePercent(pool.load(), thirdNanos));
+        int estimate = Math.max(drainPercent(drainNanos, thirdNanos), nodePercent(pool.load(), thirdNanos));
+        int time = Math.max(estimate, Pressure.percent(measuredWaitNanos, thirdNanos));
         int room = current == null ? 0 : current.spaceFill();
         return Math.max(Math.max(time, room), backlogClosesAdmission ? 100 : 0);
     }
@@ -2578,13 +2596,13 @@ public final class ShardQueue
         long ceiling = Math.max(flushWaitNanos / 3, FlushBudget.longestShardsNanos(flushWaitNanos));
         if (liveWaitFloorNanos >= ceiling)
             return true;
-        return nanoTime() - noLiveWriteBefore >= ceiling && liveWaitNanos() >= ceiling;
+        return pool.waitClock().nanos() - noLiveWriteBefore >= ceiling && liveWaitNanos() >= ceiling;
     }
 
     /** @return how long the oldest live write, queued or taken, has waited, 0 when the shard holds none */
     private synchronized long liveWaitNanos()
     {
-        long now = nanoTime();
+        long now = pool.waitClock().nanos();
         long oldest = now;
         for (ArrayDeque<QueueEntry>[] lanes : queued)
         {
@@ -2594,7 +2612,7 @@ public final class ShardQueue
             {
                 ArrayDeque<QueueEntry> entries = lanes[lane.ordinal()];
                 if (entries != null && !entries.isEmpty())
-                    oldest = Math.min(oldest, entries.peekFirst().enqueuedNanos);
+                    oldest = Math.min(oldest, entries.peekFirst().waitsSince);
             }
         }
         for (List<QueueEntry> batch : takenEntries)
@@ -2604,7 +2622,7 @@ public final class ShardQueue
             for (QueueEntry entry : batch)
             {
                 if (servedOf(entry) == Served.LIVE)
-                    oldest = Math.min(oldest, entry.enqueuedNanos);
+                    oldest = Math.min(oldest, entry.waitsSince);
             }
         }
         // whatever is queued from now on is queued later

@@ -159,6 +159,8 @@ public final class IndexerPool implements IoListener
     private final AtomicInteger looking = new AtomicInteger();
     /** Guarded by this. */
     private long lastTick;
+    /** Of the waits of the entries, see {@link ShardQueue#isOverCeiling}. */
+    private final WaitClock waitClock = new WaitClock();
     private volatile boolean stopped;
     /** Guarded by this. */
     private final List<Thread> started = new ArrayList<>();
@@ -759,8 +761,14 @@ public final class IndexerPool implements IoListener
     @VisibleForTesting
     public void tick(long now)
     {
+        waitClock.tick(now);
         detectStalls(now);
         measure(now);
+    }
+
+    WaitClock waitClock()
+    {
+        return waitClock;
     }
 
     private synchronized void detectStalls(long now)
