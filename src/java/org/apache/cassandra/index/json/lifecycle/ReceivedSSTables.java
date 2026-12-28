@@ -69,6 +69,47 @@ final class ReceivedSSTables
         }
     }
 
+    /** A pending sstable and how much of the ring its keys are spread over. */
+    static final class Pending
+    {
+        private final SSTableReader sstable;
+        private final double tokens;
+
+        /**
+         * @param ranges those where it has keys and that are still to build
+         */
+        Pending(SSTableReader sstable, Collection<Range<Token>> ranges)
+        {
+            this.sstable = sstable;
+            double sum = 0;
+            for (Range<Token> range : ranges)
+                sum += range.left.size(range.right);
+            tokens = sum;
+        }
+
+        /**
+         * The higher of two estimates. The one by bytes is far too low, with BTI sstables, where the partitions are
+         * much smaller than elsewhere. The one by tokens does not depend on their size, but is too low where the keys
+         * are denser than in the other ranges.
+         *
+         * @return an estimate, 0 only without a key in the piece, and exact when all the keys are there
+         */
+        private long keysIn(Range<Token> piece)
+        {
+            long byBytes = ReceivedSSTables.keysIn(sstable, piece);
+            if (byBytes == 0)
+                return 0;
+            Token beforeFirst = sstable.getFirst().getToken().prevValidToken();
+            Token last = sstable.getLast().getToken();
+            Token left = piece.left.compareTo(beforeFirst) < 0 ? beforeFirst : piece.left;
+            Token right = piece.right.isMinimum() || piece.right.compareTo(last) > 0 ? last : piece.right;
+            long keys = sstable.getEstimatedPartitionSize().count();
+            // some of the ranges may have been built
+            long byTokens = Math.round(keys * Math.min(1, left.size(right) / tokens));
+            return Math.max(byBytes, byTokens);
+        }
+    }
+
     /** The keys in a piece, at most, that are few whatever the percentage. */
     @VisibleForTesting
     static final long FEW_KEYS = 1024;
@@ -178,8 +219,33 @@ final class ReceivedSSTables
      * @param others the other sstables of the table
      * @return the pieces where the pending sstables have many keys, in the order given
      */
-    static List<Range<Token>> large(List<Range<Token>> pieces, Collection<SSTableReader> pending,
+    static List<Range<Token>> large(List<Range<Token>> pieces, Collection<Pending> pending,
                                     Collection<SSTableReader> others, int percent, BooleanSupplier isExpired)
+    {
+        return large(pieces, pending, others, percent, isExpired, true);
+    }
+
+    /**
+     * Counts again pieces where the new sstables have no key. They are only looked at when the pending keys pass the
+     * percentage in the whole table: the few that are pending there are no longer few. When the time is over, those
+     * left are in the answer only if the new sstables made the table pass it: otherwise they were counted before.
+     *
+     * @param earlier the pending sstables without the new ones
+     * @param pending all of them
+     * @return as {@link #large(List, Collection, Collection, int, BooleanSupplier)}
+     */
+    static List<Range<Token>> largeWithoutNewKeys(List<Range<Token>> pieces, Collection<Pending> earlier,
+                                                  Collection<Pending> pending, Collection<SSTableReader> others,
+                                                  int percent, BooleanSupplier isExpired)
+    {
+        if (!isLargeInTable(pending, others, percent))
+            return List.of();
+        return large(pieces, pending, others, percent, isExpired, !isLargeInTable(earlier, others, percent));
+    }
+
+    private static List<Range<Token>> large(List<Range<Token>> pieces, Collection<Pending> pending,
+                                            Collection<SSTableReader> others, int percent, BooleanSupplier isExpired,
+                                            boolean isLargeWhenExpired)
     {
         List<SSTableReader> largestFirst = new ArrayList<>(others);
         largestFirst.sort((a, b) -> Long.compare(b.estimatedKeys(), a.estimatedKeys()));
@@ -188,29 +254,32 @@ final class ReceivedSSTables
         for (Range<Token> piece : pieces)
         {
             if (isLarge(piece, pending, largestFirst, percent, isExpired)
-                && (isTableLarge || !hasFewKeys(piece, pending, isExpired)))
+                && (isTableLarge || !hasFewKeys(piece, pending, isExpired))
+                && (isLargeWhenExpired || !isExpired.getAsBoolean()))
                 large.add(piece);
         }
         return large;
     }
 
     /** @return whether the pending sstables hold more than the percentage of all the keys */
-    static boolean isLargeInTable(Collection<SSTableReader> pending, Collection<SSTableReader> others, int percent)
+    private static boolean isLargeInTable(Collection<Pending> pending, Collection<SSTableReader> others, int percent)
     {
-        long pendingKeys = keysOf(pending);
+        long pendingKeys = 0;
+        for (Pending each : pending)
+            pendingKeys += each.sstable.getEstimatedPartitionSize().count();
         return isAbove(pendingKeys, pendingKeys + keysOf(others), percent);
     }
 
     /** @return whether they pass the percentage, also true when the time was over before the answer */
-    private static boolean isLarge(Range<Token> piece, Collection<SSTableReader> pending,
+    private static boolean isLarge(Range<Token> piece, Collection<Pending> pending,
                                    List<SSTableReader> largestFirst, int percent, BooleanSupplier isExpired)
     {
         long pendingKeys = 0;
-        for (SSTableReader sstable : pending)
+        for (Pending each : pending)
         {
             if (isExpired.getAsBoolean())
                 return true;
-            pendingKeys += keysIn(sstable, piece);
+            pendingKeys += each.keysIn(piece);
         }
         long keys = pendingKeys;
         for (int i = 0; i < largestFirst.size() && isAbove(pendingKeys, keys, percent); i++)
@@ -223,22 +292,22 @@ final class ReceivedSSTables
     }
 
     /**
-     * Not by the estimates, which can be far below the keys of a range of small partitions: this reads the keys of the
-     * larger sstables from their partition indexes, up to the limit.
+     * Not by the estimates, which can be too low: this reads the keys of the larger sstables one by one, up to the
+     * limit. Those of a BTI sstable are in its data file: with large partitions that is a read of the disk for each key
+     * that is not cached.
      *
-     * @return whether the sstables have at most {@link #FEW_KEYS} in the piece, false when the time was over before
-     * the answer
+     * @return whether the pending sstables have at most {@link #FEW_KEYS} in the piece, false when the time was over
+     * before the answer
      */
-    private static boolean hasFewKeys(Range<Token> piece, Collection<SSTableReader> sstables,
-                                      BooleanSupplier isExpired)
+    private static boolean hasFewKeys(Range<Token> piece, Collection<Pending> pending, BooleanSupplier isExpired)
     {
         List<SSTableReader> withKeys = new ArrayList<>();
-        for (SSTableReader sstable : sstables)
+        for (Pending each : pending)
         {
             if (isExpired.getAsBoolean())
                 return false;
-            if (firstKeyIn(sstable, piece) != null)
-                withKeys.add(sstable);
+            if (firstKeyIn(each.sstable, piece) != null)
+                withKeys.add(each.sstable);
         }
         if (keysOf(withKeys) <= FEW_KEYS)
             return true;
@@ -270,7 +339,7 @@ final class ReceivedSSTables
         return pendingKeys > keys * (percent / 100.0);
     }
 
-    /** @return an estimate, 0 only for an sstable without a key in the piece */
+    /** @return an estimate by the bytes of the piece, 0 only for an sstable without a key there */
     private static long keysIn(SSTableReader sstable, Range<Token> piece)
     {
         if (firstKeyIn(sstable, piece) == null)

@@ -346,25 +346,42 @@ tells coordinators which ranges it lacks ([section 10.6](06-READ-PATH.md)).
     with vnodes a few repaired rows would mark most of a directory.
 - **By size, piece by piece.** In each piece where a new sstable has a key, the keys of **all** the pending sources
   under the same limit, the new ones included, are compared with the keys the table holds there
-  (`estimatedKeysForRanges`). When the sum passes the limit, all that is pending under it **in that piece** becomes not
+  (estimates, see below). When the sum passes the limit, all that is pending under it **in that piece** becomes not
   indexed, in the record that adds the last one: a backup loaded in a hundred small imports is one large import. The
   other pieces of the same sstables stay incomplete. A report is never lowered before the build.
   - **Up to 1,024 pending keys in a piece are few**, whatever the limit. A table of 100,000 partitions on a node with 768
     local ranges has 130 keys in a piece: without this rule one row imported would be more than 1% of them. This does not
     apply when the pending keys pass the limit **in the whole table**: a small table that a repair restores has few keys
-    in every piece, and lacks all of them. The pieces where only the earlier ones have keys are then counted again too.
-  - This reads the partition indexes before the stream or the import commits, so it has 1 second for each. The pieces
-    not counted by then are not indexed, nor is any piece of the new sstables when a read fails; while the pieces are
-    not known, what is between the first and the last token of each. A piece that is not indexed already for the same
-    limit is not counted: what is added there is not indexed. Neither is one between the first and the last token of a
-    pending sstable that cannot be read any more, as a compaction has replaced it and it was too large to be kept.
-  - The percentages come from **estimates**. The keys of an sstable count at most as many as it has partitions: the
-    estimate alone counts whole intervals of the partition index, 128 keys for a single row, with BIG sstables. With BTI
-    ones it is the size of the range divided by the mean size of a partition, which is too low where partitions are
-    smaller than elsewhere. A key counts once for each sstable that has it, so versions not compacted yet lower the
-    share of what is pending.
+    in every piece, and lacks all of them. The pieces where only the earlier ones have keys are then counted again too,
+    after those of the new ones.
+  - This reads the sstables before the stream or the import commits, so it has 1 second for each. The pieces not counted
+    by then are not indexed, except those where only earlier sstables have keys and that were counted when the limit of
+    the table was passed already: they keep their report. When a read fails no piece of the new sstables is indexed;
+    while the pieces are not known, what is between the first and the last token of each. A piece that is not indexed
+    already for the same limit is not counted: what is added there is not indexed. Neither is one between the first and
+    the last token of a pending sstable that cannot be read any more, as a compaction has replaced it and it was too
+    large to be kept.
+  - The percentages come from **estimates**, of which none counts more keys than the sstable has partitions. For a
+    pending sstable the higher of two counts, or its number of partitions when all its keys are in one piece:
+    - *by bytes* (`estimatedKeysForRanges`). With BIG sstables it counts whole intervals of the partition index, so it
+      is too high, by 128 keys for a single row. With BTI ones it is the size of the piece divided by the mean size of a
+      partition: too low, without a limit, where the partitions are smaller than elsewhere, and too high where they are
+      larger;
+    - *by tokens*: the partitions of the sstable, shared out among the pieces where it has keys by the tokens of each.
+      The size of the partitions does not matter, and for keys spread evenly the error is that of a sample, about 3% for
+      1,000 keys. It is too low where the keys are denser than in its other pieces, as when a repair streams most rows
+      of a small part of one piece and a few of all of another; and too high where they are sparser, or when some shards
+      have built theirs already.
+
+    So **the error that is left has no strict bound**. Where one of the two is too high, the range is reported not
+    indexed and costs answers only. A range that lacks many of its keys is reported incomplete when both are too low,
+    that is, when its keys are both denser and smaller than elsewhere in the same sstables. The other sstables of the
+    table count by bytes alone: large partitions in the piece raise their count, and so lower the share of what is
+    pending. A key counts once for each sstable that has it, so versions not compacted yet lower that share too.
   - That keys are few is never an estimate: when the sstables with a key in the piece have more than 1,024 partitions in
-    all, their keys there are read from the partition index, up to the 1,025th.
+    all, their keys there are read one by one, up to the 1,025th. With BIG sstables this reads the partition index. With
+    BTI ones each key comes from the data file: about 1 µs from the cache, but with partitions larger than a chunk and a
+    cold cache **a read of the disk for each key**, so the time can be over before the count.
 - **Order.** Builds take the entries of the local ranges first. When `nodetool cleanup` has finished, the pending set is
   cut to the ranges that are kept ([section 8.3](04-WRITE-PATH.md)): data that was given away is not built, and does not
   hold up the next ownership change.

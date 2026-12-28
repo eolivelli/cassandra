@@ -613,7 +613,7 @@ final class SSTableRecords implements BuildRecords
             withKeys.addAll(ofSSTable);
         try
         {
-            return large(kind, withKeys, received.keySet(), isExpired);
+            return large(kind, withKeys, received, isExpired);
         }
         catch (RuntimeException | IOError e)
         {
@@ -627,11 +627,10 @@ final class SSTableRecords implements BuildRecords
      * @param withKeys the pieces where the sstables received have keys
      * @return the pieces where these, with those pending for the same kind, hold more keys than its limit (see
      * {@link ReceivedSSTables#large}), and those where they cannot be counted or are not indexed already. The pieces
-     * without a key of the sstables received are among them only when these make the kind pass its limit in the whole
-     * table: the few keys that were pending there are no longer few.
+     * without a key of the sstables received are counted last, see {@link ReceivedSSTables#largeWithoutNewKeys}.
      */
     private List<Range<Token>> large(ReceivedSSTables.Kind kind, Set<Range<Token>> withKeys,
-                                     Collection<SSTableReader> received, BooleanSupplier isExpired)
+                                     Map<SSTableReader, List<Range<Token>>> received, BooleanSupplier isExpired)
     {
         // in this order: the entry of an sstable that leaves the table meanwhile is in one of the two
         List<PendingEntry> entries = pendingFor(kind);
@@ -655,9 +654,10 @@ final class SSTableRecords implements BuildRecords
             }
             for (SSTableReader sstable : live.sstables)
                 readable.put(sstable.descriptor.id, sstable);
-            for (SSTableReader sstable : received)
+            for (SSTableReader sstable : received.keySet())
                 readable.put(sstable.descriptor.id, sstable);
 
+            Map<SSTableId, List<Range<Token>>> rangesBySource = new HashMap<>();
             List<Range<Token>> notIndexed = new ArrayList<>();
             List<Range<Token>> incomplete = new ArrayList<>();
             for (PendingEntry entry : entries)
@@ -665,24 +665,41 @@ final class SSTableRecords implements BuildRecords
                 boolean isCounted = readable.containsKey(entry.source())
                                     && !entry.report().is(PendingEntry.Report.NOT_INDEXED);
                 (isCounted ? incomplete : notIndexed).addAll(entry.ranges());
+                if (entry.source() != null)
+                    rangesBySource.computeIfAbsent(entry.source(), id -> new ArrayList<>()).addAll(entry.ranges());
             }
             notCounted.addAll(UnbuiltRanges.tokensOf(notIndexed).intervals());
 
-            sources.addAll(ids(received));
-            List<SSTableReader> pending = new ArrayList<>();
+            List<ReceivedSSTables.Pending> earlier = new ArrayList<>();
             List<SSTableReader> others = new ArrayList<>();
             for (Map.Entry<SSTableId, SSTableReader> sstable : readable.entrySet())
-                (sources.contains(sstable.getKey()) ? pending : others).add(sstable.getValue());
+            {
+                List<Range<Token>> ranges = rangesBySource.get(sstable.getKey());
+                if (received.containsKey(sstable.getValue()))
+                    continue;
+                if (ranges == null)
+                    others.add(sstable.getValue());
+                else
+                    earlier.add(new ReceivedSSTables.Pending(sstable.getValue(), ranges));
+            }
+            List<ReceivedSSTables.Pending> pending = new ArrayList<>(earlier);
+            for (Map.Entry<SSTableReader, List<Range<Token>>> sstable : received.entrySet())
+                pending.add(new ReceivedSSTables.Pending(sstable.getKey(),
+                                                         ReceivedSSTables.cut(sstable.getKey(), sstable.getValue())));
             int percent = kind.limitPercent(options());
+            TokenIntervals known = TokenIntervals.of(notCounted);
 
-            Set<Range<Token>> all = new HashSet<>(withKeys);
-            if (!incomplete.isEmpty() && ReceivedSSTables.isLargeInTable(pending, others, percent))
-                all.addAll(meeting(pieces(), UnbuiltRanges.tokensOf(incomplete)));
-            List<Range<Token>> pieces = new ArrayList<>(all);
+            List<Range<Token>> pieces = new ArrayList<>(withKeys);
             pieces.sort((a, b) -> a.left.compareTo(b.left));
-            List<Range<Token>> large = meeting(pieces, TokenIntervals.of(notCounted));
+            List<Range<Token>> large = meeting(pieces, known);
             pieces.removeAll(new HashSet<>(large));
             large.addAll(ReceivedSSTables.large(pieces, pending, others, percent, isExpired));
+
+            List<Range<Token>> withoutNewKeys = meeting(pieces(), UnbuiltRanges.tokensOf(incomplete));
+            withoutNewKeys.removeAll(withKeys);
+            withoutNewKeys.removeAll(new HashSet<>(meeting(withoutNewKeys, known)));
+            large.addAll(ReceivedSSTables.largeWithoutNewKeys(withoutNewKeys, earlier, pending, others, percent,
+                                                              isExpired));
             return large;
         }
         finally

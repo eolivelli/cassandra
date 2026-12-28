@@ -1013,11 +1013,11 @@ public class SSTableRecordsTest extends CQLTester
         Token minimum = one.getPartitioner().getMinimumToken();
         List<Range<Token>> ring = List.of(new Range<>(minimum, minimum));
         assertThat(ReceivedSSTables.piecesWithKeys(one, ring, () -> false)).isEqualTo(ring);
-        assertThat(ReceivedSSTables.large(ring, List.of(one), List.of(large), 1, () -> false)).isEmpty();
-        assertThat(ReceivedSSTables.large(ring, List.of(large), List.of(one), 1, () -> false)).isEqualTo(ring);
+        assertThat(ReceivedSSTables.large(ring, pending(ring, one), List.of(large), 1, () -> false)).isEmpty();
+        assertThat(ReceivedSSTables.large(ring, pending(ring, large), List.of(one), 1, () -> false)).isEqualTo(ring);
 
         assertThat(ReceivedSSTables.piecesWithKeys(one, ring, () -> true)).isNull();
-        assertThat(ReceivedSSTables.large(ring, List.of(one), List.of(large), 1, () -> true)).isEqualTo(ring);
+        assertThat(ReceivedSSTables.large(ring, pending(ring, one), List.of(large), 1, () -> true)).isEqualTo(ring);
     }
 
     /**
@@ -1037,9 +1037,9 @@ public class SSTableRecordsTest extends CQLTester
                                             new Range<>(token.prevValidToken(), token), new Range<>(token, minimum));
         List<Range<Token>> withKey = pieces.subList(1, 2);
         assertThat(ReceivedSSTables.piecesWithKeys(one, pieces, () -> false)).isEqualTo(withKey);
-        assertThat(ReceivedSSTables.large(withKey, List.of(one), List.of(table), 1, () -> false)).isEmpty();
-        assertThat(ReceivedSSTables.large(withKey, List.of(one), List.of(), 1, () -> false)).isEqualTo(withKey);
-        assertThat(ReceivedSSTables.large(pieces, List.of(table), List.of(one), 1, () -> false))
+        assertThat(ReceivedSSTables.large(withKey, pending(pieces, one), List.of(table), 1, () -> false)).isEmpty();
+        assertThat(ReceivedSSTables.large(withKey, pending(pieces, one), List.of(), 1, () -> false)).isEqualTo(withKey);
+        assertThat(ReceivedSSTables.large(pieces, pending(pieces, table), List.of(one), 1, () -> false))
         .containsExactly(pieces.get(0), pieces.get(2));
     }
 
@@ -1064,13 +1064,15 @@ public class SSTableRecordsTest extends CQLTester
                 SSTableReader many = flushWithLargePartitions((int) ReceivedSSTables.FEW_KEYS + 1);
                 assertThat(many.descriptor.getFormat()).isEqualTo(format);
                 Token minimum = table.getPartitioner().getMinimumToken();
-                List<Range<Token>> first = List.of(new Range<>(minimum, new LongToken(0)));
-                assertThat(ReceivedSSTables.large(first, List.of(few), List.of(table), 40, () -> false))
+                List<Range<Token>> ring = List.of(new Range<>(minimum, new LongToken(0)),
+                                                  new Range<>(new LongToken(0), minimum));
+                List<Range<Token>> first = ring.subList(0, 1);
+                assertThat(ReceivedSSTables.large(first, pending(ring, few), List.of(table), 40, () -> false))
                 .as(format.name()).isEmpty();
-                assertThat(ReceivedSSTables.large(first, List.of(many), List.of(table), 40, () -> false))
+                assertThat(ReceivedSSTables.large(first, pending(ring, many), List.of(table), 40, () -> false))
                 .as(format.name()).isEqualTo(first);
                 // the keys of two sstables count together
-                assertThat(ReceivedSSTables.large(first, List.of(few, many), List.of(table), 40, () -> false))
+                assertThat(ReceivedSSTables.large(first, pending(ring, few, many), List.of(table), 40, () -> false))
                 .as(format.name()).isEqualTo(first);
             }
         }
@@ -1104,6 +1106,86 @@ public class SSTableRecordsTest extends CQLTester
         return flushed();
     }
 
+    /**
+     * The rows that a table lacks in a piece are many, and so are all those of it, although the sstable that has them
+     * is mostly made of the large partitions of another piece.
+     */
+    @Test
+    public void testPercentageBesideLargePartitions() throws Throwable
+    {
+        SSTableFormat<?, ?> selected = DatabaseDescriptor.getSelectedSSTableFormat();
+        try
+        {
+            for (SSTableFormat<?, ?> format : DatabaseDescriptor.getSSTableFormats().values())
+            {
+                DatabaseDescriptor.setSelectedSSTableFormat(format);
+                createDocuments();
+                SSTableReader table = flushKeys(3500, 100);
+                createDocuments();
+                SSTableReader many = flushWithLargePartitions(3000);
+                Token minimum = table.getPartitioner().getMinimumToken();
+                List<Range<Token>> ring = List.of(new Range<>(minimum, new LongToken(0)),
+                                                  new Range<>(new LongToken(0), minimum));
+                List<Range<Token>> first = ring.subList(0, 1);
+                assertThat(ReceivedSSTables.large(first, pending(ring, many), List.of(table), 10, () -> false))
+                .as(format.name()).isEqualTo(first);
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setSelectedSSTableFormat(selected);
+        }
+    }
+
+    /** The keys of an sstable that has a few ranges far from each other are shared out among these, not the ring. */
+    @Test
+    public void testKeysInAFewRanges() throws Throwable
+    {
+        SSTableFormat<?, ?> selected = DatabaseDescriptor.getSelectedSSTableFormat();
+        try
+        {
+            DatabaseDescriptor.setSelectedSSTableFormat(DatabaseDescriptor.getSSTableFormats().get("bti"));
+            createDocuments();
+            SSTableReader table = flushKeys(600);
+            // a hundredth of the ring at each end, whose rows are small in the first one and large in the other
+            long width = Long.MAX_VALUE / 50;
+            LongToken left = new LongToken(Long.MIN_VALUE + width);
+            LongToken right = new LongToken(Long.MAX_VALUE - width);
+            createDocuments();
+            String large = "{\"a\":\"" + "x".repeat(100_000) + "\"}";
+            for (int inLeft = 0, inRight = 0; inLeft < 100 || inRight < 20; nextKey++)
+            {
+                Token token = DatabaseDescriptor.getPartitioner().getToken(Int32Type.instance.decompose(nextKey));
+                if (token.compareTo(left) <= 0 && inLeft++ < 100)
+                    writeNextKey();
+                else if (token.compareTo(right) > 0 && inRight++ < 20)
+                    execute("INSERT INTO %s (k, doc) VALUES (?, ?)", nextKey, large);
+            }
+            SSTableReader received = flushed();
+            Token minimum = left.minValue();
+            List<Range<Token>> ring = List.of(new Range<>(minimum, left), new Range<>(left, right),
+                                              new Range<>(right, minimum));
+            // 17% of the keys of the table, and nearly all those of the first range
+            assertThat(ReceivedSSTables.large(ring.subList(0, 1), pending(ring, received), List.of(table), 15,
+                                              () -> false)).isEqualTo(ring.subList(0, 1));
+        }
+        finally
+        {
+            DatabaseDescriptor.setSelectedSSTableFormat(selected);
+        }
+    }
+
+    private static List<ReceivedSSTables.Pending> pending(List<Range<Token>> ring, SSTableReader... sstables)
+    {
+        List<ReceivedSSTables.Pending> pending = new ArrayList<>();
+        for (SSTableReader sstable : sstables)
+        {
+            List<Range<Token>> withKeys = ReceivedSSTables.piecesWithKeys(sstable, ring, () -> false);
+            pending.add(new ReceivedSSTables.Pending(sstable, ReceivedSSTables.cut(sstable, withKeys)));
+        }
+        return pending;
+    }
+
     /** The pieces that were counted before the time was over keep their answer; the others are not indexed. */
     @Test
     public void testTimeOverDuringTheCount() throws Throwable
@@ -1115,15 +1197,42 @@ public class SSTableRecordsTest extends CQLTester
         List<Range<Token>> pieces = List.of(new Range<>(minimum, new LongToken(0)),
                                             new Range<>(new LongToken(0), minimum));
         int[] calls = new int[1];
-        assertThat(ReceivedSSTables.large(pieces, List.of(small), List.of(table), 1, () -> {
+        assertThat(ReceivedSSTables.large(pieces, pending(pieces, small), List.of(table), 1, () -> {
             calls[0]++;
             return false;
         })).isEmpty();
         int inEach = calls[0] / 2;
         assertThat(inEach).isPositive();
         calls[0] = 0;
-        assertThat(ReceivedSSTables.large(pieces, List.of(small), List.of(table), 1, () -> ++calls[0] > inEach))
+        assertThat(ReceivedSSTables.large(pieces, pending(pieces, small), List.of(table), 1, () -> ++calls[0] > inEach))
         .isEqualTo(pieces.subList(1, 2));
+    }
+
+    /**
+     * Pieces that an earlier import was counted in while the imports were many in the table already keep their report
+     * when the time is over. When only the new one makes them many, nothing was known of them.
+     */
+    @Test
+    public void testTimeOverBeforeThePiecesOfEarlierImports() throws Throwable
+    {
+        createDocuments();
+        SSTableReader table = flushKeys(8 * INTERVAL, 8 * INTERVAL);
+        SSTableReader first = flushKeys(INTERVAL, 0);
+        SSTableReader second = flushKeys(0, INTERVAL);
+        Token minimum = table.getPartitioner().getMinimumToken();
+        List<Range<Token>> pieces = List.of(new Range<>(minimum, new LongToken(0)),
+                                            new Range<>(new LongToken(0), minimum));
+        List<Range<Token>> ofFirst = pieces.subList(0, 1);
+        List<ReceivedSSTables.Pending> earlier = pending(pieces, first);
+        List<ReceivedSSTables.Pending> both = pending(pieces, first, second);
+        List<SSTableReader> others = List.of(table);
+        // the first one is 5.9% of the keys of the table and 11% of its piece, both are 11% of the table
+        assertThat(ReceivedSSTables.largeWithoutNewKeys(ofFirst, earlier, both, others, 5, () -> true)).isEmpty();
+        assertThat(ReceivedSSTables.largeWithoutNewKeys(ofFirst, earlier, both, others, 5, () -> false))
+        .isEqualTo(ofFirst);
+        assertThat(ReceivedSSTables.largeWithoutNewKeys(ofFirst, earlier, both, others, 8, () -> true))
+        .isEqualTo(ofFirst);
+        assertThat(ReceivedSSTables.largeWithoutNewKeys(ofFirst, earlier, both, others, 20, () -> true)).isEmpty();
     }
 
     /**
@@ -1232,6 +1341,31 @@ public class SSTableRecordsTest extends CQLTester
             assertThat(sources(shards)).containsEntry(id(second), "IMPORT NOT_INDEXED");
             assertThat(toCheck(shards).keySet()).isEqualTo(isCompacted ? Set.of("IMPORT NOT_INDEXED") : Set.of());
         }
+    }
+
+    /** An import that is only to be checked, as a compaction took its sstable, counts after a restart too. */
+    @Test
+    public void testImportsAddUpAfterARestart() throws Throwable
+    {
+        createDocuments();
+        SSTableReader second = flushKeys(INTERVAL);
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        flushKeys(8 * INTERVAL);
+        options().build_window_bytes = 1;
+        // each import is 11% of the keys at most, and two are 20%
+        options().large_import_percent = 16;
+        importKeys(table, INTERVAL);
+        compact(table);
+        assertThat(sources(shards)).isEmpty();
+        assertThat(toCheck(shards)).containsOnlyKeys("IMPORT INCOMPLETE");
+
+        SSTableRecords restarted = new SSTableRecords(table, shards.journal().journal(), new Unrecorded(() -> {}));
+        assertThat(restarted.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.UNKNOWN, null, List.of(),
+                                        List.of(second))).isTrue();
+        assertThat(sources(shards)).containsExactly(Map.entry(id(second), "IMPORT NOT_INDEXED"));
+        assertThat(toCheck(shards)).containsOnlyKeys("IMPORT NOT_INDEXED");
     }
 
     /** What an import adds where the imports are not indexed already is not indexed, however few keys it has. */
