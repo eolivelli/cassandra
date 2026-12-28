@@ -1606,9 +1606,16 @@ public class LiveShardsFailureTest extends CQLTester
 
     private void stopBuildOfADecommission(JsonIndex index, Set<SSTableReader> sstables) throws Throwable
     {
+        stopBuild(index, StreamOperation.DECOMMISSION, sstables);
+        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+        assertThat(unbuilt(index)).isEqualTo(tokens(sstables));
+    }
+
+    private void stopBuild(JsonIndex index, StreamOperation stream, Set<SSTableReader> sstables) throws Throwable
+    {
         try (Fault read = FaultPoints.stop(BUILD_ROW))
         {
-            add(StreamOperation.DECOMMISSION, sstables);
+            add(stream, sstables);
             // a scan that starts after the stop can end before the others see it
             assertThat(index.lifecycle().shards().shards()).hasSize(2);
             assertThat(DatabaseDescriptor.getRawConfig().json_index.build_threads).isGreaterThan(1);
@@ -1616,8 +1623,6 @@ public class LiveShardsFailureTest extends CQLTester
             CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
         }
         awaitEndOfBuilds();
-        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
-        assertThat(unbuilt(index)).isEqualTo(tokens(sstables));
     }
 
     /** The ranges of repairs that bring many rows, together or in one stream, are not indexed until they are built. */
@@ -1660,6 +1665,46 @@ public class LiveShardsFailureTest extends CQLTester
         {
             DatabaseDescriptor.getRawConfig().json_index.large_repair_percent = percent;
             ring.updateNormalTokens(nodeTokens, node);
+        }
+    }
+
+    /**
+     * Nothing builds the rows of a small repair whose build was stopped, nor those that come after it: their ranges
+     * stay incomplete, and are counted, until the user asks for a build.
+     */
+    @Test
+    public void testStoppedBuildOfFewRows() throws Throwable
+    {
+        requireNetwork();
+        JsonIndex index = createIndexOfSSTables(2);
+        LiveShards shards = index.lifecycle().shards();
+        List<Set<SSTableReader>> small = smallSSTables();
+        Set<SSTableReader> both = Sets.union(small.get(0), small.get(1)).immutableCopy();
+        getCurrentColumnFamilyStore().getTracker().removeUnsafe(both);
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        int repairPercent = settings.large_repair_percent;
+        DurationSpec.LongMillisecondsBound backoff = settings.shard_rebuild_backoff;
+        settings.large_repair_percent = 100;
+        settings.shard_rebuild_backoff = new DurationSpec.LongMillisecondsBound("1ms");
+        try
+        {
+            stopBuild(index, StreamOperation.REPAIR, small.get(0));
+            assertReported(index, TokenIntervals.NONE, tokens(small.get(0)));
+            assertThat(shards.incompleteRanges()).isEqualTo(1);
+            add(StreamOperation.REPAIR, small.get(1));
+            // no build starts for them
+            assertThat(shards.builds().progress().isStopped()).isTrue();
+            assertThat(shards.builds().progress().percent()).isNull();
+            assertReported(index, TokenIntervals.NONE, tokens(both));
+            assertThat(shards.incompleteRanges()).isEqualTo(1);
+            ColumnFamilyStore.rebuildSecondaryIndex(KEYSPACE, currentTable(), "docs");
+            assertReported(index, TokenIntervals.NONE, TokenIntervals.NONE);
+            assertThat(shards.incompleteRanges()).isZero();
+        }
+        finally
+        {
+            settings.large_repair_percent = repairPercent;
+            settings.shard_rebuild_backoff = backoff;
         }
     }
 
