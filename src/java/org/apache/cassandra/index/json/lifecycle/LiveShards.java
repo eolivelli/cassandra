@@ -818,6 +818,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     /**
+     * Records first in the journal which sstables have left the table.
+     *
      * @return whether a build of the whole table would leave the index unable to answer: the shards may hold documents
      * that the table lacks, which a build does not remove, as after a deletion that they dropped, or lack what is not
      * known. Not once they were emptied, although that build still runs

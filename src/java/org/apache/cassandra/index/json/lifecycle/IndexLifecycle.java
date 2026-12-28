@@ -862,7 +862,9 @@ public final class IndexLifecycle
     {
         if (view.role() == IndexView.Role.PATH)
             return rebuildPathIndexes();
-        // one that comes while another empties the shards finds them emptied, and does not end the build of the other
+        // one that comes while another empties the shards finds them emptied, and does not end the build of the other,
+        // unless a pending sstable that is too large to stay referenced was compacted during that build: its range is
+        // to be checked again, so the shards are emptied again and the build of the other fails
         synchronized (rebuildLock)
         {
             return rebuildDocuments(shards);
