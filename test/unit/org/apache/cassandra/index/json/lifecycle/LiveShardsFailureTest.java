@@ -1756,6 +1756,16 @@ public class LiveShardsFailureTest extends CQLTester
             assertThat(shards.builds().progress().percent()).isNull();
             assertReported(index, TokenIntervals.NONE, tokens(both));
             assertThat(shards.incompleteRanges()).isEqualTo(1);
+            // the build that the user asks for is stopped too
+            Future<?> rebuild;
+            try (Fault read = FaultPoints.stop(BUILD_ROW))
+            {
+                rebuild = index.rebuild();
+                read.awaitHits(2);
+                CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
+            }
+            assertThatThrownBy(() -> rebuild.get(1, TimeUnit.MINUTES)).hasMessageContaining("The build was stopped");
+            assertReported(index, TokenIntervals.NONE, tokens(both));
             ColumnFamilyStore.rebuildSecondaryIndex(KEYSPACE, currentTable(), "docs");
             assertReported(index, TokenIntervals.NONE, TokenIntervals.NONE);
             assertThat(shards.incompleteRanges()).isZero();
@@ -1794,6 +1804,10 @@ public class LiveShardsFailureTest extends CQLTester
                               .until(() -> index.lifecycle().shards().failedBuilds() > failures + 1);
                     assertReported(index, TokenIntervals.NONE, tokens(sstables));
                     assertThat(index.lifecycle().shards().incompleteRanges()).isEqualTo(1);
+                    // the user asks for the build, which fails too
+                    assertThatThrownBy(() -> index.rebuild().get(1, TimeUnit.MINUTES))
+                    .hasStackTraceContaining("broken sstable");
+                    assertReported(index, TokenIntervals.NONE, tokens(sstables));
                 }
                 awaitNothingUnbuilt(index);
                 assertReported(index, TokenIntervals.NONE, TokenIntervals.NONE);

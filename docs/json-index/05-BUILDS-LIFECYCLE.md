@@ -230,7 +230,8 @@ recorded once the table has its sstables, and needs none.
   `nodetool stop INDEX_MAINTENANCE`, which stops the builds of every table, leaves the index refusing what it refused
   during the build until `nodetool rebuild_index` or a truncate; after a restart the node builds again.
   `nodetool rebuild_index` builds the whole table and waits for the end of the build, or for its first failure; an index
-  that is built goes on answering meanwhile.
+  that is built goes on answering meanwhile, and also when that build fails or is stopped, with the same ranges
+  reported.
 - **What builds the rows of sstables received after a failure or a stop**, and what the queries of their ranges get
   until then:
 

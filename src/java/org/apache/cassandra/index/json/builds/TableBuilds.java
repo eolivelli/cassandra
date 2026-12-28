@@ -290,7 +290,8 @@ public final class TableBuilds implements AutoCloseable
 
     /**
      * Builds every row that the table holds now, as asked by the user, also when a build was stopped or waits to be
-     * tried again. {@link #isDone} waits for it only if the shards miss rows that it waits for already.
+     * tried again. {@link #isDone} waits for it only if the shards miss rows that it waits for already, also when it
+     * fails or is stopped: it only adds rows to the shards.
      *
      * @param awaited whether the shards miss rows that this does not know of
      * @return completed when that build ends, or with the failure or the stop of a build that ends first; one that
@@ -519,15 +520,16 @@ public final class TableBuilds implements AutoCloseable
             }
             else if (build.stopped)
             {
-                logger.warn("The build of the JSON index of {} from {} stopped after {} rows: the index refuses the " +
-                            "{} until nodetool rebuild_index, a truncate or a restart", table.metadata(), build.source,
-                            build.rows, rewrites ? "sorts on its new paths" : "queries that need the rows it lacks",
-                            failure);
+                logger.warn("The build of the JSON index of {} from {} stopped after {} rows: the index {} until " +
+                            "nodetool rebuild_index, a truncate or a restart", table.metadata(), build.source,
+                            build.rows, rewrites ? "refuses the sorts on its new paths"
+                                                 : "refuses the queries that need the rows it lacks, or warns that " +
+                                                   "it can miss those of a small import or repair", failure);
                 build.release();
                 releaseAdded();
                 stopped = true;
                 forUser = false;
-                awaited |= build.lacksOtherRows();
+                awaited |= build.awaited;
                 asked = withThoseThatWait(asked);
                 outcome = new IllegalStateException("The build was stopped", failure);
             }
@@ -538,7 +540,7 @@ public final class TableBuilds implements AutoCloseable
                 whole |= build.whole;
                 slices.addAll(build.slices);
                 forUser |= build.forUser;
-                awaited |= build.lacksOtherRows();
+                awaited |= build.awaited;
                 added.addAll(build.added);
                 retryLater(failure);
                 asked = withThoseThatWait(asked);
@@ -655,6 +657,7 @@ public final class TableBuilds implements AutoCloseable
         private final long asked;
         /** The shards whose slice is built whole, when the table is not. */
         private final Set<ShardQueue> slices;
+        /** Whether the shards lack rows without this build that the reads do not report. */
         private final boolean awaited;
         private final List<Refs<SSTableReader>> added;
         /** Whether the user asked for it, or for the one that failed before it. */
@@ -696,14 +699,6 @@ public final class TableBuilds implements AutoCloseable
             this.forUser = forUser;
             this.rebuilds = rebuilds;
             source = rewrites ? "the whole table for its new sort paths" : source(whole, slices, added);
-        }
-
-        /**
-         * @return whether the shards may lack rows without this build that the reads do not report
-         */
-        boolean lacksOtherRows()
-        {
-            return awaited || !rebuilds.isEmpty();
         }
 
         private static String source(boolean whole, Set<ShardQueue> slices, List<Refs<SSTableReader>> added)
