@@ -672,6 +672,94 @@ public class SSTableRecordsTest extends CQLTester
         }
     }
 
+    /** The builds may read the whole table before they are said to have an sstable, for which they were asked to. */
+    @Test
+    public void testBuildOfTheTableBeforeTheHandOver() throws Throwable
+    {
+        options().build_window_bytes = 1;
+        createDocuments();
+        LiveShards shards = createIndex();
+        recordBuilt(shards, getCurrentColumnFamilyStore());
+        createDocuments();
+        SSTableReader received = flushKeys(10);
+        SSTableReader output = flushKeys(10);
+        SSTableRecords records = shards.sstableRecords();
+        records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, StreamOperation.DECOMMISSION,
+                           List.of(), List.of(received));
+        TimeUUID compaction = TimeUUID.Generator.nextTimeUUID();
+        records.committing(compaction, OperationType.COMPACTION, null, List.of(received), List.of(output));
+        records.changed(new SSTableListChangedNotification(List.of(output), List.of(received),
+                                                           OperationType.COMPACTION, Optional.of(compaction)));
+        records.added(List.of(received), false);
+        Token minimum = received.getPartitioner().getMinimumToken();
+        records.built(new Range<>(minimum, minimum), true, Set.of(output.descriptor.id), records.begin());
+        records.handedOver(List.of(received));
+        assertThat(sources(shards)).isEmpty();
+        assertThat(shards.notIndexed()).isEqualTo(TokenIntervals.NONE);
+    }
+
+    /** An sstable that a start gives to the builds, and that they have built, counts as referenced no more. */
+    @Test
+    public void testSSTablesThatAStartFinds() throws Throwable
+    {
+        options().build_window_bytes = 1;
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        SSTableReader first = flushKeys(10);
+        SSTableReader second = flushKeys(10);
+        recordBuilt(shards, table);
+        TimeUUID drop = TimeUUID.Generator.nextTimeUUID();
+        shards.journal().journal().append(new JournalRecord.Drop(drop, List.of(first.descriptor.id,
+                                                                               second.descriptor.id), List.of()));
+        shards.journal().journal().endTransaction(drop, true, Set.of());
+        assertThat(known(shards)).isEmpty();
+        shards.buildPending(table);
+        assertThat(sources(shards)).containsOnlyKeys(id(first), id(second));
+        assertThat(shards.sstableRecords().arriving()).isEmpty();
+    }
+
+    /** What the queries find is made again only when the pending rows change. */
+    @Test
+    public void testReportIsKept() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        createDocuments();
+        SSTableReader received = flushKeys(10);
+        SSTableRecords records = shards.sstableRecords();
+        records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, StreamOperation.DECOMMISSION,
+                           List.of(), List.of(received));
+        TokenIntervals reported = shards.notIndexed();
+        assertThat(reported).isEqualTo(UnbuiltRanges.tokensOf(wholeOf(received)));
+        records.added(List.of(received), false);
+        records.handedOver(List.of(received));
+        assertThat(shards.notIndexed()).isSameAs(reported);
+        // a flush and a compaction of other sstables
+        for (int i = 0; i < 2; i++)
+        {
+            executeFormattedQuery("INSERT INTO " + KEYSPACE + '.' + table.name + " (k, doc) VALUES (" + i + ", '{}')");
+            table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        }
+        compact(table);
+        assertThat(shards.notIndexed()).isSameAs(reported);
+    }
+
+    /** What comes after the close is not said to be recorded. */
+    @Test
+    public void testNothingIsRecordedAfterTheClose() throws Throwable
+    {
+        createDocuments();
+        SSTableRecords records = createIndex().sstableRecords();
+        SSTableReader received = flushKeys(10);
+        assertThat(records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM,
+                                      StreamOperation.DECOMMISSION, List.of(), List.of(received))).isTrue();
+        records.close();
+        assertThat(records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM,
+                                      StreamOperation.DECOMMISSION, List.of(), List.of(received))).isFalse();
+    }
+
     /**
      * A truncate empties the index, also of the rows that the table keeps: the whole ring is not indexed from the
      * record of the dropped sstables on, and also when it drops none.

@@ -20,7 +20,6 @@ package org.apache.cassandra.index.json.lifecycle;
 import java.io.IOError;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -86,8 +85,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * emptied before (see {@link #emptied}) ends those too.
  * <p>
  * The queries take from here the tokens for which the index lacks rows, see {@link #reported}: those pending for a
- * stream of a node that leaves or moves, and those of a repair. The rows of a range to check are there once a build has
- * read the whole table: it is reported until then only.
+ * stream of a node that leaves or moves, and those of a repair. The rows of a range to check are there once a build
+ * of the whole table has read them that began when the table had the sstable already: it is reported until then only.
  * <p>
  * The operation waits for its record at most {@code flush_wait_timeout}, after the reads that make the one of received
  * sstables, which have a limit of their own. It goes on without it: a record that a crash loses is work for the next
@@ -120,15 +119,24 @@ final class SSTableRecords implements BuildRecords
     private final WaitBudget rewrites;
     /** Held to compare the keys received with those of the table and to record them, which reads files. */
     private final Object receiving = new Object();
-    /** The sstables of the {@code add} records whose transactions are open, not referenced. Guarded by this. */
-    private final Map<TimeUUID, List<SSTableReader>> arriving = new HashMap<>();
+    /**
+     * The pending sstables that no build was given: those of the {@code add} records whose transactions are open, and
+     * of the streams and imports that failed once the table had them. They are not referenced. Guarded by this.
+     */
+    private final Map<SSTableId, SSTableReader> arriving = new HashMap<>();
     /** What the queries have to know of what is pending. Written with this held. */
     private final UnbuiltRanges reported;
+    /** Counts the builds that begin and the sstables that the table is found to have. Guarded by this. */
+    private long order;
     /**
-     * The tokens to check whose rows a build of the whole table has read since, by the cause of what is to be checked.
-     * Guarded by this.
+     * For the pending sstables that the table was found to have: a build of the whole table that began after this
+     * {@link #order} has read their rows, also when a compaction had replaced them. Guarded by this.
      */
-    private final Map<PendingEntry.Cause, TokenIntervals> readSince = new EnumMap<>(PendingEntry.Cause.class);
+    private final Map<SSTableId, Long> inTableSince = new HashMap<>();
+    /** When the last build of the whole table that read a slice began, in the {@link #order}. Guarded by this. */
+    private final Map<Range<Token>, Long> lastRead = new HashMap<>();
+    /** What the ranges to check come from, without those that such a build has read. Guarded by this. */
+    private List<Unread> unread = new ArrayList<>();
     /** Set once, before the table tells of its sstables. */
     @Nullable
     private TableBuilds builds;
@@ -160,6 +168,11 @@ final class SSTableRecords implements BuildRecords
         this.reported = new UnbuiltRanges(table.metadata().toString());
         synchronized (this)
         {
+            for (PendingEntry entry : pending())
+            {
+                if (entry.source() == null && isReported(entry))
+                    unread.add(new Unread(entry, 0));
+            }
             report();
         }
     }
@@ -178,40 +191,103 @@ final class SSTableRecords implements BuildRecords
         return reported;
     }
 
+    /** An entry of another cause is not reported, as the index refuses every query until it is built. */
+    private static boolean isReported(PendingEntry entry)
+    {
+        return entry.cause().is(PendingEntry.Cause.OWNERSHIP_CHANGE) || entry.cause().is(PendingEntry.Cause.REPAIR);
+    }
+
     /**
-     * After a change of what is pending: an entry of another cause is not reported, as the index refuses every query
-     * until it is built. Guarded by this.
+     * After an entry was removed, cut or read. This goes over all of them: what adds an entry only adds its tokens, see
+     * {@link #reportAdded}. Guarded by this.
      */
     private void report()
     {
-        List<Range<Token>> notIndexed = new ArrayList<>();
-        List<Range<Token>> incomplete = new ArrayList<>();
-        List<Range<Token>> notIndexedToCheck = new ArrayList<>();
-        List<Range<Token>> incompleteToCheck = new ArrayList<>();
-        for (PendingEntry entry : pending())
+        List<PendingEntry> pending = pending();
+        List<Unread> left = new ArrayList<>(unread.size());
+        for (Unread from : unread)
         {
-            if (entry.cause().is(PendingEntry.Cause.OWNERSHIP_CHANGE))
-                (entry.source() == null ? notIndexedToCheck : notIndexed).addAll(entry.ranges());
-            else if (entry.cause().is(PendingEntry.Cause.REPAIR))
-                (entry.source() == null ? incompleteToCheck : incomplete).addAll(entry.ranges());
+            TokenIntervals tokens = TokenIntervals.difference(from.tokens, readAfter(from.since));
+            if (!tokens.intervals().isEmpty())
+                left.add(new Unread(from.cause, tokens, from.since));
         }
-        reported.set(tokens(notIndexed, notIndexedToCheck, PendingEntry.Cause.OWNERSHIP_CHANGE),
-                     tokens(incomplete, incompleteToCheck, PendingEntry.Cause.REPAIR));
+        unread = left;
+        reported.set(tokens(pending, PendingEntry.Cause.OWNERSHIP_CHANGE), tokens(pending, PendingEntry.Cause.REPAIR));
     }
 
-    /** Guarded by this. */
-    private TokenIntervals tokens(List<Range<Token>> ofSSTables, List<Range<Token>> toCheck, PendingEntry.Cause cause)
+    /** @return the tokens of the entries of the cause whose rows no build has read. Guarded by this. */
+    private TokenIntervals tokens(List<PendingEntry> pending, PendingEntry.Cause cause)
     {
-        TokenIntervals left = TokenIntervals.difference(UnbuiltRanges.tokensOf(toCheck),
-                                                    readSince.getOrDefault(cause, TokenIntervals.NONE));
-        return union(UnbuiltRanges.tokensOf(ofSSTables), left);
+        List<Range<Token>> ofSSTables = new ArrayList<>();
+        List<Range<Token>> toCheck = new ArrayList<>();
+        List<TokenIntervals.Interval> tokens = new ArrayList<>();
+        for (PendingEntry entry : pending)
+        {
+            if (!entry.cause().is(cause))
+                continue;
+            if (entry.source() == null)
+            {
+                toCheck.addAll(entry.ranges());
+                continue;
+            }
+            TokenIntervals read = readAfter(inTableSince.get(entry.source()));
+            if (read.intervals().isEmpty())
+                ofSSTables.addAll(entry.ranges());
+            else
+                tokens.addAll(TokenIntervals.difference(UnbuiltRanges.tokensOf(entry.ranges()), read).intervals());
+        }
+        tokens.addAll(UnbuiltRanges.tokensOf(ofSSTables).intervals());
+        List<TokenIntervals.Interval> lacking = new ArrayList<>();
+        for (Unread from : unread)
+        {
+            if (from.cause == cause)
+                lacking.addAll(from.tokens.intervals());
+        }
+        // some were built since from emptied shards
+        TokenIntervals leftToCheck = UnbuiltRanges.tokensOf(toCheck);
+        tokens.addAll(TokenIntervals.intersection(TokenIntervals.of(lacking), leftToCheck).intervals());
+        return TokenIntervals.of(tokens);
     }
 
-    private static TokenIntervals union(TokenIntervals a, TokenIntervals b)
+    /**
+     * @param since in the {@link #order}, null for what the table was not found to have
+     * @return the tokens that a build of the whole table which began later has read. Guarded by this.
+     */
+    private TokenIntervals readAfter(@Nullable Long since)
     {
-        List<TokenIntervals.Interval> all = new ArrayList<>(a.intervals());
-        all.addAll(b.intervals());
-        return all.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(all);
+        if (since == null)
+            return TokenIntervals.NONE;
+        List<Range<Token>> slices = new ArrayList<>();
+        for (Map.Entry<Range<Token>, Long> read : lastRead.entrySet())
+        {
+            if (read.getValue() > since)
+                slices.add(read.getKey());
+        }
+        return UnbuiltRanges.tokensOf(slices);
+    }
+
+    /** Before the table has the sstables. Guarded by this. */
+    private void reportAdded(PendingEntry.Cause cause, List<AddedSSTable> added)
+    {
+        List<Range<Token>> ranges = new ArrayList<>();
+        for (AddedSSTable sstable : added)
+        {
+            inTableSince.remove(sstable.sstable().id());
+            ranges.addAll(sstable.ranges());
+        }
+        TokenIntervals tokens = UnbuiltRanges.tokensOf(ranges);
+        if (cause == PendingEntry.Cause.OWNERSHIP_CHANGE)
+            reported.set(TokenIntervals.union(reported.tokens(), tokens), reported.incomplete());
+        else if (cause == PendingEntry.Cause.REPAIR)
+            reported.set(reported.tokens(), TokenIntervals.union(reported.incomplete(), tokens));
+    }
+
+    /** The table has these, or had them. Guarded by this. */
+    private void foundInTable(Collection<SSTableId> sstables)
+    {
+        long now = ++order;
+        for (SSTableId id : sstables)
+            inTableSince.putIfAbsent(id, now);
     }
 
     private static JsonIndexOptions options()
@@ -289,8 +365,13 @@ final class SSTableRecords implements BuildRecords
         try
         {
             if (isReceived)
-                await(recordReceived(transaction, ReceivedSSTables.kindOf(stream), outputs, false), timeoutNanos());
-            else if (DROPS.contains(operation))
+            {
+                long sequence = recordReceived(transaction, ReceivedSSTables.kindOf(stream), outputs, false);
+                await(sequence, timeoutNanos());
+                // nothing is written once this is closed
+                return sequence != 0;
+            }
+            if (DROPS.contains(operation))
                 await(recordDropped(transaction, operation, inputs), timeoutNanos());
             else
                 awaitRewrite(recordRewritten(transaction, inputs, outputs));
@@ -446,8 +527,9 @@ final class SSTableRecords implements BuildRecords
                 }
                 long sequence = journal.append(new JournalRecord.Add(transaction, CodedValue.of(kind.cause), added,
                                                                      notIndexed));
-                arriving.put(transaction, List.copyOf(present));
-                report();
+                for (SSTableReader sstable : present)
+                    arriving.put(sstable.descriptor.id, sstable);
+                reportAdded(kind.cause, added);
                 return sequence;
             }
         }
@@ -601,8 +683,7 @@ final class SSTableRecords implements BuildRecords
         List<SSTableReader> sstables = new ArrayList<>();
         for (Ref<SSTableReader> reference : references.values())
             sstables.add(reference.get());
-        for (List<SSTableReader> added : arriving.values())
-            sstables.addAll(added);
+        sstables.addAll(arriving.values());
         return sstables;
     }
 
@@ -633,8 +714,9 @@ final class SSTableRecords implements BuildRecords
                     live.addAll(ids(table.getLiveSSTables()));
                 journal.append(new JournalRecord.Abort(transaction));
                 journal.endTransaction(transaction, false, live);
-                arriving.remove(transaction);
-                sourcesChanged();
+                if (record instanceof JournalRecord.Add)
+                    arriving.keySet().removeAll(idsOf((JournalRecord.Add) record));
+                sourcesChanged(true);
             }
         }
         catch (Throwable t)
@@ -672,7 +754,10 @@ final class SSTableRecords implements BuildRecords
                 if (isClosed)
                     return;
                 if (!isFlush)
+                {
                     journal.sstablesAdded(ids(sstables));
+                    foundInTable(ids(sstables));
+                }
                 arrived(sstables);
             }
         }
@@ -729,10 +814,10 @@ final class SSTableRecords implements BuildRecords
     {
         if (isClosed)
             return;
-        arriving.values().removeIf(added -> sstables.contains(added.get(0)));
+        arriving.keySet().removeAll(ids(sstables));
         try
         {
-            sourcesChanged();
+            sourcesChanged(false);
         }
         catch (Throwable t)
         {
@@ -760,26 +845,28 @@ final class SSTableRecords implements BuildRecords
             references.put(id, reference);
             held += sstable.onDiskLength();
         }
-        sourcesChanged();
+        sourcesChanged(false);
     }
 
     /**
      * Releases the references to sstables that are no longer pending, and turns the entries of the sstables that have
      * left the table, and that nothing references any more, into ranges to check. Guarded by this.
+     *
+     * @param isReportStale whether the entries have changed before
      */
-    private void sourcesChanged()
+    private void sourcesChanged(boolean isReportStale)
     {
-        // one of an import or a stream that failed is told by nothing but its closed files
-        arriving.values().removeIf(added -> added.get(0).selfRef().globalCount() == 0);
         Set<SSTableId> pending = journal.read(JournalState::pendingSources);
+        arriving.keySet().retainAll(pending);
+        // one of an import or a stream that failed is told by nothing but its closed files
+        arriving.values().removeIf(sstable -> sstable.selfRef().globalCount() == 0);
         for (SSTableId id : new ArrayList<>(references.keySet()))
         {
             if (!pending.contains(id))
                 references.remove(id).release();
         }
         Set<SSTableId> referenced = new HashSet<>(references.keySet());
-        for (List<SSTableReader> added : arriving.values())
-            referenced.addAll(ids(added));
+        referenced.addAll(arriving.keySet());
         if (builds != null)
             referenced.addAll(builds.held());
         List<ReplacingEntry> gone = new ArrayList<>();
@@ -790,29 +877,14 @@ final class SSTableRecords implements BuildRecords
         });
         for (ReplacingEntry entry : gone)
         {
-            PendingEntry toCheck = entry.entry();
-            readSince.computeIfPresent(toCheck.cause().known(), (cause, read) ->
-                TokenIntervals.difference(read, UnbuiltRanges.tokensOf(toCheck.ranges())));
+            // one that no notification told of was in the table until now at most
+            foundInTable(entry.replaces());
+            if (isReported(entry.entry()))
+                unread.add(new Unread(entry.entry(), inTableSince.get(entry.replaces().get(0))));
         }
-        report();
-    }
-
-    /**
-     * A build has read every row that the table has in the slice. Not told of when another one is to read them again:
-     * an sstable that came meanwhile may have been compacted without a build that holds it. Guarded by this.
-     */
-    private void tableRead(Range<Token> slice)
-    {
-        if (builds != null && builds.isTableToBeRead())
-            return;
-        TokenIntervals tokens = UnbuiltRanges.tokensOf(List.of(slice));
-        for (PendingEntry entry : pending())
-        {
-            if (entry.source() == null && entry.cause().known() != null)
-                readSince.merge(entry.cause().known(),
-                                TokenIntervals.intersection(UnbuiltRanges.tokensOf(entry.ranges()), tokens),
-                                SSTableRecords::union);
-        }
+        inTableSince.keySet().retainAll(pending);
+        if (isReportStale || !gone.isEmpty())
+            report();
     }
 
     /**
@@ -831,11 +903,14 @@ final class SSTableRecords implements BuildRecords
                 JournalRecord.TransactionRecord record = openTransaction(transaction);
                 if (record == null || !isCommitted(record, notification))
                     return;
+                if (record instanceof JournalRecord.Replace)
+                    foundInTable(((JournalRecord.Replace) record).inputs());
                 if (record instanceof JournalRecord.Drop)
                 {
                     // the files cannot be read, or their rows are not wanted
                     for (SSTableId id : ((JournalRecord.Drop) record).ids())
                     {
+                        arriving.remove(id);
                         Ref<SSTableReader> reference = references.remove(id);
                         if (reference != null)
                             reference.release();
@@ -861,12 +936,19 @@ final class SSTableRecords implements BuildRecords
         else if (record instanceof JournalRecord.Replace)
             removed = ((JournalRecord.Replace) record).inputs();
         else
-            for (AddedSSTable sstable : ((JournalRecord.Add) record).sstables())
-                added.add(sstable.sstable().id());
+            added.addAll(idsOf((JournalRecord.Add) record));
         // without inputs, only what it adds tells
         if (removed.isEmpty())
             return ids(notification.added).containsAll(added);
         return !ids(notification.added).contains(removed.get(0));
+    }
+
+    private static List<SSTableId> idsOf(JournalRecord.Add record)
+    {
+        List<SSTableId> ids = new ArrayList<>(record.sstables().size());
+        for (AddedSSTable sstable : record.sstables())
+            ids.add(sstable.sstable().id());
+        return ids;
     }
 
     /**
@@ -896,7 +978,7 @@ final class SSTableRecords implements BuildRecords
                     if (!live.contains(id))
                         references.remove(id).release();
                 }
-                sourcesChanged();
+                sourcesChanged(false);
             }
             await(sequence, FlushBudget.RECORD_NANOS);
             return sequence;
@@ -937,7 +1019,20 @@ final class SSTableRecords implements BuildRecords
     }
 
     @Override
-    public long begin()
+    public synchronized Begin begin()
+    {
+        if (!arriving.isEmpty())
+        {
+            // those of a stream or an import that failed too: the build reads them
+            Set<SSTableId> live = new HashSet<>(ids(table.getTracker().getView().liveSSTables()));
+            live.retainAll(arriving.keySet());
+            foundInTable(live);
+        }
+        return new Begin(nextSequence(), ++order);
+    }
+
+    /** @return the sequence of the next record */
+    long nextSequence()
     {
         return journal.read(JournalState::lastSequence) + 1;
     }
@@ -955,7 +1050,7 @@ final class SSTableRecords implements BuildRecords
      * The build does not wait for the records: one that a crash loses is work for the next start.
      */
     @Override
-    public void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, long begun)
+    public void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, Begin begun)
     {
         try
         {
@@ -967,15 +1062,13 @@ final class SSTableRecords implements BuildRecords
                 built.retainAll(read);
                 if (!built.isEmpty())
                     journal.append(new JournalRecord.Built(CodedValue.of(JournalRecord.BuiltKind.SOURCE_SCAN), TARGET,
-                                                           List.of(slice), List.copyOf(built), begun));
-                if (isWhole)
-                    recordRangeBuilt(slice, begun);
-                sourcesChanged();
+                                                           List.of(slice), List.copyOf(built), begun.sequence));
                 if (isWhole)
                 {
-                    tableRead(slice);
-                    report();
+                    recordRangeBuilt(slice, begun.sequence);
+                    lastRead.merge(slice, begun.order, Math::max);
                 }
+                sourcesChanged(true);
             }
         }
         catch (Throwable t)
@@ -993,12 +1086,17 @@ final class SSTableRecords implements BuildRecords
         try
         {
             Token minimum = table.getPartitioner().getMinimumToken();
+            Range<Token> ring = new Range<>(minimum, minimum);
             synchronized (this)
             {
-                // an sstable that comes meanwhile is pending by itself
                 if (!isClosed)
                 {
-                    recordRangeBuilt(new Range<>(minimum, minimum), begin());
+                    recordRangeBuilt(ring, nextSequence());
+                    lastRead.clear();
+                    lastRead.put(ring, ++order);
+                    // an sstable that comes meanwhile is pending by itself
+                    for (SSTableReader sstable : table.getTracker().getView().liveSSTables())
+                        inTableSince.replace(sstable.descriptor.id, ++order);
                     report();
                 }
             }
@@ -1013,22 +1111,26 @@ final class SSTableRecords implements BuildRecords
      * The shards were emptied, and what they had for the entries before the sequence is gone: the next builds end the
      * ranges to check among them.
      *
-     * @param before given by {@link #begin} before the shards were emptied
+     * @param before the {@link #nextSequence} before the shards were emptied
      */
     synchronized void emptied(long before)
     {
         emptiedBefore = before;
     }
 
-    /** @return as {@link #hasRangesToCheck}, but for the ranges that the shards were emptied after */
-    synchronized boolean hasRangesToEmpty()
+    /**
+     * Records first which sstables have left the table: no notification tells that the last reference to one is given
+     * back.
+     *
+     * @return as {@link #hasRangesToCheck}, but for the ranges that the shards were emptied after
+     */
+    synchronized boolean recordGoneAndNeedsCheck()
     {
         if (isClosed)
             return false;
         try
         {
-            // no notification tells that the last reference to an sstable is given back
-            sourcesChanged();
+            sourcesChanged(false);
         }
         catch (Throwable t)
         {
@@ -1068,6 +1170,7 @@ final class SSTableRecords implements BuildRecords
     {
         isClosed = true;
         arriving.clear();
+        inTableSince.clear();
         for (Ref<SSTableReader> reference : references.values())
             reference.release();
         references.clear();
@@ -1079,11 +1182,39 @@ final class SSTableRecords implements BuildRecords
         return journal.read(state -> state.pendingOf(TARGET));
     }
 
+    /** @return the ids of the pending sstables that no build was given */
+    @VisibleForTesting
+    synchronized Set<SSTableId> arriving()
+    {
+        return new HashSet<>(arriving.keySet());
+    }
+
     /** @return the ids of the sstables referenced */
     @VisibleForTesting
     synchronized Set<SSTableId> referenced()
     {
         return new HashSet<>(references.keySet());
+    }
+
+    /** Tokens to check, for the rows of an sstable that has left the table. */
+    private static final class Unread
+    {
+        final PendingEntry.Cause cause;
+        final TokenIntervals tokens;
+        /** As {@link #inTableSince}. */
+        final long since;
+
+        Unread(PendingEntry toCheck, long since)
+        {
+            this(toCheck.cause().known(), UnbuiltRanges.tokensOf(toCheck.ranges()), since);
+        }
+
+        Unread(PendingEntry.Cause cause, TokenIntervals tokens, long since)
+        {
+            this.cause = cause;
+            this.tokens = tokens;
+            this.since = since;
+        }
     }
 
     /**

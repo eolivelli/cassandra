@@ -33,9 +33,9 @@ public interface BuildRecords
     BuildRecords NONE = new BuildRecords()
     {
         @Override
-        public long begin()
+        public Begin begin()
         {
-            return 0;
+            return new Begin(0, 0);
         }
 
         @Override
@@ -45,17 +45,32 @@ public interface BuildRecords
         }
 
         @Override
-        public void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, long begun)
+        public void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, Begin begun)
         {
         }
     };
+
+    /** When a build began. */
+    final class Begin
+    {
+        /** The first sequence of the journal that the build may not know of. */
+        public final long sequence;
+        /** The position among the builds that began and the sstables that the table was found to have. */
+        public final long order;
+
+        public Begin(long sequence, long order)
+        {
+            this.sequence = sequence;
+            this.order = order;
+        }
+    }
 
     /**
      * A build begins, before it looks at the sstables of the table.
      *
      * @return to give to {@link #built}: what the shards come to lack from now on stays recorded as such
      */
-    long begin();
+    Begin begin();
 
     /**
      * @return references to the sstables that the shards lack and that the table may have no more: a compaction has
@@ -70,5 +85,5 @@ public interface BuildRecords
      * @param isWhole whether these are all the sstables that the table had in the slice since the build began
      * @param begun given by {@link #begin} when the build began
      */
-    void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, long begun);
+    void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, Begin begun);
 }

@@ -718,9 +718,9 @@ public class PathIndexesTest extends CQLTester
         BuildRecords records = new BuildRecords()
         {
             @Override
-            public long begin()
+            public Begin begin()
             {
-                return 0;
+                return new Begin(0, 0);
             }
 
             @Override
@@ -730,7 +730,7 @@ public class PathIndexesTest extends CQLTester
             }
 
             @Override
-            public void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, long begun)
+            public void built(Range<Token> slice, boolean isWhole, Set<SSTableId> read, Begin begun)
             {
                 for (ShardQueue queue : shards.queues().queues())
                 {

@@ -769,6 +769,9 @@ public final class IndexLifecycle
                                                  Collection<SSTableReader> outputs,
                                                  boolean isRecorded)
     {
+        // the next shards, if any, record what the table gets by themselves
+        if (open != shards)
+            return;
         boolean isRepair = stream == StreamOperation.REPAIR || stream == StreamOperation.REGION_REPAIR;
         // the reads find the tokens of what is recorded only
         if (isRecorded && isRefusedByRange(stream))

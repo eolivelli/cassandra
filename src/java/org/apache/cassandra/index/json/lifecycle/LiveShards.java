@@ -346,7 +346,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             sstables = new SSTableRecords(table, journal.journal(), unrecorded);
             if (sstables.hasRangesToCheck())
                 // every shard that may hold a document of them has just been replaced by an empty one
-                sstables.emptied(sstables.begin());
+                sstables.emptied(sstables.nextSequence());
             writes.open(queues);
             refreshes = RefreshScheduler.node().register(queues, settings::maxBufferedBytes, failed,
                                                          reason -> IndexReads.unavailable(table.metadata(), reason));
@@ -551,6 +551,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             builds.buildSlices(slices);
         for (Map.Entry<SSTableReader, List<PendingEntry>> sstable : left.entrySet())
             buildLeft(sstable.getKey(), sstable.getValue());
+        sstables.handedOver(live.values());
         pathIndexes.buildMissing();
     }
 
@@ -762,9 +763,14 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         {
             // those of memtables without a write for the index: the build that is asked for next reads them
             if (missed.isEmpty())
+            {
                 sstables.added(new ArrayList<>(live.sstables), false);
+                sstables.handedOver(live.sstables);
+            }
             else
+            {
                 records.listening(missed, live.sstables);
+            }
         }
     }
 
@@ -817,7 +823,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      */
     boolean needsEmptyShards()
     {
-        return unrecorded.change() != null || sstables.hasRangesToEmpty() || queues.canRecover();
+        return unrecorded.change() != null || sstables.recordGoneAndNeedsCheck() || queues.canRecover();
     }
 
     @Override
@@ -975,7 +981,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                     {
                         long recorded = sstables.truncating();
                         // after its record, which has the ranges of the sstables no longer referenced
-                        long before = sstables.begin();
+                        long before = sstables.nextSequence();
                         long marks = unrecorded.marks();
                         // a start whose journal lacks that record then takes the shards for newer than it
                         queues.truncate(barriers, timeout, unit, journal.bootCounter(),
@@ -1157,7 +1163,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         return shards;
     }
 
-    /** Sets what the queries find until the next change of what is pending. */
+    /** @return what the queries find. What a test sets there lasts until the pending rows change. */
     @VisibleForTesting
     public UnbuiltRanges reported()
     {

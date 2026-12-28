@@ -44,6 +44,7 @@ import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.builds.BuildRecords;
 import org.apache.cassandra.index.json.builds.TableBuilds;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.ShardReader;
@@ -300,7 +301,7 @@ public class BuildRecordsTest extends CQLTester
         LiveShards shards = createIndex();
         awaitBuilt();
         SSTableRecords records = shards.sstableRecords();
-        long before = records.begin();
+        BuildRecords.Begin before = records.begin();
         receive(records, sstable);
         records.built(ring(table), true, Set.of(sstable.descriptor.id), before);
         assertThat(records.pending()).hasSize(1);

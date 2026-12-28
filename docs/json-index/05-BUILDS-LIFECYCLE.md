@@ -260,7 +260,7 @@ recorded once the table has its sstables, and needs none.
 | `decommission`, `removenode`, `move` | by range | by range |
 | `sstableloader`, import | by node | up to `large_import_percent`: the index answers, and reports the ranges incomplete; above: by range |
 | repair | by size, on the whole table; nothing is reported below the limit | by size in each range: incomplete below `large_repair_percent`, by range above |
-| restart | as before the stop; what `nodetool rebuild` left to build by range | the same |
+| restart | as before the stop, and what `nodetool rebuild` left to build by range; by node when an sstable received was compacted before its build | the same |
 
   An import goes on refusing, whatever its size, until it is reported by range: every replica can lack the same rows,
   which a query then misses at every level, `ALL` included.
@@ -272,8 +272,8 @@ recorded once the table has its sstables, and needs none.
   - An sstable that a compaction replaces before the end of its build stays the source of its entry while a build holds
     it, and from its arrival until the builds take it. When none holds it any more, as when the whole table is built
     because the sstables received are too large to be held, its entry becomes a range to check. That range is reported
-    until a build has read the whole table, which holds its rows, and not after, although the entry stays until a build
-    into emptied shards (section 9.3).
+    until a build of the whole table ends that **began after the table was found to have the sstable**: such a build has
+    read its rows. The entry stays until a build into emptied shards (section 9.3).
 - **Reported by range: the streams of a node that leaves or moves** (`DECOMMISSION`, `REGION_DECOMMISSION`,
   `RESTORE_REPLICA_COUNT`, `RELOCATION`). The nodes that take the ranges of a leaving one do not answer for them without
   their rows: until it leaves the ring the reads go to the leaving node, but it leaves right after the end of the
@@ -292,7 +292,9 @@ recorded once the table has its sstables, and needs none.
     cluster can give parts of one range to two nodes: `QUORUM` then fails for it until one of them has built its part.
     A sort searches one replica of each range at every level, so it fails only when no replica that is up has built one;
     with `sort_searches_quorum` it fails as above.
-  - After a restart the node reports the same ranges, and builds them.
+  - After a restart the node reports the same ranges, and builds them, while their sstables are in the table. For one
+    that a compaction has replaced the start empties the shards that its range meets, also when a build of the whole
+    table has read its rows since, and the node refuses **every** query until it has built those shards again.
   - Each query pays one more round for them, since a coordinator does not remember what was reported.
 - **The exception: a small repair** (`REPAIR`, `REGION_REPAIR`), of at most `large_repair_percent` of the keys of the
   sstables of the table on that node, counted with the repairs before it that are not built. The index goes on

@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import com.google.common.collect.Sets;
 import com.datastax.driver.core.exceptions.ReadFailureException;
@@ -93,6 +94,7 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.Ref;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
@@ -222,6 +224,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            condition = "$0.shard.slice().right.isMinimum()",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.BUILD_REFRESH + "\")"),
+                   @BMRule(name = "the record of the sstables received",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.SSTableRecords",
+                           targetMethod = "recordReceived",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    LiveShardsFailureTest.RECORD_RECEIVED + "\")"),
                    @BMRule(name = "a batch applied to a shard",
                            targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
                            targetMethod = "apply",
@@ -273,6 +281,7 @@ public class LiveShardsFailureTest extends CQLTester
     static final String FLUSH = "flush of the test keyspace";
     static final String CLOSE_DROPPED = "close of the shards of a dropped index";
     static final String UNLOAD_KEYSPACE = "removal of a keyspace from the schema";
+    static final String RECORD_RECEIVED = "record of the sstables received";
     static final String BUILD_REFRESH = "refresh at the end of the build of the last shard";
     static final String APPLY = "apply of a batch";
     static final String UNCHARGE = "charges given back";
@@ -1102,6 +1111,152 @@ public class LiveShardsFailureTest extends CQLTester
             assertThat(unbuilt(index)).isNotEqualTo(TokenIntervals.NONE);
         }
         awaitNothingUnbuilt(index);
+        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+    }
+
+    /**
+     * An sstable that no build was given, as its stream failed once the table had it, and that a compaction replaces
+     * during a build of the whole table: its tokens are answered for again only when that build began after the table
+     * had it.
+     */
+    @Test
+    public void testFailedStreamCompactedDuringABuildOfTheTable() throws Throwable
+    {
+        int percent = DatabaseDescriptor.getRawConfig().json_index.large_repair_percent;
+        DatabaseDescriptor.getRawConfig().json_index.large_repair_percent = 25;
+        try
+        {
+            for (StreamOperation stream : List.of(StreamOperation.DECOMMISSION, StreamOperation.REPAIR))
+            {
+                for (boolean isBefore : new boolean[]{ false, true })
+                    compactDuringABuildOfTheTable(stream, isBefore);
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.getRawConfig().json_index.large_repair_percent = percent;
+        }
+    }
+
+    /**
+     * @param isBefore whether the table has the sstable before the build begins
+     */
+    private void compactDuringABuildOfTheTable(StreamOperation stream, boolean isBefore) throws Throwable
+    {
+        JsonIndex index = createIndexOfSSTables(1);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> sstables = smallSSTables().get(0);
+        TokenIntervals tokens = tokens(sstables);
+        // committing() alone is a stream that fails after its sstables are live
+        if (!isBefore)
+            table.getTracker().removeUnsafe(sstables);
+        else
+            committing(stream, sstables);
+        Supplier<TokenIntervals> reported = () -> stream == StreamOperation.REPAIR ? incomplete(index)
+                                                                                   : unbuilt(index);
+        Future<?> rebuild;
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
+        {
+            rebuild = index.rebuild();
+            // the scans that run have chosen their sstables
+            read.awaitHits(Math.min(index.lifecycle().shards().shards().size(),
+                                    DatabaseDescriptor.getRawConfig().json_index.build_threads));
+            if (!isBefore)
+            {
+                committing(stream, sstables);
+                table.getTracker().addInitialSSTablesWithoutUpdatingSize(sstables);
+            }
+            assertThat(reported.get()).as("%s %s", stream, isBefore).isEqualTo(tokens);
+            // the history of the compactions has the columns of the mode that the node started with
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            table.forceMajorCompaction();
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            assertThat(table.getLiveSSTables()).doesNotContainAnyElementsOf(sstables);
+        }
+        rebuild.get(1, TimeUnit.MINUTES);
+        assertThat(reported.get()).as("%s %s", stream, isBefore).isEqualTo(isBefore ? TokenIntervals.NONE : tokens);
+        index.rebuild().get(1, TimeUnit.MINUTES);
+        assertThat(reported.get()).as("%s %s", stream, isBefore).isEqualTo(TokenIntervals.NONE);
+        dropTable("DROP TABLE %s");
+    }
+
+    /**
+     * The queries do not find the tokens of sstables whose record cannot be written: the index refuses all of them,
+     * from before the table has the sstables until they are built, or until their stream is aborted.
+     */
+    @Test
+    public void testStreamThatCannotBeRecorded() throws Throwable
+    {
+        JsonIndex index = createIndexOfSSTables(1);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> sstables = smallSSTables().get(0);
+        int percent = DatabaseDescriptor.getRawConfig().json_index.large_repair_percent;
+        DatabaseDescriptor.getRawConfig().json_index.large_repair_percent = 25;
+        try
+        {
+            for (StreamOperation stream : List.of(StreamOperation.DECOMMISSION, StreamOperation.REPAIR))
+            {
+                table.getTracker().removeUnsafe(sstables);
+                table.indexManager.onTransactionAborted(committingWithoutARecord(stream, sstables));
+                assertThat(status("docs")).as("%s", stream).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+
+                committingWithoutARecord(stream, sstables);
+                try (Fault read = FaultPoints.stop(BUILD_ROW))
+                {
+                    table.addSSTables(sstables, OperationType.STREAM);
+                    read.awaitHit();
+                    assertThat(status("docs")).as("%s", stream).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+                }
+                awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
+                awaitEndOfBuilds();
+                assertThat(index.lifecycle().shards().pending()).as("%s", stream).isEmpty();
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.getRawConfig().json_index.large_repair_percent = percent;
+        }
+    }
+
+    private TimeUUID committingWithoutARecord(StreamOperation stream, Set<SSTableReader> sstables)
+    {
+        TimeUUID transaction;
+        try (Fault record = FaultPoints.fail(RECORD_RECEIVED, () -> new IllegalStateException("no record")))
+        {
+            transaction = committing(stream, sstables);
+        }
+        assertThat(status("docs")).as("%s", stream).isEqualTo(Index.Status.FULL_REBUILD_STARTED);
+        return transaction;
+    }
+
+    /** A truncate leaves nothing to report of an sstable that a build reads, or that something else still holds. */
+    @Test
+    public void testTruncateOfReceivedSSTablesThatAreHeld() throws Throwable
+    {
+        JsonIndex index = createIndexOfSSTables(2);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> built = smallSSTables().get(0);
+        Set<SSTableReader> failed = smallSSTables().get(1);
+        committing(StreamOperation.DECOMMISSION, failed);
+        table.getTracker().removeUnsafe(built);
+        Ref<SSTableReader> held = failed.iterator().next().ref();
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
+        {
+            add(StreamOperation.DECOMMISSION, built);
+            read.awaitHit();
+            execute("TRUNCATE %s");
+            assertThat(table.getLiveSSTables()).isEmpty();
+            assertThat(unbuilt(index)).isEqualTo(TokenIntervals.NONE);
+        }
+        finally
+        {
+            held.release();
+        }
+        awaitEndOfBuilds();
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\":1}')");
+        table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        assertThat(unbuilt(index)).isEqualTo(TokenIntervals.NONE);
+        assertThat(index.lifecycle().shards().pending()).isEmpty();
         assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
     }
 

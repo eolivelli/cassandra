@@ -403,13 +403,13 @@ public final class TableBuilds implements AutoCloseable
 
     /**
      * @return the sstables whose rows a build reads or is to read from their files, also when the table no longer has
-     * them
+     * them; not those of a build that a truncate or the close ended, which holds them until its scans stop
      */
     public synchronized Set<SSTableId> held()
     {
         Set<SSTableId> held = new HashSet<>();
         addIds(added, held);
-        if (running != null)
+        if (running != null && !running.cancelled)
             addIds(running.added, held);
         return held;
     }
@@ -421,12 +421,6 @@ public final class TableBuilds implements AutoCloseable
             for (SSTableReader sstable : references)
                 ids.add(sstable.descriptor.id);
         }
-    }
-
-    /** @return whether a build of the whole table is asked for after the one that runs, if any */
-    public synchronized boolean isTableToBeRead()
-    {
-        return whole;
     }
 
     private static long maxReferencedBytes()
@@ -713,7 +707,7 @@ public final class TableBuilds implements AutoCloseable
         /** Those that read rows, by shard. Guarded by this. */
         private final Map<ShardQueue, Scan> reading = new HashMap<>();
         /** Given by the records before the build looks at the sstables. Written before the scans start. */
-        private long begun;
+        private BuildRecords.Begin begun;
 
         Build(boolean whole,
               long asked,
