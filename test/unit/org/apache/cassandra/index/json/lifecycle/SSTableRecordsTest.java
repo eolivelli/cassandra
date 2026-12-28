@@ -1173,6 +1173,88 @@ public class SSTableRecordsTest extends CQLTester
         }
     }
 
+    /**
+     * Few keys are no longer few once a later import, of keys of another range, makes the imports large in the whole
+     * table.
+     */
+    @Test
+    public void testLaterImportMakesTheImportsLarge() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        flushKeys(0, 900);
+        createDocuments();
+        // all the keys of the first range, 9% of the table; then 24% of it
+        SSTableReader first = flushKeys(90, 0);
+        createDocuments();
+        SSTableReader second = flushKeys(0, 200);
+        options().large_import_percent = 10;
+
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort node = FBUtilities.getBroadcastAddressAndPort();
+        ring.updateNormalTokens(List.of(new LongToken(0)), node);
+        try
+        {
+            commit(shards, first);
+            assertThat(reports(shards, first)).isEqualTo(Map.of("first", "IMPORT INCOMPLETE"));
+            commit(shards, second);
+            assertThat(reports(shards, second)).isEqualTo(Map.of("second", "IMPORT NOT_INDEXED"));
+            assertThat(reports(shards, first)).isEqualTo(Map.of("first", "IMPORT NOT_INDEXED"));
+        }
+        finally
+        {
+            ring.removeEndpoint(node);
+        }
+    }
+
+    /** The keys of an import count with those of the next also when a compaction has replaced its sstable. */
+    @Test
+    public void testImportsAddUpAfterACompaction() throws Throwable
+    {
+        for (boolean isCompacted : new boolean[]{ false, true })
+        {
+            createDocuments();
+            LiveShards shards = createIndex();
+            ColumnFamilyStore table = getCurrentColumnFamilyStore();
+            flushKeys(8 * INTERVAL);
+            // too large to stay referenced
+            options().build_window_bytes = 1;
+            // one import is 11% of the keys, two are 20%
+            options().large_import_percent = 16;
+            SSTableReader first = importKeys(table, INTERVAL);
+            assertThat(sources(shards)).containsExactly(Map.entry(id(first), "IMPORT INCOMPLETE"));
+            if (isCompacted)
+            {
+                compact(table);
+                assertThat(toCheck(shards)).containsOnlyKeys("IMPORT INCOMPLETE");
+            }
+            SSTableReader second = importKeys(table, INTERVAL);
+            assertThat(sources(shards)).containsEntry(id(second), "IMPORT NOT_INDEXED");
+            assertThat(toCheck(shards).keySet()).isEqualTo(isCompacted ? Set.of("IMPORT NOT_INDEXED") : Set.of());
+        }
+    }
+
+    /** What an import adds where the imports are not indexed already is not indexed, however few keys it has. */
+    @Test
+    public void testImportWhereTheImportsAreNotIndexed() throws Throwable
+    {
+        createDocuments();
+        SSTableReader first = flushKeys(10);
+        createDocuments();
+        SSTableReader second = flushKeys(10);
+        createDocuments();
+        LiveShards shards = createIndex();
+        flushKeys(10);
+        options().large_import_percent = 40;
+        commit(shards, first);
+        assertThat(sources(shards)).containsExactly(Map.entry(id(first), "IMPORT NOT_INDEXED"));
+        // the imports are few now
+        flushKeys(8 * INTERVAL);
+        commit(shards, second);
+        assertThat(sources(shards)).containsOnly(Map.entry(id(first), "IMPORT NOT_INDEXED"),
+                                                 Map.entry(id(second), "IMPORT NOT_INDEXED"));
+    }
+
     private static void commit(LiveShards shards, SSTableReader imported)
     {
         assertThat(shards.sstableRecords().committing(TimeUUID.Generator.nextTimeUUID(), OperationType.UNKNOWN, null,

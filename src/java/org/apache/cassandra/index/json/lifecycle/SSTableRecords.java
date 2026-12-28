@@ -173,7 +173,7 @@ final class SSTableRecords implements BuildRecords
         {
             for (PendingEntry entry : pending())
             {
-                if (entry.source() == null && isReported(entry))
+                if (entry.source() == null && isKeptUntilRead(entry))
                     unread.add(new Unread(entry, 0));
             }
             report();
@@ -198,6 +198,12 @@ final class SSTableRecords implements BuildRecords
     private static boolean isReported(PendingEntry entry)
     {
         return entry.cause().is(PendingEntry.Cause.OWNERSHIP_CHANGE) || entry.cause().is(PendingEntry.Cause.REPAIR);
+    }
+
+    /** Those reported, and those of an import, whose size the next import needs. */
+    private static boolean isKeptUntilRead(PendingEntry entry)
+    {
+        return isReported(entry) || entry.cause().is(PendingEntry.Cause.IMPORT);
     }
 
     /**
@@ -533,8 +539,7 @@ final class SSTableRecords implements BuildRecords
     {
         try
         {
-            List<Range<Token>> pieces = ReceivedSSTables.pieces(table.getLocalRanges().getRanges(),
-                                                                table.getPartitioner().getMinimumToken());
+            List<Range<Token>> pieces = pieces();
             Map<SSTableReader, List<Range<Token>>> withKeys = new HashMap<>();
             for (SSTableReader sstable : sstables)
             {
@@ -606,58 +611,39 @@ final class SSTableRecords implements BuildRecords
         Set<Range<Token>> withKeys = new HashSet<>();
         for (List<Range<Token>> ofSSTable : received.values())
             withKeys.addAll(ofSSTable);
-        List<Range<Token>> pieces = new ArrayList<>(withKeys);
-        pieces.sort((a, b) -> a.left.compareTo(b.left));
         try
         {
-            return large(kind, pieces, received.keySet(), isExpired);
+            return large(kind, withKeys, received.keySet(), isExpired);
         }
         catch (RuntimeException | IOError e)
         {
             logger.warn("The keys that {} receives cannot be counted: its JSON index does not answer for their " +
                         "ranges until they are built", table.metadata(), e);
-            return pieces;
+            return new ArrayList<>(withKeys);
         }
     }
 
     /**
-     * @param pieces those where the sstables received have keys
+     * @param withKeys the pieces where the sstables received have keys
      * @return the pieces where these, with those pending for the same kind, hold more keys than its limit (see
-     * {@link ReceivedSSTables#large}), and those of which a part is not indexed for it already
+     * {@link ReceivedSSTables#large}), and those where they cannot be counted or are not indexed already. The pieces
+     * without a key of the sstables received are among them only when these make the kind pass its limit in the whole
+     * table: the few keys that were pending there are no longer few.
      */
-    private List<Range<Token>> large(ReceivedSSTables.Kind kind, List<Range<Token>> pieces,
+    private List<Range<Token>> large(ReceivedSSTables.Kind kind, Set<Range<Token>> withKeys,
                                      Collection<SSTableReader> received, BooleanSupplier isExpired)
     {
-        Set<SSTableId> sources = new HashSet<>();
-        List<Range<Token>> notIndexed = new ArrayList<>();
-        for (PendingEntry entry : pendingFor(kind))
-        {
-            sources.add(entry.source());
-            if (entry.report().is(PendingEntry.Report.NOT_INDEXED))
-                notIndexed.addAll(entry.ranges());
-        }
-        notIndexed = Range.normalize(notIndexed);
-        List<Range<Token>> large = new ArrayList<>();
-        List<Range<Token>> toCount = new ArrayList<>();
-        for (Range<Token> piece : pieces)
-            (piece.intersects(notIndexed) ? large : toCount).add(piece);
-        if (!toCount.isEmpty())
-            large.addAll(largeByKeys(kind, toCount, received, sources, isExpired));
-        return large;
-    }
-
-    /**
-     * @param sources those pending for the kind
-     */
-    private List<Range<Token>> largeByKeys(ReceivedSSTables.Kind kind, List<Range<Token>> pieces,
-                                           Collection<SSTableReader> received, Set<SSTableId> sources,
-                                           BooleanSupplier isExpired)
-    {
-        Map<SSTableId, SSTableReader> all = new HashMap<>();
+        // in this order: the entry of an sstable that leaves the table meanwhile is in one of the two
+        List<PendingEntry> entries = pendingFor(kind);
+        List<TokenIntervals.Interval> notCounted = new ArrayList<>(unread(kind).intervals());
+        Map<SSTableId, SSTableReader> readable = new HashMap<>();
         List<Ref<SSTableReader>> referenced = new ArrayList<>();
         try (ColumnFamilyStore.RefViewFragment live =
                  table.selectAndReference(View.selectFunction(SSTableSet.CANONICAL)))
         {
+            Set<SSTableId> sources = new HashSet<>();
+            for (PendingEntry entry : entries)
+                sources.add(entry.source());
             // those that are pending and in the table no more, or not yet
             for (SSTableReader sstable : outsideTheTable())
             {
@@ -665,24 +651,83 @@ final class SSTableRecords implements BuildRecords
                 if (reference == null)
                     continue;
                 referenced.add(reference);
-                all.put(sstable.descriptor.id, sstable);
+                readable.put(sstable.descriptor.id, sstable);
             }
             for (SSTableReader sstable : live.sstables)
-                all.put(sstable.descriptor.id, sstable);
+                readable.put(sstable.descriptor.id, sstable);
             for (SSTableReader sstable : received)
-                all.put(sstable.descriptor.id, sstable);
+                readable.put(sstable.descriptor.id, sstable);
+
+            List<Range<Token>> notIndexed = new ArrayList<>();
+            List<Range<Token>> incomplete = new ArrayList<>();
+            for (PendingEntry entry : entries)
+            {
+                boolean isCounted = readable.containsKey(entry.source())
+                                    && !entry.report().is(PendingEntry.Report.NOT_INDEXED);
+                (isCounted ? incomplete : notIndexed).addAll(entry.ranges());
+            }
+            notCounted.addAll(UnbuiltRanges.tokensOf(notIndexed).intervals());
+
             sources.addAll(ids(received));
             List<SSTableReader> pending = new ArrayList<>();
             List<SSTableReader> others = new ArrayList<>();
-            for (Map.Entry<SSTableId, SSTableReader> sstable : all.entrySet())
+            for (Map.Entry<SSTableId, SSTableReader> sstable : readable.entrySet())
                 (sources.contains(sstable.getKey()) ? pending : others).add(sstable.getValue());
-            return ReceivedSSTables.large(pieces, pending, others, kind.limitPercent(options()), isExpired);
+            int percent = kind.limitPercent(options());
+
+            Set<Range<Token>> all = new HashSet<>(withKeys);
+            if (!incomplete.isEmpty() && ReceivedSSTables.isLargeInTable(pending, others, percent))
+                all.addAll(meeting(pieces(), UnbuiltRanges.tokensOf(incomplete)));
+            List<Range<Token>> pieces = new ArrayList<>(all);
+            pieces.sort((a, b) -> a.left.compareTo(b.left));
+            List<Range<Token>> large = meeting(pieces, TokenIntervals.of(notCounted));
+            pieces.removeAll(new HashSet<>(large));
+            large.addAll(ReceivedSSTables.large(pieces, pending, others, percent, isExpired));
+            return large;
         }
         finally
         {
             for (Ref<SSTableReader> reference : referenced)
                 reference.release();
         }
+    }
+
+    /** @return the tokens to check of the kind, of sstables whose rows no build has read and that nothing references */
+    private synchronized TokenIntervals unread(ReceivedSSTables.Kind kind)
+    {
+        List<TokenIntervals.Interval> tokens = new ArrayList<>();
+        for (Unread from : unread)
+        {
+            if (from.cause == kind.cause)
+                tokens.addAll(TokenIntervals.difference(from.tokens, readAfter(from.since)).intervals());
+        }
+        return TokenIntervals.of(tokens);
+    }
+
+    /**
+     * @param pieces in ring order
+     * @return those that have one of the tokens
+     */
+    private static List<Range<Token>> meeting(List<Range<Token>> pieces, TokenIntervals tokens)
+    {
+        List<Range<Token>> meeting = new ArrayList<>();
+        List<TokenIntervals.Interval> intervals = tokens.intervals();
+        int next = 0;
+        for (Range<Token> piece : pieces)
+        {
+            TokenIntervals.Interval ofPiece = UnbuiltRanges.tokensOf(List.of(piece)).intervals().get(0);
+            while (next < intervals.size() && intervals.get(next).last() < ofPiece.first())
+                next++;
+            if (next < intervals.size() && intervals.get(next).first() <= ofPiece.last())
+                meeting.add(piece);
+        }
+        return meeting;
+    }
+
+    /** @return the pieces of the ring now, see {@link ReceivedSSTables#pieces} */
+    private List<Range<Token>> pieces()
+    {
+        return ReceivedSSTables.pieces(table.getLocalRanges().getRanges(), table.getPartitioner().getMinimumToken());
     }
 
     private synchronized List<SSTableReader> outsideTheTable()
@@ -886,7 +931,7 @@ final class SSTableRecords implements BuildRecords
         {
             // one that no notification told of was in the table until now at most
             foundInTable(entry.replaces());
-            if (isReported(entry.entry()))
+            if (isKeptUntilRead(entry.entry()))
                 unread.add(new Unread(entry.entry(), inTableSince.get(entry.replaces().get(0))));
         }
         inTableSince.keySet().retainAll(pending);

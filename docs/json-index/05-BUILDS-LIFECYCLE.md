@@ -352,11 +352,12 @@ tells coordinators which ranges it lacks ([section 10.6](06-READ-PATH.md)).
   - **Up to 1,024 pending keys in a piece are few**, whatever the limit. A table of 100,000 partitions on a node with 768
     local ranges has 130 keys in a piece: without this rule one row imported would be more than 1% of them. This does not
     apply when the pending keys pass the limit **in the whole table**: a small table that a repair restores has few keys
-    in every piece, and lacks all of them.
+    in every piece, and lacks all of them. The pieces where only the earlier ones have keys are then counted again too.
   - This reads the partition indexes before the stream or the import commits, so it has 1 second for each. The pieces
     not counted by then are not indexed, nor is any piece of the new sstables when a read fails; while the pieces are
     not known, what is between the first and the last token of each. A piece that is not indexed already for the same
-    limit is not counted: what is added there is not indexed.
+    limit is not counted: what is added there is not indexed. Neither is one between the first and the last token of a
+    pending sstable that cannot be read any more, as a compaction has replaced it and it was too large to be kept.
   - The percentages come from **estimates**. The keys of an sstable count at most as many as it has partitions: the
     estimate alone counts whole intervals of the partition index, 128 keys for a single row, with BIG sstables. With BTI
     ones it is the size of the range divided by the mean size of a partition, which is too low where partitions are
