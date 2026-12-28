@@ -111,7 +111,9 @@ public class ReplicaPressuresTest
         assertThat(pressures.isEmpty(TTL - 5, TTL)).isTrue();
     }
 
-    /** The last figure of a slice replaces the others; with slices that overlap, as after a split, the highest counts. */
+    /**
+     * The last figure of a slice replaces the others; with slices that overlap, as after a split, the highest counts.
+     */
     @Test
     public void testLastFigureOfASliceAndHighestOfThose()
     {

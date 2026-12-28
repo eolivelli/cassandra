@@ -80,11 +80,14 @@ public final class TableQueues implements AutoCloseable
     private final LongAdder droppedByGaps = new LongAdder();
     private final LongAdder droppedOverCeiling = new LongAdder();
     private final LongAdder droppedWithoutRoom = new LongAdder();
-    /** What the three count when the shards were last emptied. */
+    /** The writes of the commit log replay that stopped waiting for room. */
+    private final LongAdder droppedInReplay = new LongAdder();
+    /** What these count when the shards were last emptied. */
     private volatile long droppedBefore;
     private volatile long droppedByGapsBefore;
     private volatile long droppedOverCeilingBefore;
     private volatile long droppedWithoutRoomBefore;
+    private volatile long droppedInReplayBefore;
     /** Counts the truncates, once each has made the shards forget what they missed. */
     private final AtomicLong truncates = new AtomicLong();
     /** Set once, by {@link #open}. */
@@ -197,6 +200,7 @@ public final class TableQueues implements AutoCloseable
         droppedByGapsBefore = droppedByGaps();
         droppedOverCeilingBefore = droppedOverCeiling();
         droppedWithoutRoomBefore = droppedWithoutRoom.sum();
+        droppedInReplayBefore = droppedInReplay.sum();
         droppedBefore = droppedEntries();
         List<ShardQueue.Barrier> barriers = new ArrayList<>();
         for (ShardQueue queue : queues())
@@ -281,6 +285,10 @@ public final class TableQueues implements AutoCloseable
                 long withoutRoom = droppedWithoutRoom.sum() - droppedWithoutRoomBefore;
                 if (withoutRoom > 0)
                     reason += ", " + withoutRoom + " of them because the table had no room left for its queued writes";
+                long inReplay = droppedInReplay.sum() - droppedInReplayBefore;
+                if (inReplay > 0)
+                    reason += ", " + inReplay + " of them because the replay of the commit log stopped waiting for " +
+                              "the shards to apply what they held";
                 if (byGaps > 0)
                     reason += ", " + byGaps + " of them because their shard misses other writes of the same memtable";
                 return reason;
@@ -558,7 +566,7 @@ public final class TableQueues implements AutoCloseable
         }
         if (!refreshes.tryReserve(entry.bytes()))
         {
-            dropWithoutRoom(entry);
+            dropWithoutRoom(entry, false);
             return;
         }
         entry.charge = refreshes;
@@ -577,11 +585,15 @@ public final class TableQueues implements AutoCloseable
         }
     }
 
-    /** Drops an entry that found no room in the space of its kind. */
-    void dropWithoutRoom(QueueEntry entry)
+    /**
+     * Drops an entry that found no room in the space of its kind.
+     *
+     * @param replayed whether the write comes from the commit log replay, which waits until its shard is stuck
+     */
+    void dropWithoutRoom(QueueEntry entry, boolean replayed)
     {
         // before the drop: the failure that the drop makes tells it
-        droppedWithoutRoom.increment();
+        (replayed ? droppedInReplay : droppedWithoutRoom).increment();
         dropWithGap(entry);
     }
 

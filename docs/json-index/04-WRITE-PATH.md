@@ -193,12 +193,13 @@ shard drops the writes that come once one has waited long enough (below). With t
 seconds of real waiting at the latest, well before.
 
 **The estimate of the time of an entry** is the mean over the last entries of its kind that the shard applied: their
-times are halved once those of all kinds pass a third of `flush_wait_timeout`, 10 seconds of indexer time by default. It has to be that long: the batch
+times are halved once they pass a third of `flush_wait_timeout`, 10 seconds of indexer time by default. Each kind is
+measured by itself, so the work of a build does not shorten the measure of the writes. It has to be that long: the batch
 that fills the buffer of the shard writes out a segment, on the thread of the indexer. With documents of 4 KB that is
 one batch of 10 in 300, and it takes 0.4 seconds on an idle machine and 0.8 on a busy one, more than a third of the time
 of the shard. Over one second the estimate was too low between two such batches and several times too high after one.
 
-A kind that a shard has not measured lately counts for the average service time of the node, 100 µs while nothing is
+A kind that a shard has not measured counts for the average service time of the node, 100 µs while nothing is
 measured. One batch at most doubles the estimate, from that average for the first one. This matters only while the
 measure is short: neither a cold start nor a pause at the start closes admission by itself. The limits of the estimate:
 

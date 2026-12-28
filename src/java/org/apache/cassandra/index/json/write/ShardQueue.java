@@ -1251,7 +1251,7 @@ public final class ShardQueue
             restartMeasure();
         long rest = Math.max(0, nanos - reads);
         long total = 0;
-        double measured = 0;
+        double window = pool.flushWaitNanos() / 3.0;
         for (int i = 0; i < servedNanos.length; i++)
         {
             if (entries[i] > 0)
@@ -1261,15 +1261,14 @@ public final class ShardQueue
                 addMeasured(i, entries[i], time);
             }
             total += servedNanos[i];
-            measured += measuredNanos[i];
         }
         boolean halveServed = total > SHARE_WINDOW_NANOS;
-        boolean halveMeasured = measured > pool.flushWaitNanos() / 3.0;
         for (int i = 0; i < servedNanos.length; i++)
         {
             if (halveServed)
                 servedNanos[i] /= 2;
-            if (halveMeasured)
+            // by itself: the work of a build does not shorten the measure of the live writes
+            if (measuredNanos[i] > window)
             {
                 measuredNanos[i] /= 2;
                 measuredEntries[i] /= 2;

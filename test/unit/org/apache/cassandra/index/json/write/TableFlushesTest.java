@@ -1095,6 +1095,10 @@ public class TableFlushesTest
         release.countDown();
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> flushes.committing() == 0);
 
+        // a shard with nothing left to commit has no commit to wait for
+        await(flush(flushes, memtable()));
+        assertThat(flushes.gaps()).isEqualTo(1);
+
         Memtable next = memtable();
         write(next, first);
         applyAll(first);

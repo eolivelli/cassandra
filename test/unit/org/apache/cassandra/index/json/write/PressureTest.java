@@ -311,6 +311,23 @@ public class PressureTest
         assertThat(fixture.table.droppedEntries()).isZero();
     }
 
+    /** As {@link #testOtherEntriesThatWaitDropNothing}, while a thread applies them. */
+    @Test
+    public void testOtherEntriesThatAreAppliedForLongDropNothing() throws Exception
+    {
+        StoppedClock stopped = stopClock();
+        QueueFixture.Shard shard = open(1, ShardRole.SERVING);
+        ShardQueue queue = shard.queue;
+        fixture.table.enqueueRefresh(decorated(shard.key(1)), 5);
+        assertThat(queue.placeBuild(live(shard, 2, 0), 0)).isTrue();
+        assertThat(queue.take(queue.claim(1, NO_TARGET), 10, Long.MAX_VALUE)).hasSize(2);
+        pass(stopped, 1, TimeUnit.HOURS);
+        fixture.table.enqueue(live(shard, 3, 6), false);
+        assertThat(queue.pending()).isEqualTo(3);
+        assertThat(fixture.table.droppedEntries()).isZero();
+        assertThat(queue.reportedPressure()).isLessThan(1);
+    }
+
     /** While the whole process stands still nothing waits: the pause counts as one late tick. */
     @Test
     public void testPauseOfTheProcessDropsNothing() throws Exception
@@ -523,10 +540,16 @@ public class PressureTest
         shard.queue.setLiveWaitFloor(0, TimeUnit.SECONDS);
         QueueEntry entry = QueueEntry.of(QueueFixture.update(shard.key(1), "{}", 1), COLUMN);
         entry.setEpoch(6);
-        fixture.table.dropWithoutRoom(entry);
-        assertThat(fixture.table.failure()).isEqualTo("1 writes of the table were dropped without being indexed, 1 " +
-                                                      "of them because the table had no room left for its queued " +
-                                                      "writes");
+        fixture.table.dropWithoutRoom(entry, false);
+        String withoutRoom = ", 1 of them because the table had no room left for its queued writes";
+        assertThat(fixture.table.failure()).isEqualTo("1 writes of the table were dropped without being indexed" +
+                                                      withoutRoom);
+        QueueEntry replayed = QueueEntry.of(QueueFixture.update(shard.key(1), "{}", 1), COLUMN);
+        replayed.setEpoch(6);
+        fixture.table.dropWithoutRoom(replayed, true);
+        assertThat(fixture.table.failure()).isEqualTo("2 writes of the table were dropped without being indexed" +
+                                                      withoutRoom + ", 1 of them because the replay of the commit " +
+                                                      "log stopped waiting for the shards to apply what they held");
         fixture.table.truncate(fixture.table.truncating(), 1, TimeUnit.MINUTES, 1, 0);
         shard.queue.setLiveWaitFloor(25, TimeUnit.SECONDS);
         complete(prepare(shard, 3), 7);
@@ -845,6 +868,31 @@ public class PressureTest
         close();
     }
 
+    /** The work of a build does not change the estimate of the live writes, however much of the time it takes. */
+    @Test
+    public void testEstimateBesideABuild() throws Exception
+    {
+        for (int builds : new int[]{ 0, 4, 19 })
+        {
+            ShardQueue queue = open(1, ShardRole.SERVING).queue;
+            fixture.table.enqueue(QueueEntry.of(QueueFixture.update(1, "{}", 1), COLUMN), false);
+            // a segment of 0.8 s for 290 batches of 5.5 ms, of 10 entries each
+            double mean = (290 * 5_500_000L + 800_000_000L) / 2_910.0;
+            for (int round = 0; round < 30; round++)
+            {
+                for (int batch = 0; batch <= 290; batch++)
+                {
+                    served(queue, 10, batch < 290 ? 5_500_000 : 800_000_000);
+                    if (builds > 0)
+                        queue.served(new long[]{ 0, 0, 10L * builds }, builds * 8_270_000L, new long[]{ 0, 0, 0 });
+                    if (round > 10)
+                        assertThat(estimateOfOneEntry(queue) / mean).as("builds %s", builds).isBetween(0.88, 1.15);
+                }
+            }
+            close();
+        }
+    }
+
     /**
      * Batches of one entry, one in ten a hundred times slower, 1.09 ms on average: the estimate is near the average,
      * not the time of the fast ones nor of the slow ones.
@@ -862,7 +910,7 @@ public class PressureTest
         assertThat(estimateOfOneEntry(queue)).isBetween(1_000_000L, 1_200_000L);
     }
 
-    /** While a shard serves entries of another kind only, the estimate stays, then becomes the average of the node. */
+    /** While a shard serves entries of another kind only, however long, the estimate stays. */
     @Test
     public void testEstimateOfAKindThatIsNotServed() throws Exception
     {
@@ -872,9 +920,8 @@ public class PressureTest
         for (int second = 0; second < 60; second++)
         {
             queue.served(new long[]{ 0, 1_000, 0 }, 0, new long[]{ 0, TimeUnit.SECONDS.toNanos(1), 0 });
-            assertThat(estimateOfOneEntry(queue)).isIn(149_999L, 150_000L, IndexerPool.UNMEASURED_SERVICE_NANOS);
+            assertThat(estimateOfOneEntry(queue)).isBetween(149_999L, 150_000L);
         }
-        assertThat(estimateOfOneEntry(queue)).isEqualTo(IndexerPool.UNMEASURED_SERVICE_NANOS);
     }
 
     /** @return the estimate of the time of a live entry, the only one that the queue holds, in nanoseconds */
