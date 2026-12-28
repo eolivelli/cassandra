@@ -32,7 +32,7 @@ document. This document holds section 14; section numbers are shared by all the 
   **score** computed by the replica, the coordinator orders by it and fetches the rows. The score cannot be recomputed
   from the row, so:
   - the coordinator's matcher checks that the fetched row **still contains at least one query token**; otherwise the
-    row is dropped;
+    row is dropped. With `$search` it checks `matchCriteria` over all the paths ("Ranking over several paths", below);
   - there is no stable cursor: `after` and `skip` are rejected. The bound of an answer is the position (score, token,
     key) of its last entry, and a continuation is a new search from the start with a larger K, as
     [section 10.4](06-READ-PATH.md) defines;
@@ -61,7 +61,52 @@ document. This document holds section 14; section numbers are shared by all the 
 - **`json_index_score(doc)`** returns the score of the row, a `float`: that of its entry, which the coordinator sorted
   by. It can be selected only in a query with a BM25 sort ([section 5.2](03-CQL.md)).
 - **Hybrid search** (the Data API's `findAndRerank`) stays in the client or API layer: two sorted `expr` queries and a
-  merge.
+  merge. Weights on paths do not change it: the lexical side is still a list of rows in order, and rank fusion, which
+  adds `1 / (60 + rank)` over the two lists, reads the ranks and not the scores. BM25 scores have no upper bound and
+  weights stretch them, so they are not to be added to similarities.
+
+**Ranking over several paths with weights** is **designed, not built** (phase 6, after BM25 on one path). The sort
+`$search` and its rules are in [sections 5.2 and 5.5](03-CQL.md). Everything above holds for it, with these additions:
+
+- **The score**: for each word, the **best** of its weighted BM25 scores over the paths; then the **sum** over words.
+
+  ```
+  score(document) = Σ over words ( max over paths ( weight(path) × BM25(word, path) ) )
+  ```
+
+  - A word that is in the title and in the body counts once, where it is worth most. Repeating one word
+    in every path does not add up, as a second word of the query does. This is the rule of Solr's `dismax` without a tie
+    breaker.
+  - Each path has its own document frequencies and lengths, so a word in a title of three words is not lost among the
+    600 words of a body, as it is when an index on several paths ranks them as one text. Separate paths bring this also
+    with equal weights.
+- **Execution.** In Lucene, a `BooleanQuery` over the words; for each word a `DisjunctionMaxQuery` with a tie breaker of
+  0 over the paths; for each path a term query in a `BoostQuery`. The documents that cannot enter the top K are still
+  skipped, less well than with one path.
+- **Statistics are those of the node, for each path**: one lookup per token, path and segment before the first document
+  is scored. This is why the tokens are limited over all the paths together.
+- **Across shards and replicas** nothing changes. Shards of one node are comparable. Two replicas can order close scores
+  differently, and one replica per range is searched. Taking the best and adding keep relative differences: when no
+  score of a word in a path differs by more than 5% between two nodes, neither does the total. The rare words of a short
+  path have the least stable statistics, and a weight makes them count more, so small tables show the effect most. It is
+  no reason to collect statistics across nodes.
+- **Verification** analyzes the text of every path of the query in each fetched row.
+- **Cost, from a small first measurement**: 500,000 synthetic documents in one segment, three paths, queries of three
+  words without a filter, the best 10, CPU time of one thread on a machine with other work. Relative to one field with
+  the text of the three paths:
+
+  | Query | Frequent words | Rarer words |
+  | :--- | :--- | :--- |
+  | `"any"` | 2.7 times | 1.8 times |
+  | at least 2 words | 4.2 times | 1.2 times |
+  | `"all"` | 1.0 times | 0.4 times |
+
+  A filter, a full shard and real text are not measured. On the write side, 100,000 documents of about 860 characters in
+  the same three paths took 364 bytes each with one index per path, 336 as one text, and 742 with the two fields of an
+  index on several paths (`x` and `xp`, [section 4.6](02-DOCUMENT-MODEL.md)).
+- **Limits**, constants: 16 paths, weights from 0.01 to 100, 512 tokens over all the paths. There is **no new setting**:
+  `search_max_limit`, `search_max_statements` and `search_threads` apply as to any BM25 sort
+  ([section 20](09-OPERATIONS.md)).
 
 ### 14.2 Vector
 

@@ -212,8 +212,8 @@ DSE Search uses the score for the order only and never returns it. The JSON inde
 | Ranking model | `t:(quick fox)`, BM25 | a BM25 sort on one analyzed path index: the rows with any of the words. The statistics are those of the node ([14.1](07-SEARCH.md)) | designed, phase 6 |
 | Boost of a clause | `t:quick^4 OR t:fox` | needed: a weight for a part of a ranked query | to be designed |
 | Constant score | `(c:a OR c:b)^=1.0` | needed: conditions that give a fixed score | to be designed |
-| Several fields with weights | `{!edismax qf='title^3 body'}quick fox` | an index on several paths ranks them as one text ([5.5](03-CQL.md)). Needed: a weight for each path, and the best path or the sum | to be designed |
-| Minimum number of matching words | `mm=2`, `mm=75%` | needed: a minimum of the words in `$match` and in a BM25 sort | to be designed |
+| Several fields with weights | `{!edismax qf='title^3 body'}quick fox` | `"sort": {"$search": {"query": "quick fox", "path": {"title": 3, "body": 1}}}`, on paths indexed apart ([5.5](03-CQL.md)). For each word the best path, then the sum over the words ([14.1](07-SEARCH.md)). Unlike `edismax`: no `tie`, no phrase boosts (`pf`), no other boosts, no query syntax in the text | designed, phase 6, not built |
+| Minimum number of matching words | `mm=2`, `mm=75%` | in a ranking, `"matchCriteria"` of `$search`: `"any"`, `"all"` or a number of words ([5.2](03-CQL.md)). No percentages or conditions such as `3<90%`. In a filter `$match` asks for every word | designed, phase 6, not built |
 | Boost of near words | `pf=title ps=2` | needed: a phrase that raises the score and excludes no row | to be designed |
 | Boost by a function | `{!boost b=recip(ms(NOW,d),…)}t:fox` | needed: a score multiplied by a function of the row, such as its age | to be designed |
 | A function as the score | `{!func}sum(a,b)` | needed: with the sort by a function | to be designed |
@@ -349,7 +349,7 @@ from another choice, and "to be decided" where the design does not settle it.
 | Half-open ranges on text | `c:[a TO *] AND c:[* TO b}` returns nothing or ignores the upper bound; a single range is exact | each bound is a condition, and all must hold ([5.2](03-CQL.md)) | a difference on purpose |
 | Ranges on a collection | true if one element is in the range; two ranges may be met by two elements | elements are looked at inside `$elemMatch` only, where all the conditions are on one element ([5.8](03-CQL.md)). **A range written as in DSE Search, `{"nums": {"$gte": 1}}`, gives an empty answer on an array, without an error**: write `{"nums": {"$elemMatch": {"$gte": 1}}}` | a difference on purpose |
 | Fuzzy | the 50 nearest terms only, so rows can be missing; the distance is 2 by default | every term within the distance; `"auto"` by the length of the value ([5.7](03-CQL.md)) | a difference on purpose |
-| Words of a text | an OR by default | `$match` asks for every word ([5.5](03-CQL.md)) | a difference on purpose; a minimum number of words is to be designed |
+| Words of a text | an OR by default | `$match` asks for every word ([5.5](03-CQL.md)) | a difference on purpose; a ranking takes any word, all, or a minimum number of them ([5.2](03-CQL.md)), designed and not built |
 | A query without a word | a clause made only of stop words disappears | it matches nothing, and its negation every row ([5.5](03-CQL.md)) | a difference on purpose |
 | Consistency | `ONE` and `LOCAL_ONE` only; one replica per range, no comparison, no read repair | a filter: the replicas of the level asked, merged. Sorts, counts from the index and aggregations: one replica per range finds the rows, which are read at the level asked. A filter does no read repair either ([3.2](01-ARCHITECTURE.md), [10.5](06-READ-PATH.md)) | a difference on purpose |
 | Order without a sort | by score, or undefined with driver paging | token order, always ([3.2](01-ARCHITECTURE.md)) | a difference on purpose |

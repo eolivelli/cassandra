@@ -381,12 +381,31 @@ Each object of the array has one member.
 | :--- | :--- |
 | `1` or `-1` | by a sort path, in the order listed; a path appears once |
 | string | BM25 on a path with an analyzer (section 5.5); an error on any other path |
+| object, under the key `$search` | BM25 over one or more paths with analyzers, with a weight for each (below). Designed, not built: phase 6 |
 | array of numbers, or `{"$binary": "<base64 of big-endian float32>"}` | vector search on the path of a vector index |
 
 The query vector follows the rules of a stored vector ([section 14.2](07-SEARCH.md)): exact length, finite components of
 at most 1E17 in absolute value and, with `cosine`, not effectively zero (a component above 1E-6 in absolute value).
 
-A BM25 or vector key must be the only key. `{}` and `[]` mean no sort. Anything else is an error.
+A BM25 or vector key, `$search` included, must be the only key. `{}` and `[]` mean no sort. Anything else is an error.
+
+**Ranking over several paths** (designed, not built: phase 6, after the BM25 sort on one path). A release without it
+refuses the key `$search`.
+
+```
+search = "$search" ":" "{" "query" ":" string ","
+                           "path" ":" ( string | "[" string { "," string } "]"
+                                      | "{" string ":" weight { "," string ":" weight } "}" )
+                           [ "," "matchCriteria" ":" ( "any" | "all" | integer ) ] "}"
+```
+
+| Member | Default | Meaning |
+| :--- | :--- | :--- |
+| `query` | required | the text, analyzed by the query analyzer of each path |
+| `path` | required | 1 to 16 paths, each the **whole** `path` option of one index with an analyzer (section 5.5); a path appears once. An object gives a weight to each, a number from 0.01 to 100; without one the weight is 1 |
+| `matchCriteria` | `"any"` | how many words of the query a row must have, in any of the paths: one, all of them, or at least this many, an integer from 1. An integer above the number of words means all |
+
+The score is in [section 14.1](07-SEARCH.md), the rules on paths and analyzers are in section 5.5.
 
 **`$not` is not a logical complement.** As in the Data API it is pushed down to each operator: `$eq`↔`$ne`,
 `$in`↔`$nin`, `$gt`→`$lte`, `$gte`→`$lt`, `$lt`→`$gte`, `$lte`→`$gt`, `$and`↔`$or`; `$exists`, `$size`, `$hasValue`,
@@ -863,6 +882,50 @@ conditions expresses it.
 - Tokens are a bag across the elements of an array and across the values of a pattern, as for a multi-valued text
   field in OpenSearch: `$match: "red shoes"` matches `["red hat", "blue shoes"]`.
 
+**Ranking.** The unit of ranking is a **whole path index**: its field `x` has the frequencies and the lengths that BM25
+needs. An index on several paths ranks them as **one text**, in which a word of a short title counts no more than one of
+a long body. **To give paths their own weight, index each one apart**, one analyzer index per path. Since no value may
+be analyzed twice, a path is ranked by itself or as a part of one text, not both. A pattern such as `reviews.*.text`,
+alone in its index, is one ranked path.
+
+The sort `$search` (section 5.2) ranks over several such indexes. It is designed and not built (phase 6); the format
+keeps it possible, and it needs no build when the paths are indexed apart. With one analyzer index on each of `title`,
+`brand`, `body` and `reviews.*.text`, all with the same analyzer:
+
+```sql
+-- the title counts three times as much as the body; the rows with any of the words
+SELECT * FROM ks.t
+ WHERE expr(doc_idx, '{"sort": {"$search": {"query": "trail shoes", "path": {"title": 3, "body": 1}}}}') LIMIT 10;
+
+-- every word in one path or another, among the rows of a filter
+SELECT * FROM ks.t
+ WHERE expr(doc_idx, '{"filter": {"status": "active", "price": {"$lt": 100}},
+                       "sort": {"$search": {"query": "acme trail shoes", "matchCriteria": "all",
+                                            "path": {"title": 4, "brand": 2, "body": 1}}}}') LIMIT 24;
+
+-- at least two of the words; a pattern of paths is one of the ranked paths
+SELECT * FROM ks.t
+ WHERE expr(doc_idx, '{"sort": {"$search": {"query": "light comfortable running", "matchCriteria": 2,
+                                            "path": {"title": 2, "reviews.*.text": 1}}}}') LIMIT 10;
+```
+
+- **Beside the sort by the score of one path**: `{"sort": {"title": "trail shoes"}}` is the same as `$search` with that
+  path alone, weight 1 and `"any"`. Both have one page, a `LIMIT`, no `after` and no `skip`, and give the score with
+  `json_index_score(doc)`.
+- **Beside `$match`**: `$match` is a filter. It asks for every word in one path index, gives no score, and can be
+  negated and combined with a sort by path. It does not read several indexes: every word in one path or another, without
+  a ranking, is an `$and` with one `$or` of `$match` for each word.
+- **A path of `$search` that is one of several entries of an index, or has no analyzer, is an error**; for the first the
+  message says to index the path apart.
+- **A word is a position of the analyzed query**, as for `$match`; the tokens at one position are alternatives. With
+  different query analyzers the positions can differ from path to path, so `"all"` and an integer are then an error.
+  With `"any"` the tokens at the same position count as one word.
+- **Limit**: 512 tokens over all the paths together, the limit that a query of one path has. A query that analyzes to no
+  token matches nothing.
+- **What `$search` does not have**: the beginning of the last word while a user types, typing mistakes, a tie breaker
+  between paths, and BM25F, which adds frequencies and lengths of the paths before scoring. A `$word` in the filter
+  (section 5.7) finds beginnings and typing mistakes, without a score.
+
 **Other rules.** `sortable` needs a single path without `*`. A BM25 sort is possible on the whole `path` option of an
 index, not on one of several entries; it scores a document over `max_analyzed_tokens` on the tokens that were indexed
 ([section 14.1](07-SEARCH.md)).
@@ -1237,6 +1300,8 @@ analyzed path are indexed with their positions, and the strings of every path as
 - **`$phrase` and `$word` follow the rules of `$match`**: the key is read as a path list, whole or one of its entries;
   the operator is alone in its operand; the path index is one of those of the expression, with its nonce in the
   fingerprint. On a path without an analyzer they are errors.
+- **None of these operators gives a score.** They choose the rows; a BM25 sort beside them, on one path or with
+  `$search` (section 5.5), ranks those rows by the words of its own query.
 - **Arrays**: `$regexp` and `$fuzzy` match a string at the path or a direct string element, as `$wildcard`. For
   `$phrase` and `$word` the values that the key covers are one text, with a gap between two values (section 5.5).
 - **Missing paths and negation**: a positive operator matches no row without the path, and a negated one matches them

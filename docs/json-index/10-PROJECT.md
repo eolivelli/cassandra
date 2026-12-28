@@ -308,7 +308,10 @@ in phase 2.
    added later, generations, the build record and the `builds` commands.
 4. The search verb: sorted queries with search-then-fetch and the cursor, `json_index_count`.
 5. Aggregations.
-6. Vector search with jvector ([section 14.2](07-SEARCH.md)), BM25, similarity and score functions.
+6. Vector search with jvector ([section 14.2](07-SEARCH.md)), BM25, similarity and score functions. After BM25 on one
+   path, ranking over several paths with weights, the sort `$search` ([section 14.1](07-SEARCH.md)): about three to five
+   weeks, a guess that includes tests, measurements and review. It adds no field to the documents and depends on none of
+   the vector work.
 7. Native CQL syntax.
 
 A second on-disk format brings the cluster-wide format command with it, in the release that introduces that format
