@@ -98,6 +98,8 @@ public final class ShardQueue
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
     private static final Lane[] LANES = Lane.values();
+    /** The lanes that hold the live writes, and nothing else. */
+    private static final Lane[] LIVE_LANES = { Lane.FLUSHING, Lane.LIVE };
 
     /** The indexer time over which the shares of the lanes are counted, about: the times are halved beyond it. */
     @VisibleForTesting
@@ -207,6 +209,13 @@ public final class ShardQueue
     private long startedTruncates;
     /** The least pressure of the shard, for tests. */
     private volatile int pressureFloor;
+    /**
+     * No live write that the shard holds was queued before this time: when the oldest one was queued, as last looked
+     * for. Written under this, read without it by the writes.
+     */
+    private volatile long noLiveWriteBefore = nanoTime();
+    /** The least time that the oldest live write counts as having waited, for tests. */
+    private volatile long liveWaitFloorNanos;
     /** By part, the bucket that the next batch starts with. Guarded by this. */
     private final int[] nextBucket;
     /** By part. Guarded by this. */
@@ -2535,7 +2544,8 @@ public final class ShardQueue
 
     /**
      * @return whether a live entry is dropped rather than queued: the shard is over its ceiling, or full for its merge
-     * backlog. The room in the space is checked when an entry is charged to it. It takes no lock and makes no object.
+     * backlog. The room in the space is checked when an entry is charged to it. It makes no object, and takes no lock
+     * while the shard keeps up.
      */
     boolean dropsLiveEntries()
     {
@@ -2543,15 +2553,48 @@ public final class ShardQueue
     }
 
     /**
-     * @return whether the shard needs, to apply what it holds, as long as a flush waits for it at the longest, or the
-     * node does and the shard holds more than the average. Without a lock.
+     * @return whether the oldest live write that the shard holds has waited as long as a flush waits for the shards at
+     * the longest. It takes the lock only once that can be true.
      */
     boolean isOverCeiling()
     {
         long flushWaitNanos = pool.flushWaitNanos();
-        int ceiling = Pressure.percent(FlushBudget.longestShardsNanos(flushWaitNanos), flushWaitNanos / 3);
-        // under the pressure limit only for a flush wait shorter than the settings accept
-        return needsTime(Math.max(100, ceiling));
+        // not under the pressure limit, for a flush wait shorter than the settings accept
+        long ceiling = Math.max(flushWaitNanos / 3, FlushBudget.longestShardsNanos(flushWaitNanos));
+        if (liveWaitFloorNanos >= ceiling)
+            return true;
+        return nanoTime() - noLiveWriteBefore >= ceiling && liveWaitNanos() >= ceiling;
+    }
+
+    /** @return how long the oldest live write, queued or taken, has waited, 0 when the shard holds none */
+    private synchronized long liveWaitNanos()
+    {
+        long now = nanoTime();
+        long oldest = now;
+        for (ArrayDeque<QueueEntry>[] lanes : queued)
+        {
+            if (lanes == null)
+                continue;
+            for (Lane lane : LIVE_LANES)
+            {
+                ArrayDeque<QueueEntry> entries = lanes[lane.ordinal()];
+                if (entries != null && !entries.isEmpty())
+                    oldest = Math.min(oldest, entries.peekFirst().enqueuedNanos);
+            }
+        }
+        for (List<QueueEntry> batch : takenEntries)
+        {
+            if (batch == null)
+                continue;
+            for (QueueEntry entry : batch)
+            {
+                if (servedOf(entry) == Served.LIVE)
+                    oldest = Math.min(oldest, entry.enqueuedNanos);
+            }
+        }
+        // whatever is queued from now on is queued later
+        noLiveWriteBefore = oldest;
+        return now - oldest;
     }
 
     /**
@@ -2560,20 +2603,12 @@ public final class ShardQueue
      */
     boolean isFullByTime()
     {
-        return needsTime(100);
-    }
-
-    /**
-     * @param percent of a third of {@code flush_wait_timeout}
-     */
-    private boolean needsTime(int percent)
-    {
         long thirdNanos = pool.flushWaitNanos() / 3;
         long drain = drainNanos;
-        if (drainPercent(drain, thirdNanos) >= percent)
+        if (drainPercent(drain, thirdNanos) >= 100)
             return true;
         IndexerPool.Load load = pool.load();
-        return isAboveAverage(drain, load) && nodePercent(load, thirdNanos) >= percent;
+        return isAboveAverage(drain, load) && nodePercent(load, thirdNanos) >= 100;
     }
 
     /**
@@ -2617,6 +2652,15 @@ public final class ShardQueue
     public void setPressureFloor(int percent)
     {
         pressureFloor = percent;
+    }
+
+    /**
+     * Makes the oldest live write count as having waited at least this long, also when the shard holds none.
+     */
+    @VisibleForTesting
+    public void setLiveWaitFloor(long time, TimeUnit unit)
+    {
+        liveWaitFloorNanos = unit.toNanos(time);
     }
 
     /** @return the base reads of refresh entries that failed, each leaving a placeholder without a version */

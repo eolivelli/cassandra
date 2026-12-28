@@ -239,19 +239,26 @@ merge policy allows.
   node then reports `ShardLimitReached`, and logs a warning at startup.
 - The metric `MergeBacklogLimit` gives the value. Section 6.7 has it for the reference nodes.
 
-**A live write that has its room is queued until its shard needs as long as a flush waits for it.** That is the
-**ceiling**: `flush_wait_timeout` less the 5 seconds of the record (section 6.5), 25 seconds or 250% of the pressure
-limit by default, on the first term, or on the second for the shards that hold more than the average. It follows the
-setting. Over it, the write is dropped with a gap; `EntriesDroppedOverCeiling` counts these, and the reason of the
-failed index gives their number.
+**A live write that has its room is queued unless the oldest live write of its shard has waited as long as a flush waits
+for the shard.** That is the **ceiling**: `flush_wait_timeout` less the 5 seconds of the record (section 6.5), 25
+seconds by default. It follows the setting. It is time that has really passed since that write was queued, by the monotonic
+clock, looked at when the next one is queued. Over it, the new write is dropped with a gap; `EntriesDroppedOverCeiling`
+counts these, and the reason of the failed index gives their number. *This rule is to be confirmed by the owner: the one
+accepted before has the same ceiling, on the estimated time to apply what the shard holds.*
 
 - **One ceiling for all of them**: client writes, whichever node or datacenter coordinates them, Paxos commits, hints,
   the batchlog, read repair and refresh entries. A gap drops every write of its memtable, so a lower ceiling for some,
   such as hints, would lose the others too.
-- **Why above 100%**: the estimate can double after two slow batches in a row, while admitted writes are on their way;
-  and with several replicas the writes go on although one of them is slow. What is queued is late, not lost.
+- **Why not the estimate**: it is what admission, the flushes and the builds go by, but it can be wrong, and a gap makes
+  the index fail. When the estimate alone is high nothing is dropped: what is queued is late, not lost, and with several
+  replicas the writes go on although one of them is slow.
 - **Why there is one**: beyond it no flush could wait for the shard, and a slow replica would answer queries from an
   index that is minutes old.
+- **What bounds the queue below it**: `queue_space` for the memory. The replay of the commit log does not get longer: a
+  flush waits at most its own time, then leaves the shard out, and a restart builds its sstables.
+- **Why the shard is late does not count**: a disk that is stalled (below) for as long as the ceiling makes the shard
+  drop the next write too, however few it holds. A refresh entry is dropped over the ceiling as a write is, but its own
+  waiting does not count, as its read can wait for the disk of another directory.
 - **It is also dropped** without room in its space (`queue_space`, or `refresh_queue_space` for a refresh entry), as a
   large document can be (`max_document_bytes`), when the merge backlog of the shard is full, when the shard has failed
   or closed, and when it has a gap for the memtable of the write.
@@ -352,8 +359,9 @@ never creates a hint.
   soon as one of the two is over the mark. Its base table stays complete, and nothing is hinted. **With RF 2 one slow
   replica is enough**: once its index has failed, index queries fail at `LOCAL_QUORUM`, which needs both.
 - **Limit: under a load that saturates the nodes, a healthy replica can fail too, and with it the index queries at
-  `LOCAL_QUORUM`.** One replica over the mark does not close admission, and its ceiling is compared with an estimate,
-  which can triple in 2 seconds while the queue stays as long as it was. Measured with RF 3, on three nodes of 4 CPUs
+  `LOCAL_QUORUM`.** One replica over the mark does not close admission, so it can come to its ceiling. Measured before
+  the ceiling was a time of waiting, when it was compared with an estimate that could triple in 2 seconds while the
+  queue stayed as long as it was; to be measured again. With RF 3, on three nodes of 4 CPUs
   each on one machine that other work kept busy, documents of 4 KB, 64 clients at `LOCAL_QUORUM`, 10 minutes:
   - with three equal nodes, the index of one of them failed after 26 seconds. The two others served until the end;
   - with one node cut to 1 CPU after a minute, the index of that node had failed before, after 22 seconds, and the one
@@ -1216,7 +1224,7 @@ for SAI, which has one indexed text column of 65,536 values:
 - **Entries were dropped in 9 of the 10 saturated runs of the index**, the shorter ones of the profile included, and
   the index then refused its queries. Two batches slow in a row, such as those in which Lucene writes out a segment,
   double the estimated time of an entry: a shard held at `admission_high_mark` (60%) passed 100% with no new write, and
-  dropped a write that its coordinator had admitted. Such a write is queued since, up to the ceiling (section 6.3).
+  dropped a write that its coordinator had admitted. Such a write is queued since, whatever the estimate (section 6.3).
   Three saturated runs of 10 minutes were repeated: the two of 1 KB dropped nothing, although the pressure reached 118%
   in one, and the index counted every write accepted.
 - **A slow commit no longer makes the index fail.** The first repeated run of 4 KB dropped 18,882 entries. A commit

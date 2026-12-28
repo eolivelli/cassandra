@@ -41,7 +41,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
 
         long droppedEntries();
 
-        /** @return the dropped entries whose shard needed as long as a flush waits to apply what it held */
+        /** @return the dropped entries whose shard held a live write that had waited as long as a flush waits */
         long droppedOverCeiling();
 
         /** @return the shards that have a gap */

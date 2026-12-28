@@ -63,7 +63,7 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
     private static final int AT_THE_MARK = 60;
     /** Over the mark, and under the ceiling of the work that a shard takes. */
     private static final int OVER_THE_MARK = 70;
-    /** Over the ceiling: the shard drops what it is given. */
+    /** Over the mark, with a write that has waited as long as a flush waits: the shard drops what it is given. */
     private static final int OVER_THE_CEILING = 300;
 
     private final List<Integer> accepted = new ArrayList<>();
@@ -120,7 +120,10 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
             JsonIndex index = (JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs")
                                                   .indexManager.getIndexByName(INDEX);
             for (ShardQueue queue : index.lifecycle().shards().queues().queues())
+            {
                 queue.setPressureFloor(percent);
+                queue.setLiveWaitFloor(percent >= OVER_THE_CEILING ? 1 : 0, TimeUnit.HOURS);
+            }
         });
     }
 

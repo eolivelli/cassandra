@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.After;
 import org.junit.Before;
@@ -184,8 +185,9 @@ public class IndexWritesQueuesTest extends CQLTester
     }
 
     /**
-     * A write that has its room is queued until its shard needs as long as a flush waits, 25 seconds or 2.5 times the
-     * pressure limit by default; then it is dropped with a gap, which drops the one queued before it.
+     * A write that has its room is queued however long its shard needs, until the oldest write of the shard has waited
+     * as long as a flush waits, 25 seconds by default; then it is dropped with a gap, which drops the one queued before
+     * it.
      */
     private void checkQueuedUpToTheCeiling(WriteOptions options, WriteOrigin origin) throws Throwable
     {
@@ -193,21 +195,21 @@ public class IndexWritesQueuesTest extends CQLTester
         ColumnFamilyStore table = getCurrentColumnFamilyStore();
         opened = new QueueFixture.OnTable(table, index, pool(), folder.getRoot().toPath());
         Memtable memtable = table.getTracker().getView().getCurrentMemtable();
-        opened.queue.setPressureFloor(249);
+        opened.queue.setPressureFloor(1000);
         prepare(index, table, options, origin).indexer(memtable).completed(true);
         assertThat(opened.queue.pending()).isEqualTo(1);
         assertThat(opened.queues.droppedEntries()).isZero();
 
         PreparedEntry prepared = prepare(index, table, options, origin);
-        opened.queue.setPressureFloor(250);
+        opened.queue.setLiveWaitFloor(25, TimeUnit.SECONDS);
         prepared.indexer(memtable).completed(true);
         assertThat(opened.queue.pending()).isZero();
         assertThat(opened.queues.droppedEntries()).isEqualTo(2);
         assertThat(opened.queues.droppedOverCeiling()).isEqualTo(1);
         assertThat(opened.queues.failure())
-        .isEqualTo("2 writes of the table were dropped without being indexed, 1 of them because their shard had more " +
-                   "to index than a flush waits for, 1 of them because their shard misses other writes of the same " +
-                   "memtable");
+        .isEqualTo("2 writes of the table were dropped without being indexed, 1 of them because an older write " +
+                   "of their shard had waited as long as a flush waits, 1 of them because their shard misses other " +
+                   "writes of the same memtable");
     }
 
     /** The shard misses other writes of the memtable, or takes none: the write is dropped. */

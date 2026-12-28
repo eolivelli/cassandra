@@ -272,8 +272,8 @@ public final class TableQueues implements AutoCloseable
             {
                 String reason = dropped + " writes of the table were dropped without being indexed";
                 if (overCeiling > 0)
-                    reason += ", " + overCeiling + " of them because their shard had more to index than a flush " +
-                              "waits for";
+                    reason += ", " + overCeiling + " of them because an older write of their shard had waited as " +
+                              "long as a flush waits";
                 long withoutRoom = droppedWithoutRoom.sum() - droppedWithoutRoomBefore;
                 if (withoutRoom > 0)
                     reason += ", " + withoutRoom + " of them because the table had no room left for its queued writes";
@@ -482,7 +482,7 @@ public final class TableQueues implements AutoCloseable
             dropRefused(queue.place(entry, Lane.LIVE), entry);
     }
 
-    /** Drops an entry that its shard is too full for, counted apart when that is for the time that the shard needs. */
+    /** Drops an entry that its shard is too full for, counted apart when that is for the time that its writes wait. */
     private void dropFull(ShardQueue queue, QueueEntry entry)
     {
         // before the drop: the failure that the drop makes tells it
@@ -633,8 +633,8 @@ public final class TableQueues implements AutoCloseable
     }
 
     /**
-     * @return the entries dropped so far because their shard needed as long as a flush waits to apply what it held,
-     * which {@link #droppedEntries} counts too
+     * @return the entries dropped so far because the oldest live write of their shard had waited as long as a flush
+     * waits, which {@link #droppedEntries} counts too
      */
     public long droppedOverCeiling()
     {

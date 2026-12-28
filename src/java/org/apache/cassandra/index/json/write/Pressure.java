@@ -29,7 +29,7 @@ package org.apache.cassandra.index.json.write;
  * </ul>
  * The shard is {@link #isFull() full} at 100 on the first or the third term, on the second when it holds more than
  * the average of the node, or when its merge backlog makes it count as full. A shard that is full for its time takes
- * the live entries that find room until it needs as long as a flush waits for it, see
+ * the live entries that find room until its oldest live write has waited as long as a flush waits, see
  * {@link ShardQueue#isOverCeiling}; one that is full for its merge backlog drops them.
  */
 public final class Pressure
