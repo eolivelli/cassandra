@@ -18,7 +18,7 @@ package org.apache.cassandra.index.json.builds;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
+import java.util.stream.Collectors;
 
 import org.junit.Test;
 import org.slf4j.LoggerFactory;
@@ -28,35 +28,16 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 
-import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
+import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
-import org.apache.cassandra.io.sstable.Descriptor;
-import org.apache.cassandra.io.sstable.KeyIterator;
-import org.apache.cassandra.io.sstable.format.SSTableReader;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-public class UnbuiltRangesTest extends CQLTester
+public class UnbuiltRangesTest
 {
-    private SSTableReader sstable(int... keys) throws Throwable
-    {
-        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        for (int key : keys)
-            execute("INSERT INTO %s (k, v) VALUES (?, 0)", key);
-        flush();
-        return getCurrentColumnFamilyStore().getLiveSSTables().iterator().next();
-    }
-
-    private static List<Token> ring(long... tokens)
-    {
-        List<Token> ring = new ArrayList<>();
-        for (long token : tokens)
-            ring.add(new LongToken(token));
-        return ring;
-    }
-
     private static TokenIntervals intervals(long... bounds)
     {
         List<TokenIntervals.Interval> intervals = new ArrayList<>();
@@ -66,85 +47,74 @@ public class UnbuiltRangesTest extends CQLTester
     }
 
     @Test
-    public void testPartsOfTheRingWithAKey() throws Throwable
+    public void testTokensOfRanges()
     {
-        SSTableReader sstable = sstable(1, 2, 3);
-        List<Long> tokens = new ArrayList<>();
-        try (KeyIterator keys = sstable.keyIterator())
-        {
-            while (keys.hasNext())
-                tokens.add(keys.next().getToken().getLongValue());
-        }
-        long a = tokens.get(0);
-        long b = tokens.get(1);
-        long c = tokens.get(2);
-        assertThat(UnbuiltRanges.tokensOf(sstable, List.of())).isEqualTo(TokenIntervals.ALL);
-        assertThat(UnbuiltRanges.tokensOf(sstable, ring(a - 10))).isEqualTo(intervals(a - 9, Long.MAX_VALUE));
-        assertThat(UnbuiltRanges.tokensOf(sstable, ring(c + 10))).isEqualTo(intervals(Long.MIN_VALUE, c + 10));
-        // a part excludes its left token and includes its right one
-        assertThat(UnbuiltRanges.tokensOf(sstable, ring(a - 1, a, b - 2, b - 1, b + 1, b + 2, c - 1, c, c + 1)))
-        .isEqualTo(intervals(a, a, b, b + 1, c, c));
-        // two keys in a part
-        assertThat(UnbuiltRanges.tokensOf(sstable, ring(a - 1, b + 1, c - 1)))
-        .isEqualTo(intervals(a, b + 1, c, Long.MAX_VALUE));
+        assertThat(UnbuiltRanges.tokensOf(List.of())).isEqualTo(TokenIntervals.NONE);
+        Token minimum = Murmur3Partitioner.instance.getMinimumToken();
+        assertThat(UnbuiltRanges.tokensOf(List.of(new Range<>(minimum, minimum)))).isEqualTo(TokenIntervals.ALL);
+        // a range excludes its left token and includes its right one
+        assertThat(UnbuiltRanges.tokensOf(List.of(range(9, 20), range(5, 10), range(30, 31))))
+        .isEqualTo(intervals(6, 20, 31, 31));
+        assertThat(UnbuiltRanges.tokensOf(List.of(range(9, 5))))
+        .isEqualTo(intervals(Long.MIN_VALUE, 5, 10, Long.MAX_VALUE));
     }
 
-    @Test
-    public void testTokensOfTwoSSTables() throws Throwable
+    private static Range<Token> range(long left, long right)
     {
-        Descriptor one = sstable(1).descriptor;
-        Descriptor other = sstable(1).descriptor;
+        return new Range<>(new LongToken(left), new LongToken(right));
+    }
+
+    /** Else nothing but the refused queries shows a stream that failed and that nothing builds. */
+    @Test
+    public void testRefusedTokensAreLoggedOnce()
+    {
         UnbuiltRanges ranges = new UnbuiltRanges("ks.t");
         assertThat(ranges.tokens()).isEqualTo(TokenIntervals.NONE);
-        ranges.add(Map.of(one, intervals(0, 10, 20, 30)));
-        ranges.add(Map.of(other, intervals(5, 15)));
-        assertThat(ranges.tokens()).isEqualTo(intervals(0, 15, 20, 30));
-        ranges.remove(List.of(one));
-        assertThat(ranges.tokens()).isEqualTo(intervals(5, 15));
-        ranges.remove(List.of(one, other));
-        assertThat(ranges.tokens()).isEqualTo(TokenIntervals.NONE);
-
-        // the two kinds do not mix
-        ranges.add(Map.of(one, intervals(0, 10)));
-        ranges.addIncomplete(Map.of(other, intervals(5, 15)));
-        assertThat(ranges.tokens()).isEqualTo(intervals(0, 10));
-        assertThat(ranges.incomplete()).isEqualTo(intervals(5, 15));
-        ranges.remove(List.of(other));
+        assertThat(messages(() -> {
+            ranges.set(intervals(0, 10, 20, 30), TokenIntervals.NONE);
+            ranges.set(intervals(0, 10), TokenIntervals.NONE);
+        })).containsExactly("The JSON index of ks.t refuses 2 token ranges until the rows received are built");
         assertThat(ranges.tokens()).isEqualTo(intervals(0, 10));
         assertThat(ranges.incomplete()).isEqualTo(TokenIntervals.NONE);
-        ranges.remove(List.of(one));
-        assertThat(ranges.tokens()).isEqualTo(TokenIntervals.NONE);
+        assertThat(messages(() -> {
+            ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
+            ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
+        })).containsExactly("The JSON index of ks.t refuses no token range any more");
     }
 
     /** Else nothing but the warnings of the clients shows a repair that failed and that nothing builds. */
     @Test
-    public void testIncompleteTokensAreLoggedOnce() throws Throwable
+    public void testIncompleteTokensAreLoggedOnce()
     {
-        Descriptor one = sstable(1).descriptor;
-        Descriptor other = sstable(1).descriptor;
         UnbuiltRanges ranges = new UnbuiltRanges("ks.t");
+        assertThat(messages(() -> {
+            ranges.set(TokenIntervals.NONE, intervals(0, 10, 20, 30));
+            ranges.set(TokenIntervals.NONE, intervals(0, 30));
+        })).containsExactly("The answers of the JSON index of ks.t can miss rows of 2 token ranges, those of a " +
+                            "repair, until they are built");
+        assertThat(ranges.tokens()).isEqualTo(TokenIntervals.NONE);
+        assertThat(ranges.incomplete()).isEqualTo(intervals(0, 30));
+        assertThat(messages(() -> {
+            ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
+            ranges.set(TokenIntervals.NONE, TokenIntervals.NONE);
+        })).containsExactly("The answers of the JSON index of ks.t miss no row of a repair any more");
+    }
+
+    private static List<String> messages(Runnable changes)
+    {
         ListAppender<ILoggingEvent> log = new ListAppender<>();
         log.start();
         Logger logger = (Logger) LoggerFactory.getLogger(UnbuiltRanges.class);
         logger.addAppender(log);
         try
         {
-            ranges.addIncomplete(Map.of(one, intervals(0, 10, 20, 30)));
-            ranges.addIncomplete(Map.of(other, intervals(5, 15)));
-            ranges.remove(List.of(one));
-            assertThat(log.list).extracting(ILoggingEvent::getFormattedMessage)
-                                .containsExactly("The answers of the JSON index of ks.t can miss rows of 2 token " +
-                                                 "ranges, those of a repair, until they are built");
-            ranges.remove(List.of(other));
-            ranges.remove(List.of(one, other));
-            assertThat(log.list).hasSize(2)
-                                .allMatch(event -> event.getLevel() == Level.INFO)
-                                .last().extracting(ILoggingEvent::getFormattedMessage)
-                                .isEqualTo("The answers of the JSON index of ks.t miss no row of a repair any more");
+            changes.run();
         }
         finally
         {
             logger.detachAppender(log);
         }
+        assertThat(log.list).allMatch(event -> event.getLevel() == Level.INFO);
+        return log.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.toList());
     }
 }

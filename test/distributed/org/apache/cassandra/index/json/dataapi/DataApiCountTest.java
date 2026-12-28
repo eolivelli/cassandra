@@ -213,9 +213,7 @@ public class DataApiCountTest extends DataApiClusterTester
         cluster.get(2).runOnInstance(() -> {
             ColumnFamilyStore table = Keyspace.open(KEYSPACE).getColumnFamilyStore("Coll");
             JsonIndex index = (JsonIndex) table.indexManager.getIndexByName(INDEX);
-            index.lifecycle().shards().builds().unbuilt()
-                 .add(Map.of(table.getLiveSSTables().iterator().next().descriptor,
-                             TokenIntervals.of(-(1L << 62), 1L << 62)));
+            index.lifecycle().shards().reported().set(TokenIntervals.of(-(1L << 62), 1L << 62), TokenIntervals.NONE);
         });
         assertCounts();
         assertNoErrorLogged(cluster);

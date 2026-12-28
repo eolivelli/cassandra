@@ -57,7 +57,10 @@ import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.ShardReader;
@@ -70,6 +73,7 @@ import org.apache.cassandra.index.json.journal.Checkpoint;
 import org.apache.cassandra.index.json.journal.Journal;
 import org.apache.cassandra.index.json.journal.JournalState;
 import org.apache.cassandra.index.json.journal.NodeJournals;
+import org.apache.cassandra.index.json.read.ReadRanges;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.shard.ShardPaths;
@@ -873,6 +877,16 @@ public class LiveShardsFailureTest extends CQLTester
         return index.lifecycle().shards().incomplete();
     }
 
+    /** @return the tokens from the first to the last key of each sstable, in which the ring has no bound */
+    private static TokenIntervals tokens(Set<SSTableReader> sstables)
+    {
+        List<TokenIntervals.Interval> tokens = new ArrayList<>();
+        for (SSTableReader sstable : sstables)
+            tokens.add(new TokenIntervals.Interval(sstable.getFirst().getToken().getLongValue(),
+                                                   sstable.getLast().getToken().getLongValue()));
+        return TokenIntervals.of(tokens);
+    }
+
     /**
      * The index refuses its queries from the commit of a stream or an import until it has built its sstables, except
      * those of a small repair, and those of a node that leaves or moves, whose tokens alone are not indexed.
@@ -896,9 +910,10 @@ public class LiveShardsFailureTest extends CQLTester
                 boolean isByRange = stream != null && BY_RANGE.contains(stream);
                 Index.Status expected = isRepair || isByRange ? Index.Status.BUILD_SUCCEEDED
                                                               : Index.Status.FULL_REBUILD_STARTED;
-                // the ring has one token at most
-                TokenIntervals refused = isByRange ? TokenIntervals.ALL : TokenIntervals.NONE;
-                TokenIntervals incomplete = isRepair ? TokenIntervals.ALL : TokenIntervals.NONE;
+                // the index refuses the queries of a rebuild anyway
+                TokenIntervals refused = isByRange || stream == StreamOperation.REBUILD ? tokens(sstables)
+                                                                                        : TokenIntervals.NONE;
+                TokenIntervals incomplete = isRepair ? tokens(sstables) : TokenIntervals.NONE;
                 table.getTracker().removeUnsafe(sstables);
                 if (stream != null)
                 {
@@ -939,7 +954,10 @@ public class LiveShardsFailureTest extends CQLTester
                                                                    && incomplete(index).equals(TokenIntervals.NONE));
     }
 
-    /** The tokens stay not indexed until the rows are visible in every shard, not only queued, or built in one. */
+    /**
+     * The tokens of the slice of a shard stay not indexed until the rows are visible there, not only queued. Those of
+     * the other slices are answered for already.
+     */
     @Test
     public void testEndOfTheBuildOfADecommission() throws Throwable
     {
@@ -947,6 +965,16 @@ public class LiveShardsFailureTest extends CQLTester
         JsonIndex index = createIndexOfSSTables(1);
         assertThat(index.lifecycle().shards().shards().size()).isGreaterThan(1);
         Set<SSTableReader> sstables = smallSSTables().get(0);
+        SSTableReader sstable = sstables.iterator().next();
+        Range<Token> last = null;
+        for (ShardQueue queue : index.lifecycle().shards().queues().queues())
+        {
+            if (queue.slice().right.isMinimum())
+                last = queue.slice();
+        }
+        // the sstable has rows in more than one slice
+        assertThat(last.left).isBetween(sstable.getFirst().getToken(), sstable.getLast().getToken().prevValidToken());
+        long bound = last.left.getLongValue();
         String query = "SELECT k FROM %s WHERE expr(docs, '{\"filter\": {\"a\": 1}}')";
         getCurrentColumnFamilyStore().getTracker().removeUnsafe(sstables);
         try (Fault refresh = FaultPoints.stop(BUILD_REFRESH))
@@ -956,9 +984,13 @@ public class LiveShardsFailureTest extends CQLTester
             // the scans of the other shards end
             Awaitility.await().atMost(1, TimeUnit.MINUTES)
                       .until(() -> CompactionManager.instance.active.getTableOperations().size() == 1);
-            assertThat(unbuilt(index)).isEqualTo(TokenIntervals.ALL);
+            assertThat(unbuilt(index)).isEqualTo(ReadRanges.intersection(tokens(sstables),
+                                                                         UnbuiltRanges.tokensOf(List.of(last))));
             assertThat(index.lifecycle().shards().unindexedRanges()).isEqualTo(1);
             assertRefused(query, RequestFailureReason.INDEX_NOT_AVAILABLE);
+            assertRefused(query + " AND token(k) > " + bound, RequestFailureReason.INDEX_NOT_AVAILABLE);
+            int others = executeNet("SELECT k FROM %s WHERE token(k) <= " + bound).all().size();
+            assertThat(executeNet(query + " AND token(k) <= " + bound).all()).hasSize(others);
         }
         awaitNothingUnbuilt(index);
         assertThat(index.lifecycle().shards().unindexedRanges()).isZero();
@@ -983,7 +1015,7 @@ public class LiveShardsFailureTest extends CQLTester
         table.getTracker().removeUnsafe(small.get(1));
         TimeUUID running = committing(StreamOperation.RELOCATION, small.get(1));
         ColumnFamilyStore.rebuildSecondaryIndex(KEYSPACE, currentTable(), "docs");
-        assertThat(unbuilt(index)).isEqualTo(TokenIntervals.ALL);
+        assertThat(unbuilt(index)).isEqualTo(tokens(small.get(1)));
         table.indexManager.onTransactionAborted(running);
         assertThat(unbuilt(index)).isEqualTo(TokenIntervals.NONE);
 
@@ -1007,7 +1039,7 @@ public class LiveShardsFailureTest extends CQLTester
             read.awaitHit();
         }
         awaitEndOfBuilds();
-        assertThat(unbuilt(index)).isEqualTo(TokenIntervals.ALL);
+        assertThat(unbuilt(index)).isEqualTo(tokens(small.get(0)));
         ColumnFamilyStore.rebuildSecondaryIndex(KEYSPACE, currentTable(), "docs");
         assertThat(unbuilt(index)).isEqualTo(TokenIntervals.NONE);
 
@@ -1016,6 +1048,61 @@ public class LiveShardsFailureTest extends CQLTester
         failAfterLive(index, other);
         execute("TRUNCATE %s");
         assertThat(unbuilt(index)).isEqualTo(TokenIntervals.NONE);
+        assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
+    }
+
+    /**
+     * The tokens of an sstable that a compaction replaces before the end of its build are answered for again at that
+     * end, without a rebuild by the user, whether the build reads the sstable or the whole table. The sstable is too
+     * large to be referenced by what is recorded of it.
+     */
+    @Test
+    public void testCompactionBeforeTheEndOfTheBuild() throws Throwable
+    {
+        requireNetwork();
+        JsonIndex index = createIndexOfSSTables(1);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> sstables = smallSSTables().get(0);
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        long window = settings.build_window_bytes;
+        try
+        {
+            long bytes = sstables.iterator().next().onDiskLength();
+            assertThat(settings.build_threads).isGreaterThan(1);
+            settings.build_window_bytes = bytes - 1;
+            compactDuringBuild(index, sstables);
+
+            // one that is built with the whole table, as it takes too much space
+            for (int key = 1; key <= 200; key++)
+                execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 20_000 + key, "{\"a\":1}");
+            table.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+            settings.build_window_bytes = 1;
+            compactDuringBuild(index, smallSSTables().get(0));
+        }
+        finally
+        {
+            settings.build_window_bytes = window;
+        }
+        assertThat(executeNet("SELECT k FROM %s WHERE expr(docs, '{\"filter\": {\"a\": 1}}')").all()).hasSize(1400);
+    }
+
+    private void compactDuringBuild(JsonIndex index, Set<SSTableReader> sstables)
+    {
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        table.getTracker().removeUnsafe(sstables);
+        try (Fault read = FaultPoints.stop(BUILD_ROW))
+        {
+            add(StreamOperation.DECOMMISSION, sstables);
+            read.awaitHit();
+            assertThat(index.lifecycle().shards().sstableRecords().referenced()).isEmpty();
+            // the history of the compactions has the columns of the mode that the node started with
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            table.forceMajorCompaction();
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            assertThat(table.getLiveSSTables()).doesNotContainAnyElementsOf(sstables);
+            assertThat(unbuilt(index)).isNotEqualTo(TokenIntervals.NONE);
+        }
+        awaitNothingUnbuilt(index);
         assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
     }
 
@@ -1033,12 +1120,12 @@ public class LiveShardsFailureTest extends CQLTester
         {
             committing(StreamOperation.REPAIR, sstables);
             assertThat(table.getLiveSSTables()).containsAll(sstables);
-            assertThat(incomplete(index)).isEqualTo(TokenIntervals.ALL);
+            assertThat(incomplete(index)).isEqualTo(tokens(sstables));
             ColumnFamilyStore.rebuildSecondaryIndex(KEYSPACE, currentTable(), "docs");
             assertThat(incomplete(index)).isEqualTo(TokenIntervals.NONE);
 
             committing(StreamOperation.REPAIR, sstables);
-            assertThat(incomplete(index)).isEqualTo(TokenIntervals.ALL);
+            assertThat(incomplete(index)).isEqualTo(tokens(sstables));
             execute("TRUNCATE %s");
             assertThat(incomplete(index)).isEqualTo(TokenIntervals.NONE);
         }
@@ -1054,7 +1141,7 @@ public class LiveShardsFailureTest extends CQLTester
         assertThatThrownBy(() -> add(StreamOperation.DECOMMISSION, sstables)).hasMessageContaining("backups");
         assertThat(getCurrentColumnFamilyStore().getLiveSSTables()).containsAll(sstables);
         assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
-        assertThat(unbuilt(index)).isEqualTo(TokenIntervals.ALL);
+        assertThat(unbuilt(index)).isEqualTo(tokens(sstables));
     }
 
     /** The tokens of sstables whose build fails stay not indexed, and the index does not refuse the others. */
@@ -1075,7 +1162,7 @@ public class LiveShardsFailureTest extends CQLTester
                 add(StreamOperation.DECOMMISSION, sstables);
                 read.awaitHits(3);
                 assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
-                assertThat(unbuilt(index)).isEqualTo(TokenIntervals.ALL);
+                assertThat(unbuilt(index)).isEqualTo(tokens(sstables));
                 assertRefused("SELECT k FROM %s WHERE expr(docs, '{\"filter\": {\"a\": 1}}')",
                               RequestFailureReason.INDEX_NOT_AVAILABLE);
             }
@@ -1129,7 +1216,7 @@ public class LiveShardsFailureTest extends CQLTester
         TimeUUID open = committing(StreamOperation.RELOCATION, small.get(1));
         execute("TRUNCATE %s");
         assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
-        assertThat(unbuilt(index)).isEqualTo(TokenIntervals.ALL);
+        assertThat(unbuilt(index)).isEqualTo(tokens(small.get(1)));
         table.indexManager.onTransactionAborted(open);
         assertThat(unbuilt(index)).isEqualTo(TokenIntervals.NONE);
     }
@@ -1144,7 +1231,7 @@ public class LiveShardsFailureTest extends CQLTester
         }
         awaitEndOfBuilds();
         assertThat(status("docs")).isEqualTo(Index.Status.BUILD_SUCCEEDED);
-        assertThat(unbuilt(index)).isEqualTo(TokenIntervals.ALL);
+        assertThat(unbuilt(index)).isEqualTo(tokens(sstables));
     }
 
     /** The index refuses its queries when repairs bring many rows, together or in one stream. */

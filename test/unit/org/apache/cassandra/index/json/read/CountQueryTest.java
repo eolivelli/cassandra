@@ -54,7 +54,6 @@ import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
-import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.metrics.ClientRangeRequestMetrics;
@@ -421,9 +420,8 @@ public class CountQueryTest extends CQLTester
     public void testRowsOfRangesLeftOut() throws Throwable
     {
         flush();
-        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
-        UnbuiltRanges unbuilt = index.lifecycle().shards().builds().unbuilt();
-        unbuilt.addIncomplete(Map.of(sstable, TokenIntervals.of(0, Long.MAX_VALUE)));
+        UnbuiltRanges unbuilt = index.lifecycle().shards().reported();
+        unbuilt.set(TokenIntervals.NONE, TokenIntervals.of(0, Long.MAX_VALUE));
         try
         {
             ResultSet result = executeNet(select("{}"));
@@ -432,7 +430,7 @@ public class CountQueryTest extends CQLTester
         }
         finally
         {
-            unbuilt.remove(List.of(sstable));
+            unbuilt.set(TokenIntervals.NONE, TokenIntervals.NONE);
         }
     }
 

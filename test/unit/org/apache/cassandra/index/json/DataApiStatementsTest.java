@@ -64,7 +64,6 @@ import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
-import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.transport.CBUtil;
 import org.apache.cassandra.transport.ProtocolVersion;
@@ -1078,13 +1077,12 @@ public class DataApiStatementsTest extends CQLTester
         String bySort = json("{'sort': {'v': 1}}");
         String byKey = "SELECT key FROM %s WHERE key = ? AND " + EXPR;
         Meter answers = index().reads().metrics().incompleteAnswers;
-        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
-        UnbuiltRanges unbuilt = index().lifecycle().shards().builds().unbuilt();
+        UnbuiltRanges unbuilt = index().lifecycle().shards().reported();
         assertThat(warnings(net(FIND, "{}"))).isEmpty();
         assertThat(warnings(net(sorted, bySort))).isEmpty();
         assertThat(answers.getCount()).isZero();
 
-        unbuilt.addIncomplete(Map.of(sstable, TokenIntervals.ALL));
+        unbuilt.set(TokenIntervals.NONE, TokenIntervals.ALL);
         try
         {
             ResultSet found = net(FIND, "{}");
@@ -1112,7 +1110,7 @@ public class DataApiStatementsTest extends CQLTester
         }
         finally
         {
-            unbuilt.remove(List.of(sstable));
+            unbuilt.set(TokenIntervals.NONE, TokenIntervals.NONE);
         }
         assertThat(warnings(net(FIND, "{}"))).isEmpty();
         assertThat(warnings(net(sorted, bySort))).isEmpty();

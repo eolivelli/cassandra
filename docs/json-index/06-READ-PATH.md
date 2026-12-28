@@ -1014,7 +1014,7 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   cause of the table above are not counted: with 4 shards on a node, or one disk of two lost, the node keeps serving
   the rest.
 
-- **Until the journal exists** the only ranges reported are those that a node received because another one left or
+- **For now** the only ranges reported are those that a node received because another one left or
   moved, not indexed until they are built, and those of a small repair, incomplete until then. For a first build, a
   restart and any other stream or import the index of the node is building, so not queryable, until its rows are built
   ([section 9.1](05-BUILDS-LIFECYCLE.md)).

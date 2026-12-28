@@ -250,23 +250,30 @@ recorded once the table has its sstables, and needs none.
   reported by range (below) a large import fails most queries at every level. Import when the queries can stop, one
   table at a time, and send them again once the log of every node says `Built the JSON index of` the table and
   `nodetool compactionstats` lists no build of it.
-- **Target, once the reads take what is reported from the entries of the journal** (section 9.2), with one rule for each
-  source and none in memory only:
+- **Target**, with one rule for each source. The reads take what is reported from the entries of the journal
+  (section 9.2):
 
-| Source | Until then | Target |
+| Source | Now | Target |
 | :--- | :--- | :--- |
 | bootstrap, replace | by node | by node: nearly all the ranges of the node are missing, and reporting them would only add a round to each query |
 | `nodetool rebuild` | by node | by range; by node above `max_unindexed_percent` |
-| `decommission`, `removenode`, `move` | by range, in memory | by range |
+| `decommission`, `removenode`, `move` | by range | by range |
 | `sstableloader`, import | by node | up to `large_import_percent`: the index answers, and reports the ranges incomplete; above: by range |
 | repair | by size, on the whole table; nothing is reported below the limit | by size in each range: incomplete below `large_repair_percent`, by range above |
 | restart | as before the stop; what `nodetool rebuild` left to build by range | the same |
 
-  An import goes on refusing, whatever its size, until the reads take the ranges from the journal: every replica can
-  lack the same rows, which a query then misses at every level, `ALL` included. The reads need three things of the
-  journal: the tokens not indexed and incomplete, kept ready and not copied by each query; a sign that a record was not
-  written, for which the index refuses by node; and the end, by a rebuild that the operator asks for, of the ranges to
-  check of an sstable that was compacted before its build.
+  An import goes on refusing, whatever its size, until it is reported by range: every replica can lack the same rows,
+  which a query then misses at every level, `ALL` included.
+- **What the reads take from the journal.** The tokens not indexed and incomplete are computed again at each change of
+  the pending entries, before the table has the sstables of a stream, and kept ready: a query copies nothing. When the
+  record of a stream or a repair is not written, the index refuses by node until the build, as for an import.
+  - The tokens of an entry go from the first to the last key of its sstable, both included, without the pieces of the
+    ring where it has no key. They are answered for again **shard by shard**, once the rows are visible in the shard.
+  - An sstable that a compaction replaces before the end of its build stays the source of its entry while a build holds
+    it, and from its arrival until the builds take it. When none holds it any more, as when the whole table is built
+    because the sstables received are too large to be held, its entry becomes a range to check. That range is reported
+    until a build has read the whole table, which holds its rows, and not after, although the entry stays until a build
+    into emptied shards (section 9.3).
 - **Reported by range: the streams of a node that leaves or moves** (`DECOMMISSION`, `REGION_DECOMMISSION`,
   `RESTORE_REPLICA_COUNT`, `RELOCATION`). The nodes that take the ranges of a leaving one do not answer for them without
   their rows: until it leaves the ring the reads go to the leaving node, but it leaves right after the end of the
@@ -274,8 +281,8 @@ recorded once the table has its sstables, and needs none.
   together the new ones can be all the replicas of a query without a partition key, which reads every range: a refusal
   by node would fail it at every level. So the index stays queryable, and from just before the commit of each sstable
   until its rows are visible to the readers the replica reports as not indexed ([section 10.6](06-READ-PATH.md)) the
-  parts of the ring, cut at the tokens of the nodes, where the sstable has a key. The coordinator reads them from
-  another replica.
+  pieces of the ring, cut at the bounds of its local ranges, where the sstable has a key. The coordinator reads them
+  from another replica.
   - A build that fails, or is stopped, leaves these ranges not indexed, and the index queryable. So does a stream that
     fails once the table has its sstables, for example because their backup fails: nothing builds them. The end of a
     `nodetool rebuild_index`, or a truncate, ends the refusal of these ranges, except for the sstables of a stream that
@@ -285,7 +292,7 @@ recorded once the table has its sstables, and needs none.
     cluster can give parts of one range to two nodes: `QUORUM` then fails for it until one of them has built its part.
     A sort searches one replica of each range at every level, so it fails only when no replica that is up has built one;
     with `sort_searches_quorum` it fails as above.
-  - The ranges are not saved: after a restart the node refuses every query until its build ends.
+  - After a restart the node reports the same ranges, and builds them.
   - Each query pays one more round for them, since a coordinator does not remember what was reported.
 - **The exception: a small repair** (`REPAIR`, `REGION_REPAIR`), of at most `large_repair_percent` of the keys of the
   sstables of the table on that node, counted with the repairs before it that are not built. The index goes on

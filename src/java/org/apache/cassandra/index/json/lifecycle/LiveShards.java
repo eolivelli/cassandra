@@ -88,7 +88,6 @@ import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableFlushes;
 import org.apache.cassandra.index.json.write.TableQueues;
-import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.PathUtils;
@@ -379,6 +378,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         logger.info("JSON index {} on {} opened {} shards in {}{}", view.metadata().name, name, shards.size(),
                     indexDirectories, isResumed ? ", with what they held at the last stop" : "");
         TableBuilds builds = new TableBuilds(table, queues, view.column(), buildEnded, flushes, sstables, false);
+        sstables.builtBy(builds);
         PathIndexes pathIndexes = new PathIndexes(table, queues, flushes, view.column(), pathIndexesOfTable,
                                                   pathBuildEnded);
         if (isStart)
@@ -560,10 +560,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private void buildLeft(SSTableReader sstable, List<PendingEntry> entries)
     {
         TableBuilds.Coverage coverage = TableBuilds.Coverage.IGNORED;
-        List<Range<Token>> ranges = new ArrayList<>();
         for (PendingEntry entry : entries)
         {
-            ranges.addAll(entry.ranges());
             if (entry.cause().is(PendingEntry.Cause.OWNERSHIP_CHANGE))
             {
                 if (coverage == TableBuilds.Coverage.IGNORED)
@@ -576,12 +574,6 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 coverage = TableBuilds.Coverage.AWAITED;
             }
         }
-        // before the build, whose end removes them
-        Map<Descriptor, TokenIntervals> tokens = Map.of(sstable.descriptor, UnbuiltRanges.tokensOf(ranges));
-        if (coverage == TableBuilds.Coverage.BY_RANGE)
-            builds.unbuilt().add(tokens);
-        else if (coverage == TableBuilds.Coverage.IGNORED)
-            builds.unbuilt().addIncomplete(tokens);
         builds.buildSSTablesLeft(List.of(sstable), coverage);
     }
 
@@ -1165,16 +1157,23 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         return shards;
     }
 
+    /** Sets what the queries find until the next change of what is pending. */
+    @VisibleForTesting
+    public UnbuiltRanges reported()
+    {
+        return sstables.reported();
+    }
+
     @Override
     public TokenIntervals notIndexed()
     {
-        return builds.unbuilt().tokens();
+        return sstables.reported().tokens();
     }
 
     @Override
     public TokenIntervals incomplete()
     {
-        return builds.unbuilt().incomplete();
+        return sstables.reported().incomplete();
     }
 
     @Override

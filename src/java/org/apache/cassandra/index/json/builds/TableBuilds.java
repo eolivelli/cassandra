@@ -65,7 +65,6 @@ import org.apache.cassandra.index.json.write.QueueEntry;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableFlushes;
 import org.apache.cassandra.index.json.write.TableQueues;
-import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.ScannerList;
@@ -98,8 +97,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * it is recorded for the next start of the node, in a durable commit of each shard. One that fails is tried again
  * after {@code shard_rebuild_backoff}, doubled at each failure in a row up to an hour. One stopped by the user, or by
  * the shutdown of the node, is not: the shards miss rows until {@link #rebuild}, a truncate or the next start. A
- * truncate ends the build and forgets what was asked for, but the tokens refused for it stay refused until the table is
- * found empty or built again.
+ * truncate ends the build and forgets what was asked for.
  * <p>
  * An instance that rewrites builds the whole table only, for path indexes added to the shards: a document of the same
  * version as its row is made again, with the sort paths that the queues have when the row is applied. It has threads of
@@ -116,7 +114,7 @@ public final class TableBuilds implements AutoCloseable
     {
         /** The index of this node, which refuses every query: {@link #isDone} waits for the rows. */
         AWAITED,
-        /** Its {@link #unbuilt} tokens, which the reads report as not indexed. */
+        /** Its tokens alone, which the reads report as not indexed (see {@link UnbuiltRanges}). */
         BY_RANGE,
         /**
          * Nothing, unless their build fails or is stopped: they are few. The reads report their tokens as incomplete.
@@ -162,13 +160,6 @@ public final class TableBuilds implements AutoCloseable
     private List<Refs<SSTableReader>> added = new ArrayList<>();
     /** The keys of the sstables added that no build has taken and that are not awaited. Guarded by this. */
     private long keysNotAwaited;
-    private final UnbuiltRanges unbuilt;
-    /** The sstables added whose tokens the end of the next build removes from the unbuilt ones. Guarded by this. */
-    private Set<Descriptor> received = new HashSet<>();
-    /** The sstables whose tokens only the end of a build of the whole table removes. Guarded by this. */
-    private Set<Descriptor> found = new HashSet<>();
-    /** Those from before the last truncate, until a look at the table tells whether it has rows. Guarded by this. */
-    private Set<Descriptor> receivedBeforeTruncate = new HashSet<>();
     /** Whether the next build is one that the user asked for, or its retry. Guarded by this. */
     private boolean forUser;
     /** The requests of a rebuild that no build has taken. Guarded by this. */
@@ -216,47 +207,17 @@ public final class TableBuilds implements AutoCloseable
         this.filter = ColumnFilter.selection(RegularAndStaticColumns.of(column));
         this.listener = listener;
         this.rewrites = rewrites;
-        this.unbuilt = new UnbuiltRanges(table.metadata().toString());
         this.flushes = flushes;
         this.records = records;
     }
 
     /**
      * @return whether the shards hold every row that a build was asked for, but for those of sstables that are not
-     * awaited, whose tokens {@link #unbuilt} may have
+     * awaited, whose tokens the reads report
      */
     public synchronized boolean isDone()
     {
         return !closed && !awaited && (running == null || running.cancelled || !running.awaited);
-    }
-
-    /**
-     * @return the tokens of the sstables that the reads report until they are built. Whoever adds an sstable there
-     * gives it to {@link #buildSSTables} once the table has it, or removes it
-     */
-    public UnbuiltRanges unbuilt()
-    {
-        return unbuilt;
-    }
-
-    /**
-     * Tells of sstables that the table has, or had, and that {@link #buildSSTables} did not get: the end of a build of
-     * the whole table that starts from now on removes their tokens from the unbuilt ones, and so does a truncate that
-     * leaves the table empty. A build of other sstables does not read their rows.
-     */
-    public synchronized void sstablesFound(Collection<Descriptor> sstables)
-    {
-        if (!closed)
-            found.addAll(sstables);
-    }
-
-    /**
-     * Tells that the table was found without a row after the last truncate.
-     */
-    public synchronized void tableIsEmpty()
-    {
-        unbuilt.remove(receivedBeforeTruncate);
-        receivedBeforeTruncate.clear();
     }
 
     /**
@@ -266,8 +227,6 @@ public final class TableBuilds implements AutoCloseable
      */
     public synchronized long buildTable()
     {
-        received.addAll(receivedBeforeTruncate);
-        receivedBeforeTruncate.clear();
         whole = true;
         awaited = true;
         long request = ++asked;
@@ -348,8 +307,6 @@ public final class TableBuilds implements AutoCloseable
         this.awaited |= awaited;
         stopped = false;
         cancelRetry();
-        received.addAll(receivedBeforeTruncate);
-        receivedBeforeTruncate.clear();
         whole = true;
         startNext();
         return rebuild;
@@ -428,8 +385,6 @@ public final class TableBuilds implements AutoCloseable
     {
         if (closed)
             return;
-        for (SSTableReader sstable : sstables)
-            received.add(sstable.descriptor);
         awaited |= coverage == Coverage.AWAITED || (stopped && coverage == Coverage.IGNORED);
         if (stopped)
             return;
@@ -444,6 +399,34 @@ public final class TableBuilds implements AutoCloseable
             whole = true;
         }
         startNext();
+    }
+
+    /**
+     * @return the sstables whose rows a build reads or is to read from their files, also when the table no longer has
+     * them
+     */
+    public synchronized Set<SSTableId> held()
+    {
+        Set<SSTableId> held = new HashSet<>();
+        addIds(added, held);
+        if (running != null)
+            addIds(running.added, held);
+        return held;
+    }
+
+    private static void addIds(List<Refs<SSTableReader>> added, Set<SSTableId> ids)
+    {
+        for (Refs<SSTableReader> references : added)
+        {
+            for (SSTableReader sstable : references)
+                ids.add(sstable.descriptor.id);
+        }
+    }
+
+    /** @return whether a build of the whole table is asked for after the one that runs, if any */
+    public synchronized boolean isTableToBeRead()
+    {
+        return whole;
     }
 
     private static long maxReferencedBytes()
@@ -478,19 +461,13 @@ public final class TableBuilds implements AutoCloseable
         if (closed || isHeld || stopped || waitsToRetry || running != null
             || (!whole && slices.isEmpty() && added.isEmpty()))
             return;
-        if (whole)
-        {
-            received.addAll(found);
-            found = new HashSet<>();
-        }
-        running = new Build(whole, asked, slices, awaited, added, keysNotAwaited, received, forUser, rebuilds);
+        running = new Build(whole, asked, slices, awaited, added, keysNotAwaited, forUser, rebuilds);
         whole = false;
         slices = new HashSet<>();
         forUser = false;
         awaited = false;
         added = new ArrayList<>();
         keysNotAwaited = 0;
-        received = new HashSet<>();
         rebuilds = new ArrayList<>();
         executor().execute(running::start);
     }
@@ -502,12 +479,6 @@ public final class TableBuilds implements AutoCloseable
      */
     public synchronized void truncate()
     {
-        receivedBeforeTruncate.addAll(received);
-        received = new HashSet<>();
-        receivedBeforeTruncate.addAll(found);
-        found = new HashSet<>();
-        if (running != null)
-            receivedBeforeTruncate.addAll(running.received);
         forget();
         stopped = false;
     }
@@ -590,7 +561,6 @@ public final class TableBuilds implements AutoCloseable
                 releaseAdded();
                 stopped = true;
                 forUser = false;
-                received.addAll(build.received);
                 awaited |= build.lacksOtherRows() || keysNotAwaited > 0;
                 asked = withThoseThatWait(asked);
                 outcome = new IllegalStateException("The build was stopped", failure);
@@ -602,7 +572,6 @@ public final class TableBuilds implements AutoCloseable
                 whole |= build.whole;
                 slices.addAll(build.slices);
                 forUser |= build.forUser;
-                received.addAll(build.received);
                 awaited |= build.lacksOtherRows();
                 added.addAll(build.added);
                 retryLater(failure);
@@ -614,7 +583,6 @@ public final class TableBuilds implements AutoCloseable
                 build.release();
                 if (build.whole)
                     built = build.asked;
-                unbuilt.remove(build.received);
                 failuresInARow = 0;
                 logger.info("Built the JSON index of {}: {} rows of {} in {} ms", table.metadata(), build.rows,
                             build.source, TimeUnit.NANOSECONDS.toMillis(nanoTime() - build.started));
@@ -724,7 +692,6 @@ public final class TableBuilds implements AutoCloseable
         private final boolean awaited;
         private final List<Refs<SSTableReader>> added;
         private final long keysNotAwaited;
-        private final Set<Descriptor> received;
         /** Whether the user asked for it, or for the one that failed before it. */
         private final boolean forUser;
         private final List<AsyncPromise<Void>> rebuilds;
@@ -754,7 +721,6 @@ public final class TableBuilds implements AutoCloseable
               boolean awaited,
               List<Refs<SSTableReader>> added,
               long keysNotAwaited,
-              Set<Descriptor> received,
               boolean forUser,
               List<AsyncPromise<Void>> rebuilds)
         {
@@ -764,14 +730,13 @@ public final class TableBuilds implements AutoCloseable
             this.awaited = awaited;
             this.added = added;
             this.keysNotAwaited = keysNotAwaited;
-            this.received = received;
             this.forUser = forUser;
             this.rebuilds = rebuilds;
             source = rewrites ? "the whole table for its new sort paths" : source(whole, slices, added);
         }
 
         /**
-         * @return whether the shards may lack rows without this build that are not in the unbuilt ranges
+         * @return whether the shards may lack rows without this build that the reads do not report
          */
         boolean lacksOtherRows()
         {

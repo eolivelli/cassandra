@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -46,10 +47,13 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Splitter;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.builds.UnbuiltRanges;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
@@ -67,10 +71,14 @@ import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
 import org.apache.cassandra.io.util.PathUtils;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.notifications.SSTableListChangedNotification;
 import org.apache.cassandra.schema.CompactionParams;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 import org.awaitility.Awaitility;
@@ -618,31 +626,50 @@ public class SSTableRecordsTest extends CQLTester
     }
 
     /**
-     * An sstable that is compacted before the index hears that the table has it is not recorded as one of the table.
+     * An sstable that is compacted before the index hears that the table has it is not recorded as one of the table. It
+     * stays pending, for the cause that its hook recorded, while it can be read, and leaves a range to check else.
      */
     @Test
     public void testSSTableCompactedBeforeItsNotification() throws Throwable
     {
-        createDocuments();
-        LiveShards shards = createIndex();
-        recordBuilt(shards, getCurrentColumnFamilyStore());
-        createDocuments();
-        SSTableReader received = flushKeys(10);
-        SSTableReader output = flushKeys(10);
-        SSTableRecords records = shards.sstableRecords();
-        records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, StreamOperation.REBUILD,
-                           List.of(), List.of(received));
-        TimeUUID compaction = TimeUUID.Generator.nextTimeUUID();
-        records.committing(compaction, OperationType.COMPACTION, null, List.of(received), List.of(output));
-        records.changed(new SSTableListChangedNotification(List.of(output), List.of(received),
-                                                           OperationType.COMPACTION, Optional.of(compaction)));
-        records.added(List.of(received), false);
-        assertThat(known(shards)).containsExactly(id(output));
-        assertThat(sources(shards)).isEmpty();
-        assertThat(records.referenced()).isEmpty();
-        assertThat(toCheck(shards)).containsKey("IMPORT NOT_INDEXED");
-        assertThat(toCheck(shards).values()).allMatch(ranges -> Range.normalize(ranges)
-                                                                     .equals(wholeOf(received)));
+        for (boolean isReferenced : new boolean[]{ true, false })
+        {
+            options().build_window_bytes = isReferenced ? window : 1;
+            createDocuments();
+            LiveShards shards = createIndex();
+            recordBuilt(shards, getCurrentColumnFamilyStore());
+            createDocuments();
+            SSTableReader received = flushKeys(10);
+            SSTableReader output = flushKeys(10);
+            SSTableRecords records = shards.sstableRecords();
+            records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.STREAM, StreamOperation.DECOMMISSION,
+                               List.of(), List.of(received));
+            TimeUUID compaction = TimeUUID.Generator.nextTimeUUID();
+            records.committing(compaction, OperationType.COMPACTION, null, List.of(received), List.of(output));
+            records.changed(new SSTableListChangedNotification(List.of(output), List.of(received),
+                                                               OperationType.COMPACTION, Optional.of(compaction)));
+            records.added(List.of(received), false);
+            // until the builds have it
+            assertThat(sources(shards)).containsExactly(Map.entry(id(received), "OWNERSHIP_CHANGE NOT_INDEXED"));
+            assertThat(shards.pending()).hasSize(1);
+            records.handedOver(List.of(received));
+            assertThat(known(shards)).containsExactly(id(output));
+            assertThat(shards.pending()).hasSize(1);
+            if (isReferenced)
+            {
+                assertThat(sources(shards)).containsExactly(Map.entry(id(received), "OWNERSHIP_CHANGE NOT_INDEXED"));
+                assertThat(records.referenced()).containsExactly(received.descriptor.id);
+            }
+            else
+            {
+                assertThat(sources(shards)).isEmpty();
+                assertThat(records.referenced()).isEmpty();
+                assertThat(toCheck(shards)).containsOnlyKeys("OWNERSHIP_CHANGE NOT_INDEXED");
+                assertThat(toCheck(shards).values()).allMatch(ranges -> Range.normalize(ranges)
+                                                                             .equals(wholeOf(received)));
+            }
+            assertThat(shards.notIndexed()).isEqualTo(UnbuiltRanges.tokensOf(wholeOf(received)));
+        }
     }
 
     /**
@@ -804,9 +831,52 @@ public class SSTableRecordsTest extends CQLTester
             List<Range<Token>> cut = ReceivedSSTables.cut(sstable, found);
             assertThat(cut.get(0).left).isEqualTo(sstable.getFirst().getToken().prevValidToken());
             assertThat(cut.get(cut.size() - 1).right).isEqualTo(sstable.getLast().getToken());
+            List<TokenIntervals.Interval> reported = UnbuiltRanges.tokensOf(cut).intervals();
+            assertThat(reported.get(0).first()).isEqualTo(sstable.getFirst().getToken().getLongValue());
+            assertThat(reported.get(reported.size() - 1).last()).isEqualTo(sstable.getLast().getToken()
+                                                                                  .getLongValue());
             for (Token token : tokens)
                 assertThat(cut).as("seed %s", seed).anyMatch(range -> range.contains(token));
         }
+    }
+
+    /**
+     * The tokens reported for an sstable include its first and its last one, also when they are in the same local range
+     * as that range wraps around the ring, and none of a local range where it has no key.
+     */
+    @Test
+    public void testReportedTokensInALocalRangeThatWraps() throws Throwable
+    {
+        createDocuments();
+        LiveShards shards = createIndex();
+        createDocuments();
+        SSTableReader received = flushKeys(100);
+        long[] tokens = new long[100];
+        for (int i = 0; i < tokens.length; i++)
+            tokens[i] = received.getPartitioner().getToken(Int32Type.instance.decompose(nextKey - 1 - i))
+                                .getLongValue();
+        Arrays.sort(tokens);
+        // the local ranges are the tokens between two keys, without a key, and those around them
+        List<Token> bounds = List.of(new LongToken(tokens[49]), new LongToken(tokens[50] - 1));
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort node = FBUtilities.getBroadcastAddressAndPort();
+        assertThat(ring.isMember(node)).isFalse();
+        ring.updateNormalTokens(bounds, node);
+        TimeUUID transaction = TimeUUID.Generator.nextTimeUUID();
+        try
+        {
+            shards.sstableRecords().committing(transaction, OperationType.STREAM, StreamOperation.DECOMMISSION,
+                                               List.of(), List.of(received));
+        }
+        finally
+        {
+            ring.removeEndpoint(node);
+        }
+        assertThat(shards.notIndexed())
+        .isEqualTo(TokenIntervals.of(List.of(new TokenIntervals.Interval(tokens[0], tokens[49]),
+                                             new TokenIntervals.Interval(tokens[50], tokens[99]))));
+        shards.sstableRecords().aborted(transaction);
+        assertThat(shards.notIndexed()).isEqualTo(TokenIntervals.NONE);
     }
 
     /**

@@ -40,7 +40,7 @@ import org.apache.cassandra.index.json.engine.TokenIntervals;
  * <p>
  * The keys must be given in ascending order, as the searches find them.
  */
-final class ReadRanges
+public final class ReadRanges
 {
     private final List<AbstractBounds<PartitionPosition>> bounds;
     private final TokenIntervals intervals;
@@ -183,7 +183,7 @@ final class ReadRanges
     /**
      * @return the tokens in both
      */
-    static TokenIntervals intersection(TokenIntervals a, TokenIntervals b)
+    public static TokenIntervals intersection(TokenIntervals a, TokenIntervals b)
     {
         List<TokenIntervals.Interval> result = new ArrayList<>();
         List<TokenIntervals.Interval> left = a.intervals();
@@ -209,7 +209,7 @@ final class ReadRanges
     /**
      * @return the tokens of {@code a} that are not in {@code b}
      */
-    static TokenIntervals difference(TokenIntervals a, TokenIntervals b)
+    public static TokenIntervals difference(TokenIntervals a, TokenIntervals b)
     {
         List<TokenIntervals.Interval> result = new ArrayList<>();
         List<TokenIntervals.Interval> removed = b.intervals();

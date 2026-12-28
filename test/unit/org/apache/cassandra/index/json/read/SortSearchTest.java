@@ -83,7 +83,6 @@ import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
-import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -496,8 +495,7 @@ public class SortSearchTest extends CQLTester
         flush();
         TokenIntervals unbuilt = TokenIntervals.of(List.of(new TokenIntervals.Interval(-(1L << 61), 0),
                                                            new TokenIntervals.Interval(1L << 62, Long.MAX_VALUE)));
-        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
-        index.lifecycle().shards().builds().unbuilt().add(Map.of(sstable, unbuilt));
+        index.lifecycle().shards().reported().set(unbuilt, TokenIntervals.NONE);
 
         List<Integer> expected = allRows(AGE.thenComparing(TOKEN));
         expected.removeIf(k -> unbuilt.contains(token(k)));
@@ -509,9 +507,9 @@ public class SortSearchTest extends CQLTester
         assertThat(answer.excluded.get(0).reason).isEqualTo(NOT_INDEXED);
         assertThat(answer.excluded.get(0).tokens).isEqualTo(unbuilt);
         // a continuation too, also when the sstable came after the first answer
-        index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
+        index.lifecycle().shards().reported().set(TokenIntervals.NONE, TokenIntervals.NONE);
         SortPosition bound = answer(request(BY_AGE, null, null, 50, MIB)).bound;
-        index.lifecycle().shards().builds().unbuilt().add(Map.of(sstable, unbuilt));
+        index.lifecycle().shards().reported().set(unbuilt, TokenIntervals.NONE);
         SortAnswer next = answer(request(BY_AGE, null, bound, 1000, MIB));
         assertThat(keys(next)).isNotEmpty().allMatch(k -> !unbuilt.contains(token(k)));
         assertThat(next.excluded).hasSize(1);
@@ -522,11 +520,11 @@ public class SortSearchTest extends CQLTester
         assertThat(answer.excluded).hasSize(1);
         assertThat(answer.excluded.get(0).tokens).isEqualTo(TokenIntervals.of(-1, 0));
 
-        index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
+        index.lifecycle().shards().reported().set(TokenIntervals.NONE, TokenIntervals.NONE);
         assertThat(read(BY_AGE, 1000, MIB)).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
 
         // those that lack a few rows are searched when the request accepts it
-        index.lifecycle().shards().builds().unbuilt().addIncomplete(Map.of(sstable, unbuilt));
+        index.lifecycle().shards().reported().set(TokenIntervals.NONE, unbuilt);
         answer = answer(request);
         assertThat(keys(answer)).isEqualTo(expected);
         checkReport(answer.excluded, unbuilt, INCOMPLETE, ALL_QUERIES);
@@ -536,11 +534,11 @@ public class SortSearchTest extends CQLTester
         assertThat(answer.excluded).isEmpty();
         checkReport(answer.incomplete, unbuilt, INCOMPLETE, ALL_QUERIES);
         // a token that is not indexed either is reported once
-        index.lifecycle().shards().builds().unbuilt().add(Map.of(sstable, unbuilt));
+        index.lifecycle().shards().reported().set(unbuilt, unbuilt);
         answer = answer(accepting(request));
         checkReport(answer.excluded, unbuilt, NOT_INDEXED, ALL_QUERIES);
         assertThat(answer.incomplete).isEmpty();
-        index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
+        index.lifecycle().shards().reported().set(TokenIntervals.NONE, TokenIntervals.NONE);
     }
 
     @Test
@@ -1090,17 +1088,16 @@ public class SortSearchTest extends CQLTester
         settings().max_recheck_bytes = recheckBytes;
         settings().max_recheck_rows = 2;
         flush();
-        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
-        UnbuiltRanges unbuilt = index.lifecycle().shards().builds().unbuilt();
-        unbuilt.addIncomplete(Map.of(sstable, tokensOf(shard)));
+        UnbuiltRanges unbuilt = index.lifecycle().shards().reported();
+        unbuilt.set(TokenIntervals.NONE, tokensOf(shard));
         checkNotIndexed(accepting(request), otherShards, shard);
-        unbuilt.addIncomplete(Map.of(sstable, TokenIntervals.ALL));
+        unbuilt.set(TokenIntervals.NONE, TokenIntervals.ALL);
         SortAnswer answer = answer(accepting(request));
         assertThat(keys(answer)).isEqualTo(otherShards);
         checkReport(answer.excluded, tokensOf(shard), NOT_INDEXED, ALL_QUERIES);
         checkReport(answer.incomplete, ReadRanges.difference(TokenIntervals.ALL, tokensOf(shard)), INCOMPLETE,
                     ALL_QUERIES);
-        unbuilt.remove(List.of(sstable));
+        unbuilt.set(TokenIntervals.NONE, TokenIntervals.NONE);
     }
 
     /** As a start of the node does with the documents of writes that it may have lost. */
@@ -1544,14 +1541,13 @@ public class SortSearchTest extends CQLTester
         writeRows();
         flush();
         InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.2");
-        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
         TokenIntervals unbuilt = TokenIntervals.of(-(1L << 62), 1L << 62);
         List<Integer> expected = allRows(AGE.thenComparing(TOKEN));
         expected.removeIf(k -> token(k) >= -(1L << 62));
         assertThat(expected).isNotEmpty();
         try
         {
-            index.lifecycle().shards().builds().unbuilt().add(Map.of(sstable, unbuilt));
+            index.lifecycle().shards().reported().set(unbuilt, TokenIntervals.NONE);
             ring().updateNormalToken(new LongToken(Long.MAX_VALUE), other);
             SortAnswer answer = answer(request(BY_AGE, null, null, 1000, MIB));
             assertThat(keys(answer)).isEqualTo(expected);
@@ -1565,7 +1561,7 @@ public class SortSearchTest extends CQLTester
         {
             ring().removeEndpoint(other);
             ring().updateNormalTokens(List.of(new LongToken(0)), FBUtilities.getBroadcastAddressAndPort());
-            index.lifecycle().shards().builds().unbuilt().remove(List.of(sstable));
+            index.lifecycle().shards().reported().set(TokenIntervals.NONE, TokenIntervals.NONE);
         }
     }
 
@@ -2263,15 +2259,14 @@ public class SortSearchTest extends CQLTester
         flush();
         TokenIntervals lacking = TokenIntervals.of(0, 1L << 62);
         long counted = IntStream.range(0, ROWS).filter(k -> !lacking.contains(token(k))).count();
-        Descriptor sstable = getCurrentColumnFamilyStore().getLiveSSTables().iterator().next().descriptor;
-        UnbuiltRanges unbuilt = index.lifecycle().shards().builds().unbuilt();
-        unbuilt.add(Map.of(sstable, lacking));
+        UnbuiltRanges unbuilt = index.lifecycle().shards().reported();
+        unbuilt.set(lacking, TokenIntervals.NONE);
         SortAnswer answer = answer(countRequest("{}"));
         assertThat(answer.count).isEqualTo(counted).isLessThan(ROWS);
         checkReport(answer.excluded, lacking, NOT_INDEXED, ALL_QUERIES);
-        unbuilt.remove(List.of(sstable));
+        unbuilt.set(TokenIntervals.NONE, TokenIntervals.NONE);
 
-        unbuilt.addIncomplete(Map.of(sstable, lacking));
+        unbuilt.set(TokenIntervals.NONE, lacking);
         answer = answer(countRequest("{}"));
         assertThat(answer.count).isEqualTo(counted);
         checkReport(answer.excluded, lacking, INCOMPLETE, ALL_QUERIES);
@@ -2279,7 +2274,7 @@ public class SortSearchTest extends CQLTester
         assertThat(answer.count).isEqualTo(ROWS);
         assertThat(answer.excluded).isEmpty();
         checkReport(answer.incomplete, lacking, INCOMPLETE, ALL_QUERIES);
-        unbuilt.remove(List.of(sstable));
+        unbuilt.set(TokenIntervals.NONE, TokenIntervals.NONE);
         assertThat(count("{}")).isEqualTo(ROWS);
 
         getCurrentColumnFamilyStore().indexManager.reportIndexBuilding(index);
