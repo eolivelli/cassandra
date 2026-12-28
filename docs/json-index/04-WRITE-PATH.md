@@ -1115,10 +1115,16 @@ for SAI, which has one indexed text column of 65,536 values:
   adding the documents to the buffer; parsing and describing the 4 KB document is 9.
 - **More indexer threads do not help, the merges do not follow**: two threads give 90% of the rate of the default with
   three quarters of its CPU. This run confirms no default: the one of `merge_threads` counts as much.
-- **Entries were dropped in 9 of the 10 saturated runs of the index**, the shorter ones of the profile included. The
-  index then refuses its queries, and `nodetool rebuild_index` fails. Two batches slow in a row, such as those in which
-  Lucene writes out a segment, double the estimated time of an entry: a shard held at `admission_high_mark` (60%) passes
-  100% with no new write, and drops a write that its coordinator has admitted. The one-hour run needs this fixed.
+- **Entries were dropped in 9 of the 10 saturated runs of the index**, the shorter ones of the profile included, and
+  the index then refused its queries. Two batches slow in a row, such as those in which Lucene writes out a segment,
+  double the estimated time of an entry: a shard held at `admission_high_mark` (60%) passed 100% with no new write, and
+  dropped a write that its coordinator had admitted. Such a write is queued since (section 6.3). Three saturated runs
+  of 10 minutes were repeated: the two of 1 KB dropped nothing, although the pressure reached 118% in one, and the index
+  counted every write accepted.
+- **A slow commit still makes the index fail.** The repeated run of 4 KB dropped 18,882 entries. A commit syncs the
+  files of the shard on the disk that the compactions use too; flushes waited 7 to 8 s, the longest 25 s, which is all
+  they may, and the shards then had a gap. The next flush came before a commit had ended, did not wait for these shards
+  (section 6.5) and dropped all they held. The one-hour run needs this decided.
 
 **Merge throughput is what bounds sustained ingest.** Index bytes written per second ≈ ingest bytes × the bytes that
 merges write per byte flushed, estimated at 2 to 4 for inserts, 3 to 5.5 for uniform updates and up to 9 with half
