@@ -68,6 +68,7 @@ import org.apache.cassandra.index.json.journal.Target;
 import org.apache.cassandra.io.FSReadError;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.SSTableId;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.SSTableFormat.Components;
 import org.apache.cassandra.io.util.PathUtils;
@@ -193,12 +194,15 @@ public class SSTableRecordsTest extends CQLTester
         int leftInSecond = second;
         for (; leftInFirst > 0 || leftInSecond > 0; nextKey++)
         {
-            boolean isFirst = DatabaseDescriptor.getPartitioner().getToken(Int32Type.instance.decompose(nextKey))
-                                                .getLongValue() <= 0;
-            if (isFirst ? leftInFirst-- > 0 : leftInSecond-- > 0)
+            if (isNextKeyInFirst() ? leftInFirst-- > 0 : leftInSecond-- > 0)
                 writeNextKey();
         }
         return flushed();
+    }
+
+    private boolean isNextKeyInFirst()
+    {
+        return DatabaseDescriptor.getPartitioner().getToken(Int32Type.instance.decompose(nextKey)).getLongValue() <= 0;
     }
 
     private void writeNextKey() throws Throwable
@@ -1037,6 +1041,89 @@ public class SSTableRecordsTest extends CQLTester
         assertThat(ReceivedSSTables.large(withKey, List.of(one), List.of(), 1, () -> false)).isEqualTo(withKey);
         assertThat(ReceivedSSTables.large(pieces, List.of(table), List.of(one), 1, () -> false))
         .containsExactly(pieces.get(0), pieces.get(2));
+    }
+
+    /**
+     * A few large partitions make the estimate of the keys of the small ones far too low with the sstables that have it
+     * from the size of the partitions: they are many all the same.
+     */
+    @Test
+    public void testManyKeysBesideLargePartitions() throws Throwable
+    {
+        SSTableFormat<?, ?> selected = DatabaseDescriptor.getSelectedSSTableFormat();
+        try
+        {
+            for (SSTableFormat<?, ?> format : DatabaseDescriptor.getSSTableFormats().values())
+            {
+                DatabaseDescriptor.setSelectedSSTableFormat(format);
+                createDocuments();
+                SSTableReader table = flushKeys(0, 9 * INTERVAL * 8);
+                createDocuments();
+                SSTableReader few = flushWithLargePartitions((int) ReceivedSSTables.FEW_KEYS);
+                createDocuments();
+                SSTableReader many = flushWithLargePartitions((int) ReceivedSSTables.FEW_KEYS + 1);
+                assertThat(many.descriptor.getFormat()).isEqualTo(format);
+                Token minimum = table.getPartitioner().getMinimumToken();
+                List<Range<Token>> first = List.of(new Range<>(minimum, new LongToken(0)));
+                assertThat(ReceivedSSTables.large(first, List.of(few), List.of(table), 40, () -> false))
+                .as(format.name()).isEmpty();
+                assertThat(ReceivedSSTables.large(first, List.of(many), List.of(table), 40, () -> false))
+                .as(format.name()).isEqualTo(first);
+                // the keys of two sstables count together
+                assertThat(ReceivedSSTables.large(first, List.of(few, many), List.of(table), 40, () -> false))
+                .as(format.name()).isEqualTo(first);
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setSelectedSSTableFormat(selected);
+        }
+    }
+
+    /**
+     * @param first the number of keys of a token up to 0
+     * @return an sstable that has 20 large partitions of a token above 0 too
+     */
+    private SSTableReader flushWithLargePartitions(int first) throws Throwable
+    {
+        for (int left = first; left > 0; nextKey++)
+        {
+            if (!isNextKeyInFirst())
+                continue;
+            writeNextKey();
+            left--;
+        }
+        String large = "{\"a\":\"" + "x".repeat(100_000) + "\"}";
+        for (int left = 20; left > 0; nextKey++)
+        {
+            if (isNextKeyInFirst())
+                continue;
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", nextKey, large);
+            left--;
+        }
+        return flushed();
+    }
+
+    /** The pieces that were counted before the time was over keep their answer; the others are not indexed. */
+    @Test
+    public void testTimeOverDuringTheCount() throws Throwable
+    {
+        createDocuments();
+        SSTableReader table = flushKeys(8 * INTERVAL, 8 * INTERVAL);
+        SSTableReader small = flushKeys(1, 1);
+        Token minimum = table.getPartitioner().getMinimumToken();
+        List<Range<Token>> pieces = List.of(new Range<>(minimum, new LongToken(0)),
+                                            new Range<>(new LongToken(0), minimum));
+        int[] calls = new int[1];
+        assertThat(ReceivedSSTables.large(pieces, List.of(small), List.of(table), 1, () -> {
+            calls[0]++;
+            return false;
+        })).isEmpty();
+        int inEach = calls[0] / 2;
+        assertThat(inEach).isPositive();
+        calls[0] = 0;
+        assertThat(ReceivedSSTables.large(pieces, List.of(small), List.of(table), 1, () -> ++calls[0] > inEach))
+        .isEqualTo(pieces.subList(1, 2));
     }
 
     /**

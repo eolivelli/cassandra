@@ -357,8 +357,13 @@ tells coordinators which ranges it lacks ([section 10.6](06-READ-PATH.md)).
     not counted by then are not indexed, nor is any piece of the new sstables when a read fails; while the pieces are
     not known, what is between the first and the last token of each. A piece that is not indexed already for the same
     limit is not counted: what is added there is not indexed.
-  - The keys of an sstable count at most as many as it has partitions: the estimate alone counts whole intervals of the
-    partition index, 128 keys for a single row.
+  - The percentages come from **estimates**. The keys of an sstable count at most as many as it has partitions: the
+    estimate alone counts whole intervals of the partition index, 128 keys for a single row, with BIG sstables. With BTI
+    ones it is the size of the range divided by the mean size of a partition, which is too low where partitions are
+    smaller than elsewhere. A key counts once for each sstable that has it, so versions not compacted yet lower the
+    share of what is pending.
+  - That keys are few is never an estimate: when the sstables with a key in the piece have more than 1,024 partitions in
+    all, their keys there are read from the partition index, up to the 1,025th.
 - **Order.** Builds take the entries of the local ranges first. When `nodetool cleanup` has finished, the pending set is
   cut to the ranges that are kept ([section 8.3](04-WRITE-PATH.md)): data that was given away is not built, and does not
   hold up the next ownership change.

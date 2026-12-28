@@ -69,10 +69,7 @@ final class ReceivedSSTables
         }
     }
 
-    /**
-     * The keys in a piece, at most, that are few whatever the percentage. The count of an sstable can be too high by
-     * the 128 keys of an interval of its partition index.
-     */
+    /** The keys in a piece, at most, that are few whatever the percentage. */
     @VisibleForTesting
     static final long FEW_KEYS = 1024;
 
@@ -186,21 +183,27 @@ final class ReceivedSSTables
     {
         List<SSTableReader> largestFirst = new ArrayList<>(others);
         largestFirst.sort((a, b) -> Long.compare(b.estimatedKeys(), a.estimatedKeys()));
-        long allPendingKeys = keysOf(pending);
-        long fewKeys = isAbove(allPendingKeys, allPendingKeys + keysOf(others), percent) ? 0 : FEW_KEYS;
+        boolean isTableLarge = isLargeInTable(pending, others, percent);
         List<Range<Token>> large = new ArrayList<>();
         for (Range<Token> piece : pieces)
         {
-            if (isLarge(piece, pending, largestFirst, percent, fewKeys, isExpired))
+            if (isLarge(piece, pending, largestFirst, percent, isExpired)
+                && (isTableLarge || !hasFewKeys(piece, pending, isExpired)))
                 large.add(piece);
         }
         return large;
     }
 
-    /** @return also true when the time was over before the answer */
+    /** @return whether the pending sstables hold more than the percentage of all the keys */
+    static boolean isLargeInTable(Collection<SSTableReader> pending, Collection<SSTableReader> others, int percent)
+    {
+        long pendingKeys = keysOf(pending);
+        return isAbove(pendingKeys, pendingKeys + keysOf(others), percent);
+    }
+
+    /** @return whether they pass the percentage, also true when the time was over before the answer */
     private static boolean isLarge(Range<Token> piece, Collection<SSTableReader> pending,
-                                   List<SSTableReader> largestFirst, int percent, long fewKeys,
-                                   BooleanSupplier isExpired)
+                                   List<SSTableReader> largestFirst, int percent, BooleanSupplier isExpired)
     {
         long pendingKeys = 0;
         for (SSTableReader sstable : pending)
@@ -209,8 +212,6 @@ final class ReceivedSSTables
                 return true;
             pendingKeys += keysIn(sstable, piece);
         }
-        if (pendingKeys <= fewKeys)
-            return false;
         long keys = pendingKeys;
         for (int i = 0; i < largestFirst.size() && isAbove(pendingKeys, keys, percent); i++)
         {
@@ -221,6 +222,41 @@ final class ReceivedSSTables
         return isAbove(pendingKeys, keys, percent);
     }
 
+    /**
+     * Not by the estimates, which can be far below the keys of a range of small partitions: this reads the keys of the
+     * larger sstables from their partition indexes, up to the limit.
+     *
+     * @return whether the sstables have at most {@link #FEW_KEYS} in the piece, false when the time was over before
+     * the answer
+     */
+    private static boolean hasFewKeys(Range<Token> piece, Collection<SSTableReader> sstables,
+                                      BooleanSupplier isExpired)
+    {
+        List<SSTableReader> withKeys = new ArrayList<>();
+        for (SSTableReader sstable : sstables)
+        {
+            if (isExpired.getAsBoolean())
+                return false;
+            if (firstKeyIn(sstable, piece) != null)
+                withKeys.add(sstable);
+        }
+        if (keysOf(withKeys) <= FEW_KEYS)
+            return true;
+        long keys = 0;
+        for (SSTableReader sstable : withKeys)
+        {
+            for (DecoratedKey key = firstKeyIn(sstable, piece);
+                 key != null && piece.contains(key.getToken());
+                 key = sstable.firstKeyBeyond(key))
+            {
+                if (++keys > FEW_KEYS || isExpired.getAsBoolean())
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    /** @return the partitions of the sstables, by their statistics: one of several sstables counts once for each */
     private static long keysOf(Collection<SSTableReader> sstables)
     {
         long keys = 0;
@@ -237,14 +273,20 @@ final class ReceivedSSTables
     /** @return an estimate, 0 only for an sstable without a key in the piece */
     private static long keysIn(SSTableReader sstable, Range<Token> piece)
     {
-        if (!piece.intersects(sstable.getBounds()))
-            return 0;
-        DecoratedKey first = sstable.firstKeyBeyond(piece.left.maxKeyBound());
-        if (first == null || !piece.contains(first.getToken()))
+        if (firstKeyIn(sstable, piece) == null)
             return 0;
         // the estimate counts whole intervals of the partition index, the histogram has every partition
         long estimate = Math.min(sstable.estimatedKeysForRanges(Collections.singleton(piece)),
                                  sstable.getEstimatedPartitionSize().count());
         return Math.max(1, estimate);
+    }
+
+    @Nullable
+    private static DecoratedKey firstKeyIn(SSTableReader sstable, Range<Token> piece)
+    {
+        if (!piece.intersects(sstable.getBounds()))
+            return null;
+        DecoratedKey first = sstable.firstKeyBeyond(piece.left.maxKeyBound());
+        return first != null && piece.contains(first.getToken()) ? first : null;
     }
 }
