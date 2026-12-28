@@ -342,13 +342,15 @@ never creates a hint.
     | 2 | 0 | 1 | accepted |
     | 2 | 1 | 0 | refused |
 
-    With RF 1 a write is refused by the pressure of the only replica, and never once its index has failed.
+    With RF 1 a write is refused by the pressure of the only replica, and never once its index has failed. With RF 2 one
+    replica over the mark is not more than half, so the writes go on; one failed and the other over it refuse.
 - **A minority falls behind alone.** One slow replica of three, or an overloaded remote datacenter, does not close
   admission. **What it costs**: the slow replica queues up to its ceiling, then drops writes, and its index fails: it
   refuses its queries until `nodetool rebuild_index` has built its whole table again, which is to be run once it is no
   longer slow. Meanwhile the two others answer at `LOCAL_QUORUM`, index queries fail at `ALL`, and **no other replica
   may fail or stop**: with two gone, index queries fail at `LOCAL_QUORUM` too. From then on the writes are refused as
-  soon as one of the two is over the mark. Its base table stays complete, and nothing is hinted.
+  soon as one of the two is over the mark. Its base table stays complete, and nothing is hinted. **With RF 2 one slow
+  replica is enough**: once its index has failed, index queries fail at `LOCAL_QUORUM`, which needs both.
 - **A coordinator of another datacenter** counts the replicas of its own only. It never refuses a write for the
   replicas here, which take it up to their ceiling as any other: a datacenter that receives its load from another one
   is not protected by admission.
@@ -909,9 +911,11 @@ parked write does not end the wait of a flush.
     above a `flush_wait_timeout` of 22.5 seconds: at its least value, 15 seconds, both are 10 seconds. Either way a
     flush thread waits for the index at most `flush_wait_timeout`, the record included.
   - **Limit: with one flush writer the flushes of the other tables, those without an index too, can wait up to
-    `flush_wait_timeout` (30 seconds) behind a slow table**: 25 seconds for its shards and 5 for the record. It happens
-    once: the flushes after it leave the slow shards out at once, until they have recovered. A write parked for memtable
-    space ends the wait for the shards sooner, 500 ms later, once the sstables of the flush are written.
+    `flush_wait_timeout` (30 seconds) behind a slow table**: 25 seconds for its shards and 5 for the record. For a shard
+    with too much queued it happens once: the flushes after it leave the shard out at once, until it has recovered. **For
+    a shard whose commits alone take longer it happens at each flush**, as the time that a shard needs does not count
+    its commit. A write parked for memtable space ends the wait for the shards sooner, 500 ms later, once the sstables of
+    the flush are written.
 - **What it costs other tables.** Every flush of an indexed table holds its flush thread while the queues drain and the
   shards commit: an estimated 2 to 5 seconds for 8 to 26 shards on 8 commit threads. With `memtable_flush_writers` at
   1, **the default with more than one data directory**, every other table of the node waits behind it, about 10 seconds

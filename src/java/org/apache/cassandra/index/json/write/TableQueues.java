@@ -75,10 +75,12 @@ public final class TableQueues implements AutoCloseable
     private final LongAdder dropped = new LongAdder();
     private final LongAdder droppedByGaps = new LongAdder();
     private final LongAdder droppedOverCeiling = new LongAdder();
+    private final LongAdder droppedWithoutRoom = new LongAdder();
     /** What the three count when the shards were last emptied. */
     private volatile long droppedBefore;
     private volatile long droppedByGapsBefore;
     private volatile long droppedOverCeilingBefore;
+    private volatile long droppedWithoutRoomBefore;
     /** Counts the truncates, once each has made the shards forget what they missed. */
     private final AtomicLong truncates = new AtomicLong();
     /** Set once, by {@link #open}. */
@@ -190,6 +192,7 @@ public final class TableQueues implements AutoCloseable
     {
         droppedByGapsBefore = droppedByGaps();
         droppedOverCeilingBefore = droppedOverCeiling();
+        droppedWithoutRoomBefore = droppedWithoutRoom.sum();
         droppedBefore = droppedEntries();
         List<ShardQueue.Barrier> barriers = new ArrayList<>();
         for (ShardQueue queue : queues())
@@ -271,6 +274,9 @@ public final class TableQueues implements AutoCloseable
                 if (overCeiling > 0)
                     reason += ", " + overCeiling + " of them because their shard had more to index than a flush " +
                               "waits for";
+                long withoutRoom = droppedWithoutRoom.sum() - droppedWithoutRoomBefore;
+                if (withoutRoom > 0)
+                    reason += ", " + withoutRoom + " of them because the table had no room left for its queued writes";
                 if (byGaps > 0)
                     reason += ", " + byGaps + " of them because their shard misses other writes of the same memtable";
                 return reason;
@@ -548,7 +554,7 @@ public final class TableQueues implements AutoCloseable
         }
         if (!refreshes.tryReserve(entry.bytes()))
         {
-            dropWithGap(entry);
+            dropWithoutRoom(entry);
             return;
         }
         entry.charge = refreshes;
@@ -565,6 +571,14 @@ public final class TableQueues implements AutoCloseable
             entry.charge.release(entry.bytes());
             entry.charge = null;
         }
+    }
+
+    /** Drops an entry that found no room in the space of its kind. */
+    void dropWithoutRoom(QueueEntry entry)
+    {
+        // before the drop: the failure that the drop makes tells it
+        droppedWithoutRoom.increment();
+        dropWithGap(entry);
     }
 
     /**

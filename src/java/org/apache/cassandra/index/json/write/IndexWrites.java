@@ -17,6 +17,8 @@
 package org.apache.cassandra.index.json.write;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -161,8 +163,8 @@ public final class IndexWrites
         if (isOverloaded(update, highMark))
         {
             metrics.writesRefused.mark();
-            throw new OverloadedException("The JSON index " + current.metadata().name + " is overloaded on more " +
-                                          "than half of the replicas of the key in the datacenter");
+            throw new OverloadedException("The JSON index " + current.metadata().name + " is overloaded or " +
+                                          "has failed on more than half of the replicas of the key in the datacenter");
         }
 
         for (Row row : update.rows())
@@ -186,7 +188,7 @@ public final class IndexWrites
 
     /**
      * @return whether the replicas of the key in the datacenter of this node are overloaded, see
-     * {@link #isOverloaded(int, int, int)}: a replica that serves its index, or builds it, by its pressure
+     * {@link #isOverloaded(int, int, int)}: a replica whose index has failed counts apart, every other by its pressure
      */
     private boolean isOverloaded(PartitionUpdate update, int highMark)
     {
@@ -200,23 +202,36 @@ public final class IndexWrites
             return false;
 
         String keyspace = update.metadata().keyspace;
-        String name = view.get().metadata().name;
         AbstractReplicationStrategy strategy = Keyspace.open(keyspace).getReplicationStrategy();
-        int replicas = 0;
-        int overMark = 0;
-        int failed = 0;
+        List<InetAddressAndPort> over = new ArrayList<>();
+        List<InetAddressAndPort> under = new ArrayList<>();
         for (Replica replica : strategy.getNaturalReplicasForToken(key.getToken()))
         {
             InetAddressAndPort endpoint = replica.endpoint();
             if (!isInLocalDatacenter(endpoint))
                 continue;
-            replicas++;
-            if (IndexStatusManager.instance.getIndexStatus(endpoint, keyspace, name) == Index.Status.BUILD_FAILED)
-                failed++;
-            else if (replica.isSelf() ? isSelfOver : pressures.percent(endpoint, key.getToken(), now, ttl) >= highMark)
-                overMark++;
+            boolean isOver = replica.isSelf() ? isSelfOver
+                                              : pressures.percent(endpoint, key.getToken(), now, ttl) >= highMark;
+            (isOver ? over : under).add(endpoint);
         }
-        return isOverloaded(overMark, failed, replicas);
+        // the lookups below take a lock of the node
+        if (over.isEmpty())
+            return false;
+        String name = view.get().metadata().name;
+        int failedOver = countFailed(over, keyspace, name);
+        return isOverloaded(over.size() - failedOver, failedOver + countFailed(under, keyspace, name),
+                            over.size() + under.size());
+    }
+
+    private static int countFailed(List<InetAddressAndPort> replicas, String keyspace, String name)
+    {
+        int failed = 0;
+        for (InetAddressAndPort replica : replicas)
+        {
+            if (IndexStatusManager.instance.getIndexStatus(replica, keyspace, name) == Index.Status.BUILD_FAILED)
+                failed++;
+        }
+        return failed;
     }
 
     /**
@@ -405,6 +420,13 @@ public final class IndexWrites
     {
         if (isInLocalDatacenter(replica))
             pressures.add(replica, pressure, nanoTime(), pressureTtlNanos());
+    }
+
+    /** @return whether no replica has reported a pressure lately that this node counts */
+    @VisibleForTesting
+    public boolean knowsNoPressure()
+    {
+        return pressures.isEmpty(nanoTime(), pressureTtlNanos());
     }
 
     /** @see Index#notifyIndexerAboutRowsInFullyExpiredSSTables() */

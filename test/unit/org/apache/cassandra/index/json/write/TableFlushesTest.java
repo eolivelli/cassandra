@@ -437,6 +437,84 @@ public class TableFlushesTest
         assertThat(fixture.table.droppedEntries()).isZero();
     }
 
+    /**
+     * The flush that leaves out a shard at once, for the work it holds, asks for its commit, as nothing else does.
+     * Until that has ended the next flush does not wait for the shard, though it needs little time by then.
+     */
+    @Test
+    public void testCommitOfAShardLeftOutAtOnce() throws Exception
+    {
+        // no flush waits for more than 20 s
+        TableFlushes flushes = flushes(0);
+        // 1 s for each entry
+        first.drainNanos(TimeUnit.SECONDS.toNanos(1));
+        first.served(new long[]{ 80, 0, 0 }, TimeUnit.SECONDS.toNanos(80), new long[]{ 0, 0, 0 }, 0,
+                     TimeUnit.SECONDS.toNanos(80));
+        holdCommits = true;
+        Memtable memtable = memtable();
+        for (int i = 0; i < 22; i++)
+            write(memtable, first);
+        await(flush(flushes, memtable));
+        assertThat(flushes.gaps()).isEqualTo(1);
+        assertThat(held).hasSize(1);
+        applyAll(first);
+
+        Memtable next = memtable();
+        write(next, first);
+        assertThat(first.workNanos()).isLessThanOrEqualTo(TimeUnit.SECONDS.toNanos(1));
+        await(flush(flushes, next));
+        assertThat(flushes.gaps()).isEqualTo(2);
+
+        holdCommits = false;
+        commitHeld(flushes);
+        assertThat(first.committedChanges()).isPositive().isEqualTo(first.appliedChanges());
+        Memtable last = memtable();
+        write(last, first);
+        Future<?> waiting = flush(flushes, last);
+        awaitLooks();
+        assertThat(waiting.isDone()).isFalse();
+        applyAll(first);
+        await(waiting);
+        assertThat(flushes.gaps()).isEqualTo(2);
+    }
+
+    /** A second flush stops waiting for a shard that had recovered: the next one waits only after a commit. */
+    @Test
+    public void testSecondExpiry() throws Exception
+    {
+        TableFlushes flushes = flushes(1);
+        for (int gaps = 1; gaps <= 3; gaps += 2)
+        {
+            Memtable memtable = memtable();
+            write(memtable, first);
+            Future<?> flush = flush(flushes, memtable);
+            awaitLooks();
+            assertThat(flush.isDone()).isFalse();
+            holdCommits = true;
+            clock.addAndGet(TOTAL);
+            await(flush);
+            assertThat(flushes.gaps()).isEqualTo(gaps);
+            applyAll(first);
+
+            Memtable next = memtable();
+            write(next, first);
+            await(flush(flushes, next));
+            assertThat(flushes.gaps()).isEqualTo(gaps + 1);
+            applyAll(first);
+            holdCommits = false;
+            commitHeld(flushes);
+        }
+    }
+
+    /** Runs the commits held so far, and waits for those that they start. */
+    private void commitHeld(TableFlushes flushes)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> {
+            runHeld();
+            return flushes.committing() == 0;
+        });
+    }
+
     /** The warning gives the reason, and is true of a flush that has waited. */
     @Test
     public void testWarningOfAShardLeftOut() throws Exception

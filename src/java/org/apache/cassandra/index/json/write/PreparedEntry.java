@@ -100,7 +100,7 @@ final class PreparedEntry implements Index.PreparedWrite, Index.Indexer
             if (reserved)
                 table.enqueue(entry, replayed);
             else
-                table.dropWithGap(entry);
+                table.dropWithoutRoom(entry);
             return;
         }
         table.release(entry);

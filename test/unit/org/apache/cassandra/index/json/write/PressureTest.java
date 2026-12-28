@@ -254,6 +254,34 @@ public class PressureTest
         assertThat(fixture.table.droppedOverCeiling()).isEqualTo(1);
     }
 
+    /** The reason counts the writes dropped since the last truncate only, each kind for itself. */
+    @Test
+    public void testReasonAfterATruncate() throws Exception
+    {
+        QueueFixture.Shard shard = open(1, ShardRole.SERVING);
+        shard.queue.setPressureFloor(250);
+        complete(prepare(shard, 1), 5);
+        complete(prepare(shard, 2), 5);
+        String overCeiling = " of them because their shard had more to index than a flush waits for";
+        assertThat(fixture.table.failure()).isEqualTo("2 writes of the table were dropped without being indexed, 2" +
+                                                      overCeiling);
+        fixture.table.truncate(fixture.table.truncating(), 1, TimeUnit.MINUTES, 1, 0);
+        assertThat(fixture.table.failure()).isNull();
+
+        shard.queue.setPressureFloor(0);
+        QueueEntry entry = QueueEntry.of(QueueFixture.update(shard.key(1), "{}", 1), COLUMN);
+        entry.setEpoch(6);
+        fixture.table.dropWithoutRoom(entry);
+        assertThat(fixture.table.failure()).isEqualTo("1 writes of the table were dropped without being indexed, 1 " +
+                                                      "of them because the table had no room left for its queued " +
+                                                      "writes");
+        fixture.table.truncate(fixture.table.truncating(), 1, TimeUnit.MINUTES, 1, 0);
+        shard.queue.setPressureFloor(250);
+        complete(prepare(shard, 3), 7);
+        assertThat(fixture.table.failure()).isEqualTo("1 writes of the table were dropped without being indexed, 1" +
+                                                      overCeiling);
+    }
+
     /**
      * When the node needs as long as a flush waits, the shards that hold more than the average are over their ceiling.
      */

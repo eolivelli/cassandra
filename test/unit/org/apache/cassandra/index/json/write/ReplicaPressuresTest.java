@@ -54,6 +54,8 @@ public class ReplicaPressuresTest
         assertThat(IndexWrites.isOverloaded(1, 0, 1)).isTrue();
         assertThat(IndexWrites.isOverloaded(1, 0, 2)).isFalse();
         assertThat(IndexWrites.isOverloaded(2, 0, 2)).isTrue();
+        assertThat(IndexWrites.isOverloaded(0, 1, 2)).isFalse();
+        assertThat(IndexWrites.isOverloaded(1, 1, 2)).isTrue();
         assertThat(IndexWrites.isOverloaded(1, 0, 3)).isFalse();
         assertThat(IndexWrites.isOverloaded(2, 0, 3)).isTrue();
         assertThat(IndexWrites.isOverloaded(0, 0, 0)).isFalse();
@@ -122,6 +124,23 @@ public class ReplicaPressuresTest
         // the slice of the whole ring has equal bounds
         pressures.add(second, reported(Long.MIN_VALUE, Long.MIN_VALUE, 65), 3, TTL);
         assertThat(pressures.percent(second, token(123), 3, TTL)).isEqualTo(65);
+    }
+
+    /** Old slices, and replicas without another one, are forgotten once any replica reports a new one. */
+    @Test
+    public void testOldFiguresGoWithANewSlice()
+    {
+        pressures.add(first, reported(0, 10, 90), 0, TTL);
+        pressures.add(second, reported(0, 10, 90), 0, TTL);
+        pressures.add(second, reported(10, 20, 80), 5, TTL);
+        assertThat(pressures.size()).isEqualTo(5);
+        // no new slice
+        pressures.add(second, reported(10, 20, 80), TTL, TTL);
+        assertThat(pressures.size()).isEqualTo(5);
+        pressures.add(second, reported(20, 30, 70), TTL, TTL);
+        assertThat(pressures.size()).isEqualTo(3);
+        assertThat(pressures.percent(second, token(15), TTL, TTL)).isEqualTo(80);
+        assertThat(pressures.percent(second, token(25), TTL, TTL)).isEqualTo(70);
     }
 
     private static Token token(long value)

@@ -59,8 +59,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class JsonIndexAdmissionTest extends TestBaseImpl
 {
     private static final String INDEX = "docs_index";
-    private static final String REFUSED = "is overloaded on more than half of the replicas";
-    /** Over the mark of 60%, and under the ceiling of the work that a shard takes. */
+    private static final String REFUSED = "is overloaded or has failed on more than half of the replicas";
+    private static final int AT_THE_MARK = 60;
+    /** Over the mark, and under the ceiling of the work that a shard takes. */
     private static final int OVER_THE_MARK = 70;
     /** Over the ceiling: the shard drops what it is given. */
     private static final int OVER_THE_CEILING = 300;
@@ -102,6 +103,15 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
                 return IndexStatusManager.instance.getIndexStatus(peer, KEYSPACE, INDEX).name();
             }).equals(name));
         }
+    }
+
+    /** The node tells the others this status of its index. */
+    private static void setStatus(Cluster cluster, int node, Index.Status status)
+    {
+        String name = status.name();
+        cluster.get(node).runOnInstance(() -> IndexStatusManager.instance.propagateLocalIndexStatus(
+            KEYSPACE, INDEX, Index.Status.valueOf(name)));
+        awaitStatus(cluster, node, status);
     }
 
     private static void setPressure(Cluster cluster, int node, int percent)
@@ -169,8 +179,18 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
                 write(cluster, 3);
             }
 
-            // the answers to one write tell that a second replica is over the mark
-            setPressure(cluster, 2, OVER_THE_MARK);
+            setPressure(cluster, 2, AT_THE_MARK - 1);
+            write(cluster, 1);
+            write(cluster, 1);
+
+            // a replica whose index is built counts by its pressure only
+            setStatus(cluster, 2, Index.Status.FULL_REBUILD_STARTED);
+            write(cluster, 1);
+            write(cluster, 3);
+            setStatus(cluster, 2, Index.Status.BUILD_SUCCEEDED);
+
+            // the answers to one write tell that a second replica is at the mark
+            setPressure(cluster, 2, AT_THE_MARK);
             write(cluster, 1);
             assertRefused(cluster, 1);
             assertRefused(cluster, 1);
@@ -334,7 +354,10 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
         assertThat(rows[0][0]).isEqualTo(true);
     }
 
-    /** The replicas of a remote datacenter do not count, though they are the most: over their ceiling they fail. */
+    /**
+     * The replicas of a remote datacenter do not count, though they are the most: over their ceiling they fail, and
+     * under the mark they do not make up for the one here. The only replica here does not count once its index failed.
+     */
     @Test
     public void testOtherDatacenter() throws Exception
     {
@@ -343,18 +366,39 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
                                      "{'class': 'NetworkTopologyStrategy', 'datacenter1': 1, 'datacenter2': 2}"))
         {
             setTtl(cluster, "1h");
+            setPressure(cluster, 1, OVER_THE_MARK);
+            assertRefused(cluster, 1);
+            setPressure(cluster, 1, 0);
             for (int percent : new int[]{ OVER_THE_MARK, OVER_THE_CEILING })
             {
                 setPressure(cluster, 2, percent);
                 setPressure(cluster, 3, percent);
                 for (int i = 0; i < 10; i++)
                     write(cluster, 1);
+                assertThat(knowsNoPressure(cluster, 1)).isTrue();
             }
             awaitStatus(cluster, 2, Index.Status.BUILD_FAILED);
             awaitStatus(cluster, 3, Index.Status.BUILD_FAILED);
             write(cluster, 1);
             assertBaseTableIsComplete(cluster);
             assertThat(count(cluster, 1, ConsistencyLevel.LOCAL_QUORUM)).isEqualTo(accepted.size());
+
+            setPressure(cluster, 2, 0);
+            setPressure(cluster, 3, 0);
+            setPressure(cluster, 1, OVER_THE_CEILING);
+            assertRefused(cluster, 1);
+            // the writes of another datacenter are not refused for the replica here
+            write(cluster, 2);
+            awaitStatus(cluster, 1, Index.Status.BUILD_FAILED);
+            write(cluster, 1);
+            assertBaseTableIsComplete(cluster);
         }
+    }
+
+    private static boolean knowsNoPressure(Cluster cluster, int node)
+    {
+        return cluster.get(node).callOnInstance(
+            () -> ((JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager
+                                       .getIndexByName(INDEX)).writes().knowsNoPressure());
     }
 }

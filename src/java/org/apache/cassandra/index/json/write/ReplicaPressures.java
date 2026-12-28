@@ -19,6 +19,8 @@ package org.apache.cassandra.index.json.write;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.Index;
@@ -40,10 +42,25 @@ final class ReplicaPressures
     void add(InetAddressAndPort replica, Index.ReportedPressure pressure, long now, long ttl)
     {
         Map<Range<Token>, Figure> slices = replicas.computeIfAbsent(replica, key -> new ConcurrentHashMap<>());
-        // the slices of a replica change only when its shards do: those that it no longer has go when one is new
+        // the replicas and their slices change only when a node or its shards do: the old ones go when one is new
         if (slices.put(pressure.slice, new Figure(pressure.percent, now)) == null)
-            slices.values().removeIf(figure -> now - figure.nanos >= ttl);
+        {
+            for (Map<Range<Token>, Figure> known : replicas.values())
+                known.values().removeIf(figure -> now - figure.nanos >= ttl);
+            // can lose a figure that another thread adds meanwhile: the next answer of the replica brings it again
+            replicas.values().removeIf(Map::isEmpty);
+        }
         lastNanos = now;
+    }
+
+    /** @return the replicas and slices with a figure, however old */
+    @VisibleForTesting
+    int size()
+    {
+        int size = 0;
+        for (Map<Range<Token>, Figure> slices : replicas.values())
+            size += 1 + slices.size();
+        return size;
     }
 
     /** @return whether every figure is too old, at the cost of one look for the writes of a table without pressure */
