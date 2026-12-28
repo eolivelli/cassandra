@@ -61,7 +61,7 @@ public enum RequestFailureReason
     FEATURE_NEEDS_INDEX_REBUILD(504),
     /** The index refused a read beyond its limits; another replica may serve it. */
     INDEX_OVERLOADED         (505),
-    /** The result of an index read does not fit in the memory the index allows for it. */
+    /** An index read needs more than the index allows, on any replica: only another query may succeed. */
     INDEX_RESULT_TOO_LARGE   (506),
     /** The index does not cover the whole range of a read that asked for a complete one. */
     INDEX_RANGE_INCOMPLETE   (507);

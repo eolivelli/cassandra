@@ -20,8 +20,9 @@ import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 
 /**
- * Thrown when a replica cannot evaluate the custom expression of a read: it does not know its index, or the index
- * evaluates its expressions and a range read has no query plan for it. Another replica may serve the read.
+ * Thrown when a replica cannot evaluate the custom expression of a read: it does not know its index, the index
+ * evaluates its expressions and a range read has no query plan for it, or the index cannot serve the read now. Another
+ * replica may serve the read.
  */
 public final class IndexExpressionUnavailableException extends RuntimeException implements ExpectedReadFailure
 {

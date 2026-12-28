@@ -708,6 +708,32 @@ public class StopPositionRetriesTest extends CQLTester
     }
 
     /**
+     * The failure that ended a read is the one it is thrown with, though the replica fails again before the reader sees
+     * the first.
+     */
+    @Test
+    public void laterFailureOfAReplicaDoesNotReplaceTheFirst()
+    {
+        Sim sim = new Sim(new Random(10), 2, new int[][]{ { 0, 1 }, { 0, 1 } }, 1);
+        sim.fill(20, key -> 100, 1);
+        sim.start(new Space(FLOOR), Integer.MAX_VALUE);
+        try
+        {
+            Request request = sim.take(0);
+            sim.fail(0, RequestFailureReason.INDEX_RESULT_TOO_LARGE);
+            sim.coordinator.onFailure(request, request.endpoint(), RequestFailureReason.UNKNOWN);
+            assertThatThrownBy(sim::consumeAll)
+            .isInstanceOfSatisfying(ReadFailureException.class,
+                                    e -> assertEquals(RequestFailureReason.INDEX_RESULT_TOO_LARGE,
+                                                      e.failureReasonByEndpoint.get(sim.nodes.get(0))));
+        }
+        finally
+        {
+            sim.close("two failures");
+        }
+    }
+
+    /**
      * A request that cannot be sent for a check, whose thread nobody waits for, fails the read at once.
      */
     @Test

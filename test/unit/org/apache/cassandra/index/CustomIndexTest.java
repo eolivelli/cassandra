@@ -120,6 +120,8 @@ import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.io.sstable.SSTableFlushObserver;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.metrics.ClientRequestsMetrics;
+import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -753,6 +755,58 @@ public class CustomIndexTest extends CQLTester
             }
         }
         return count;
+    }
+
+    /**
+     * A plan can answer the failure of a range read with an invalid request, which is not counted as a read failure.
+     */
+    @Test
+    public void testReadFailureThatIsAnInvalidRequest() throws Throwable
+    {
+        requireNetwork();
+        createTable("CREATE TABLE %s (a int, b int, c int, PRIMARY KEY (a, b))");
+        String indexName = currentTable() + "_client_error";
+        createIndex(String.format("CREATE CUSTOM INDEX %s ON %%s(c) USING '%s'",
+                                  indexName, ClientErrorIndex.class.getName()));
+        execute("INSERT INTO %s (a, b, c) VALUES (0, 0, 0)");
+        String query = String.format("SELECT * FROM %%s WHERE expr(%s, 'x')", indexName);
+        ClientRequestsMetrics metrics = ClientRequestsMetricsProvider.instance.metrics(KEYSPACE);
+        try
+        {
+            for (ProtocolVersion version : new ProtocolVersion[]{ ProtocolVersion.V4, ProtocolVersion.V5 })
+            {
+                long failures = metrics.rangeMetrics.failures.getCount();
+                long invalid = metrics.allRequestsMetrics.invalid.getCount();
+                ReadRefusingIndex.failure = new IndexResultTooLargeException("refusal: too large");
+                Assertions.assertThatThrownBy(() -> executeNet(version, query))
+                          .isInstanceOf(InvalidQueryException.class)
+                          .hasMessage("change the query");
+                assertEquals(failures, metrics.rangeMetrics.failures.getCount());
+                assertEquals(invalid + 1, metrics.allRequestsMetrics.invalid.getCount());
+
+                ReadRefusingIndex.failure = new IndexOverloadedException("refusal: overloaded");
+                Assertions.assertThatThrownBy(() -> executeNet(version, query))
+                          .isInstanceOf(com.datastax.driver.core.exceptions.ReadFailureException.class);
+                assertEquals(failures + 1, metrics.rangeMetrics.failures.getCount());
+                assertEquals(invalid + 1, metrics.allRequestsMetrics.invalid.getCount());
+            }
+
+            // a plan that throws does not hide the failure
+            long failures = metrics.rangeMetrics.failures.getCount();
+            ClientErrorIndex.planFailure = new IllegalStateException("broken plan");
+            ReadRefusingIndex.failure = new IndexResultTooLargeException("refusal: too large");
+            ReadFailureException e =
+                Assertions.catchThrowableOfType(() -> QueryProcessor.execute(formatQuery(query), ConsistencyLevel.ONE),
+                                                ReadFailureException.class);
+            assertNotNull(e);
+            Assertions.assertThat(e.getSuppressed()).containsExactly(ClientErrorIndex.planFailure);
+            assertEquals(failures + 1, metrics.rangeMetrics.failures.getCount());
+        }
+        finally
+        {
+            ReadRefusingIndex.failure = null;
+            ClientErrorIndex.planFailure = null;
+        }
     }
 
     /**
@@ -1392,7 +1446,7 @@ public class CustomIndexTest extends CQLTester
     /**
      * A {@link StubIndex} whose searches fail with {@link #failure} when it is set.
      */
-    public static final class ReadRefusingIndex extends StubIndex
+    public static class ReadRefusingIndex extends StubIndex
     {
         static volatile RuntimeException failure;
 
@@ -1412,6 +1466,47 @@ public class CustomIndexTest extends CQLTester
                     if (failure != null)
                         throw failure;
                     return super.search(executionController);
+                }
+            };
+        }
+    }
+
+    /**
+     * A {@link ReadRefusingIndex} whose plan takes a result that is too large for an error of the client.
+     */
+    public static final class ClientErrorIndex extends ReadRefusingIndex
+    {
+        /** Thrown by the plan when it is set. */
+        static volatile RuntimeException planFailure;
+
+        public ClientErrorIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public void register(IndexRegistry registry)
+        {
+            registry.registerIndex(this, new Index.Group.Key(this), ClientErrorGroup::new);
+        }
+    }
+
+    private static final class ClientErrorGroup extends StubIndexGroup
+    {
+        @Override
+        public Index.QueryPlan queryPlanFor(RowFilter rowFilter)
+        {
+            Index index = getIndexes().iterator().next();
+            return new StubQueryPlan(index, index.getPostIndexQueryFilter(rowFilter))
+            {
+                @Override
+                public InvalidRequestException invalidRequest(ReadFailureException failure)
+                {
+                    if (ClientErrorIndex.planFailure != null)
+                        throw ClientErrorIndex.planFailure;
+                    return failure.failureReasonByEndpoint.containsValue(RequestFailureReason.INDEX_RESULT_TOO_LARGE)
+                           ? new InvalidRequestException("change the query")
+                           : null;
                 }
             };
         }

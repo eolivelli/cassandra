@@ -1533,9 +1533,10 @@ public class StopPositionCoordinator extends AbstractIterator<RowIterator> imple
         return retries && reason.mayBeServedByAnotherReplica();
     }
 
+    /** The first reason of a replica stays: it has ended the read. */
     private void fail(InetAddressAndPort from, RequestFailureReason reason)
     {
-        failures.put(from, reason);
+        failures.putIfAbsent(from, reason);
     }
 
     /**

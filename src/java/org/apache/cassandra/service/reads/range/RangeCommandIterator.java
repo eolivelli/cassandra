@@ -20,6 +20,7 @@ package org.apache.cassandra.service.reads.range;
 
 import java.util.Collections;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -31,6 +32,7 @@ import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.rows.RowIterator;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.ReadAbortException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
@@ -176,8 +178,31 @@ public abstract class RangeCommandIterator extends AbstractIterator<RowIterator>
         }
         catch (ReadFailureException e)
         {
+            InvalidRequestException invalid = invalidRequest(e);
+            if (invalid != null)
+                throw invalid;
             rangeMetrics.failures.mark();
             throw e;
+        }
+    }
+
+    /**
+     * @return the error that the index gives the client in place of the failure, null if none
+     */
+    @Nullable
+    private InvalidRequestException invalidRequest(ReadFailureException failure)
+    {
+        Index.QueryPlan queryPlan = command.indexQueryPlan();
+        if (queryPlan == null)
+            return null;
+        try
+        {
+            return queryPlan.invalidRequest(failure);
+        }
+        catch (RuntimeException e)
+        {
+            failure.addSuppressed(e);
+            return null;
         }
     }
 

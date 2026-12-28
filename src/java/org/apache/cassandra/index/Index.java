@@ -70,6 +70,7 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.internal.CollatedViewIndexBuilder;
 import org.apache.cassandra.index.sai.disk.format.Version;
@@ -2156,6 +2157,21 @@ public interface Index
         default Function<PartitionIterator, PartitionIterator> postProcessor(ReadCommand command)
         {
             return partitions -> partitions;
+        }
+
+        /**
+         * Called on the coordinator when a range read with this plan has failed on a replica, before the failure is
+         * counted and thrown. It is not called for a timeout, for a read aborted by a threshold
+         * ({@link org.apache.cassandra.exceptions.ReadAbortException}), nor for the reads of single partitions. If it
+         * throws, the failure is thrown as it is.
+         *
+         * @return the error to give the client instead, when the query must be changed for it to succeed: it does not
+         * count as a failure of the read. Null to throw the failure
+         */
+        @Nullable
+        default InvalidRequestException invalidRequest(ReadFailureException failure)
+        {
+            return null;
         }
 
         /**
