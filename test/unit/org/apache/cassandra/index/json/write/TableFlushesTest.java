@@ -40,19 +40,27 @@ import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimaps;
 import com.google.common.collect.SetMultimap;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.awaitility.Awaitility;
 
 import static org.apache.cassandra.index.json.write.QueueFixture.update;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -348,6 +356,38 @@ public class TableFlushesTest
         assertThat(first.hasGaps()).isFalse();
         assertThat(fixture.table.droppedEntries()).isZero();
         assertThat(fixture.table.failure()).isNull();
+    }
+
+    /** The warning gives the reason, and is true of a flush that has waited. */
+    @Test
+    public void testWarningOfAShardLeftOut() throws Exception
+    {
+        TableFlushes flushes = flushes(1);
+        Memtable memtable = memtable();
+        write(memtable, first);
+        Logger logger = (Logger) LoggerFactory.getLogger(TableFlushes.class);
+        ListAppender<ILoggingEvent> log = new ListAppender<>();
+        log.start();
+        logger.addAppender(log);
+        // the warnings of the other tests do not hold back this one
+        NoSpamLogger.unsafeSetClock(() -> nanoTime() + TimeUnit.HOURS.toNanos(1));
+        try
+        {
+            Future<?> flush = flush(flushes, memtable);
+            awaitLooks();
+            clock.addAndGet(TOTAL);
+            await(flush);
+        }
+        finally
+        {
+            NoSpamLogger.unsafeSetClock(Clock.Global::nanoTime);
+            logger.detachAppender(log);
+        }
+        assertThat(log.list).hasSize(1);
+        assertThat(log.list.get(0).getFormattedMessage())
+            .isEqualTo("The flush of " + fixture.table + " goes on without the JSON index shard " + first + ": the " +
+                       "wait for it ended: its time ran out. Its sstables, of the epoch " +
+                       fixture.table.epochOf(memtable) + ", are recorded to be built for the shard");
     }
 
     /**

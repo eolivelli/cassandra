@@ -345,7 +345,9 @@ public final class IndexWrites
 
     /**
      * @return whether the write has passed the admission of {@link #validate} on this node: that of a client, or the
-     * commit of an LWT, which this node coordinates. The others were not refused here, whatever the pressure.
+     * commit of an LWT, which this node coordinates. The others were not refused here, whatever the pressure. So count
+     * two kinds of writes of this node that nothing has admitted: the commit that ends the round of another
+     * coordinator, and what a trigger adds.
      */
     static boolean isAdmitted(WriteOptions options, @Nullable WriteOrigin origin)
     {

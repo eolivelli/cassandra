@@ -171,6 +171,28 @@ public class IndexWritesQueuesTest extends CQLTester
         assertThat(opened.queues.droppedEntries()).isEqualTo(2);
     }
 
+    /** The shard misses other writes of the memtable, or takes none: a write that was admitted is dropped too. */
+    @Test
+    public void testAdmittedWriteThatItsShardCannotTake() throws Throwable
+    {
+        JsonIndex index = index();
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        opened = new QueueFixture.OnTable(table, index, pool(), folder.getRoot().toPath());
+        Memtable memtable = table.getTracker().getView().getCurrentMemtable();
+        opened.queue.gap(opened.queues.epochOf(memtable));
+        assertThat(opened.queues.failure()).isNull();
+        prepare(index, table, WriteOrigin.LOCAL).indexer(memtable).completed(true);
+        assertThat(opened.queue.pending()).isZero();
+        assertThat(opened.queues.droppedByGaps()).isEqualTo(1);
+        assertThat(opened.queues.failure()).startsWith("1 writes of the table were dropped");
+
+        opened.queue.fail(new IllegalStateException("broken"));
+        prepare(index, table, WriteOrigin.LOCAL).indexer(memtable).completed(true);
+        assertThat(opened.queue.pending()).isZero();
+        assertThat(opened.queues.droppedEntries()).isEqualTo(2);
+        assertThat(opened.queues.failure()).endsWith("broken");
+    }
+
     private static PreparedEntry prepare(JsonIndex index, ColumnFamilyStore table, WriteOrigin origin)
     {
         PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(table.metadata(), 1).timestamp(1);

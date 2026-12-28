@@ -324,7 +324,7 @@ public final class TableFlushes
     {
         gaps.increment();
         notWaitedFor.add(epoch);
-        noSpamLogger.warn("The flush of {} did not wait for the JSON index shard {}: {}. Its sstables, of the epoch " +
+        noSpamLogger.warn("The flush of {} goes on without the JSON index shard {}: {}. Its sstables, of the epoch " +
                           "{}, are recorded to be built for the shard", table, shard.queue, reason, epoch);
     }
 

@@ -988,7 +988,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                         // a start whose journal lacks that record then takes the shards for newer than it
                         queues.truncate(barriers, timeout, unit, journal.bootCounter(),
                                         Math.max(journal.durableSequence(), recorded));
-                        // no shard has a document of them; one that failed stays so until the index is dropped
+                        // no shard has a document of them; one that failed stays so until the node restarts
                         if (queues.failure() == null)
                         {
                             records.retire(epochs);
