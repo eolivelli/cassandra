@@ -29,11 +29,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 
 import com.datastax.driver.core.ConsistencyLevel;
 import com.datastax.driver.core.ResultSet;
@@ -53,6 +57,7 @@ import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
@@ -449,8 +454,10 @@ public class SortedQueryTest extends CQLTester
             assertThatThrownBy(() -> sessionNet(version).execute(all))
             .isInstanceOf(InvalidQueryException.class)
             .hasMessage("The query of the JSON index " + indexName() + " is too expensive: a page of its sort needs " +
-                        "more than json_index.search_merge_space (" + SPACE + " bytes): use a lower LIMIT or a " +
-                        "smaller page");
+                        "more than json_index.search_merge_space (" + SPACE + " bytes on the coordinator): use a " +
+                        "lower LIMIT or skip, or a smaller page")
+            .hasMessageStartingWith("The query of the JSON index ")
+            .hasMessageContaining(" is too expensive: ");
         // in pages it fits
         assertThat(keys(executeNetWithPaging(select("k", "{\"sort\": {\"_id\": 1}}", " LIMIT 100"), 20))).hasSize(100);
     }
@@ -575,31 +582,60 @@ public class SortedQueryTest extends CQLTester
         }
     }
 
-    /** The query is not at fault: the replica searched has rows that the ones read do not have any more. */
-    @Test
-    public void testReplicaWithOldRows()
+    /** Answers of ten entries each whose rows are gone. */
+    private FakeSearches oldRows(int sortKeyBytes)
     {
         settings().search_max_limit = 10;
         List<Integer> deleted = new ArrayList<>();
         for (int k = 1000; k < 1200; k++)
             deleted.add(k);
         deleted.sort(TOKEN);
-        List<SortAnswer.Entry> entries = new ArrayList<>();
-        for (int k : deleted)
-            entries.add(new SortAnswer.Entry(new SortPosition(List.of(Bytes.wrap((byte) 1)), token(k),
-                                                              Bytes.wrap(Int32Type.instance.decompose(k).array())),
-                                             false));
         FakeSearches searches = new FakeSearches();
-        for (int from = 0; from < entries.size(); from += 10)
+        for (int from = 0; from < deleted.size(); from += 10)
         {
-            List<SortAnswer.Entry> next = entries.subList(from, from + 10);
-            searches.answers.add(reply -> reply.answer(SortReplicasTest.answer(next, next.get(9).position, List.of(),
-                                                                               List.of())));
+            List<SortAnswer.Entry> entries = new ArrayList<>();
+            for (int k : deleted.subList(from, from + 10))
+                entries.add(new SortAnswer.Entry(new SortPosition(List.of(Bytes.wrap(new byte[sortKeyBytes])), token(k),
+                                                                  Bytes.wrap(Int32Type.instance.decompose(k).array())),
+                                                 false));
+            searches.answers.add(reply -> reply.answer(SortReplicasTest.answer(entries, entries.get(9).position,
+                                                                               List.of(), List.of())));
         }
-        searches.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        return searches;
+    }
+
+    /** The query is not at fault: the replica searched has rows that the ones read do not have any more. */
+    @Test
+    public void testReplicaWithOldRows()
+    {
+        FakeSearches searches = oldRows(1);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        Logger logger = (Logger) LoggerFactory.getLogger(ExpectedReadFailure.class);
+        logger.addAppender(appender);
+        try
+        {
+            searches.assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+        }
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage).singleElement().asString()
+                                 .contains(KEYSPACE + '.' + currentTable(), "its JSON index " + indexName(),
+                                           "more than 110 rows for 10",
+                                           "searched on [" + FBUtilities.getBroadcastAddressAndPort() + ']');
         // no other one is asked, and it is not asked again from the start
         assertThat(searches.requests).hasSizeLessThan(searches.answers.size());
         assertThat(searches.requests.stream().filter(request -> request.continueAfter == null)).hasSize(1);
+    }
+
+    /** They do not take the memory of the page: a lower LIMIT would not help. */
+    @Test
+    public void testReplicaWithOldRowsOfLargeSortKeys()
+    {
+        // those of the rows read are more than the space
+        oldRows(45_000).assertFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
     }
 
     /** A node that joins during the page can take rows that the search did not see: the page is read again. */

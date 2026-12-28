@@ -155,6 +155,11 @@ public class ReplicaRequestsTest extends CQLTester
         SortAnswer.Reason reason = SortAnswer.Reason.NOT_INDEXED;
         volatile boolean refusesCopies;
         volatile boolean isDown;
+        /** Its answer comes when this one is asked, just before the answer of that one. */
+        @Nullable
+        InetAddressAndPort answersBefore;
+        @Nullable
+        Runnable delayed;
 
         @Override
         public String toString()
@@ -221,6 +226,19 @@ public class ReplicaRequestsTest extends CQLTester
             SortReplicas.Request asked = byId.get(request.id);
             sent.add(asked);
             Node node = nodes.get(endpoint);
+            for (Node other : nodes.values())
+            {
+                if (endpoint.equals(other.answersBefore))
+                    other.delayed.run();
+            }
+            if (node.answersBefore != null)
+            {
+                SortAnswer late = node.answer(asked).answer;
+                node.delayed = () -> {
+                    tokens.put(late, request.tokens);
+                    reply.answer(late);
+                };
+            }
             if (node.millis == NEVER)
                 return;
             SortReplicas.Answer answer = node.answer(asked);
@@ -473,6 +491,17 @@ public class ReplicaRequestsTest extends CQLTester
         Statement statement = new Statement(60_000);
         statement.isEnough = answers -> !answers.isEmpty();
         statement.run(range(LOW, B), range(HIGH, D));
+    }
+
+    /** A slow replica answers for everything just before the one that was to help it refuses. */
+    @Test
+    public void completeAnswerBesideAQueryThatIsTooExpensive()
+    {
+        nodes.get(A).millis = NEVER;
+        nodes.get(A).answersBefore = B;
+        nodes.get(B).failure = INDEX_RESULT_TOO_LARGE;
+        new Statement(60_000).run(range(TokenIntervals.ALL, A, B, C));
+        assertThat(asked()).containsExactly(A, B);
     }
 
     private void assertTooExpensive(SortReplicas.RingRange... ring)

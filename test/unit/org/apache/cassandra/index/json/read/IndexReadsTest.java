@@ -62,6 +62,7 @@ import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.MessageParams;
@@ -91,6 +92,7 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.QueryCancelledException;
+import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexExpressionUnavailableException;
@@ -128,6 +130,7 @@ import org.apache.cassandra.index.json.shard.ShardPaths;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.ParamType;
 import org.apache.cassandra.schema.IndexMetadata;
@@ -1333,6 +1336,17 @@ public class IndexReadsTest extends CQLTester
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
         }
+        // the query is what is wrong, whatever else another replica says
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.9");
+        ReadFailureException tooLarge =
+            new ReadFailureException(ConsistencyLevel.QUORUM, 0, 2, false,
+                                     Map.of(self, RequestFailureReason.INDEX_OVERLOADED,
+                                            other, RequestFailureReason.INDEX_RESULT_TOO_LARGE));
+        assertThat(plan.invalidRequest(tooLarge)).hasMessageContaining(" is too expensive: ").hasCause(tooLarge);
+        assertThat(plan.invalidRequest(new ReadFailureException(ConsistencyLevel.QUORUM, 0, 2, false,
+                                                                Map.of(self, RequestFailureReason.INDEX_OVERLOADED))))
+            .isNull();
         // all the ranges at once when this node has less than a page
         long estimate = plan.getEstimatedResultRows();
         assertThat(estimate).isPositive();

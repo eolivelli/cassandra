@@ -29,7 +29,6 @@ import javax.annotation.Nullable;
 
 import com.google.common.primitives.Ints;
 
-import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.SortOrder;
@@ -65,6 +64,15 @@ final class SortMerge<R>
     private static final int FIRST_WINDOW = 32;
     /** The rows that a page may read for each one that it needs, beside the largest request. */
     private static final int MAX_READS_PER_ROW = 10;
+
+    /** The replicas searched have old versions of most of the rows that they give. */
+    static final class OldRowsException extends RuntimeException
+    {
+        private OldRowsException(String message)
+        {
+            super(message);
+        }
+    }
 
     interface Replicas
     {
@@ -160,6 +168,8 @@ final class SortMerge<R>
         @Nullable
         SortPosition bound;
         boolean isExhausted;
+        /** The documents that only their rows can decide on, as its last answer that counted them says. */
+        long undecided;
         final Deque<SortPosition> entries = new ArrayDeque<>();
 
         Replica(int number, int asked)
@@ -184,7 +194,9 @@ final class SortMerge<R>
     private int wanted;
     private final int maxWindow;
     private final int maxRequest;
+    /** Beside those of the undecided documents. */
     private final long maxReads;
+    private final int maxUndecidedReads;
     private final SortMemory memory;
     private final List<Replica> states = new ArrayList<>();
     /** The entries that the bounds of the replicas do not cover. */
@@ -211,6 +223,7 @@ final class SortMerge<R>
      * @param pageSize the rows of the page, at least 1
      * @param maxWindow the most rows read at once
      * @param maxRequest the most entries asked of a replica at once
+     * @param maxUndecidedReads the most rows read for the documents that the indexes cannot decide on
      * @param memory for the entries and the rows
      */
     SortMerge(SortOrder order,
@@ -222,6 +235,7 @@ final class SortMerge<R>
               int pageSize,
               int maxWindow,
               int maxRequest,
+              int maxUndecidedReads,
               SortMemory memory)
     {
         this.order = order;
@@ -234,6 +248,7 @@ final class SortMerge<R>
         this.skip = Ints.checkedCast(skip);
         this.wanted = Ints.checkedCast(skip + pageSize);
         this.maxReads = maxRequest + (long) MAX_READS_PER_ROW * wanted;
+        this.maxUndecidedReads = maxUndecidedReads;
         this.outOfPlace = new TreeSet<>(order);
         this.verified = new TreeMap<>(order);
         this.passed = new TreeSet<>(order);
@@ -253,9 +268,9 @@ final class SortMerge<R>
     }
 
     /**
-     * @throws IndexResultTooLargeException if the page needs too much memory
-     * @throws IndexExpressionUnavailableException if the replicas searched are so far behind the others that too many
-     * of the rows read are not in the page
+     * @throws IndexResultTooLargeException if the page needs too much memory, or too many rows of documents that the
+     * indexes cannot decide on
+     * @throws OldRowsException if too many of the rows read are not in the page though the indexes decided on them
      */
     Page<R> run()
     {
@@ -379,16 +394,17 @@ final class SortMerge<R>
 
     private void verify(List<SortPosition> entries)
     {
-        if (seen.size() > maxReads)
-            throw new IndexExpressionUnavailableException("A sort by a JSON index read more than " + maxReads +
-                                                          " rows for " + wanted + ": the replicas searched have " +
-                                                          "old versions of most of them");
+        checkReads();
         // the rows that are being read
         long expected = Math.min(memory.free(), rows.largest() * entries.size());
         memory.add(expected);
         Map<SortPosition, R> read = rows.read(entries);
         memory.remove(expected);
-        hasMissed |= read.size() < entries.size();
+        if (read.size() < entries.size())
+        {
+            hasMissed = true;
+            giveBack(entries, read.keySet());
+        }
         minWindow = read.size() * 2 < entries.size() ? Ints.saturatedCast(entries.size() * 2L) : 0;
         for (Map.Entry<SortPosition, R> row : read.entrySet())
         {
@@ -411,6 +427,38 @@ final class SortMerge<R>
                 memory.remove(rows.size(verified.pollLastEntry().getValue()));
                 hasDropped = true;
             }
+        }
+    }
+
+    private void checkReads()
+    {
+        if (seen.size() <= maxReads)
+            return;
+        long undecided = 0;
+        for (Replica replica : states)
+            undecided += replica.undecided;
+        long most = maxReads + Math.min(undecided, maxUndecidedReads);
+        if (seen.size() <= most)
+            return;
+        if (undecided > maxUndecidedReads)
+            throw new IndexResultTooLargeException("its filter matches or not by values that the index does not have " +
+                                                   "in full, such as long strings, and a page of its sort may read " +
+                                                   "json_index.max_rejected_candidates (" + maxUndecidedReads +
+                                                   " on the coordinator) rows for them: add a selective condition " +
+                                                   "that the index can decide");
+        throw new OldRowsException("read more than " + most + " rows for " + wanted + ", most of them old versions");
+    }
+
+    /** Only the keys are kept of the entries whose rows do not match. */
+    private void giveBack(List<SortPosition> entries, Set<SortPosition> matching)
+    {
+        Set<Bytes> keys = new HashSet<>();
+        for (SortPosition row : matching)
+            keys.add(row.key());
+        for (SortPosition entry : entries)
+        {
+            if (!keys.contains(entry.key()))
+                memory.remove(entry.sortKeyBytes());
         }
     }
 
@@ -455,6 +503,9 @@ final class SortMerge<R>
                 replica.isExhausted = true;
                 continue;
             }
+            Long undecided = answer.notes.get(SortAnswer.Note.UNDECIDED_DOCUMENTS);
+            if (undecided != null)
+                replica.undecided = undecided;
             for (SortAnswer.Entry entry : answer.entries)
             {
                 // a replica sends those out of place again with each answer
@@ -462,7 +513,7 @@ final class SortMerge<R>
                     continue;
                 if (!entry.isOutOfPlace)
                     replica.entries.add(entry.position);
-                // until the end of the page, as its key is kept
+                // until its row does not match, and its key until the end of the page
                 memory.add(entry.position.bytes());
             }
             if (answer.bound == null)

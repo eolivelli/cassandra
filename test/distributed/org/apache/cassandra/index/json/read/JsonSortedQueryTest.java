@@ -135,6 +135,8 @@ public class JsonSortedQueryTest extends TestBaseImpl
             // each row is on one node
             for (String query : List.of(find(KEYSPACE, pattern), count(KEYSPACE, pattern), sorted(KEYSPACE, pattern)))
                 assertTooManyTerms(cluster, 1, query);
+            // a find reads both replicas of each row, and one refuses
+            assertTooManyTerms(cluster, 1, find("copies", pattern));
 
             // the node that coordinates has every row
             AtomicInteger requests = new AtomicInteger();
@@ -183,7 +185,8 @@ public class JsonSortedQueryTest extends TestBaseImpl
         .as(query)
         .satisfies(e -> assertThat(e.getClass().getName()).isEqualTo(InvalidRequestException.class.getName()))
         .hasMessageStartingWith("The query of the JSON index " + INDEX + " is too expensive: ")
-        .hasMessageContaining("json_index.max_pattern_terms");
+        .hasMessageContaining("json_index.max_pattern_terms allows (" + (coordinator == 1 ? 10_000_000 : 3) +
+                              " on the coordinator, a replica can have less)");
     }
 
     /** The index shows the rows some time after they are written. */

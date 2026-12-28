@@ -37,10 +37,10 @@ final class ExpensiveQuery
      * @param reason the limit, its setting, and what to change. The beginning of the message, up to it, is a contract
      * with the clients
      */
-    static InvalidRequestException refused(RowFilter.CustomExpression expression, String reason)
+    static InvalidRequestException refused(RowFilter.CustomExpression expression, String reason, Throwable cause)
     {
         return new InvalidRequestException("The query of the JSON index " + expression.getTargetIndex().name +
-                                           " is too expensive: " + reason);
+                                           " is too expensive: " + reason, cause);
     }
 
     /**
@@ -51,14 +51,17 @@ final class ExpensiveQuery
     {
         // a replica sends only a code, for one cause: the terms
         return failure.failureReasonByEndpoint.containsValue(RequestFailureReason.INDEX_RESULT_TOO_LARGE)
-               ? refused(expression, tooManyTerms())
+               ? refused(expression, tooManyTerms("on the coordinator, a replica can have less"), failure)
                : null;
     }
 
-    static String tooManyTerms()
+    /**
+     * @param where the limit has the value that it has here
+     */
+    static String tooManyTerms(String where)
     {
         return "its patterns or $elemMatch read more strings in a shard than json_index.max_pattern_terms allows (" +
-               DatabaseDescriptor.getRawConfig().json_index.max_pattern_terms + " on this node): start the pattern " +
+               DatabaseDescriptor.getRawConfig().json_index.max_pattern_terms + ' ' + where + "): start the pattern " +
                "with the first characters of the strings, or add a selective condition";
     }
 }

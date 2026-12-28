@@ -2159,6 +2159,29 @@ public class SortSearchTest extends CQLTester
         checkCount("{\"filter\": {\"n\": \"y\", \"age\": 5}}", 0, 0, 0);
     }
 
+    /** A sort gives the documents that only their rows decide on, and says how many there are once it is continued. */
+    @Test
+    public void sortSaysHowManyDocumentsTheIndexCannotDecideOn() throws Throwable
+    {
+        writeRows();
+        String start = "s".repeat(100);
+        for (int k = 0; k < 5; k++)
+            write(ROWS + k, "{\"s\": \"" + start + k + "\"}");
+        write(ROWS + 5, large(1));
+        refresh();
+        String expression = "{\"filter\": {\"s\": \"" + start + "0\"}, \"sort\": {\"age\": 1}}";
+        SortAnswer first = answer(request(expression, null, null, 1, Long.MAX_VALUE));
+        assertThat(first.entries).hasSize(1);
+        assertThat(first.notes).isEmpty();
+        SortAnswer second = answer(request(expression, null, first.bound, 10, Long.MAX_VALUE));
+        assertThat(second.entries).hasSize(4);
+        assertThat(second.notes).isEqualTo(Map.of(UNDECIDED_DOCUMENTS, 5L));
+
+        String decided = "{\"filter\": {\"name\": \"n1\"}, \"sort\": {\"age\": 1}}";
+        first = answer(request(decided, null, null, 1, Long.MAX_VALUE));
+        assertThat(answer(request(decided, null, first.bound, 10, Long.MAX_VALUE)).notes).isEmpty();
+    }
+
     /** The index has their first bytes: only the rows with those of the string in the filter are read. */
     @Test
     public void rowsWithLongStringsAreReadToCount() throws Throwable

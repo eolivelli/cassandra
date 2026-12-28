@@ -81,7 +81,15 @@ public final class SortPosition
      */
     public long bytes()
     {
-        long bytes = POSITION_BYTES + KEY_BYTES + key.length();
+        return POSITION_BYTES + KEY_BYTES + key.length() + sortKeyBytes();
+    }
+
+    /**
+     * @return the part of {@link #bytes} for the sort keys
+     */
+    public long sortKeyBytes()
+    {
+        long bytes = 0;
         for (Bytes sortKey : sortKeys)
             bytes += KEY_BYTES + sortKey.length();
         return bytes;

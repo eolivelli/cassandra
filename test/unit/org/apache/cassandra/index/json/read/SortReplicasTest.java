@@ -138,7 +138,8 @@ public class SortReplicasTest
     {
         try (SortMemory memory = memory())
         {
-            new SortMerge<>(ORDER, replicas, new Database(), replicas.start(), null, 0, 10, 128, 1000, memory).run();
+            new SortMerge<>(ORDER, replicas, new Database(), replicas.start(), null, 0, 10, 128, 1000, 1000,
+                            memory).run();
         }
     }
 
@@ -515,7 +516,8 @@ public class SortReplicasTest
         });
         try (SortMemory memory = memory())
         {
-            assertThat(new SortMerge<>(ORDER, replicas, database, replicas.start(), null, 0, 6, 128, 1000, memory)
+            assertThat(new SortMerge<>(ORDER, replicas, database, replicas.start(), null, 0, 6, 128, 1000,
+                                         1000, memory)
                        .run().rows).isEqualTo(current.subList(0, 6));
         }
     }
@@ -856,7 +858,7 @@ public class SortReplicasTest
             try (SortMemory memory = memory())
             {
                 page = new SortMerge<>(ORDER, replicas, database, shares, pageStart, found.isEmpty() ? skip : 0, size,
-                                       1 + random.nextInt(40), 1000, memory).run();
+                                       1 + random.nextInt(40), 1000, 1000, memory).run();
             }
             replaced += requests[0] - shares.size();
             found.addAll(page.rows);

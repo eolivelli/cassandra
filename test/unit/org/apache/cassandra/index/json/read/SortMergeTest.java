@@ -27,7 +27,6 @@ import javax.annotation.Nullable;
 
 import org.junit.Test;
 
-import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.engine.Bytes;
@@ -46,6 +45,9 @@ public class SortMergeTest
 
     private final SortMemoryTest.Space space = new SortMemoryTest.Space(1 << 20, 1 << 20);
     private long rowBytes = 10;
+    /** What each replica says. */
+    private long undecided;
+    private int maxUndecidedReads = 1000;
     /** The entries of the index of each replica, in order: sort key by key. */
     private final List<List<SortPosition>> indexes = new ArrayList<>();
     /** The entries that each replica gives apart, with each answer, those after its start. */
@@ -98,7 +100,8 @@ public class SortMergeTest
         try (SortMemory memory = new SortMemory(space))
         {
             return new SortMerge<>(ORDER, asked -> new SortMerge.Answers(search(pageStart, asked), List.of()), rows,
-                                   shares, pageStart, skip, wanted, 128, maxRequest, memory).run();
+                                   shares, pageStart, skip, wanted, 128, maxRequest, maxUndecidedReads,
+                                   memory).run();
         }
         finally
         {
@@ -132,7 +135,8 @@ public class SortMergeTest
                 if (request.continueAfter == null || ORDER.compare(entry, request.continueAfter) > 0)
                     entries.add(new SortAnswer.Entry(entry, true));
             }
-            answers.add(SortReplicasTest.answer(entries, bound, List.of(), List.of()));
+            Map<SortAnswer.Note, Long> notes = Map.of(SortAnswer.Note.UNDECIDED_DOCUMENTS, undecided);
+            answers.add(new SortAnswer(entries, bound, List.of(), List.of(), notes, SortAnswer.Counters.NONE));
         }
         return answers;
     }
@@ -340,9 +344,23 @@ public class SortMergeTest
             moved.put(Bytes.wrap((byte) (i + 1)), null);
         }
         replica(sortKeys);
-        assertThatThrownBy(() -> page(null, 0, 1, 60)).isInstanceOf(IndexExpressionUnavailableException.class)
+        assertThatThrownBy(() -> page(null, 0, 1, 60)).isInstanceOf(SortMerge.OldRowsException.class)
                                                       .hasMessageContaining("read more than 70 rows for 1");
         assertThat(read.size()).isBetween(50, 70);
+
+        // as many more as there are documents that only the row decides
+        read.clear();
+        undecided = 20;
+        assertThatThrownBy(() -> page(null, 0, 1, 60)).isInstanceOf(SortMerge.OldRowsException.class)
+                                                      .hasMessageContaining("read more than 90 rows for 1");
+        read.clear();
+        undecided = 50;
+        assertThat(page(null, 0, 1, 60).rows).isEmpty();
+        assertThat(read).hasSize(120);
+        read.clear();
+        maxUndecidedReads = 40;
+        assertThatThrownBy(() -> page(null, 0, 1, 60)).isInstanceOf(IndexResultTooLargeException.class)
+                                                      .hasMessageContaining("max_rejected_candidates (40 ");
     }
 
     /** The rows passed over are not kept; a page that does not fit fails. */

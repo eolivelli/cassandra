@@ -137,8 +137,8 @@ final class SortAnswer
         /** The index cannot sort them, and they were too many to read their rows. */
         UNSORTED_DOCUMENTS_LEFT_OUT,
         /**
-         * The index cannot tell whether they match, and they were too many to read their rows: the count is off by as
-         * many at most.
+         * The index cannot tell whether they match. In a count they were too many to read their rows, and it is off by
+         * as many at most. For a sort they can be among the entries; only a request that continues another says it.
          */
         UNDECIDED_DOCUMENTS,
         /** How many of them the count takes for matches, when any. */

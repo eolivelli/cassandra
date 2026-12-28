@@ -47,7 +47,6 @@ import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
-import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.document.DocumentSettings;
@@ -157,16 +156,20 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
         {
             this.memory = memory;
             return new SortMerge<>(sort.order(), replicas, this, replicas.start(), pageStart, skip, wanted,
-                                   settings.fetch_window, settings.search_max_limit, memory).run();
+                                   settings.fetch_window, settings.search_max_limit,
+                                   settings.max_rejected_candidates, memory).run();
         }
         catch (IndexResultTooLargeException e)
         {
-            throw ExpensiveQuery.refused(expression, e.getMessage());
+            throw ExpensiveQuery.refused(expression, e.getMessage(), e);
         }
-        catch (IndexExpressionUnavailableException e)
+        catch (SortMerge.OldRowsException e)
         {
-            ExpectedReadFailure.logAtLimitedRate(e);
-            throw failure(e);
+            RuntimeException refusal =
+                IndexReads.unavailable(table, "a sort by its JSON index " + expression.getTargetIndex().name + ' ' +
+                                              e.getMessage() + ", searched on " + replicas.searched());
+            ExpectedReadFailure.logAtLimitedRate(refusal);
+            throw failure((ExpectedReadFailure) refusal);
         }
         catch (IndexOverloadedException e)
         {

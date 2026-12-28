@@ -449,19 +449,24 @@ and can change.
 A refused sort goes on with the name of the index and ` has a sort: `; a client that can sort the rows itself does so
 for any message that has both.
 
-**A query that is too expensive** fails in the same way on every replica: the client is to change it, not to send it
-again. The message goes on with the limit, its setting with the value, and what to change:
+**A query that is too expensive** is one that needs less only when it is changed: another replica has about the same
+data and, in general, the same limits. The client is to change it, not to send it again. The message goes on with the
+limit, its setting with the value, and what to change:
 
-- `its patterns or $elemMatch read more strings in a shard than json_index.max_pattern_terms allows (10000000 on this
-  node): start the pattern with the first characters of the strings, or add a selective condition`. The replica sends
-  only a code, so the value is that of the coordinator;
-- `a page of its sort needs more than json_index.search_merge_space (67108864 bytes): use a lower LIMIT or a smaller
-  page`.
+- `its patterns or $elemMatch read more strings in a shard than json_index.max_pattern_terms allows (10000000 on the
+  coordinator, a replica can have less): start the pattern with the first characters of the strings, or add a selective
+  condition`. The replica that refuses sends only a code, so the value is that of the coordinator;
+- `a page of its sort needs more than json_index.search_merge_space (67108864 bytes on the coordinator): use a
+  lower LIMIT or skip, or a smaller page`;
+- `its filter matches or not by values that the index does not have in full, such as long strings, and a page of its
+  sort may read json_index.max_rejected_candidates (10000 on the coordinator) rows for them: add a selective condition
+  that the index can decide`.
 
-The first replica that says so (`INDEX_RESULT_TOO_LARGE`) ends the statement at any consistency level, whatever the
-others do, but a count that has reached its `max_count` answers. The error counts as an invalid request, not as a
-failure of the reads. No room, too many statements, an index that is not available and a timeout are not such errors:
-they can pass without a change of the query.
+The first replica that says so (`INDEX_RESULT_TOO_LARGE`) ends the statement at any consistency level, unless the
+answers already there are complete, or a count has reached its `max_count`. A statement that has failed before for
+another reason, such as a range without a replica left or too many tombstones, keeps that one. The error counts as an
+invalid request, not as a failure of the reads. No room, too many statements, an index that is not available and a
+timeout are not such errors: they can pass without a change of the query.
 
 Any other read that fails on a replica is a `ReadFailure`. **Version 4 of the native protocol carries the number of
 failures and no reason**: a client sees that the read failed, not that an index was building or overloaded. Version 5
@@ -1206,8 +1211,9 @@ simpler, for a later release where the rest of this section says more:
   Behind more documents the terms are read, and the read fails if they do not fit.
 - **A count reads the terms twice**, for the documents that the index decides and for those that it cannot (section 11
   of [the read path](06-READ-PATH.md)), and a third time to read the rows of the latter when there are some. **A sort
-  reads them twice**, and up to five times when some matches have no sort key. Each time has a whole budget, so below
-  it a count can take three seconds in a shard and a sort five.
+  reads them twice**, once or twice more in each request that continues another, for the documents that the index cannot
+  decide on, and up to five times in all when some matches have no sort key. Each time has a whole budget, so below it a
+  count can take three seconds in a shard and a sort five.
 - **A string longer than its term is decided** when the pattern ends with `*` and matches the first bytes already,
   such as `*son*`; with any other pattern that can match, the row decides.
 - **The estimate**: a filter with a pattern has none, on any path, so its read is one round.
@@ -1453,8 +1459,8 @@ the path, the limit and the usual way out: fewer repetitions of wide classes.
 - **Memory**: an automaton is at most about 5 MiB, its table and its transitions. On a replica those of a request count
   in `filter_read_space`, wherever they come from. Four of the largest `$fuzzy`, the default of `max_filter_patterns`,
   are 17 MiB, and sixteen, its maximum, 69 MiB. The first fits in the default of 64 MiB, but not in the 16 MiB of a heap
-  of 4 GB; the second in neither. When they do not fit, the read fails with `INDEX_RESULT_TOO_LARGE`, whose message
-  names that setting.
+  of 4 GB; the second in neither. When they do not fit, the read fails as too expensive (section 5.2), with
+  a text that names that setting: see C11 in [section 13](10-PROJECT.md).
 - `max_pattern_bytes` bounds the bytes of each pattern or value, and `max_filter_patterns` the number of `$wildcard`,
   `$regexp` and `$fuzzy` of a filter together, those inside `$word` included.
 
@@ -1518,8 +1524,8 @@ what the index matches is certain:
     `max_analyzed_tokens`, 4 MB at its maximum, counted in `filter_read_space`. In the matcher, which does not cut, it
     is 4 bytes for each token that is a word of the phrase, at most 2 bytes per byte of the text when a separator stands
     between two words: 8 MB for one of 4 MB. When the analyzer writes several tokens for one piece of text, as `nGram`
-    does, it is more: the positions kept for one row are counted, and over 16 MB, a constant, the read fails with
-    `INDEX_RESULT_TOO_LARGE`, naming the path.
+    does, it is more: the positions kept for one row are counted, and over 16 MB, a constant, the read fails as
+    too expensive (section 5.2), with a text of its own: see C11 in [section 13](10-PROJECT.md).
 - **`Wd`** is the class of section 5.6 on the words of the field: one term per distinct word, 0.1 µs each, with the
   seeks above for `$regexp` and `$fuzzy` and the range of `lit` for `$wildcard`. A vocabulary is usually far smaller
   than the number of texts: 1 million words cost 0.1 s without a literal start.
@@ -1796,7 +1802,7 @@ in a count, an aggregation or a sort.
   the range of 10% above took 2.7 ms, about 7 s for a billion documents (scaled): with this rule it stops at a count of
   1,000.
 - **Over the budget** a range read leaves the whole operator, `EM ∨ Cut⁺`, to the matcher where section 5.6 allows it.
-  Otherwise it fails with `INDEX_RESULT_TOO_LARGE` and a message that names the setting and the path. The way out is a
+  Otherwise it fails with `INDEX_RESULT_TOO_LARGE`, the error of section 5.2. The way out is a
   selective condition, inside the operand or beside it.
 - **A count, an aggregation or a sort leaves nothing out**, so when one shard needs more than the budget it fails with
   the same error. The limit is real: at the size above, a count with an equality and a wide range fails at the default.

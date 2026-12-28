@@ -663,6 +663,12 @@ final class SortReplicas implements SortMerge.Replicas
         return lacksReceivedRows;
     }
 
+    /** @return the replicas that were asked */
+    Set<InetAddressAndPort> searched()
+    {
+        return used.keySet();
+    }
+
     /**
      * @return how many documents the replicas could not sort and left out at most: two replicas can count the same one
      */

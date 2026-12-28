@@ -1151,7 +1151,46 @@ public class JsonQueryTest extends CQLTester
         }
     }
 
-    /** The clients know the beginning of the message, up to "too expensive: ". */
+    /**
+     * The rows of the strings that the index does not have in full are read for a sort too, up to a limit, though no
+     * replica has old rows.
+     */
+    @Test
+    public void testSortOfLongStrings() throws Throwable
+    {
+        createTableAndIndex();
+        String head = "p".repeat(1100);
+        for (int k = 0; k < 400; k++)
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k, "{\"s\": \"" + head + k + "\"}");
+        refresh();
+        int maxLimit = settings().search_max_limit;
+        int maxRejected = settings().max_rejected_candidates;
+        settings().search_max_limit = 10;
+        try
+        {
+            for (String filter : List.of("{\"s\": \"" + head + "nobody\"}", "{\"s\": {\"$wildcard\": \"*zzz\"}}"))
+            {
+                String sorted = "SELECT k FROM %s WHERE expr(" + indexName + ", '{\"filter\": " + filter +
+                                ", \"sort\": {\"_id\": 1}}') LIMIT 10";
+                settings().max_rejected_candidates = 400;
+                assertThat(executeNet(sorted).all()).isEmpty();
+                settings().max_rejected_candidates = 100;
+                assertThatThrownBy(() -> executeNet(ProtocolVersion.V4, sorted))
+                .isInstanceOf(InvalidQueryException.class)
+                .hasMessage("The query of the JSON index " + indexName + " is too expensive: its filter matches or " +
+                            "not by values that the index does not have in full, such as long strings, and a page of " +
+                            "its sort may read json_index.max_rejected_candidates (100 on the coordinator) rows for " +
+                            "them: add a selective condition that the index can decide");
+            }
+        }
+        finally
+        {
+            settings().search_max_limit = maxLimit;
+            settings().max_rejected_candidates = maxRejected;
+        }
+    }
+
+    /** The clients look for the first two parts of the message. */
     private void assertTooManyStrings(String query)
     {
         ClientRequestsMetrics metrics = ClientRequestsMetricsProvider.instance.metrics(KEYSPACE);
@@ -1162,9 +1201,12 @@ public class JsonQueryTest extends CQLTester
             assertThatThrownBy(() -> executeNet(version, query))
             .as(query)
             .isInstanceOf(InvalidQueryException.class)
+            .hasMessageStartingWith("The query of the JSON index ")
+            .hasMessageContaining(" is too expensive: ")
             .hasMessage("The query of the JSON index " + indexName + " is too expensive: its patterns or $elemMatch " +
-                        "read more strings in a shard than json_index.max_pattern_terms allows (1000 on this node): " +
-                        "start the pattern with the first characters of the strings, or add a selective condition");
+                        "read more strings in a shard than json_index.max_pattern_terms allows (1000 on the " +
+                        "coordinator, a replica can have less): start the pattern with the first characters of the " +
+                        "strings, or add a selective condition");
             assertThat(metrics.rangeMetrics.failures.getCount()).isEqualTo(failures);
             assertThat(metrics.allRequestsMetrics.invalid.getCount()).isEqualTo(invalid + 1);
         }

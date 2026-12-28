@@ -397,10 +397,10 @@ final class ReplicaRequests
                     advance(search, false);
                 if (isEnough != null && isEnough.test(usable(roots)))
                     return null;
-                if (nobodyIsLeft != null)
-                    throw replacements.failure(nobodyIsLeft);
                 if (areAnswered(roots))
                     return answers(roots);
+                if (nobodyIsLeft != null)
+                    throw replacements.failure(nobodyIsLeft);
                 long now = preciseTime.now();
                 if (now >= deadline)
                     throw timeout();

@@ -22,11 +22,13 @@ import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
@@ -119,6 +121,8 @@ final class SortSearch extends ReplicaSearch
     private int rows;
     private long rowBytes;
 
+    /** The documents that can be among the entries though the index does not know whether they match. */
+    private final LongAdder undecided = new LongAdder();
     /** Set by the last task: the rows read of those written since the last refresh. */
     private int superseded;
 
@@ -245,6 +249,10 @@ final class SortSearch extends ReplicaSearch
             // an answer without the document would be wrong: another replica may have its key
             throw missingSortKey(read.part, e);
         }
+        // the coordinator reads rows in vain, maybe for them; most sorts end before
+        if (request.continueAfter != null)
+            undecided.add(read.reader.count(QueryDescription.andNot(undecided(read.part), sort.unsortedDocuments()),
+                                            read.part.tokens, stopped));
         read.close();
         shardIsSearched();
     }
@@ -501,9 +509,11 @@ final class SortSearch extends ReplicaSearch
         List<SortAnswer.Entry> entries = new ArrayList<>(bestEntries);
         entries.addAll(outOfPlace);
         entries.sort((a, b) -> sort.order().compare(a.position, b.position));
-        Map<SortAnswer.Note, Long> notes = leftOut == 0
-                                           ? Map.of()
-                                           : Map.of(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, leftOut);
+        Map<SortAnswer.Note, Long> notes = new EnumMap<>(SortAnswer.Note.class);
+        if (leftOut > 0)
+            notes.put(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, leftOut);
+        if (undecided.sum() > 0)
+            notes.put(SortAnswer.Note.UNDECIDED_DOCUMENTS, undecided.sum());
         reportLackingRows();
         return new SortAnswer(entries, bound, excluded, incomplete, notes,
                               counters(submittedNanos, rows + superseded));

@@ -366,7 +366,7 @@ public final class IndexReads
     {
         return new IndexResultTooLargeException("A read of " + table + " with the JSON index " +
                                                 expression.getTargetIndex().name + " failed: " +
-                                                ExpensiveQuery.tooManyTerms());
+                                                ExpensiveQuery.tooManyTerms("on this node"));
     }
 
     /**

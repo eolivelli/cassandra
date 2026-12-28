@@ -561,13 +561,17 @@ such entry, and a count reads only the rows of the documents that the index cann
   enough the rows verified are returned, with a warning. A BM25 row is verified at the score of its entry, a vector
   row at its recomputed similarity ([section 14](07-SEARCH.md)).
 - **There is no limit on the number of rounds, but one on the rows read**: `search_max_limit` and ten for each row
-  wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there; beyond it the query
-  fails with the read failure `INDEX_NOT_AVAILABLE`: the query is not at fault. The replica searched has old versions of
-  most of these rows, because it missed writes that the others have; a write that only waits for a refresh is not such a
-  case, since the replica reads those rows itself (`max_recheck_rows`). The coordinator finds this itself, so it asks no
-  other replica, and starts again only when the ring has changed; its log says why. Hints or a repair of the table cure
-  it, once the index is refreshed. The statement's deadline ends the loop too, with a timeout. When the statement ends
-  in any way, the searches not answered are cancelled on their replicas.
+  wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there. The rows of documents
+  that the index cannot decide on, such as those with a string longer than `max_exact_bytes`, are read beside them, up
+  to `max_rejected_candidates`: a replica counts these documents in each request that continues another
+  (`UNDECIDED_DOCUMENTS`), so the coordinator knows how many of the rows it may read in vain for them. When they are
+  more, the query is too expensive ([section 5.2](03-CQL.md)). When the index decided on them, beyond the limit the
+  query fails with the read failure `INDEX_NOT_AVAILABLE`: the query is not at fault. The replica searched has old
+  versions of most of these rows, because it missed writes that the others have; a write that only waits for a refresh
+  is not such a case, since the replica reads those rows itself (`max_recheck_rows`). The coordinator finds this itself,
+  so it asks no other replica, and starts again only when the ring has changed; its log says why. Hints or a repair of
+  the table cure it, once the index is refreshed. The statement's deadline ends the loop too, with a timeout. When the
+  statement ends in any way, the searches not answered are cancelled on their replicas.
 
 **Memory of a sort by path, as built.** A page reserves from `search_space`, and may hold `search_merge_space`: its
 entries, the rows kept, and the window being read, at the size of the largest row so far. The first window, of 32 rows
@@ -1314,7 +1318,7 @@ count uses at most half of `search_threads`, as every request.
   aggregation with buckets counts a document once per bucket.
 - **No global ordinals.** A terms aggregation counts per segment: a dense array when the segment has few distinct
   values, otherwise a hash map, both under `aggregation_space` per request; segments are merged by term bytes.
-  A request that would exceed the budget fails with `INDEX_RESULT_TOO_LARGE`.
+  A request that would exceed the budget fails as too expensive ([section 5.2](03-CQL.md)), with a text of its own.
 - **Coordinator bound.** The request names `shard_size` (default `size × 1.5 + 10`, as OpenSearch); the
   coordinator fails it when replicas × `shard_size` exceeds `aggregation_max_buckets`, and holds the partial
   results under `search_merge_space`.
@@ -1374,4 +1378,4 @@ path.
   4.7](02-DOCUMENT-MODEL.md)), so numbers in numeric order, with strings compared on all the bytes of the bucket. A key
   is the JSON value itself, with its type; a date is `{"$date": n}`.
 - Histogram buckets are in ascending order of key, and empty ones are not returned.
-  More than `aggregation_max_buckets` buckets in all fail the request with `INDEX_RESULT_TOO_LARGE`.
+  More than `aggregation_max_buckets` buckets in all fail the request as too expensive, with a text of its own.
