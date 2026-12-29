@@ -87,12 +87,13 @@ public class ReplicaPressureTest extends CQLTester
     public void answerToAMutationCarriesThePressure() throws Throwable
     {
         PressureIndex index = createTableWithIndex(PressureIndex.class);
-        index.reported = new Index.ReportedPressure(SLICE, 70, true);
+        index.reported = new Index.ReportedPressure(SLICE, 70, true, false);
         Mutation mutation = mutation(getCurrentColumnFamilyStore());
 
         MutationVerbHandler.instance.doVerb(Message.builder(Verb.MUTATION_REQ, mutation).build());
 
         assertThat(read(lastAnswer()).pressure(0).refuseForThisReplica).isTrue();
+        assertThat(read(lastAnswer()).pressure(0).servesReads).isFalse();
         assertThat(index.calls.to("reportedPressure")).hasSize(1);
         assertThat(index.calls.to("reportedPressure").get(0).get(0)).isSameAs(update(mutation));
         assertPressure(lastAnswer(), getCurrentColumnFamilyStore().metadata.id, 70);
@@ -375,7 +376,7 @@ public class ReplicaPressureTest extends CQLTester
             out.writeUnsignedVInt32(2);
             for (int percent : new int[]{ 120, 121 })
             {
-                byte[] item = item(table, percent, percent == 121);
+                byte[] item = item(table, percent, percent == 121, percent == 120);
                 byte[] longer = percent == 120 ? Arrays.copyOf(item, item.length + 3) : item;
                 out.writeUnsignedVInt32(longer.length);
                 out.write(longer);
@@ -392,6 +393,7 @@ public class ReplicaPressureTest extends CQLTester
             assertThat(pressure.pressure(i).slice).isEqualTo(SLICE);
             assertThat(pressure.pressure(i).percent).isEqualTo(120 + i);
             assertThat(pressure.pressure(i).refuseForThisReplica).isEqualTo(i == 1);
+            assertThat(pressure.pressure(i).servesReads).isEqualTo(i == 0);
         }
     }
 
@@ -405,7 +407,7 @@ public class ReplicaPressureTest extends CQLTester
         {
             assertThat(in.readUnsignedByte()).isEqualTo(1);
             assertThat(in.readUnsignedVInt32()).isEqualTo(1);
-            assertThat(in.readUnsignedVInt32()).isEqualTo(16 + 2 * (1 + 8) + 2 + 1);
+            assertThat(in.readUnsignedVInt32()).isEqualTo(16 + 2 * (1 + 8) + 2 + 1 + 1);
             assertThat(TableId.deserialize(in)).isEqualTo(table.id);
             assertThat(in.readUnsignedVInt32()).isEqualTo(8);
             assertThat(in.readLong()).isEqualTo(-10);
@@ -413,6 +415,7 @@ public class ReplicaPressureTest extends CQLTester
             assertThat(in.readLong()).isEqualTo(20);
             assertThat(in.readUnsignedVInt32()).isEqualTo(300);
             assertThat(in.readBoolean()).isFalse();
+            assertThat(in.readBoolean()).isTrue();
             assertThat(in.available()).isZero();
         }
 
@@ -436,8 +439,8 @@ public class ReplicaPressureTest extends CQLTester
 
         assertThat(value.length).isLessThanOrEqualTo(ReplicaPressure.MAX_BYTES);
         ReplicaPressure kept = ReplicaPressure.deserialize(value, partitioner(table));
-        // 37 bytes an item with its length, after 2 bytes of version and count: the most that fit
-        assertThat(kept.size()).isEqualTo((ReplicaPressure.MAX_BYTES - 2) / 37);
+        // 38 bytes an item with its length, after 2 bytes of version and count: the most that fit
+        assertThat(kept.size()).isEqualTo((ReplicaPressure.MAX_BYTES - 2) / 38);
         List<Integer> percents = new ArrayList<>();
         for (int i = 0; i < kept.size(); i++)
             percents.add(kept.pressure(i).percent);
@@ -451,6 +454,28 @@ public class ReplicaPressureTest extends CQLTester
             full.add(table, new Index.ReportedPressure(SLICE, i), "test");
         assertThat(ReplicaPressure.deserialize(full.serialize(), partitioner(table)).size()).isEqualTo(kept.size());
         assertThat(ReplicaPressure.droppedItems()).isEqualTo(dropped + items - kept.size());
+    }
+
+    @Test
+    public void valueKeepsTheSlicesThatAreNotServedFirst() throws Throwable
+    {
+        createTableWithIndex(PressureIndex.class);
+        TableMetadata table = getCurrentColumnFamilyStore().metadata();
+        ReplicaPressure pressure = new ReplicaPressure();
+        for (int i = 0; i < 100; i++)
+            pressure.add(table, new Index.ReportedPressure(SLICE, 100 + i), "test");
+        for (int percent : new int[]{ 0, 1 })
+            pressure.add(table, new Index.ReportedPressure(SLICE, percent, false, false), "test");
+
+        ReplicaPressure kept = ReplicaPressure.deserialize(pressure.serialize(), partitioner(table));
+
+        assertThat(kept.size()).isLessThan(100);
+        for (int i = 0; i < kept.size(); i++)
+        {
+            assertThat(kept.pressure(i).servesReads).isEqualTo(i >= 2);
+            // then the highest percents
+            assertThat(kept.pressure(i).percent).isEqualTo(i < 2 ? 1 - i : 201 - i);
+        }
     }
 
     @Test
@@ -529,7 +554,7 @@ public class ReplicaPressureTest extends CQLTester
     }
 
     /** @return the fields of an item of {@link #SLICE}, without its length */
-    private static byte[] item(TableId table, int percent, boolean refuse) throws IOException
+    private static byte[] item(TableId table, int percent, boolean refuse, boolean serves) throws IOException
     {
         try (DataOutputBuffer out = new DataOutputBuffer())
         {
@@ -541,6 +566,7 @@ public class ReplicaPressureTest extends CQLTester
             }
             out.writeUnsignedVInt32(percent);
             out.writeBoolean(refuse);
+            out.writeBoolean(serves);
             return out.toByteArray();
         }
     }

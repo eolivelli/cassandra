@@ -1048,7 +1048,8 @@ public interface Index
      * index; the other indexes are not affected.
      *
      * @param update the update that was applied
-     * @return the pressure on the slice of the update, or {@code null} if it is too low to be reported
+     * @return the pressure on the slice of the update, or {@code null} if it is too low to be reported and the index
+     * serves the slice
      */
     @Nullable
     default ReportedPressure reportedPressure(PartitionUpdate update)
@@ -1800,6 +1801,12 @@ public interface Index
          */
         public final boolean refuseForThisReplica;
 
+        /**
+         * Whether the replica answers the queries of the index for the slice. False while its index lacks rows of the
+         * slice and answers for others, which the status of the index does not tell.
+         */
+        public final boolean servesReads;
+
         public ReportedPressure(Range<Token> slice, int percent)
         {
             this(slice, percent, false);
@@ -1807,9 +1814,15 @@ public interface Index
 
         public ReportedPressure(Range<Token> slice, int percent, boolean refuseForThisReplica)
         {
+            this(slice, percent, refuseForThisReplica, true);
+        }
+
+        public ReportedPressure(Range<Token> slice, int percent, boolean refuseForThisReplica, boolean servesReads)
+        {
             this.slice = slice;
             this.percent = percent;
             this.refuseForThisReplica = refuseForThisReplica;
+            this.servesReads = servesReads;
         }
     }
 
