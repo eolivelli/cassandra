@@ -65,6 +65,7 @@ import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.EmptyIterators;
 import org.apache.cassandra.db.MessageParams;
 import org.apache.cassandra.db.MultiRangeReadCommand;
 import org.apache.cassandra.db.PartitionPosition;
@@ -82,6 +83,7 @@ import org.apache.cassandra.db.filter.OptimizerOptions;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
@@ -1337,6 +1339,42 @@ public class IndexReadsTest extends CQLTester
             .containsExactly(start + "INDEX_OVERLOADED, TIMEOUT");
         assertThat(warningsOf(plan, failure(RequestFailureReason.READ_TOO_MANY_TOMBSTONES,
                                             RequestFailureReason.TIMEOUT))).isNull();
+    }
+
+    /** Another replica has answered that it has not indexed all its rows, but there is no answer that can miss some. */
+    @Test
+    public void testWarningOfAFailedReadWithAnIncompleteReplica() throws Exception
+    {
+        IndexReadResult incomplete = new IndexReadResult(null, List.of(),
+                                                         List.of(new Range<>(new LongToken(3), new LongToken(4))), 0);
+        PartitionRangeReadCommand command = command("{}");
+        String name = index.getIndexMetadata().name;
+        long answers = index.reads().metrics().incompleteAnswers.getCount();
+        for (RequestFailureReason reason : List.of(RequestFailureReason.INDEX_NOT_AVAILABLE,
+                                                   RequestFailureReason.TIMEOUT,
+                                                   RequestFailureReason.INDEX_RESULT_TOO_LARGE))
+        {
+            Index.QueryPlan plan = reads.queryPlanFor(command.rowFilter(), false);
+            ClientWarn.instance.captureWarnings();
+            try
+            {
+                try (PartitionIterator ignored = plan.postProcessor(command).apply(EmptyIterators.partition()))
+                {
+                    plan.onReadResult(SortReplicasTest.endpoint(2), incomplete);
+                    plan.invalidRequest(failure(reason));
+                }
+                List<String> warnings = ClientWarn.instance.getWarnings();
+                if (reason == RequestFailureReason.INDEX_NOT_AVAILABLE)
+                    assertThat(warnings).containsExactly("The read of the JSON index " + name + " failed: " + reason);
+                else
+                    assertThat(warnings).as(reason.name()).isNull();
+            }
+            finally
+            {
+                ClientWarn.instance.resetWarnings();
+            }
+        }
+        assertThat(index.reads().metrics().incompleteAnswers.getCount()).isEqualTo(answers);
     }
 
     /** @param reasons of as many replicas */

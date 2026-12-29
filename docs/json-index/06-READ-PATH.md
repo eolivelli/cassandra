@@ -1113,7 +1113,8 @@ The coordinator gives the warning once, for a filter, `SELECT count(*)`, a sort 
 `INDEX_NOT_AVAILABLE`, `INDEX_BUILD_IN_PROGRESS`, `INDEX_OVERLOADED` or `INDEX_RANGE_INCOMPLETE`. It has the names of
 all the reasons, those of other causes such as `TIMEOUT` included, each once and in alphabetical order. The text is a
 contract ([section 5.2](03-CQL.md)). There is none when the read times out, nor for `INDEX_RESULT_TOO_LARGE`, which has
-an error of its own.
+an error of its own. The failure comes without the warning that an answer can miss rows, but for a `SELECT count(*)` that
+gave it for a page it had read before the one that failed.
 
 The text of the error on the wire names the reason of each replica too, in both versions. **The Java driver 4 gives an
 application neither**: its `ReadFailureException` has a text of its own, and the `ExecutionInfo` of a request that failed

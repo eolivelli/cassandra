@@ -72,7 +72,10 @@ final class JsonQueryPlan implements Index.QueryPlan
     private volatile JsonExpression parsed;
     /** Whether a replica reported an incomplete range: the threads that receive the answers set it. */
     private volatile boolean hasIncomplete;
-    /** Whether the client was warned: the plan is the one of all the pages that an aggregation reads. */
+    /**
+     * Whether the client has the warning of the read, that its answer can miss rows or that it failed: the plan is the
+     * one of all the pages that an aggregation reads.
+     */
     private boolean isWarned;
 
     /**
@@ -268,6 +271,8 @@ final class JsonQueryPlan implements Index.QueryPlan
     @Nullable
     public InvalidRequestException invalidRequest(ReadFailureException failure)
     {
+        // there is no answer that can miss rows
+        isWarned = true;
         InvalidRequestException refused = ExpensiveQuery.refused(expression, failure);
         if (refused == null)
             FailureWarning.warn(expression, failure);

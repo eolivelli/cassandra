@@ -716,10 +716,19 @@ public class SortedQueryTest extends CQLTester
         FakeSearches searches = new FakeSearches();
         searches.answers.add(changed);
         searches.answer(null);
-        searches.execute();
+        ClientWarn.instance.captureWarnings();
+        try
+        {
+            searches.execute();
+            assertThat(ClientWarn.instance.getWarnings()).isNull();
+        }
+        finally
+        {
+            ClientWarn.instance.resetWarnings();
+        }
         assertThat(searches.requests).hasSize(2);
 
-        // the ring does not change during the second one
+        // the ring does not change during the second one, whose failure is the only one that the client is told of
         FakeSearches failing = new FakeSearches();
         failing.answers.add(changed);
         failing.answers.add(reply -> reply.failure(RequestFailureReason.INDEX_NOT_AVAILABLE));
