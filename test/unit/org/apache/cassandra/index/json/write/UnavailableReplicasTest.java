@@ -74,13 +74,19 @@ public class UnavailableReplicasTest extends CQLTester
             StorageService.instance.getTokenMetadata().updateNormalToken(new LongToken(i), replicas[i]);
             setAlive(replicas[i], true);
         }
-        String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = " +
-                                         "{'class': 'SimpleStrategy', 'replication_factor': 3}");
+        create(3);
+    }
+
+    private Keyspace create(int replicationFactor) throws Throwable
+    {
+        String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', " +
+                                         "'replication_factor': " + replicationFactor + '}');
         String table = createTable(keyspace, "CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         executeFormattedQuery("CREATE CUSTOM INDEX ON " + keyspace + '.' + table + " (doc) USING 'JsonIndex'");
         ColumnFamilyStore store = Keyspace.open(keyspace).getColumnFamilyStore(table);
         index = (JsonIndex) store.indexManager.listIndexes().iterator().next();
         key = store.metadata().partitioner.decorateKey(Int32Type.instance.decompose(1));
+        return store.keyspace;
     }
 
     @After
@@ -181,19 +187,37 @@ public class UnavailableReplicasTest extends CQLTester
         admit();
     }
 
-    /** Replicas that build the slice of the key again count for nothing alone, whatever their pressure. */
+    /**
+     * Replicas that are to build the slice of the key again count for nothing alone while they are under the mark, and
+     * by their pressure over it: they build only once it falls.
+     */
     @Test
     public void testHealingAlone()
     {
         report(replicas[2], MARK - 1, false);
-        for (int healing = 0; healing < 2; healing++)
-        {
-            for (int percent : new int[]{ 0, 100 })
-            {
-                reportHealing(replicas[healing], percent, false, sliceOfTheKey());
-                admit();
-            }
-        }
+        reportHealing(replicas[0], 100, false, sliceOfTheKey());
+        admit();
+        reportHealing(replicas[0], 0, false, sliceOfTheKey());
+        reportHealing(replicas[1], MARK - 1, false, sliceOfTheKey());
+        admit();
+        reportHealing(replicas[1], MARK, false, sliceOfTheKey());
+        assertRefused();
+        reportHealing(replicas[0], 100, false, sliceOfTheKey());
+        assertRefused();
+        for (int healed = 0; healed < 2; healed++)
+            reportHealing(replicas[healed], 0, false, sliceOfTheKey());
+        admit();
+    }
+
+    @Test
+    public void testOnlyReplicaHealing() throws Throwable
+    {
+        InetAddressAndPort only = create(1).getReplicationStrategy().getNaturalReplicasForToken(key.getToken()).get(0)
+                                           .endpoint();
+        reportHealing(only, MARK - 1, false, sliceOfTheKey());
+        admit();
+        reportHealing(only, MARK, false, sliceOfTheKey());
+        assertRefused();
     }
 
     @Test
@@ -216,7 +240,7 @@ public class UnavailableReplicasTest extends CQLTester
         admit();
     }
 
-    /** Its own room is no reason to refuse the writes that the others can take. */
+    /** It is listened to until it has room, as one that serves the slice. */
     @Test
     public void testHealingWithLittleRoom()
     {
@@ -224,6 +248,10 @@ public class UnavailableReplicasTest extends CQLTester
         assertThatThrownBy(this::admit).isInstanceOf(OverloadedException.class)
                                        .hasMessageContaining("has little room left");
         reportHealing(replicas[0], 80, true, sliceOfTheKey());
+        assertThatThrownBy(this::admit).isInstanceOf(OverloadedException.class)
+                                       .hasMessageContaining("has little room left");
+        report(replicas[0], 80, false);
+        reportHealing(replicas[0], 80, false, sliceOfTheKey());
         admit();
     }
 

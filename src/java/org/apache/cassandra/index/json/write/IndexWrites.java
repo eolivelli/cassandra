@@ -145,8 +145,8 @@ public final class IndexWrites
      * are at or over {@code admission_high_mark}, those that are down, whose index has failed or whose shard of the key
      * misses writes that it dropped included once one is: this node, when it is one of them, by its own shard; another
      * replica by what it reported last, for {@code admission_pressure_ttl}. One replica is enough when it asks for it,
-     * as it has little room left, unless it is one of those included. Nothing is persisted on any replica then, and
-     * nothing is hinted. Nothing is refused when {@code json_index.skip_validation} is true.
+     * as it has little room left, unless it is down or its index has failed. Nothing is persisted on any replica then,
+     * and nothing is hinted. Nothing is refused when {@code json_index.skip_validation} is true.
      *
      * @see Index#admitWrite(DecoratedKey, ClientState)
      */
@@ -208,7 +208,7 @@ public final class IndexWrites
     /**
      * @return how the replicas of the key in the datacenter of this node are overloaded, null when they are not: one
      * has little room left, or {@link #isOverloaded(int, int, int)}, where a replica that is down, whose index has
-     * failed or whose shard misses writes counts apart, every other by its pressure
+     * failed or which is under the mark and whose shard misses writes counts apart, every other by its pressure
      */
     @Nullable
     private String overload(DecoratedKey key, String keyspace, int highMark)
@@ -242,18 +242,18 @@ public final class IndexWrites
         if (over.isEmpty())
             return null;
         String name = view.get().metadata().name;
-        Predicate<InetAddressAndPort> isUnavailable = replica -> {
-            if (!FailureDetector.instance.isAlive(replica) ||
-                IndexStatusManager.instance.getIndexStatus(replica, keyspace, name) == Index.Status.BUILD_FAILED)
-                return true;
-            return own != null && replica.equals(FBUtilities.getBroadcastAddressAndPort())
-                   ? own.missesWrites()
-                   : pressures.isHealing(replica, key.getToken(), now, ttl);
-        };
-        if (count(withoutRoom, isUnavailable) < withoutRoom.size())
+        Predicate<InetAddressAndPort> isDownOrFailed = replica ->
+            !FailureDetector.instance.isAlive(replica) ||
+            IndexStatusManager.instance.getIndexStatus(replica, keyspace, name) == Index.Status.BUILD_FAILED;
+        Predicate<InetAddressAndPort> isHealing = replica ->
+            own != null && replica.equals(FBUtilities.getBroadcastAddressAndPort())
+            ? own.missesWrites()
+            : pressures.isHealing(replica, key.getToken(), now, ttl);
+        if (count(withoutRoom, isDownOrFailed) < withoutRoom.size())
             return "has little room left for more writes on a replica of the key";
-        int unavailable = count(over, isUnavailable);
-        return isOverloaded(over.size() - unavailable, unavailable + count(under, isUnavailable),
+        int unavailable = count(over, isDownOrFailed);
+        // one that is over the mark and misses writes builds them only once fewer writes come
+        return isOverloaded(over.size() - unavailable, unavailable + count(under, isDownOrFailed.or(isHealing)),
                             over.size() + under.size())
                ? "is overloaded, has failed or is down on more than half of the replicas of the key in the datacenter"
                : null;
@@ -274,10 +274,11 @@ public final class IndexWrites
      * Decides which replicas count as overloaded. One that is down, whose index has failed or whose shard misses writes
      * that it dropped serves no query of the key, so the others must be kept from failing too: it counts once another
      * is over the mark, and never alone, or the writes would be refused until it is back. That an index is being built
-     * otherwise counts for nothing.
+     * otherwise counts for nothing. One whose shard misses writes and is over the mark counts as the others over it: it
+     * builds their rows only once its pressure falls.
      *
      * @param overMark the other replicas, with a pressure at or over the mark
-     * @param unavailable the replicas that serve no query of the key
+     * @param unavailable the replicas that serve no query of the key, but those counted in the first ones
      * @param replicas all the replicas of the key in the datacenter
      * @return whether more than half of the replicas count
      */

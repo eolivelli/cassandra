@@ -404,12 +404,18 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
             // the third one drops some too, with the writes that a coordinator without its figure lets pass
             setTtl(cluster, "1ms");
             setPressure(cluster, 3, OVER_THE_CEILING);
-            Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions().until(() -> {
-                insert(cluster, 1, nextKey, ALL);
-                return true;
-            });
-            accepted.add(nextKey++);
+            awaitAdmission(cluster, 1);
             awaitHealing(cluster, 3);
+            setPressure(cluster, 2, OVER_THE_MARK);
+            awaitAdmission(cluster, 1);
+            setTtl(cluster, "1h");
+            // they build nothing before fewer writes come
+            for (int i = 0; i < 3; i++)
+                assertRefused(cluster, 1);
+            setTtl(cluster, "1ms");
+            setPressure(cluster, 2, 0);
+            setPressure(cluster, 3, 0);
+            awaitAdmission(cluster, 1);
             setTtl(cluster, "1h");
             for (int i = 0; i < 3; i++)
                 write(cluster, 1);
@@ -440,6 +446,8 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
     {
         try (Cluster cluster = start(Cluster.build(3), "v2", "{'class': 'SimpleStrategy', 'replication_factor': 3}"))
         {
+            // the writes are refused while two replicas are over the mark, but for those of one round trip each time
+            setTtl(cluster, "20ms");
             AtomicBoolean isStopped = new AtomicBoolean();
             AtomicInteger written = new AtomicInteger();
             CompletableFuture<Void> load = CompletableFuture.runAsync(() -> writeUntil(cluster, isStopped, written));
@@ -496,15 +504,38 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
     {
         for (int key = 0; !isStopped.get(); key++)
         {
-            cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.docs (k, doc) VALUES (?, '{\"a\": 0}')"),
-                                           ALL, key);
+            writeOnceAdmitted(cluster, isStopped, "INSERT INTO %s.docs (k, doc) VALUES (?, '{\"a\": 0}')", key);
             int changed = key / 2;
             if (changed % 3 == 1)
-                cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.docs (k, doc) VALUES (?, '{\"a\": 1}')"),
-                                               ALL, changed);
+                writeOnceAdmitted(cluster, isStopped, "INSERT INTO %s.docs (k, doc) VALUES (?, '{\"a\": 1}')",
+                                  changed);
             else if (changed % 3 == 2)
-                cluster.coordinator(1).execute(withKeyspace("DELETE FROM %s.docs WHERE k = ?"), ALL, changed);
+                writeOnceAdmitted(cluster, isStopped, "DELETE FROM %s.docs WHERE k = ?", changed);
             written.incrementAndGet();
+        }
+    }
+
+    /** Tries again, as a client does, a write that is refused as one replica heals and another is over the mark. */
+    private static void writeOnceAdmitted(Cluster cluster, AtomicBoolean isStopped, String query, int key)
+    {
+        // the node logs each refusal, and the output of the test is kept on the heap
+        Awaitility.await().atMost(2, TimeUnit.MINUTES).pollDelay(0, TimeUnit.MILLISECONDS)
+                  .pollInterval(5, TimeUnit.MILLISECONDS)
+                  .until(() -> isStopped.get() || isAdmitted(cluster, query, key));
+    }
+
+    private static boolean isAdmitted(Cluster cluster, String query, int key)
+    {
+        try
+        {
+            cluster.coordinator(1).execute(withKeyspace(query), ALL, key);
+            return true;
+        }
+        catch (RuntimeException e)
+        {
+            if (!String.valueOf(e.getMessage()).contains(REFUSED))
+                throw e;
+            return false;
         }
     }
 
@@ -690,8 +721,8 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
 
     /**
      * The replicas of a remote datacenter do not count, though they are the most: over their ceiling they drop
-     * writes, and under the mark they do not make up for the one here. The only replica here does not count once it has
-     * dropped some.
+     * writes, and under the mark they do not make up for the one here. The only replica here counts by its
+     * pressure, also once it has dropped some.
      */
     @Test
     public void testOtherDatacenter() throws Exception
@@ -727,6 +758,8 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
             // the writes of another datacenter are not refused for the replica here
             write(cluster, 2);
             awaitHealing(cluster, 1);
+            assertRefused(cluster, 1);
+            setPressure(cluster, 1, 0);
             write(cluster, 1);
             assertBaseTableIsComplete(cluster);
         }

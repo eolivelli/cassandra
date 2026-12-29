@@ -261,6 +261,18 @@ public class IndexWritesQueuesTest extends CQLTester
         assertThat(pressure.refuseForThisReplica).isTrue();
         opened.queues.setSpaceFloor(59);
         assertThat(index.reportedPressure(update).refuseForThisReplica).isFalse();
+        assertThat(index.reportedPressure(update).servesReads).isTrue();
+
+        // one that dropped a write says so at any pressure
+        opened.queues.setSpaceFloor(0);
+        opened.queue.setPressureFloor(0);
+        assertThat(index.reportedPressure(update)).isNull();
+        Memtable memtable = table.getTracker().getView().getCurrentMemtable();
+        opened.queue.gap(opened.queues.epochOf(memtable));
+        prepare(index, table, WriteOptions.DEFAULT, WriteOrigin.LOCAL).indexer(memtable).completed(true);
+        pressure = index.reportedPressure(update);
+        assertThat(pressure.percent).isLessThan(60);
+        assertThat(pressure.servesReads).isFalse();
     }
 
     private static PreparedEntry prepare(JsonIndex index, ColumnFamilyStore table, WriteOptions options,

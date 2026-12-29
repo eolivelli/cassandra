@@ -353,15 +353,18 @@ never creates a hint.
     sees it at the write, **or that does not serve the slice of the key**, as its shard dropped writes that are not
     built yet (section 6.5), answers no query of the key, so the others must be kept from failing too: it counts as
     overloaded, but only once another replica is over the mark. Alone it never closes admission, or the writes would be
-    refused until its rows are built or the node is back. What it reported before counts for nothing. A replica tells
-    that it does not serve a slice with each answer to a write of the slice, whatever its pressure; for its other slices
-    it counts by its pressure.
+    refused until its rows are built or the node is back. What one that failed or is down reported before counts for
+    nothing. A replica tells that it does not serve a slice with each answer to a write of the slice, whatever its
+    pressure; for its other slices it counts by its pressure.
+  - **A replica that does not serve the slice and is over the mark** counts by its pressure, as one that serves it: it
+    builds the rows only once its pressure falls (section 6.5), so the writes are refused no longer than that lasts, and
+    accepting them would make it drop more.
   - **An index that is being built** otherwise does not count for that. Its replica counts by its pressure, as any
     other. The same holds for one whose reads an operator has disabled (`disable_reads`, section 8.2), which reports the
     same: it takes every write and serves again later, so the switch changes no admission.
   - With RF 3, and the replicas in the order that suits:
 
-    | Failed, down or not serving the slice | Over the mark | Under it | Writes |
+    | Failed, down, or not serving the slice and under the mark | Over the mark, serving the slice or not | Under it | Writes |
     | :--- | :--- | :--- | :--- |
     | 0 | 1 | 2 | accepted |
     | 0 | 2 | 1 | refused |
@@ -370,20 +373,20 @@ never creates a hint.
     | 2 | 0 | 1 | accepted |
     | 2 | 1 | 0 | refused |
 
-    With RF 1 a write is refused by the pressure of the only replica, and never once its index has failed. With RF 2 one
-    replica over the mark is not more than half, so the writes go on; one failed or down and the other over it refuse.
-    So while a node is stopped, for a rolling restart too, the writes are refused as soon as one replica more is over
-    the mark.
+    So two replicas that do not serve the slice and are over the mark refuse the writes until one is under it. With RF 1
+    a write is refused by the pressure of the only replica, also while it does not serve the slice, and never once its
+    index has failed. With RF 2 one replica over the mark is not more than half, so the writes go on; one failed or
+    down and the other over it refuse. So while a node is stopped, for a rolling restart too, the writes are refused as
+    soon as one replica more is over the mark.
 - **One replica with little room left**. A replica whose table holds 80% of what it can hold in `queue_space` asks for
   the refusal of its writes, whatever the other replicas are: a write that finds no room is dropped, and its slice is
   refused until it is built. It asks until the table is back under `admission_high_mark`, and **for 30 seconds at
   most**; after that the replica counts by its pressure as above, and it asks again only once the table has been under
   the mark. So a replica that stays full does not hold up the writes, and falls behind alone as below, but one that
   empties its queue each time slows the writes down to about its own speed. A coordinator does not listen to a replica
-  that is down, whose index has failed or that does not serve the slice. The answers carry the request for the token
-  slices written, and the space is one for all the shards of the table on the node, so all its slices ask in the end.
-  The two numbers are constants, in `SpaceAdmission`; with a mark over 80% the mark is the limit.
-  `AdmissionClosedForSpace` is the time that it lasted.
+  that is down or whose index has failed. The answers carry the request for the token slices written, and the space is
+  one for all the shards of the table on the node, so all its slices ask in the end. The two numbers are constants, in
+  `SpaceAdmission`; with a mark over 80% the mark is the limit. `AdmissionClosedForSpace` is the time that it lasted.
 - **A minority falls behind alone.** One slow replica of three, or an overloaded remote datacenter, does not close
   admission. **What it costs**: the slow replica queues up to its ceiling, then drops writes, and refuses the queries of
   the slices of the shards that did, until it has built their rows again: it does that by itself once it is no longer
@@ -399,8 +402,9 @@ never creates a hint.
     1,970 writes per second and refused 57 to 58 of 100. Up to two replicas had their writes refused for the room of
     their table alone, for 4 to 123 seconds in all. Without that rule one of the three nodes failed in some of the runs,
     for want of room;
-  - with one node cut to 1 CPU after a minute, the index of that node failed half a minute later, at the ceiling, and
-    the two others dropped nothing. The counts stayed exact at `LOCAL_QUORUM`, and failed at `ALL`;
+  - with one node cut to 1 CPU after a minute, that node dropped writes half a minute later, at the ceiling, and the two
+    others dropped nothing. This was measured when an index failed for a dropped write, before the node built such rows
+    by itself (section 6.5). The counts stayed exact at `LOCAL_QUORUM`, and failed at `ALL`;
   - with one node stopped after a minute and started again three minutes later, run twice: no node dropped a write, and
     55 to 56 of 100 were refused while it was down, 57 to 60 before and after. **Until its hints had arrived,
     `json_index_count` was short by the rows written while it was down** when that node answered it, as it asks one

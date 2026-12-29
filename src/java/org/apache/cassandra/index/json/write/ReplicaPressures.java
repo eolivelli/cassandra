@@ -28,8 +28,9 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 
 /**
  * The last pressure that each replica of a table has reported to this node for each token slice, in its answers to
- * writes. A replica reports only a pressure over its mark, so a figure is forgotten once it is older than a time that
- * the caller gives: no figure means no pressure.
+ * writes. A replica reports a pressure over its mark, and at any pressure a slice that its index does not serve; so a
+ * figure is forgotten once it is older than a time that the caller gives: no figure means no pressure, and an index
+ * that serves the slice.
  * <p>
  * Times are in nanoseconds, of one clock of the caller. Thread-safe, without a lock.
  */
