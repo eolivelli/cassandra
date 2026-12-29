@@ -257,8 +257,7 @@ seconds by default. It follows the setting. It is time that has really passed si
 monotonic clock, looked at when the next one is queued. A **pause of the whole process**, such as a very long garbage
 collection or a frozen machine, does not count: the time between two ticks of the pool, one a second, counts for 2
 seconds at the most. Over the ceiling, the new write is dropped with a gap; `EntriesDroppedOverCeiling` counts these,
-and the reason of the failed index gives their number. *This rule is to be confirmed by the owner: the one accepted
-before has the same ceiling, on the estimated time to apply what the shard holds.*
+and the reason of the failed index gives their number.
 
 - **One ceiling for all of them**: client writes, whichever node or datacenter coordinates them, Paxos commits, hints,
   the batchlog, read repair and refresh entries. A gap drops every write of its memtable, so a lower ceiling for some,
@@ -369,16 +368,15 @@ never creates a hint.
     replica over the mark is not more than half, so the writes go on; one failed or down and the other over it refuse.
     So while a node is stopped, for a rolling restart too, the writes are refused as soon as one replica more is over
     the mark.
-- **One replica with little room left** (a proposal, to be confirmed by the owner). A replica whose table holds 80% of
-  what it can hold in `queue_space` asks for the refusal of its writes, whatever the other replicas are: a write that
-  finds no room is dropped, and its index fails. It asks until the table is back under `admission_high_mark`, and **for
-  30 seconds at most**; after that the replica counts by its pressure as above, and it asks again only once the table
-  has been under the mark. So a replica that stays full does not hold up the writes, and falls behind alone as below,
-  but one that empties its queue each time slows the writes down to about its own speed. A coordinator does not listen
-  to a replica that is down or whose index has failed. The answers carry the request for the token slices written, and
-  the space is one for all the shards of the table on the node, so all its slices ask in the end. The two numbers are
-  constants, in `SpaceAdmission`; with a mark over 80% the mark is the limit. `AdmissionClosedForSpace` is the time that
-  it lasted.
+- **One replica with little room left**. A replica whose table holds 80% of what it can hold in `queue_space` asks for
+  the refusal of its writes, whatever the other replicas are: a write that finds no room is dropped, and its index
+  fails. It asks until the table is back under `admission_high_mark`, and **for 30 seconds at most**; after that the
+  replica counts by its pressure as above, and it asks again only once the table has been under the mark. So a replica
+  that stays full does not hold up the writes, and falls behind alone as below, but one that empties its queue each time
+  slows the writes down to about its own speed. A coordinator does not listen to a replica that is down or whose index
+  has failed. The answers carry the request for the token slices written, and the space is one for all the shards of the
+  table on the node, so all its slices ask in the end. The two numbers are constants, in `SpaceAdmission`; with a mark
+  over 80% the mark is the limit. `AdmissionClosedForSpace` is the time that it lasted.
 - **A minority falls behind alone.** One slow replica of three, or an overloaded remote datacenter, does not close
   admission. **What it costs**: the slow replica queues up to its ceiling, then drops writes, and its index fails: it
   refuses its queries until `nodetool rebuild_index` has built its whole table again, which is to be run once it is no
@@ -386,23 +384,26 @@ never creates a hint.
   may fail or stop**: with two gone, index queries fail at `LOCAL_QUORUM` too. From then on the writes are refused as
   soon as one of the two is over the mark. Its base table stays complete, and nothing is hinted. **With RF 2 one slow
   replica is enough**: once its index has failed, index queries fail at `LOCAL_QUORUM`, which needs both.
-- **Limit: under a load that saturates the nodes, one healthy replica can fail, for want of room in `queue_space`.** One
-  replica over the mark does not close admission, so its queue goes on growing. Measured with RF 3, on three nodes of 4
-  CPUs and a heap of 3 GB each, so 96 MiB of `queue_space`, on one machine that other work kept busy, documents of 4 KB,
-  64 clients at `LOCAL_QUORUM`, 10 minutes for each run:
-  - with three equal nodes, run twice: nothing was dropped in one run, with a queue at 98% of its space at the most; in
-    the other the index of one node failed after 2 minutes. With clients that start over 30 seconds one failed too,
-    after 3 minutes;
-  - with one node cut to 1 CPU after a minute, the index of that node failed 5 seconds later, for want of room, and the
-    two others dropped nothing.
+- **Measured under a load that saturates the nodes**, with RF 3, on three nodes of 4 CPUs and a heap of 3 GB each, so 96
+  MiB of `queue_space`, on one machine that other work kept busy, documents of 4 KB, 64 clients at `LOCAL_QUORUM`, 10
+  minutes for each run:
+  - with three equal nodes, run three times: no node dropped a write, and the counts were exact. The nodes took 1,920 to
+    1,970 writes per second and refused 57 to 58 of 100. Up to two replicas had their writes refused for the room of
+    their table alone, for 4 to 123 seconds in all. Without that rule one of the three nodes failed in some of the runs,
+    for want of room;
+  - with one node cut to 1 CPU after a minute, the index of that node failed half a minute later, at the ceiling, and
+    the two others dropped nothing. The counts stayed exact at `LOCAL_QUORUM`, and failed at `ALL`;
+  - with one node stopped after a minute and started again three minutes later, run twice: no node dropped a write, and
+    55 to 56 of 100 were refused while it was down, 57 to 60 before and after. **Until its hints had arrived,
+    `json_index_count` was short by the rows written while it was down** when that node answered it, as it asks one
+    replica only ([section 10.5](06-READ-PATH.md)). Once they had, the node counted every accepted write alone. The
+    hints of the three minutes took half an hour, with `hinted_handoff_throttle` at three times its default for most of
+    it.
 
-  No healthy replica dropped a write for the ceiling: the space of these nodes holds less than 25 seconds of such
-  documents, and `RefreshLag` was 13 to 16 seconds when it was full. A second replica never failed: once one has, the
-  writes are refused as soon as one of the two others is over the mark. Index queries went on at `LOCAL_QUORUM`, with
-  exact counts and every acknowledged write, and failed at `ALL`. About 55 writes of 100 were refused, and 5 to 20 of
-  100 queries with `"refresh": "wait_for"` failed, as the writes before them were not visible after
-  `refresh_max_interval_ms`. A client is to keep its rate under the one at which `WritesRefusedByCoordinator` grows for
-  long; a larger `queue_space` gives a replica that is behind for a while more time.
+  Of the queries with `"refresh": "wait_for"`, 5 to 21 of 100 failed in each run, as the writes before them were not
+  visible after `refresh_max_interval_ms`. A client is to keep its rate under the one at which
+  `WritesRefusedByCoordinator` grows for long; a larger `queue_space` gives a replica that is behind for a while more
+  time.
 - **A coordinator of another datacenter** counts the replicas of its own only. It never refuses a write for the
   replicas here, which take it up to their ceiling as any other: a datacenter that receives its load from another one
   is not protected by admission.
