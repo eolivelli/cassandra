@@ -40,6 +40,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.FBUtilities;
 
@@ -64,8 +65,10 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
     private static final List<LongConsumer> listeners = new CopyOnWriteArrayList<>();
 
     /**
-     * @param listener gets the creation time, in milliseconds since the epoch, of each hint that this node is a replica
-     * for, before the hint is applied
+     * Adds a listener of the hints that this node is a replica for. It runs before the hint is applied, on the thread
+     * that applies it, so it must be fast and must not block. The hint is applied also when it throws.
+     *
+     * @param listener gets the creation time of each hint, in milliseconds since the epoch
      */
     public static void addListener(LongConsumer listener)
     {
@@ -163,9 +166,24 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
             // coordinated from and so may well be another datacenter; Mutation.without preserves it across
             // the truncation filtering Hint.applyFuture does.
             hint.mutation.withOrigin(WriteOrigin.fromMessage(message));
-            for (LongConsumer listener : listeners)
-                listener.accept(hint.creationTime);
+            tellListeners(hint.creationTime);
             hint.applyFuture().addCallback(o -> respond(message), e -> logger.debug("Failed to apply hint", e));
+        }
+    }
+
+    private static void tellListeners(long creationTime)
+    {
+        for (LongConsumer listener : listeners)
+        {
+            try
+            {
+                listener.accept(creationTime);
+            }
+            catch (Throwable t)
+            {
+                JVMStabilityInspector.inspectThrowable(t);
+                noSpamLogger.getStatement("A listener of the received hints failed", 1, TimeUnit.MINUTES).error(t);
+            }
         }
     }
 

@@ -20,6 +20,9 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.LongConsumer;
 
 import org.junit.After;
@@ -29,11 +32,14 @@ import org.junit.Test;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RowUpdateBuilder;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.Schema;
+import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 
@@ -77,6 +83,56 @@ public class HintVerbHandlerTest
         // stored for another node
         HintVerbHandler.instance.doVerb(hint(UUID.randomUUID(), creationTime));
         assertThat(told).hasSize(1);
+    }
+
+    @Test
+    public void listenerIsNotToldOfTheHintsThatThisNodeDoesNotApply() throws IOException
+    {
+        MessagingService.instance().outboundSink.add((message, to) -> false);
+        HintVerbHandler.addListener(listener);
+        UUID local = StorageService.instance.getLocalHostUUID();
+        // of a table that was dropped
+        HintVerbHandler.instance.doVerb(Message.out(Verb.HINT_REQ, new HintMessage(local, TableId.generate())));
+        // of a token that another node owns now
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort other = InetAddressAndPort.getByName("127.0.0.6");
+        Message<HintMessage> hint = hint(local, 1000);
+        try
+        {
+            ring.updateNormalToken(hint.payload.hint.mutation.key().getToken(), other);
+            ring.updateHostId(UUID.randomUUID(), other);
+            HintVerbHandler.instance.doVerb(hint);
+        }
+        finally
+        {
+            ring.removeEndpoint(other);
+        }
+        assertThat(told).isEmpty();
+    }
+
+    @Test
+    public void hintIsAppliedWhenAListenerThrows() throws Exception
+    {
+        BlockingQueue<Message<?>> sent = new LinkedBlockingQueue<>();
+        MessagingService.instance().outboundSink.add((message, to) -> {
+            sent.add(message);
+            return false;
+        });
+        LongConsumer failing = creationTime -> {
+            throw new IllegalStateException("test");
+        };
+        HintVerbHandler.addListener(failing);
+        HintVerbHandler.addListener(listener);
+        try
+        {
+            HintVerbHandler.instance.doVerb(hint(StorageService.instance.getLocalHostUUID(), 1000));
+        }
+        finally
+        {
+            HintVerbHandler.removeListener(failing);
+        }
+        assertThat(told).hasSize(1);
+        assertThat(sent.poll(1, TimeUnit.MINUTES).verb()).isEqualTo(Verb.HINT_RSP);
     }
 
     private static Message<HintMessage> hint(UUID hostId, long creationTime)
