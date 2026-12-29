@@ -17,6 +17,9 @@
 package org.apache.cassandra.index.json.status;
 
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.AfterClass;
@@ -26,13 +29,19 @@ import org.junit.Test;
 import org.awaitility.Awaitility;
 
 import org.apache.cassandra.distributed.Cluster;
+import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.index.json.fault.Fault;
+import org.apache.cassandra.index.json.fault.FaultPointInjector;
+import org.apache.cassandra.index.json.fault.FaultPoints;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
+import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -42,6 +51,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class JsonIndexAdminTest extends TestBaseImpl
 {
     private static final String TABLE = KEYSPACE + ".docs";
+    private static final String FILTER = "SELECT k FROM " + TABLE +
+                                         " WHERE expr(docs_index, '{\"filter\": {\"a\": 1}}')";
+    private static final String COUNT = "SELECT json_index_count(doc) FROM " + TABLE +
+                                        " WHERE expr(docs_index, '{\"filter\": {\"a\": 1}}')";
+    private static final String SORT = "SELECT k FROM " + TABLE + " WHERE expr(docs_index, '{\"sort\": {\"a\": 1}}') " +
+                                       "LIMIT 5";
+    private static final String KEY = "SELECT k FROM " + TABLE + " WHERE k = 1 AND " +
+                                      "expr(docs_index, '{\"filter\": {\"a\": 1}}')";
+
+    /** Before the query is listed among those that run, and after, on the node with this number. */
+    private static final String FILTER_STARTS = "filter starts on ";
+    private static final String FILTER_RUNS = "filter runs on ";
+    private static final String SEARCH_STARTS = "sort or count starts on ";
+    private static final String SEARCH_RUNS = "sort or count runs on ";
+
     private static final String IN = "SELECT k FROM " + TABLE + " WHERE expr(docs_index, " +
                                      "'{\"filter\": {\"a\": {\"$in\": [1, 2, 3]}}}')";
 
@@ -51,16 +75,30 @@ public class JsonIndexAdminTest extends TestBaseImpl
     public static void startCluster() throws Throwable
     {
         cluster = init(Cluster.build(2)
+                              .withDynamicPortAllocation(true)
+                              .withInstanceInitializer(JsonIndexAdminTest::addFaultPoints)
                               .withConfig(config -> config.with(NETWORK, GOSSIP)
                                                           .set("storage_compatibility_mode", "NONE")
                                                           .set("json_index", Map.of("allow_create", true,
                                                                                     "max_in_values", 5)))
                               .start());
-        cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, doc text)");
-        cluster.schemaChange("CREATE CUSTOM INDEX docs_index ON " + TABLE + " (doc) USING 'JsonIndex'");
+        cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, doc text) " +
+                             "WITH speculative_retry = 'NEVER'");
+        cluster.schemaChange("CREATE CUSTOM INDEX docs_index ON " + TABLE + " (doc) USING 'JsonIndex' " +
+                             "WITH OPTIONS = {'sort_paths': 'a'}");
         cluster.coordinator(1).execute("INSERT INTO " + TABLE + " (k, doc) VALUES (1, '{\"a\": 1}')", ALL);
         awaitRow(1);
         awaitRow(2);
+    }
+
+    private static void addFaultPoints(ClassLoader loader, int node)
+    {
+        String read = "org.apache.cassandra.index.json.read.";
+        FaultPointInjector.of(read + "JsonSearcher").before("search", FILTER_STARTS + node).install(loader);
+        FaultPointInjector.of(read + "JsonSearcher$Matches").before("readIfMatches", FILTER_RUNS + node)
+                          .install(loader);
+        FaultPointInjector.of(read + "ReplicaSearch").before("addParts", SEARCH_STARTS + node)
+                          .before("isStarting", SEARCH_RUNS + node).install(loader);
     }
 
     @AfterClass
@@ -122,11 +160,65 @@ public class JsonIndexAdminTest extends TestBaseImpl
         awaitRow(1);
 
         run(2, "disable_reads");
-        assertThatThrownBy(() -> query(2)).hasStackTraceContaining("INDEX_BUILD_IN_PROGRESS");
-        assertThatThrownBy(() -> query(1)).hasStackTraceContaining("INDEX_BUILD_IN_PROGRESS");
+        for (int coordinator = 1; coordinator <= 2; coordinator++)
+        {
+            int node = coordinator;
+            assertThatThrownBy(() -> query(node)).hasStackTraceContaining("INDEX_BUILD_IN_PROGRESS");
+            // it reads the row without the index
+            assertThat(cluster.coordinator(node).execute(KEY, ONE)).hasNumberOfRows(1);
+        }
         run(2, "enable_reads");
         run(1, "enable_reads", TABLE);
         awaitRow(1);
         awaitRow(2);
+    }
+
+    /** A query that runs when the reads are disabled gets its answer from another replica. */
+    @Test
+    public void testDisabledReadsEndTheQueriesThatRun() throws Throwable
+    {
+        assertAnsweredByTheOtherReplica(FILTER, ONE, FILTER_RUNS);
+        assertAnsweredByTheOtherReplica(COUNT, ONE, SEARCH_RUNS);
+        assertAnsweredByTheOtherReplica(SORT, QUORUM, SEARCH_RUNS);
+    }
+
+    /** So does one that has found the index queryable, and is not among those that run yet. */
+    @Test
+    public void testDisabledReadsRefuseTheQueriesThatStart() throws Throwable
+    {
+        assertAnsweredByTheOtherReplica(FILTER, ONE, FILTER_STARTS);
+        assertAnsweredByTheOtherReplica(COUNT, ONE, SEARCH_STARTS);
+        assertAnsweredByTheOtherReplica(SORT, QUORUM, SEARCH_STARTS);
+    }
+
+    /**
+     * Holds the query at the point of the first node, which coordinates it and searches its own index, and disables the
+     * reads of that node meanwhile.
+     */
+    private static void assertAnsweredByTheOtherReplica(String query, ConsistencyLevel level, String point)
+    throws Throwable
+    {
+        Object[][] expected = { { query.equals(COUNT) ? (Object) 1L : (Object) 1 } };
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions().untilAsserted(
+            () -> assertRows(cluster.coordinator(1).execute(query, level), expected));
+        ExecutorService client = Executors.newSingleThreadExecutor();
+        try (Fault onOther = FaultPoints.delay(point + 2, 0))
+        {
+            Future<Object[][]> result;
+            try (Fault onFirst = FaultPoints.stop(point + 1))
+            {
+                result = client.submit(() -> cluster.coordinator(1).execute(query, level));
+                onFirst.awaitHit();
+                run(1, "disable_reads", TABLE);
+                assertThat(onOther.hits()).isZero();
+            }
+            assertRows(result.get(1, TimeUnit.MINUTES), expected);
+            assertThat(onOther.hits()).isPositive();
+        }
+        finally
+        {
+            client.shutdown();
+            run(1, "enable_reads", TABLE);
+        }
     }
 }
