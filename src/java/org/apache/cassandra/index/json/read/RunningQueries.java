@@ -20,6 +20,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -40,7 +41,7 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
  * The queries of the JSON indexes that run on this node: one entry from the start of a search to its end, with what
  * an operator sees of it. Ending the queries of a table makes each of them stop at its next question of the stop
  * signal and fail with {@code INDEX_NOT_AVAILABLE}, so that the coordinator can ask another replica; queries that
- * start afterwards are not affected.
+ * start afterwards are not affected, unless the table is {@link #refuse refused}.
  */
 public final class RunningQueries
 {
@@ -50,6 +51,8 @@ public final class RunningQueries
                                                                                           .logged_expression_max_bytes);
 
     private final Set<Query> queries = ConcurrentHashMap.newKeySet();
+    /** Why the queries of a table are refused, by its id. */
+    private final Map<TableId, String> refused = new ConcurrentHashMap<>();
     private final LongSupplier clock;
     private final IntSupplier maxExpressionBytes;
 
@@ -72,12 +75,18 @@ public final class RunningQueries
     /**
      * @param text of the expression, which is cut to the bytes that the settings allow
      * @return the entry of the query, which the caller closes when the query ends
+     * @throws RuntimeException the failure of a read that the index cannot serve, while the table is refused
      */
     Query register(TableMetadata table, String kind, ByteBuffer text)
     {
         Query query = new Query(table, kind, cut(text, maxExpressionBytes.getAsInt()), clock.getAsLong());
         queries.add(query);
-        return query;
+        // after the entry is there: either this finds the refusal, or the refusal finds the entry
+        String refusal = refused.get(table.id);
+        if (refusal == null)
+            return query;
+        query.close();
+        throw IndexReads.unavailable(table, refusal);
     }
 
     /**
@@ -86,6 +95,23 @@ public final class RunningQueries
     public List<Query> running()
     {
         return new ArrayList<>(queries);
+    }
+
+    /**
+     * Refuses new queries of the table until {@link #accept}, then ends those that run.
+     *
+     * @param reason why, in the error of each query
+     */
+    public void refuse(TableId table, String reason)
+    {
+        refused.put(table, reason);
+        end(table, reason);
+    }
+
+    /** Ends the refusal of the queries of the table, if any. */
+    public void accept(TableId table)
+    {
+        refused.remove(table);
     }
 
     /**

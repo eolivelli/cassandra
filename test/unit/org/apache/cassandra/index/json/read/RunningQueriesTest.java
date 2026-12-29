@@ -25,9 +25,11 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.schema.TableMetadata;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class RunningQueriesTest
 {
@@ -103,5 +105,28 @@ public class RunningQueriesTest
         b.close();
         assertThat(queries.running()).isEmpty();
         assertThat(queries.end(first.id, "none")).isZero();
+    }
+
+    @Test
+    public void testRefusedTable()
+    {
+        RunningQueries queries = new RunningQueries(() -> 0, () -> 4);
+        RunningQueries.Query a = queries.register(first, "filter", utf8("{}"));
+        RunningQueries.Query b = queries.register(second, "filter", utf8("{}"));
+        queries.refuse(first.id, "disabled");
+        assertThat(a.endedBecause()).isEqualTo("disabled");
+        assertThat(b.endedBecause()).isNull();
+        // the tables of this test are not in the schema
+        assertThatThrownBy(() -> queries.register(first, "filter", utf8("{}")))
+        .isInstanceOf(TableNotFoundException.class);
+        assertThat(queries.running()).containsExactlyInAnyOrder(a, b);
+        queries.register(second, "filter", utf8("{}")).close();
+        a.close();
+
+        queries.accept(first.id);
+        a = queries.register(first, "filter", utf8("{}"));
+        assertThat(a.endedBecause()).isNull();
+        a.close();
+        b.close();
     }
 }

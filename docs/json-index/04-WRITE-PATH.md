@@ -1492,8 +1492,8 @@ What happens in the base table without telling the index:
 | Command | Effect |
 | :--- | :--- |
 | `status [<table>]` | per table and shard: state, size, queue delay, pressure, gaps, suspended purge, paused builds; what is pending, by report level, with the oldest age. **Built so far**: for each index what `json_index_status` has for this node, the token ranges that are not indexed or incomplete, 100 of each at most, and the causes with the time of the oldest |
-| `disable [<table>] [--drop-data]`, `enable [<table>]` | the **kill switch**, below. `json_index.disabled_on_startup` does the same for the whole node |
-| `disable_reads [<table>]`, `enable_reads [<table>]` | keeps indexing, stops serving: ends the running searches on this node and refuses new ones |
+| `disable [<table>] [--drop-data]`, `enable [<table>]` | the **kill switch**, below; not built yet. `json_index.disabled_on_startup` does the same for the whole node |
+| `disable_reads [<table>]`, `enable_reads [<table>]` | keeps indexing, stops serving: refuses new searches on this node, then ends the running ones. The node reports its index as `failed`, with this reason, so the coordinators ask other replicas, and one that is over the pressure mark counts with it when they refuse writes ([section 6.3](04-WRITE-PATH.md)). Recorded in the journal, so a restart keeps it. A truncate and a rebuild keep it too; an index that is created again serves. `enable_reads` fails, and changes nothing, when the journal cannot record it |
 | `rebuild <table> [<start token> <end token>]` | rebuilds the shards of the range, one after the other, each beside the one it replaces: the index keeps serving ([section 9.1](05-BUILDS-LIFECYCLE.md)) |
 | `pause [<table>]`, `resume [<table>]` | the builds, splits and relocations of this node. A pause is recorded in the journal of each table it covers and survives a restart; `status` shows it |
 | `builds [<table>]` | generation builds across the cluster ([section 9.4](05-BUILDS-LIFECYCLE.md)) |

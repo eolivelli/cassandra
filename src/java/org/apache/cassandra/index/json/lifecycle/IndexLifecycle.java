@@ -50,6 +50,10 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.builds.TableBuilds;
+import org.apache.cassandra.index.json.journal.Journal;
+import org.apache.cassandra.index.json.journal.JournalRecord;
+import org.apache.cassandra.index.json.journal.JournalState;
+import org.apache.cassandra.index.json.journal.Settings;
 import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
 import org.apache.cassandra.index.json.read.IndexReads;
 import org.apache.cassandra.index.json.read.RunningQueries;
@@ -118,6 +122,9 @@ public final class IndexLifecycle
 
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
+    private static final String READS_DISABLED = "its reads are disabled on this node by nodetool json_index " +
+                                                 "disable_reads";
+
     /** How often the opening looks at the writes that started before the shards opened. */
     private static final long WRITE_POLL_MILLIS = 10;
 
@@ -174,6 +181,10 @@ public final class IndexLifecycle
     /** Why the shards miss documents, until they are emptied. Guarded by this. */
     @Nullable
     private String shardsFailure;
+    /** Whether the open shards refuse the reads because an operator disabled them. Guarded by this. */
+    private boolean readsDisabled;
+    /** Held while a switch of the reads is recorded, which can wait for a disk. Taken before the lock of this. */
+    private final Object readsSwitchLock = new Object();
     /** The role of the index at the end of its last initialization, null before. Guarded by this. */
     @Nullable
     private IndexView.Role initializedRole;
@@ -530,6 +541,9 @@ public final class IndexLifecycle
             missesWrites(opened);
             return false;
         }
+        // before a read can find the shards
+        if (settingsOf(opened).areReadsDisabled())
+            refuseReads();
         // subscribed before the check, so that an sstable is seen by one of them
         shards = opened;
         // the schema may have changed since the shards started to open
@@ -1012,6 +1026,103 @@ public final class IndexLifecycle
     }
 
     /**
+     * Refuses the reads of the index on this node, then ends those that run. The writes are indexed as before. In force
+     * at once, also when it cannot be recorded.
+     *
+     * @return whether it is recorded, and so survives a restart of the node
+     * @throws IllegalStateException when no shard is open
+     */
+    public boolean disableReads()
+    {
+        synchronized (readsSwitchLock)
+        {
+            LiveShards open;
+            synchronized (this)
+            {
+                open = requireShards();
+                refuseReads();
+                reportStatus();
+            }
+            try
+            {
+                return recordReadsDisabled(open, true) == Journal.SwitchResult.DURABLE;
+            }
+            catch (RuntimeException e)
+            {
+                logger.warn("That the reads of JSON index {} on {} are disabled is not recorded",
+                            view.metadata().name, table.metadata(), e);
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Serves the reads of the index again.
+     *
+     * @throws IllegalStateException when no shard is open, or when it cannot be recorded: the reads stay disabled then
+     */
+    public void enableReads()
+    {
+        synchronized (readsSwitchLock)
+        {
+            LiveShards open;
+            synchronized (this)
+            {
+                open = requireShards();
+            }
+            if (settingsOf(open).areReadsDisabled()
+                && recordReadsDisabled(open, false) != Journal.SwitchResult.DURABLE)
+                throw new IllegalStateException("The journal of the index " + view.metadata().name + " cannot record " +
+                                                "it: the reads stay disabled");
+            synchronized (this)
+            {
+                // those that are open next go by their own journal
+                if (shards != open)
+                    return;
+                acceptReads();
+                reportStatus();
+            }
+        }
+    }
+
+    /** Guarded by this. */
+    private LiveShards requireShards()
+    {
+        LiveShards open = shards;
+        if (open == null)
+            throw new IllegalStateException("The index " + view.metadata().name + " has no open shard on this node, " +
+                                            "and serves no read");
+        return open;
+    }
+
+    /** Guarded by {@link #readsSwitchLock}. */
+    private static Journal.SwitchResult recordReadsDisabled(LiveShards open, boolean areDisabled)
+    {
+        Settings now = settingsOf(open);
+        return open.journal().journal().writeSwitch(new JournalRecord.SettingsChange(
+            new Settings(now.isDisabled(), areDisabled, now.areBuildsPaused(), now.overrides(), now.formatWritten())));
+    }
+
+    private static Settings settingsOf(LiveShards open)
+    {
+        return open.journal().journal().read(JournalState::settings);
+    }
+
+    /** Guarded by this. */
+    private void refuseReads()
+    {
+        readsDisabled = true;
+        RunningQueries.node().refuse(table.metadata().id, READS_DISABLED);
+    }
+
+    /** Guarded by this. */
+    private void acceptReads()
+    {
+        readsDisabled = false;
+        RunningQueries.node().accept(table.metadata().id);
+    }
+
+    /**
      * @return the open shards, null when none is open
      */
     @Nullable
@@ -1091,6 +1202,7 @@ public final class IndexLifecycle
         voids++;
         shards = null;
         covered = false;
+        acceptReads();
         reportStatus();
         return open;
     }
@@ -1286,6 +1398,8 @@ public final class IndexLifecycle
         LiveShards open = shards;
         if (failure == null && open != null)
             failure = open.journalFailure();
+        if (failure == null && readsDisabled)
+            failure = READS_DISABLED;
         if (failure != null)
             status.failed(failure);
         else if (covered && current.handlesDocuments() && shards != null)

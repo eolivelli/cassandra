@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Function;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -36,6 +37,7 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.journal.PendingEntry;
+import org.apache.cassandra.index.json.lifecycle.IndexLifecycle;
 import org.apache.cassandra.index.json.lifecycle.LiveShards;
 import org.apache.cassandra.index.json.read.UnbuiltTokens;
 import org.apache.cassandra.schema.Schema;
@@ -66,7 +68,8 @@ public final class JsonIndexOperations implements JsonIndexOperationsMBean
         List<Map<String, String>> indexes = new ArrayList<>();
         for (ColumnFamilyStore store : tables(table))
         {
-            LiveShards shards = shardsOf(store);
+            IndexLifecycle documents = documentIndex(store);
+            LiveShards shards = documents == null ? null : documents.shards();
             for (Map<String, Object> columns : IndexStatusTable.indexes(store))
             {
                 Map<String, String> index = new LinkedHashMap<>();
@@ -155,15 +158,15 @@ public final class JsonIndexOperations implements JsonIndexOperationsMBean
     }
 
     /**
-     * @return the open shards of the document index of the table, null when none is open
+     * @return that of the document index of the table, null when it has none
      */
     @Nullable
-    private static LiveShards shardsOf(ColumnFamilyStore table)
+    private static IndexLifecycle documentIndex(ColumnFamilyStore table)
     {
         for (Index index : table.indexManager.listIndexes())
         {
             if (index instanceof JsonIndex && ((JsonIndex) index).lifecycle().view().handlesDocuments())
-                return ((JsonIndex) index).lifecycle().shards();
+                return ((JsonIndex) index).lifecycle();
         }
         return null;
     }
@@ -214,6 +217,53 @@ public final class JsonIndexOperations implements JsonIndexOperationsMBean
         if (!hasJsonIndex(table))
             throw new IllegalArgumentException("The table " + name + " has no JSON index");
         return table;
+    }
+
+    @Override
+    public List<String> disableReads(@Nullable String table)
+    {
+        return onIndexes(table, index -> index.disableReads()
+                                         ? "reads disabled"
+                                         : "reads disabled until the node stops: the journal of the index cannot " +
+                                           "record it, so a restart enables them again");
+    }
+
+    @Override
+    public List<String> enableReads(@Nullable String table)
+    {
+        return onIndexes(table, index -> {
+            index.enableReads();
+            return "reads enabled";
+        });
+    }
+
+    /**
+     * @param operation on the document index of a table, which tells what it did
+     */
+    private static List<String> onIndexes(@Nullable String name, Function<IndexLifecycle, String> operation)
+    {
+        List<String> results = new ArrayList<>();
+        boolean hasFailed = false;
+        for (ColumnFamilyStore table : tables(name))
+        {
+            String result;
+            try
+            {
+                IndexLifecycle index = documentIndex(table);
+                if (index == null)
+                    throw new IllegalStateException("it has no document index");
+                result = operation.apply(index);
+            }
+            catch (RuntimeException e)
+            {
+                hasFailed = true;
+                result = "failed: " + e.getMessage();
+            }
+            results.add(table.getKeyspaceName() + '.' + table.name + ": " + result);
+        }
+        if (hasFailed)
+            throw new IllegalStateException(String.join("\n", results));
+        return results;
     }
 
     @Override

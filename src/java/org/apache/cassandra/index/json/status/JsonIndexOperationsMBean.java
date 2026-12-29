@@ -36,6 +36,21 @@ public interface JsonIndexOperationsMBean
     List<Map<String, String>> status(@Nullable String table);
 
     /**
+     * Refuses the index queries of the table on this node, then ends those that run: the coordinators ask other
+     * replicas. The writes are indexed as before.
+     *
+     * @param table null for every table with a JSON index
+     * @return what was done, a line for each table
+     * @throws IllegalStateException when it failed for a table, with these lines: it was done for the others
+     */
+    List<String> disableReads(@Nullable String table);
+
+    /**
+     * Ends {@link #disableReads}, with the same parameter, result and failure.
+     */
+    List<String> enableReads(@Nullable String table);
+
+    /**
      * @param setting null for all of them
      * @return for each setting of {@code json_index} in {@code cassandra.yaml} its {@code setting}, {@code value},
      * {@code origin} ({@code default}, {@code yaml} or {@code runtime}), {@code start_value} and {@code change}
