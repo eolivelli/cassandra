@@ -95,6 +95,7 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.GossiperMBean;
 import org.apache.cassandra.hints.HintsService;
 import org.apache.cassandra.hints.HintsServiceMBean;
+import org.apache.cassandra.index.json.status.JsonIndexOperationsMBean;
 import org.apache.cassandra.index.sai.metrics.IndexGroupMetrics;
 import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
 import org.apache.cassandra.index.sai.metrics.TableStateMetrics;
@@ -176,6 +177,7 @@ public class NodeProbe implements AutoCloseable
     protected PermissionsCacheMBean pcProxy;
     protected RolesCacheMBean rcProxy;
     protected GuardrailsMBean grProxy;
+    protected JsonIndexOperationsMBean jsonIndexProxy;
     protected Output output;
     private boolean failed;
 
@@ -317,6 +319,9 @@ public class NodeProbe implements AutoCloseable
 
             name = new ObjectName(Guardrails.MBEAN_NAME);
             grProxy = JMX.newMBeanProxy(mbeanServerConn, name, GuardrailsMBean.class);
+
+            name = new ObjectName(JsonIndexOperationsMBean.MBEAN_NAME);
+            jsonIndexProxy = JMX.newMBeanProxy(mbeanServerConn, name, JsonIndexOperationsMBean.class);
         }
         catch (MalformedObjectNameException e)
         {
@@ -2562,6 +2567,11 @@ public class NodeProbe implements AutoCloseable
     public GuardrailsMBean getGuardrailsMBean()
     {
         return grProxy;
+    }
+
+    public JsonIndexOperationsMBean getJsonIndexProxy()
+    {
+        return jsonIndexProxy;
     }
 }
 

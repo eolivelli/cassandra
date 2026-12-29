@@ -150,6 +150,7 @@ import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.hints.Hint;
 import org.apache.cassandra.hints.HintsService;
 import org.apache.cassandra.index.IndexStatusManager;
+import org.apache.cassandra.index.json.status.JsonIndexOperations;
 import org.apache.cassandra.io.sstable.IScrubber;
 import org.apache.cassandra.io.sstable.IVerifier;
 import org.apache.cassandra.io.sstable.SSTableLoader;
@@ -554,6 +555,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     {
         MBeanWrapper.instance.registerMBean(this, jmxObjectName);
         MBeanWrapper.instance.registerMBean(StreamManager.instance, StreamManager.OBJECT_NAME);
+        MBeanWrapper.instance.registerMBean(JsonIndexOperations.instance, JsonIndexOperations.MBEAN_NAME);
     }
 
     public void registerDaemon(CassandraDaemon daemon)

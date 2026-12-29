@@ -308,6 +308,13 @@ public class NodeTool
                .withCommand(RepairAdmin.SummarizePendingCmd.class)
                .withCommand(RepairAdmin.SummarizeRepairedCmd.class);
 
+        builder.withGroup("json_index")
+               .withDescription("Show and change the JSON indexes on this node")
+               .withDefaultCommand(JsonIndexAdmin.StatusCmd.class)
+               .withCommand(JsonIndexAdmin.StatusCmd.class)
+               .withCommand(JsonIndexAdmin.GetCmd.class)
+               .withCommand(JsonIndexAdmin.SetCmd.class);
+
         return builder;
     }
 

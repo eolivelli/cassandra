@@ -35,6 +35,7 @@ import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.gms.FailureDetectorMBean;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.hints.HintsService;
+import org.apache.cassandra.index.json.status.JsonIndexOperations;
 import org.apache.cassandra.locator.DynamicEndpointSnitchMBean;
 import org.apache.cassandra.locator.EndpointSnitchInfo;
 import org.apache.cassandra.locator.EndpointSnitchInfoMBean;
@@ -84,6 +85,7 @@ public class InternalNodeProbe extends NodeProbe
         gossProxy = Gossiper.instance;
         bmProxy = BatchlogManager.instance;
         arsProxy = ActiveRepairService.instance();
+        jsonIndexProxy = JsonIndexOperations.instance;
         memProxy = ManagementFactory.getMemoryMXBean();
         runtimeProxy = ManagementFactory.getRuntimeMXBean();
     }
