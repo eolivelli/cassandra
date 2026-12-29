@@ -434,6 +434,12 @@ public class JsonIndex implements Index
     // writes
 
     @Override
+    public void admitWrite(DecoratedKey key, ClientState state)
+    {
+        writes.admitWrite(key);
+    }
+
+    @Override
     public void validate(PartitionUpdate update, ClientState state)
     {
         writes.validate(update, state);

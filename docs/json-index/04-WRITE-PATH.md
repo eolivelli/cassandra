@@ -309,13 +309,14 @@ never creates a hint.
 
 | Write | Shard under pressure |
 | :--- | :--- |
-| Client write, **on its coordinator**, in `Index.validate` | refused with `OverloadedException` when **more than half of the key's replicas in the coordinator's datacenter** are at or above `admission_high_mark` (default 60%), or when one of them has little room left (below): nothing is persisted on any replica, nothing is hinted, the client backs off |
+| Client write, **on its coordinator**, in `Index.admitWrite` | refused with `OverloadedException` when **more than half of the key's replicas in the coordinator's datacenter** are at or above `admission_high_mark` (default 60%), or when one of them has little room left (below): nothing is persisted on any replica, nothing is hinted, the client backs off |
 | Commit log replay (`FOR_COMMITLOG_REPLAY`) | waits for space while the shard makes progress: nothing else uses the mutation stage then. It waits too while the shard is full by the time it needs, so what a flush finds queued fits in its wait; only the merge backlog drops an entry that has its room, whatever the ceiling of the live writes. The writes of a table get their space in the order in which they asked, so small ones do not hold up a large one for ever. When a directory the shard needs is stalled (below), or when the shard has applied nothing for `flush_wait_timeout`, measured per shard and not per entry, the entry is dropped and marks a gap, as for any other write: a stuck index disk does not stop the node from starting. Another shard of the table that is stuck gets a gap for the epochs it holds, which gives its space to the writes of the healthy shards |
 | Every other write that reaches a replica: client writes, hints, batchlog, read repair, Paxos commits, streams through the write path | applied, and never waits. Without room, or over the ceiling (above), the entry is dropped and the shard has a **gap** (section 6.5) |
 
-- **When it is tested.** A statement or a batch calls `Index.validate` before its first message, a logged batch before
-  its batchlog write. An LWT calls it inside the Paxos round, after the prepare and the read and **before the
-  proposal**: nothing was proposed, the refusal costs that round, and the next round supersedes the ballot left behind.
+- **When it is tested.** A statement or a batch calls `Index.admitWrite` before its first message, a logged batch before
+  its batchlog write. An LWT calls it once, **before its Paxos round**, whether or not its condition would hold: a
+  refusal costs no round and does not disturb the other writers of the partition. Only its documents are checked, by
+  `Index.validate`, inside the round: after the prepare and the read, before the proposal.
 - **Reported pressure.** A replica whose shard is at or above `admission_high_mark` adds to its response the table, the
   token slice of the shard and the pressure, as an entry of the message's custom parameters, which older nodes skip
   ([section 13](10-PROJECT.md), C9). Every response to a client write carries it, those of Paxos commits included: a
@@ -1531,7 +1532,7 @@ What happens in the base table without telling the index:
 | Hook | Disabled |
 | :--- | :--- |
 | `Index.validate` on the coordinator: document checks | **still on**. It decides which documents the cluster accepts, for all the replicas. It has a switch of its own (below) |
-| `Index.validate`: refusal under pressure | the node's own shards report none; refusal on the pressure **reported by other replicas** stays on, or the writes this node coordinates would overload them |
+| `Index.admitWrite`: refusal under pressure | the node's own shards report none; refusal on the pressure **reported by other replicas** stays on, or the writes this node coordinates would overload them |
 | `prepareWrite`, `indexerFor`, completion | nothing: no reservation, no entry, no lock |
 | Flush task | returns at once |
 | Lifecycle hook of flush, compaction and streams | **on**, with a bounded wait: it keeps the record of sstables up to date, so that `enable` knows what to build. Every flush records a gap for every range. After its first failure it only writes to memory |
@@ -1569,7 +1570,7 @@ What happens in the base table without telling the index:
   `disable`: `skip_validation` (default false) is a runtime setting of the node, changed with `nodetool json_index set
   skip_validation true`, or in the yaml for a node that validation stops from working at startup; until that command is
   built the yaml and a restart are the only way ([section 20](09-OPERATIONS.md)). After a restart the yaml value is
-  back. `Index.validate` then returns at once for every table with a JSON index:
+  back. `Index.admitWrite` and `Index.validate` then return at once for every table with a JSON index:
   - it acts on the writes **this node coordinates**: set it on every coordinator, and back to false on every one;
   - the cluster accepts documents that are not valid or are over a limit, for good: turning validation on again does not
     find them. A row whose JSON is not valid matches no filter; one over a limit is indexed in part and checked on the

@@ -36,12 +36,9 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.StorageService;
-import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
-import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
@@ -114,8 +111,7 @@ public class UnavailableReplicasTest extends CQLTester
 
     private void validate()
     {
-        index.writes().validate(update, ClientState.forInternalCalls(),
-                                Clock.Global.nanoTime() + MINUTES.toNanos(1));
+        index.writes().admitWrite(update.partitionKey());
     }
 
     private void assertRefused()

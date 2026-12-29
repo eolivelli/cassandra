@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.Test;
 
@@ -38,6 +39,7 @@ import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.StorageMetrics;
+import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 import org.awaitility.Awaitility;
@@ -446,12 +448,21 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
         checkLwts("v2");
     }
 
-    /** A table that only LWTs write has the figures of the answers to their commits. */
+    /**
+     * A table that only LWTs write has the figures of the answers to their commits. A refused one starts no Paxos
+     * round.
+     */
     private void checkLwts(String variant) throws Exception
     {
         try (Cluster cluster = start(Cluster.build(3), variant, "{'class': 'SimpleStrategy', 'replication_factor': 2}"))
         {
             List<Integer> keys = keysOfTheOthers(cluster);
+            AtomicInteger rounds = new AtomicInteger();
+            cluster.filters().verbs(Verb.PAXOS_PREPARE_REQ.id, Verb.PAXOS2_PREPARE_REQ.id)
+                   .messagesMatching((from, to, message) -> {
+                       rounds.incrementAndGet();
+                       return false;
+                   }).drop();
             setTtl(cluster, "1h");
             for (int node = 1; node <= 3; node++)
                 setPressure(cluster, node, OVER_THE_MARK);
@@ -460,12 +471,19 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
             {
                 int first = keys.remove(0);
                 insertIfAbsent(cluster, coordinator, first);
+                assertThat(rounds.getAndSet(0)).isPositive();
+                int refusing = coordinator;
+                // refused though its condition does not hold
+                assertThatThrownBy(() -> insertIfAbsent(cluster, refusing, first)).hasMessageContaining(REFUSED);
                 for (int key : List.of(keys.remove(0), keys.remove(0)))
                 {
-                    int refusing = coordinator;
                     assertThatThrownBy(() -> insertIfAbsent(cluster, refusing, key)).hasMessageContaining(REFUSED);
+                    assertThatThrownBy(() -> updateInBatch(cluster, refusing, key)).hasMessageContaining(REFUSED);
+                    assertThat(rounds.get()).isZero();
                     assertThat(cluster.coordinator(3).execute(withKeyspace("SELECT k FROM %s.docs WHERE k = ?"),
                                                               ConsistencyLevel.SERIAL, key)).isEmpty();
+                    // of the read
+                    rounds.set(0);
                 }
             }
             assertNoHint(cluster);
@@ -477,6 +495,15 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
         Object[][] rows = cluster.coordinator(coordinator).execute(
             withKeyspace("INSERT INTO %s.docs (k, doc) VALUES (?, '{\"a\": 1}') IF NOT EXISTS"), QUORUM, key);
         assertThat(rows[0][0]).isEqualTo(true);
+    }
+
+    private static void updateInBatch(Cluster cluster, int coordinator, int key)
+    {
+        cluster.coordinator(coordinator).execute(
+            withKeyspace("BEGIN BATCH " +
+                         "INSERT INTO %1$s.docs (k, doc) VALUES (?, '{\"a\": 1}') IF NOT EXISTS; " +
+                         "UPDATE %1$s.docs SET doc = '{\"a\": 2}' WHERE k = ?; " +
+                         "APPLY BATCH"), QUORUM, key, key);
     }
 
     /**

@@ -144,11 +144,35 @@ public final class IndexWrites
      * are at or over {@code admission_high_mark}, those that are down or whose index has failed included once one is:
      * this node, when it is one of them, by the pressure of its own shard; another replica by the last one it reported,
      * for {@code admission_pressure_ttl}. One replica is enough when it asks for it, as it has little room left, unless
-     * it is down or its index has failed. Nothing is persisted on any replica then, and nothing is hinted.
-     * <p>
-     * Then rejects a document that is not valid JSON, is over a limit of the index or breaks one of its rules. Before
-     * it parses a document it takes a permit for the heap of the parse from the space of the validation, and waits for
-     * it at most until the deadline of the request; then it refuses the write as overloaded. A text over
+     * it is down or its index has failed. Nothing is persisted on any replica then, and nothing is hinted. Nothing is
+     * refused when {@code json_index.skip_validation} is true.
+     *
+     * @see Index#admitWrite(DecoratedKey, ClientState)
+     */
+    public void admitWrite(DecoratedKey key)
+    {
+        IndexView current = view.get();
+        if (!checksWrites(current))
+            return;
+
+        int highMark = DatabaseDescriptor.getRawConfig().json_index.admission_high_mark;
+        String overload = overload(key, current.column().ksName, highMark);
+        if (overload != null)
+        {
+            metrics.writesRefused.mark();
+            throw new OverloadedException("The JSON index " + current.metadata().name + ' ' + overload);
+        }
+    }
+
+    private boolean checksWrites(IndexView current)
+    {
+        return !inert && current.handlesDocuments() && !DatabaseDescriptor.getRawConfig().json_index.skip_validation;
+    }
+
+    /**
+     * Rejects a document that is not valid JSON, is over a limit of the index or breaks one of its rules. Before it
+     * parses a document it takes a permit for the heap of the parse from the space of the validation, and waits for it
+     * at most until the deadline of the request; then it refuses the write as overloaded. A text over
      * {@code max_document_bytes} is rejected without a permit. Nothing is checked when
      * {@code json_index.skip_validation} is true.
      *
@@ -158,16 +182,8 @@ public final class IndexWrites
     public void validate(PartitionUpdate update, ClientState state, long deadlineNanos)
     {
         IndexView current = view.get();
-        if (inert || !current.handlesDocuments() || DatabaseDescriptor.getRawConfig().json_index.skip_validation)
+        if (!checksWrites(current))
             return;
-
-        int highMark = DatabaseDescriptor.getRawConfig().json_index.admission_high_mark;
-        String overload = overload(update, highMark);
-        if (overload != null)
-        {
-            metrics.writesRefused.mark();
-            throw new OverloadedException("The JSON index " + current.metadata().name + ' ' + overload);
-        }
 
         for (Row row : update.rows())
         {
@@ -194,10 +210,9 @@ public final class IndexWrites
      * failed counts apart, every other by its pressure
      */
     @Nullable
-    private String overload(PartitionUpdate update, int highMark)
+    private String overload(DecoratedKey key, String keyspace, int highMark)
     {
         TableQueues current = writableQueues();
-        DecoratedKey key = update.partitionKey();
         ShardQueue own = current == null ? null : current.queueOf(key);
         boolean isSelfOver = own != null && own.reportedPressure() >= highMark;
         long now = nanoTime();
@@ -206,7 +221,6 @@ public final class IndexWrites
         if (!isSelfOver && pressures.isEmpty(now, ttl))
             return null;
 
-        String keyspace = update.metadata().keyspace;
         AbstractReplicationStrategy strategy = Keyspace.open(keyspace).getReplicationStrategy();
         List<InetAddressAndPort> over = new ArrayList<>();
         List<InetAddressAndPort> under = new ArrayList<>();
