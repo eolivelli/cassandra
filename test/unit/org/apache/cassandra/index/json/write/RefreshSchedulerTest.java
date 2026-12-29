@@ -545,7 +545,8 @@ public class RefreshSchedulerTest
     private void queueBuild(QueueEntry entry) throws InterruptedException
     {
         ShardQueue queue = fixture.shards.get(0).queue;
-        assertThat(fixture.table.enqueueBuild(queue, entry, queue.startedTruncates(), () -> false)).isTrue();
+        assertThat(fixture.table.enqueueBuild(queue, entry, () -> false, queue.startedTruncates(),
+                                              () -> false)).isTrue();
     }
 
     private static QueueEntry row(int key)

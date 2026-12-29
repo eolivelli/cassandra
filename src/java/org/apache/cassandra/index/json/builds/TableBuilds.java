@@ -92,7 +92,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * built by the next one. It has one scan for each shard, on the threads for builds of the node. The build of the whole
  * table flushes it first, so that the rows of its memtables are in sstables. An sstable added is referenced until it is
  * read, so that a deletion that a compaction purges meanwhile is seen; when the references take too much disk, the
- * whole table is built instead. The scans share the throughput of the compactions of the node.
+ * whole table is built instead. The scans share the throughput of the compactions of the node. The row of a key that
+ * such an sstable has once it left the table is read from the table instead, see {@link ScannedSSTables}.
  * <p>
  * A build ends when its rows, and the base rows read again for them, are visible to the readers of the shards and, when
  * it is recorded for the next start of the node, in a durable commit of each shard. One that fails is tried again
@@ -879,6 +880,8 @@ public final class TableBuilds implements AutoCloseable
         {
             // before the sstables are chosen: a truncate that starts later refuses the rows read from them
             long truncates = shard.startedTruncates();
+            // before them too: a compaction that ends later is seen as one that ran
+            Set<SSTableReader> compacting = table.getTracker().getCompacting();
             Set<SSTableReader> sstables = new HashSet<>();
             for (Added some : added)
             {
@@ -889,7 +892,7 @@ public final class TableBuilds implements AutoCloseable
             {
                 // the build is of the slices of others
                 if (!sstables.isEmpty())
-                    scanShard(shard, settings, sstables, truncates);
+                    scanShard(shard, settings, sstables, Set.of(), compacting, truncates);
                 return;
             }
             // an sstable that is compacted meanwhile stays on disk until the end of the scan
@@ -899,7 +902,7 @@ public final class TableBuilds implements AutoCloseable
                                                           sstable -> slice.intersects(sstable.getBounds()))))
             {
                 sstables.addAll(live.sstables);
-                scanShard(shard, settings, sstables, truncates);
+                scanShard(shard, settings, sstables, new HashSet<>(live.sstables), compacting, truncates);
             }
         }
 
@@ -957,6 +960,8 @@ public final class TableBuilds implements AutoCloseable
         private void scanShard(ShardQueue shard,
                                DocumentSettings settings,
                                Collection<SSTableReader> sstables,
+                               Set<SSTableReader> settled,
+                               Set<SSTableReader> compacting,
                                long truncates)
         throws IOException, InterruptedException
         {
@@ -970,7 +975,9 @@ public final class TableBuilds implements AutoCloseable
                     scanners.add(scanner);
                     bytes += scanner.getLengthInBytes();
                 }
-                Scan scan = new Scan(shard, settings, sstables, scanners, bytes, truncates);
+                ScannedSSTables scanned = new ScannedSSTables(table, queues, new ArrayList<>(sstables), settled,
+                                                              compacting);
+                Scan scan = new Scan(shard, settings, sstables, scanned, scanners, bytes, truncates);
                 synchronized (this)
                 {
                     reading.put(shard, scan);
@@ -994,6 +1001,8 @@ public final class TableBuilds implements AutoCloseable
             /** Those of the documents of the shard before the build started. */
             private final DocumentSettings settings;
             private final Collection<SSTableReader> sstables;
+            private final ScannedSSTables scanned;
+            /** Of the sstables, in their order. */
             private final List<ISSTableScanner> scanners;
             private final long totalBytes;
             private final long truncates;
@@ -1005,6 +1014,7 @@ public final class TableBuilds implements AutoCloseable
             Scan(ShardQueue shard,
                  DocumentSettings settings,
                  Collection<SSTableReader> sstables,
+                 ScannedSSTables scanned,
                  List<ISSTableScanner> scanners,
                  long totalBytes,
                  long truncates)
@@ -1013,6 +1023,7 @@ public final class TableBuilds implements AutoCloseable
                 this.shard = shard;
                 this.settings = settings;
                 this.sstables = sstables;
+                this.scanned = scanned;
                 this.scanners = scanners;
                 this.totalBytes = totalBytes;
                 this.truncates = truncates;
@@ -1087,7 +1098,7 @@ public final class TableBuilds implements AutoCloseable
                     while (cursor.next())
                     {
                         DecoratedKey key = table.decorateKey(ByteBuffer.wrap(cursor.key().array()));
-                        if (!queues.enqueueBuild(shard, QueueEntry.refresh(key, 0), truncates, this::ends))
+                        if (!queues.enqueueBuild(shard, QueueEntry.refresh(key, 0), () -> false, truncates, this::ends))
                             return false;
                         documents++;
                     }
@@ -1104,17 +1115,13 @@ public final class TableBuilds implements AutoCloseable
 
             private boolean queueRows() throws InterruptedException
             {
-                try (UnfilteredPartitionIterator partitions = UnfilteredPartitionIterators.merge(scanners, null))
+                try (UnfilteredPartitionIterator partitions = UnfilteredPartitionIterators.merge(scanners, scanned))
                 {
                     while (partitions.hasNext())
                     {
                         if (ends())
                             return false;
-                        QueueEntry entry;
-                        try (UnfilteredRowIterator partition = partitions.next())
-                        {
-                            entry = QueueEntry.of(PartitionUpdate.fromIterator(partition, filter), column);
-                        }
+                        QueueEntry entry = nextEntry(partitions);
                         long bytes = scannedBytes();
                         progress(bytes, totalBytes);
                         throttle(bytes);
@@ -1122,13 +1129,23 @@ public final class TableBuilds implements AutoCloseable
                             continue;
                         if (rewrites)
                             entry.setRewrites();
-                        if (!queues.enqueueBuild(shard, entry, truncates, this::ends))
+                        if (!queues.enqueueBuild(shard, entry, () -> scanned.mayDiffer(entry), truncates, this::ends))
                             return false;
                         rows.increment();
                         rowsRead.increment();
                     }
                 }
                 return true;
+            }
+
+            /** @return null when the partition has neither a value of the column nor a deletion */
+            @Nullable
+            private QueueEntry nextEntry(UnfilteredPartitionIterator partitions)
+            {
+                try (UnfilteredRowIterator partition = partitions.next())
+                {
+                    return QueueEntry.of(PartitionUpdate.fromIterator(partition, filter), column);
+                }
             }
 
             /**

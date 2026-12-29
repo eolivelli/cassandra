@@ -447,7 +447,7 @@ public final class PlaceholderRefresh implements AutoCloseable
                 for (DecoratedKey key : page)
                 {
                     long since = nanoTime();
-                    if (!queues.enqueueBuild(queue, QueueEntry.refresh(key, 0), truncates,
+                    if (!queues.enqueueBuild(queue, QueueEntry.refresh(key, 0), () -> false, truncates,
                                              () -> ends() || isOver(isAsked, since, started)))
                     {
                         if (!isOver(isAsked, since, started))

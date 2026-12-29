@@ -39,6 +39,7 @@ import org.apache.cassandra.index.json.lifecycle.StatementRules;
 import org.apache.cassandra.index.json.metrics.WriteMetrics;
 import org.apache.cassandra.index.json.shard.ShardRing;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
@@ -532,21 +533,53 @@ public final class TableQueues implements AutoCloseable
      *
      * @param queue of the shard of the key
      * @param entry without an epoch
+     * @param readsRow whether to have the row of the key read from the table instead, asked once there is room, as the
+     * wait for it can be long
      * @param truncates {@link ShardQueue#startedTruncates} of the shard before the sstables were chosen
      * @param stop whether to stop waiting, asked from time to time
      * @return false when the entry is not queued: the wait was stopped, a truncate has started since, or the shard
      * takes no entry
      */
-    public boolean enqueueBuild(ShardQueue queue, QueueEntry entry, long truncates, BooleanSupplier stop)
+    public boolean enqueueBuild(ShardQueue queue,
+                                QueueEntry entry,
+                                BooleanSupplier readsRow,
+                                long truncates,
+                                BooleanSupplier stop)
     throws InterruptedException
     {
         if (!builds.reserve(entry.bytes(), queue::takesBuild, stop))
             return false;
         entry.charge = builds;
-        if (queue.placeBuild(entry, truncates))
-            return true;
-        release(entry);
-        return false;
+        QueueEntry queued = entry;
+        try
+        {
+            if (readsRow.getAsBoolean())
+            {
+                queued = QueueEntry.refresh(entry.key(), 0);
+                // it takes no more than the entry
+                builds.release(entry.bytes() - queued.bytes());
+                entry.charge = null;
+                queued.charge = builds;
+            }
+            if (queue.placeBuild(queued, truncates))
+            {
+                queued = null;
+                return true;
+            }
+            return false;
+        }
+        finally
+        {
+            if (queued != null)
+                release(queued);
+        }
+    }
+
+    /** @return whether a compaction may purge the write from the table: a deletion, or a value that has expired */
+    public boolean mayBePurged(QueueEntry entry)
+    {
+        long nowInSeconds = FBUtilities.nowInSeconds();
+        return VersionRules.mayBePurged(VersionRules.versionOf(entry), nowInSeconds, rows.gcBefore(nowInSeconds));
     }
 
     BaseRows rows()

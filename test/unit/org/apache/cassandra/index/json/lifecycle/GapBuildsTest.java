@@ -44,6 +44,7 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.JsonIndex;
@@ -58,6 +59,7 @@ import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableQueuesAccess;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.streaming.StreamOperation;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Refs;
@@ -485,6 +487,112 @@ public class GapBuildsTest extends CQLTester
         shards.builds().start();
         assertServes();
         assertThat(shards.sstableRecords().referenced()).isEmpty();
+    }
+
+    /** From the next second on, compactions purge the deletions that they read. */
+    private void purgeDeletions() throws Throwable
+    {
+        alterTable("ALTER TABLE %s WITH gc_grace_seconds = 0");
+    }
+
+    private void awaitPurgeable()
+    {
+        long since = FBUtilities.nowInSeconds();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> FBUtilities.nowInSeconds() > since + 1);
+    }
+
+    private void writeOlder(int key, int value) throws Throwable
+    {
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?) USING TIMESTAMP 100", key, "{\"v\":" + value + '}');
+    }
+
+    /** The deletion hides the older value from the scan that reads both, and no longer from the table. */
+    @Test
+    public void testOlderValueWrittenOnceTheDeletionIsPurged() throws Throwable
+    {
+        purgeDeletions();
+        shards.builds().hold();
+        giveGap();
+        for (int number = 0; number < 3; number++)
+            delete(key(lossy, NEW, number));
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !shards.builds().held().isEmpty());
+        awaitPurgeable();
+        compactTable();
+        giveGap();
+        for (int number = 0; number < 3; number++)
+            writeOlder(key(lossy, NEW, number), 3);
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().held().size() == 2);
+        shards.builds().start();
+        assertServes();
+        assertThat(LiveShardsTest.count(index, shards, "{\"v\":3}")).isEqualTo(3);
+    }
+
+    /**
+     * A compaction that ran before the older value came purges the deletion once the scan has read both: it did not
+     * look at the sstable of the value.
+     */
+    @Test
+    public void testDeletionPurgedByACompactionThatRuns() throws Throwable
+    {
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        purgeDeletions();
+        shards.builds().hold();
+        Set<SSTableReader> before = Set.copyOf(table.getLiveSSTables());
+        giveGap();
+        delete(key(lossy, NEW, 0));
+        flush();
+        List<SSTableReader> deletions = new ArrayList<>(table.getLiveSSTables());
+        deletions.removeAll(before);
+        awaitPurgeable();
+        try (LifecycleTransaction compaction = table.getTracker().tryModify(deletions, OperationType.COMPACTION))
+        {
+            assertThat(compaction).isNotNull();
+            giveGap();
+            writeOlder(key(lossy, NEW, 0), 3);
+            flush();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().held().size() == 2);
+            shards.builds().start();
+            awaitServed(shards);
+            // both were read, and the table still has the deletion
+            assertThat(execute("SELECT k FROM %s WHERE k = ?", key(lossy, NEW, 0)).size()).isZero();
+            compaction.obsoleteOriginals();
+            compaction.prepareToCommit();
+            compaction.commit();
+        }
+        assertThat(execute("SELECT k FROM %s WHERE k = ?", key(lossy, NEW, 0)).size()).isEqualTo(1);
+        shards.refreshPlaceholders().get(1, TimeUnit.MINUTES);
+        assertServes();
+        assertThat(LiveShardsTest.count(index, shards, "{\"v\":3}")).isEqualTo(1);
+    }
+
+    /** The table has neither any more when they are built, in whichever order. */
+    @Test
+    public void testDeletionAndOlderValueCompactedBeforeTheirBuilds() throws Throwable
+    {
+        purgeDeletions();
+        for (int number = 0; number < 6; number++)
+        {
+            int key = key(lossy, NEW, number);
+            write(key, 0);
+            flush();
+            awaitApplied();
+            // one build for each sstable
+            lossy.setPressureFloor(ShardQueue.maxBuildPressure());
+            giveGap();
+            delete(key);
+            flush();
+            giveGap();
+            writeOlder(key, 1);
+            flush();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> shards.sstableRecords().referenced().size() >= 2);
+            awaitPurgeable();
+            compactTable();
+            lossy.setPressureFloor(0);
+            assertServes();
+        }
     }
 
     private void compactTable()

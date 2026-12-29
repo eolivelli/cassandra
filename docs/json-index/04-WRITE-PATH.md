@@ -956,6 +956,12 @@ epoch retired once the shards are empty.
   builds once the pressure of the shard is under 50%, or under `admission_high_mark` less 10 points when that is lower,
   from which a build waits. A table has one build at a time, so a slice has one too. It takes from the limit of the
   compactions as the others.
+- **What the table no longer has**: an sstable that waits for its build can be compacted meanwhile, and the build still
+  reads it. The compaction may have purged a deletion that hides older values from the build but no longer from the
+  table. So the row of each key that such an sstable has is read from the table once instead, as for a refresh entry:
+  at most one base read per key of the sstables that left, whatever is compacted meanwhile, in the lane of the builds.
+  The same holds for a key found in several sstables, one of them read by a compaction that already ran, when the scan
+  finds a deletion that may be purged.
 - **When the slice is served again**: once the shard has no gap for an epoch that has not ended and nothing is pending
   for a gap in the slice. This is decided with the lock of the queue held, under which a write is dropped and its gap is
   marked in one step: a write dropped meanwhile keeps the slice refused, and its sstable is built after its flush.
