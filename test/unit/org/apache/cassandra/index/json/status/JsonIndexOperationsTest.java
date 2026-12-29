@@ -41,6 +41,7 @@ import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.journal.CodedValue;
 import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.journal.Target;
+import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -203,6 +204,26 @@ public class JsonIndexOperationsTest extends CQLTester
         List<Map<String, String>> settings = operations.settings(name);
         assertThat(settings).hasSize(1);
         return settings.get(0);
+    }
+
+    /** The timer does not go on with the delay of the interval before. */
+    @Test
+    public void testANewRefreshIntervalIsFollowedAtOnce()
+    {
+        RefreshScheduler scheduler = RefreshScheduler.node();
+        int start = options().refresh_interval_ms;
+        try
+        {
+            operations.setSetting("refresh_max_interval_ms", "3600000");
+            operations.setSetting("refresh_interval_ms", "3600000");
+            assertThat(scheduler.tickDelayNanos()).isEqualTo(TimeUnit.HOURS.toNanos(1));
+        }
+        finally
+        {
+            operations.resetSetting("refresh_interval_ms");
+            operations.resetSetting("refresh_max_interval_ms");
+        }
+        assertThat(scheduler.tickDelayNanos()).isEqualTo(TimeUnit.MILLISECONDS.toNanos(start));
     }
 
     @Test

@@ -33,6 +33,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -146,6 +147,10 @@ public final class RefreshScheduler
     private final LongAdder failures = new LongAdder();
     /** The reads that wait, of all the tables. */
     private final AtomicInteger waiting = new AtomicInteger();
+    /** The number of the last tick that was scheduled: one scheduled before it does nothing. */
+    private final AtomicLong lastTick = new AtomicLong();
+    /** After which that tick runs. */
+    private volatile long tickDelayNanos;
 
     /** The settings of the refreshes, asked at every tick. */
     @VisibleForTesting
@@ -278,6 +283,16 @@ public final class RefreshScheduler
         return List.of(nodeExecutor);
     }
 
+    /**
+     * Makes the timer of the node tick one interval from now, after a change of {@code refresh_interval_ms}: the delay
+     * that runs is that of the interval before.
+     */
+    public static synchronized void intervalChanged()
+    {
+        if (node != null)
+            node.scheduleTick();
+    }
+
     /** Runs a task once after a delay in nanoseconds. */
     @VisibleForTesting
     public interface Timer
@@ -286,16 +301,21 @@ public final class RefreshScheduler
     }
 
     /**
-     * Schedules the next tick of the timer one interval from now: a change of the interval is followed once the delay
-     * that runs has passed. A tick that fails schedules the next one all the same; a timer that takes no task any more,
-     * as at the shutdown of the node, ends the ticks.
+     * Schedules the next tick of the timer one interval from now, in place of the one scheduled before, if any. A tick
+     * that fails schedules the next one all the same; a timer that takes no task any more, as at the shutdown of the
+     * node, ends the ticks.
      */
     @VisibleForTesting
     void scheduleTick()
     {
+        long number = lastTick.incrementAndGet();
+        long delay = settings.intervalNanos();
+        tickDelayNanos = delay;
         try
         {
             timer.schedule(() -> {
+                if (number != lastTick.get())
+                    return;
                 try
                 {
                     tick(clock.getAsLong());
@@ -309,12 +329,18 @@ public final class RefreshScheduler
                 {
                     scheduleTick();
                 }
-            }, settings.intervalNanos());
+            }, delay);
         }
         catch (RejectedExecutionException e)
         {
             logger.debug("The refreshes of the JSON indexes stop: their timer takes no task", e);
         }
+    }
+
+    @VisibleForTesting
+    public long tickDelayNanos()
+    {
+        return tickDelayNanos;
     }
 
     /**

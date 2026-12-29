@@ -1948,6 +1948,28 @@ public class RefreshSchedulerTest
         assertThat(ticks).isEmpty();
     }
 
+    /** After a change of the interval the tick scheduled before does nothing, and one with the new interval runs. */
+    @Test
+    public void testTickScheduledAgain() throws Exception
+    {
+        register();
+        interval = 3600 * INTERVAL;
+        scheduler.scheduleTick();
+        interval = INTERVAL;
+        scheduler.scheduleTick();
+        assertThat(delays).containsExactly(3600 * INTERVAL, INTERVAL);
+        changeAll();
+        now = INTERVAL;
+        wakes.get(0).run();
+        assertThat(wakes).hasSize(2);
+        assertThat(pending).isEmpty();
+        wakes.get(1).run();
+        assertThat(delays).containsExactly(3600 * INTERVAL, INTERVAL, INTERVAL);
+        assertThat(pending).isNotEmpty();
+        runPending();
+        assertThat(refreshes.get()).isEqualTo(2);
+    }
+
     /** @return Lucene shards whose engines call the hook before they refresh, and count the requests for merges */
     private ShardEngine.Factory factory(IoListener listener)
     {

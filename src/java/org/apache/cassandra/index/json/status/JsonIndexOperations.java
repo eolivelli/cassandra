@@ -40,6 +40,7 @@ import org.apache.cassandra.index.json.journal.PendingEntry;
 import org.apache.cassandra.index.json.lifecycle.IndexLifecycle;
 import org.apache.cassandra.index.json.lifecycle.LiveShards;
 import org.apache.cassandra.index.json.read.UnbuiltTokens;
+import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 
@@ -53,6 +54,8 @@ public final class JsonIndexOperations implements JsonIndexOperationsMBean
     /** The token ranges written out for one index and one kind of report. */
     @VisibleForTesting
     static final int MAX_RANGES = 100;
+
+    private static final String REFRESH_INTERVAL = "refresh_interval_ms";
 
     private final JsonIndexSettings settings;
 
@@ -301,6 +304,8 @@ public final class JsonIndexOperations implements JsonIndexOperationsMBean
     private String changed(JsonIndexSettings.Setting before)
     {
         JsonIndexSettings.Setting now = settings.setting(before.name());
+        if (now.name().equals(REFRESH_INTERVAL))
+            RefreshScheduler.intervalChanged();
         String change = before.name() + " was " + valueText(before.value()) + " and is " + valueText(now.value()) +
                         " on this node";
         if (now.origin() == JsonIndexSettings.Origin.RUNTIME)
