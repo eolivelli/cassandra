@@ -20,8 +20,11 @@ package org.apache.cassandra.transport;
 
 import java.net.UnknownHostException;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
@@ -29,6 +32,7 @@ import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.WriteType;
 import org.apache.cassandra.exceptions.CasWriteTimeoutException;
 import org.apache.cassandra.exceptions.CasWriteUnknownResultException;
+import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.WriteFailureException;
@@ -91,6 +95,34 @@ public class ErrorMessageTest extends EncodeAndDecodeTestBase<ErrorMessage>
 
         ErrorMessage v4 = encodeThenDecode(ErrorMessage.fromException(rfe), ProtocolVersion.V4);
         assertTrue(((ReadFailureException) v4.error).failureReasonByEndpoint.isEmpty());
+    }
+
+    /**
+     * Clients of version 4, which has no reason codes, may parse the reasons out of the text: do not reword it.
+     */
+    @Test
+    public void testTextOfReadFailure() throws UnknownHostException
+    {
+        Map<InetAddressAndPort, RequestFailureReason> reasons = new LinkedHashMap<>();
+        reasons.put(InetAddressAndPort.getByNameOverrideDefaults("127.0.0.2", 7000), RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
+        assertTextOfReadFailure("Operation failed - received 1 responses and 1 failures: " +
+                                "INDEX_BUILD_IN_PROGRESS from /127.0.0.2:7000", 1, reasons);
+
+        reasons.put(InetAddressAndPort.getByNameOverrideDefaults("127.0.0.3", 7001), RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertTextOfReadFailure("Operation failed - received 0 responses and 2 failures: " +
+                                "INDEX_BUILD_IN_PROGRESS from /127.0.0.2:7000, INDEX_NOT_AVAILABLE from /127.0.0.3:7001", 0, reasons);
+    }
+
+    private static void assertTextOfReadFailure(String expected, int received, Map<InetAddressAndPort, RequestFailureReason> reasons)
+    {
+        ErrorMessage message = ErrorMessage.fromException(new ReadFailureException(ConsistencyLevel.QUORUM, received, 2, false, reasons));
+        for (ProtocolVersion version : new ProtocolVersion[]{ ProtocolVersion.V4, ProtocolVersion.V5 })
+        {
+            ByteBuf body = Unpooled.buffer(ErrorMessage.codec.encodedSize(message, version));
+            ErrorMessage.codec.encode(message, body, version);
+            assertEquals(ExceptionCode.READ_FAILURE.value, body.readInt());
+            assertEquals(expected, CBUtil.readString(body));
+        }
     }
 
     @Test
