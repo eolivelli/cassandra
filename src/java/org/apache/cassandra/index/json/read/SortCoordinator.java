@@ -69,8 +69,9 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.preciseTime;
  * <p>
  * The rows are read by key at the consistency level of the statement and matched here, so a page has no row that a read
  * at that level would not give. The keys are those that the index of one replica of each range has: the page lacks,
- * without a sign, a row that this replica did not receive or has not shown yet. With {@code sort_searches_quorum} as
- * many replicas are searched as the level reads, so each row written at a level that overlaps it is on one of them.
+ * without a sign, a row that this replica did not receive or has not shown yet. A replica that waits for hints after it
+ * was down is searched only when no other is left, and then with a warning. With {@code sort_searches_quorum} as many
+ * replicas are searched as the level reads, so each row written at a level that overlaps it is on one of them.
  */
 final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<FilteredPartition>
 {

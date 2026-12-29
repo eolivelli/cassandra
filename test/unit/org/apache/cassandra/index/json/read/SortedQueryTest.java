@@ -767,6 +767,30 @@ public class SortedQueryTest extends CQLTester
         }
     }
 
+    @Test
+    public void testReplicaThatAwaitsHints()
+    {
+        SortAnswer.Report report = new SortAnswer.Report(TokenIntervals.of(1, 5), SortAnswer.Reason.AWAITS_HINTS,
+                                                         SortAnswer.Scope.ALL_QUERIES);
+        FakeSearches searches = new FakeSearches();
+        searches.answer(null, report);
+        searches.answers.add(reply -> reply.answer(new SortAnswer(List.of(), null, List.of(), List.of(report),
+                                                                  Map.of(), SortAnswer.Counters.NONE)));
+        ClientWarn.instance.captureWarnings();
+        try
+        {
+            searches.execute();
+            assertThat(ClientWarn.instance.getWarnings())
+            .containsExactly("The answer of the JSON index " + index.getIndexMetadata().name + " can miss rows " +
+                             "written while a replica was down, until its hints are delivered");
+        }
+        finally
+        {
+            ClientWarn.instance.resetWarnings();
+        }
+        assertThat(searches.requests).extracting(request -> request.acceptIncomplete).containsExactly(false, true);
+    }
+
     /** Nobody else has the tokens: the replica is asked for them again, and the client is told. */
     @Test
     public void testIncompleteRanges()

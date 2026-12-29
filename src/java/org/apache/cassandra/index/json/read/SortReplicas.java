@@ -313,6 +313,8 @@ final class SortReplicas implements SortMerge.Replicas
     private final Map<InetAddressAndPort, RequestFailureReason> failures = new HashMap<>();
     /** Those that did not answer a request. */
     private final Set<InetAddressAndPort> failed = new HashSet<>();
+    /** Those that wait for hints: the last choice, as they can lack all the rows of the time when they were down. */
+    private final Set<InetAddressAndPort> awaitingHints = new HashSet<>();
     private boolean lacksReceivedRows;
     private boolean lacksHintedRows;
 
@@ -349,7 +351,7 @@ final class SortReplicas implements SortMerge.Replicas
         for (RingRange range : ranges)
         {
             for (int copy = 0; copy < range.copies; copy++)
-                assign(range, range.tokens, assignment, null);
+                assign(range, range.tokens, assignment, null, false);
         }
         return add(assignment, false);
     }
@@ -367,25 +369,30 @@ final class SortReplicas implements SortMerge.Replicas
      * are incomplete.
      *
      * @param reason why another one does not search them, null at the start
+     * @param onlyIncomplete whether to give them only to the latter
      */
     private void assign(RingRange range, TokenIntervals tokens, Assignment assignment,
-                        @Nullable RequestFailureReason reason)
+                        @Nullable RequestFailureReason reason, boolean onlyIncomplete)
     {
         List<InetAddressAndPort> candidates = byPreference(range.candidates);
-        TokenIntervals left = assignIncomplete(range, assignComplete(range, tokens, candidates, assignment),
-                                               candidates, assignment);
+        TokenIntervals left = onlyIncomplete ? tokens : assignComplete(range, tokens, candidates, assignment);
+        left = assignIncomplete(range, left, candidates, assignment);
         if (!left.intervals().isEmpty())
             throw failure(reason);
     }
 
     /**
+     * Those that wait for hints come after the others.
+     *
      * @return the tokens that no candidate is left for
      */
-    private static TokenIntervals assignIncomplete(RingRange range, TokenIntervals tokens,
+    private TokenIntervals assignIncomplete(RingRange range, TokenIntervals tokens,
                                                    List<InetAddressAndPort> candidates, Assignment assignment)
     {
+        List<InetAddressAndPort> ordered = new ArrayList<>(candidates);
+        ordered.sort(Comparator.comparing(awaitingHints::contains));
         TokenIntervals left = tokens;
-        for (InetAddressAndPort candidate : candidates)
+        for (InetAddressAndPort candidate : ordered)
         {
             TokenIntervals before = range.givenIncomplete.getOrDefault(candidate, TokenIntervals.NONE);
             TokenIntervals incomplete = range.incomplete.getOrDefault(candidate, TokenIntervals.NONE);
@@ -542,9 +549,8 @@ final class SortReplicas implements SortMerge.Replicas
             RequestFailureReason reason = reasons.get(i);
             if (reason != null)
             {
-                boolean isOverloaded = reason == RequestFailureReason.INDEX_OVERLOADED;
                 List<Substitute> substitutes = received.get(i).failure == null ? null : received.get(i).substitutes;
-                if (substitutes == null && (!isServedByOthers(reason) || isOverloaded && attempt.isAfterOverload))
+                if (substitutes == null && !isServedByOthers(reason))
                     throw failure(reason);
                 added.addAll(substitutes != null ? adopt(substitutes) : replace(attempt, attempt.tokens, reason));
                 answers.add(null);
@@ -618,6 +624,8 @@ final class SortReplicas implements SortMerge.Replicas
             // a replica that leaves them out again would be asked for ever
             if (acceptIncomplete || !isIncomplete(report))
                 continue;
+            if (report.reason == SortAnswer.Reason.AWAITS_HINTS)
+                awaitingHints.add(endpoint);
             for (RingRange range : rangesOf(endpoint))
             {
                 TokenIntervals inRange = TokenIntervals.intersection(range.tokens, report.tokens);
@@ -640,15 +648,31 @@ final class SortReplicas implements SortMerge.Replicas
         return report.reason == SortAnswer.Reason.INCOMPLETE || report.reason == SortAnswer.Reason.AWAITS_HINTS;
     }
 
-    /** @return whether no other replica is searched for some of the tokens */
+    /**
+     * @return whether no other replica is searched for some of the tokens, in any datacenter: with one that is, the
+     * rows written at a level that overlaps that of the read are not missed
+     */
     private boolean isOnlyCopy(InetAddressAndPort endpoint, TokenIntervals tokens)
     {
         for (RingRange range : rangesOf(endpoint))
         {
-            if (range.copies == 1 && !TokenIntervals.intersection(range.tokens, tokens).intervals().isEmpty())
+            if (copiesOf(range.tokens) == 1
+                && !TokenIntervals.intersection(range.tokens, tokens).intervals().isEmpty())
                 return true;
         }
         return false;
+    }
+
+    /** Two ranges with the same tokens are those of two datacenters. */
+    private int copiesOf(TokenIntervals tokens)
+    {
+        int copies = 0;
+        for (RingRange range : ranges)
+        {
+            if (range.tokens.equals(tokens))
+                copies += range.copies;
+        }
+        return copies;
     }
 
     /** @return why others are to search the tokens that the answer leaves out, null when there are none */
@@ -839,7 +863,8 @@ final class SortReplicas implements SortMerge.Replicas
         {
             // the refusal of a copy only says that the replica is busy
             boolean isOverloaded = reason == RequestFailureReason.INDEX_OVERLOADED && !request.isCopy;
-            if (!isServedByOthers(reason) || isOverloaded && request.isAfterOverload)
+            boolean isOverloadedAgain = isOverloaded && request.isAfterOverload;
+            if (!isServedByOthers(reason) || isOverloadedAgain && !acceptIncomplete)
                 return null;
             Assignment assignment = new Assignment();
             for (RingRange range : rangesOf(request.endpoint))
@@ -848,8 +873,9 @@ final class SortReplicas implements SortMerge.Replicas
                 candidates.removeAll(avoided);
                 if (areCopies)
                     candidates.removeAll(busy);
-                TokenIntervals left = assignComplete(range, TokenIntervals.intersection(range.tokens, tokens),
-                                                     candidates, assignment);
+                TokenIntervals left = TokenIntervals.intersection(range.tokens, tokens);
+                if (!isOverloadedAgain)
+                    left = assignComplete(range, left, candidates, assignment);
                 if (acceptIncomplete)
                     left = assignIncomplete(range, left, candidates, assignment);
                 if (!left.intervals().isEmpty())
@@ -895,17 +921,21 @@ final class SortReplicas implements SortMerge.Replicas
         }
     }
 
-    /** Gives tokens of a replica to others. */
+    /**
+     * Gives tokens of a replica to others. After a second overload only to those that left them out as incomplete,
+     * which are not known to be busy.
+     */
     private List<Double> replace(Attempt attempt, TokenIntervals tokens, RequestFailureReason reason)
     {
+        boolean isOverloaded = reason == RequestFailureReason.INDEX_OVERLOADED;
         Assignment assignment = new Assignment();
         for (RingRange range : rangesOf(attempt.endpoint))
         {
             TokenIntervals part = TokenIntervals.intersection(range.tokens, tokens);
             if (!part.intervals().isEmpty())
-                assign(range, part, assignment, reason);
+                assign(range, part, assignment, reason, isOverloaded && attempt.isAfterOverload);
         }
-        return add(assignment, attempt.isAfterOverload || reason == RequestFailureReason.INDEX_OVERLOADED);
+        return add(assignment, attempt.isAfterOverload || isOverloaded);
     }
 
     /**

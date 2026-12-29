@@ -583,6 +583,88 @@ public class SortReplicasTest
         }
     }
 
+    /** A replica that answers this unless it is to accept incomplete tokens. */
+    private static SortReplicas.Answer lacking(SortReplicas.Request request, SortAnswer.Reason reason)
+    {
+        if (!request.acceptIncomplete)
+            return excluded(request.tokens, reason);
+        return new SortReplicas.Answer(answer(List.of(), null, List.of(), reports(request.tokens, reason)), null);
+    }
+
+    /** The others lack a few rows, and it lacks all those of the time when it was down. */
+    @Test
+    public void replicaThatAwaitsHintsComesAfterIncompleteOnes()
+    {
+        SortReplicas replicas = replicas(List.of(range(0, 99, 1, A, B, C)), request ->
+            lacking(request, request.endpoint.equals(A) ? SortAnswer.Reason.AWAITS_HINTS
+                                                        : SortAnswer.Reason.INCOMPLETE));
+        run(replicas);
+        assertThat(sent).extracting(requests -> requests.get(0).endpoint).containsExactly(A, B, C, B);
+        assertThat(replicas.lacksReceivedRows()).isTrue();
+        assertThat(replicas.lacksHintedRows()).isFalse();
+
+        // the requests that replace one while others are waited for
+        run(replicas(List.of(range(0, 99, 1, A, B)), request -> {
+            replacements.answered(request, excluded(request.tokens, SortAnswer.Reason.AWAITS_HINTS).answer);
+            List<SortReplicas.Request> other = replacements.replace(request, request.tokens, INDEX_RANGE_INCOMPLETE,
+                                                                    false, Set.of());
+            assertThat(other).extracting(r -> r.endpoint).containsExactly(B);
+            replacements.answered(other.get(0), excluded(request.tokens, SortAnswer.Reason.INCOMPLETE).answer);
+            assertThat(replacements.replaceIncomplete(other.get(0), request.tokens, INDEX_RANGE_INCOMPLETE))
+            .extracting(r -> r.endpoint).containsExactly(B);
+            return null;
+        }));
+    }
+
+    /** As after a restart of all of them. */
+    @Test
+    public void allReplicasAwaitHints()
+    {
+        SortReplicas replicas = replicas(List.of(range(0, 99, 1, A, B, C)),
+                                         request -> lacking(request, SortAnswer.Reason.AWAITS_HINTS));
+        run(replicas);
+        assertThat(sent).extracting(requests -> requests.get(0).endpoint).containsExactly(A, B, C, A);
+        assertThat(replicas.lacksHintedRows()).isTrue();
+    }
+
+    /** The other datacenter is searched for the same tokens. */
+    @Test
+    public void replicaThatAwaitsHintsInItsDatacenter()
+    {
+        SortReplicas replicas = replicas(List.of(range(0, 99, 1, A), range(0, 99, 1, B)), request ->
+            request.endpoint.equals(A) ? lacking(request, SortAnswer.Reason.AWAITS_HINTS) : null);
+        run(replicas);
+        assertThat(sent.get(1)).extracting(request -> request.endpoint).containsExactly(A);
+        assertThat(replicas.lacksHintedRows()).isFalse();
+    }
+
+    /** A replica that waits for hints, or that lacks a few rows, is not busy. The busy ones are not asked again. */
+    @Test
+    public void secondOverloadBesideAnIncompleteReplica()
+    {
+        for (SortAnswer.Reason reason : List.of(SortAnswer.Reason.AWAITS_HINTS, SortAnswer.Reason.INCOMPLETE))
+        {
+            sent.clear();
+            run(replicas(List.of(range(0, 99, 1, A, B, C, D)), request ->
+                request.endpoint.equals(A) ? lacking(request, reason) : failed(INDEX_OVERLOADED)));
+            assertThat(sent).extracting(requests -> requests.get(0).endpoint).containsExactly(A, B, C, A);
+        }
+
+        run(replicas(List.of(range(0, 99, 1, A, B, C, D)), request -> {
+            replacements.answered(request, excluded(request.tokens, SortAnswer.Reason.AWAITS_HINTS).answer);
+            SortReplicas.Request first = replacements.replace(request, request.tokens, INDEX_RANGE_INCOMPLETE, false,
+                                                              Set.of()).get(0);
+            replacements.failed(first, INDEX_OVERLOADED);
+            SortReplicas.Request second = replacements.replace(first, request.tokens, INDEX_OVERLOADED, false,
+                                                               Set.of()).get(0);
+            replacements.failed(second, INDEX_OVERLOADED);
+            assertThat(replacements.replace(second, request.tokens, INDEX_OVERLOADED, false, Set.of())).isNull();
+            assertThat(replacements.replaceIncomplete(second, request.tokens, INDEX_OVERLOADED))
+            .extracting(r -> r.endpoint).containsExactly(A);
+            return null;
+        }));
+    }
+
     /** One that leaves them out again is not asked for ever. */
     @Test
     public void incompleteTokensThatAreRefusedAgain()
