@@ -614,7 +614,7 @@ filter does (section 10.3):
   5.2](03-CQL.md)), which names the setting and asks for a lower `LIMIT`. For a vector sort the verified rows count in
   `search_space` only ([section 14.2](07-SEARCH.md)).
 
-**Verbs.** Four constants of `Verb`, with ids that Cassandra does not use ([section 13](10-PROJECT.md)), sent only to
+**Verbs.** Six constants of `Verb`, with ids that Cassandra does not use ([section 13](10-PROJECT.md)), sent only to
 nodes whose gossiped release has them. A node that does not know an id closes the connection, at each such message. The
 check cannot tell an HCD 2 build without the verbs from one that has them, as both gossip the same release number: a
 search must not reach such a node, see C38. A replica that fails with `INCOMPATIBLE_SCHEMA`, as it has opened no JSON
@@ -625,6 +625,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | `JSON_INDEX_SEARCH_REQ` / `_RSP` | the search, below. The message expires at the statement's deadline, not at the verb's default |
 | `JSON_INDEX_CANCEL_REQ`, one way | a search id: the replica stops the search and frees its slot. Sent when the statement ends, or the attempt was replaced. If it is lost the deadline does the same |
 | `JSON_INDEX_STALE_KEYS_REQ`, one way | table, up to 1,000 keys (with the vector id for a vector entry): the replica enqueues refresh entries, or drops the message when their share of the queue is full ([section 6.3](04-WRITE-PATH.md)) |
+| `JSON_INDEX_HELD_HINTS_REQ` / `_RSP` | no content; the answer is one byte: whether the replica holds hints for the sender, and whether it delivers them (section 10.6) |
 
 `JSON_INDEX_SEARCH_REQ`:
 
@@ -647,7 +648,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | Field | Content |
 | :--- | :--- |
 | version | one byte |
-| excluded ranges | (range, reason, scope) for each sub-range **not** searched. The scope is all queries, sorts by path, or one vector index (section 10.6). Reasons: `NOT_INDEXED`, `INCOMPLETE` (only when incomplete ranges are not accepted), `NOT_OWNED` (the node does not replicate it, or no longer) |
+| excluded ranges | (range, reason, scope) for each sub-range **not** searched. The scope is all queries, sorts by path, or one vector index (section 10.6). Reasons: `NOT_INDEXED`, `INCOMPLETE` (only when incomplete ranges are not accepted), `NOT_OWNED` (the node does not replicate it, or no longer), `AWAITS_HINTS` (as `INCOMPLETE`: the node was down and waits for its hints) |
 | incomplete ranges | the sub-ranges searched although incomplete, with the scope as above |
 | entries | in order: sort key of each path or score; token; key; vector id for a vector search; for a sort, the mark **out of place**: the index of the replica has the document at another position, or without a sort key |
 | bound | "exhausted", or a position. It can lie **after** the last entry, when the replica examined and dropped the following ones. With the note "search stopped", "exhausted" means that the replica cannot find more, not that there is no more |
@@ -659,7 +660,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | :--- | :--- |
 | Threads | never the read stage. The verb handler only admits the request; its segments run on the search executor (`search_threads`, half of the cores by default), and the last one sends the answer. Segments of different requests take turns, and one request holds at most half of the threads. Segments of a vector search run on their own executor (`vector_search_threads`) |
 | Admission on the replica | `search_max_concurrent` slots; a request costs the part of the node's ranges it covers, at least an eighth of a slot. A request without a slot or a thread `search_queue_timeout` (default 250 ms) after it came is answered with `INDEX_OVERLOADED`. A vector request takes no slot: it is admitted by its estimated cost ([section 14.2](07-SEARCH.md)) |
-| Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once**: when a replica that took such a range is overloaded too, the statement fails with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which a driver retries on another coordinator when the statement is marked idempotent. A filter or a sort whose coordinator cannot make its first reservation in `search_space`, and a statement refused by the limits below, get that error instead: another coordinator may have room (section 10.3) |
+| Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once**: when a replica that took such a range is overloaded too, only one that left the range out as incomplete, or because it waits for hints, is still asked, and without one the statement fails with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which a driver retries on another coordinator when the statement is marked idempotent. A filter or a sort whose coordinator cannot make its first reservation in `search_space`, and a statement refused by the limits below, get that error instead: another coordinator may have room (section 10.3) |
 | Admission at the coordinator | a statement holds a thread of the native request stage until it ends, so their number is limited: `search_max_statements` (default a quarter of `native_transport_max_threads`, 32) sorted, BM25 and vector statements, and `aggregation_max_statements` (default 8, at most an eighth of those threads and at least 1) counts and aggregations. Beyond, the statement fails at once with the protocol's overloaded error, which names the setting. The sum of the two is at most half of `native_transport_max_threads`: at startup larger values are lowered to fit, neither below 1, with a warning; `nodetool json_index set`, once built ([section 20](09-OPERATIONS.md)), refuses them |
 | Slow attempts | the rule of section 10.3, with the same `search_max_moved`; the first replica of a range is also slow after `search_move_after` (default 3 s) when no replica has answered the statement yet and a third of its timeout is longer; whatever the answers took, a replica is slow at the latest after a third of the time that the statement had left when it sent the requests, so that another one still has time (its own work is not given up for that); the unit of choice is the whole attempt: either its own answer or those of all its substitutes, whichever is complete first |
 | Not supported | `NODE_LOCAL`, `SERIAL` and `LOCAL_SERIAL`, transient replicas: rejected |
@@ -950,7 +951,8 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
 
 - The **search** of a search-verb query reads one replica per range at every level (guarantee 2). So a sorted find at a
   quorum level can miss a row acknowledged at quorum until the searched replica has it indexed: when it did not receive
-  the write, until a hint or a repair brings it.
+  the write, until a hint or a repair brings it. A node that was down is left out while it waits for its hints
+  ([section 10.6](#106-index-status)).
 - **`sort_searches_quorum`**, off by default, searches for a sort as many replicas as the level reads ([section
   10.4](#104-search-verb-search-then-fetch)): a row acknowledged at a level that overlaps it is then in the index of one
   of them, after the refresh. `"refresh": "wait_for"` with a sort gives read-your-writes only on one node or with this
@@ -1006,6 +1008,63 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   for repair `large_repair_percent` (default 10): a repair that restores a lost disk brings whole ranges. For the
   survivors of a truncate, one `build_window_bytes` ([section 12](05-BUILDS-LIFECYCLE.md)). Both levels are read from
   the pending set ([sections 9.2, 9.3](05-BUILDS-LIFECYCLE.md)).
+- **A node that was down waits for its hints**, and is left out of the sorts and the counts meanwhile. It lacks the rows
+  of these hints in its table, so no report of its index names them, and a search that asks it alone misses them.
+  - *The node decides*, as only it sees the hints of every other node arrive. It answers with the reason `AWAITS_HINTS`
+    for all the tokens that it would search, at once: it waits neither for a refresh nor for its turn among the counts.
+    The coordinator treats it as incomplete ranges: it asks another replica, and this one again only when no other is
+    left, then with a client warning. It is the last choice also after replicas whose ranges are incomplete for another
+    reason, since these lack few rows, and before a statement fails because the others are overloaded. The warning is of
+    the same kind as that of an import or a repair, with another cause, and has the same start
+    ([section 5.2](03-CQL.md)). A sort that searches several replicas of each range (`sort_searches_quorum`) uses the
+    node last too, but without the warning, whichever datacenter the others are in: a row written at a level that
+    overlaps that of the read is on one of them, also when they all wait for hints.
+  - *It starts* when the node starts, or when a hint older than 60 seconds arrives. A write that only timed out leaves a
+    hint too, but in general a younger one: it is delivered within about 30 seconds. A node that was never down can get
+    an old hint too: of a write that timed out and whose hint waited behind those of other nodes, of a batch that was
+    replayed late, or from a node that is no longer a replica and passes its hint on to all those that are. It may lack
+    the row in the first two cases. In the last one it seldom does, and all the replicas can wait together: that costs
+    a round trip, and the warning, until the wait ends.
+  - *It ends* when every other node of the ring has said, in one round, that it holds no hints for this one, and no such
+    hint has arrived since. An answer of an earlier round is not enough: that node can have been given the hints of one
+    that is decommissioned, or have seen this one down for a while. So when only some were asked again, all are asked
+    once more. The node asks them with `JSON_INDEX_HELD_HINTS_REQ`, 2 seconds after the start or the last such hint, and
+    again every 2 seconds those that have not said so. **A restart without hints waits a few seconds**, once the node
+    sees the others up. Only a node that waits asks, and only until `search_returning_node_after`.
+    - *What the holder counts*: the hints submitted to its mutation stage, in its buffers, in its files, and on their
+      way until they are acknowledged. It also answers that it holds some while it sees the asking node down, as its
+      next write can leave one. Hints that have expired count until they are sent, which does not take long; those of a
+      corrupted file, which are never sent, and writes for which no hint was kept do not.
+    - *A holder that is up and does not answer* is not one without hints: the wait goes on, until the limit at worst. So
+      it does with an HCD 2 build without the verb, whose release number is the same (C38).
+    - *A holder whose delivery is paused* (`nodetool pausehandoff`) says so. The wait goes on, until the limit at worst,
+      since the node knows that it lacks rows, and leaving it out costs little while other replicas are there. Its log
+      and `json_index_status` name the holder and `nodetool resumehandoff`. The same holds for a holder that goes down
+      after it said that it has hints, until that node leaves the ring. `nodetool disablehandoff` only
+      stops new hints: those that are there are delivered.
+    - *Another holder that is down*, or one of a release that does not know the question, cannot be asked. It counts as
+      one without hints, once no old hint has arrived for 60 seconds, or for twice the time that a page of hints takes
+      at `hinted_handoff_throttle` if that is longer (100 seconds with 100 nodes, 16 minutes with 1000). Not at once, as
+      a node that has just started sees all the others down. One that goes down in the round in which it said that it
+      holds none counts so at once. When the holder is back and delivers, its first old hint starts the wait again. The
+      time counts from when the others can reach the node: with gossip on, and in the ring.
+  - *After `search_returning_node_after`* (default 1 hour) the node is searched whether the hints have ended or not. 0
+    turns the rule off.
+  - It is for the whole node and all its tables, whose hints come together, but not for a keyspace with one replica: a
+    write to it fails while the node is down, except at the level `ANY`, whose hints bring the row without a warning.
+  - *A node that joins the ring* has no hints to wait for: the rule does not start with it, also when its start is tried
+    again. Its ranges are not indexed until their rows are built. A range that is not indexed stays so when the node
+    waits for hints too, and is never searched. An index that was just built from the table of a node that waits for
+    hints lacks the same rows as the table: the rule holds for it as well.
+  - Filters without a sort are not changed: they read as many replicas as the level asks.
+  - *What it does not cover.* A node that was unreachable and did not restart is searched until its first old hint
+    arrives, 20 to 30 seconds after it is back, or later when its holders deliver to more than
+    `max_hints_delivery_threads` (2) others first: it does not know that it was away, so it does not ask (row 9.9h of
+    the plan). The hints of a holder that is down longer than the time above come later, and until the first one the
+    node answers without their rows and without a warning. Rows without a hint, after an outage longer than
+    `max_hint_window`, need a repair. Clocks that differ by more than about 30 seconds make young hints look old, or old
+    ones young.
+  - A coordinator asks the node again for each query until row 4.2 of the plan, which costs one more round trip.
 - **First version of the incomplete reports, for filters.** The coordinator accepts the answer of an incomplete replica
   as it is and gives the client a warning whenever one was used, at every level: one complete replica is not enough, as
   the incomplete one can have a newer version that matches and that it has not indexed. The warning is given once for
