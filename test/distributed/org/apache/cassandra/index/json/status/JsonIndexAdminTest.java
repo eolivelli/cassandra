@@ -22,6 +22,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -79,6 +80,8 @@ public class JsonIndexAdminTest extends TestBaseImpl
                               .withInstanceInitializer(JsonIndexAdminTest::addFaultPoints)
                               .withConfig(config -> config.with(NETWORK, GOSSIP)
                                                           .set("storage_compatibility_mode", "NONE")
+                                                          // a coordinator reads its own replica first
+                                                          .set("dynamic_snitch", false)
                                                           .set("json_index", Map.of("allow_create", true,
                                                                                     "max_in_values", 5)))
                               .start());
@@ -87,8 +90,7 @@ public class JsonIndexAdminTest extends TestBaseImpl
         cluster.schemaChange("CREATE CUSTOM INDEX docs_index ON " + TABLE + " (doc) USING 'JsonIndex' " +
                              "WITH OPTIONS = {'sort_paths': 'a'}");
         cluster.coordinator(1).execute("INSERT INTO " + TABLE + " (k, doc) VALUES (1, '{\"a\": 1}')", ALL);
-        awaitRow(1);
-        awaitRow(2);
+        awaitRowOfEveryReplica();
     }
 
     private static void addFaultPoints(ClassLoader loader, int node)
@@ -108,6 +110,23 @@ public class JsonIndexAdminTest extends TestBaseImpl
             cluster.close();
     }
 
+    /** What a test that failed left behind does not fail the next one. */
+    @After
+    public void restoreNodes()
+    {
+        for (int i = 1; i <= 2; i++)
+        {
+            int node = i;
+            if (cluster.get(node).isShutdown())
+                cluster.get(node).startup();
+            run(node, "set", "max_in_values", "--reset");
+            // refused while the index opens
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> cluster.get(node).nodetoolResult("json_index", "enable_reads").getRc() == 0);
+        }
+        awaitRowOfEveryReplica();
+    }
+
     private static String run(int node, String... args)
     {
         String[] command = new String[args.length + 1];
@@ -121,6 +140,17 @@ public class JsonIndexAdminTest extends TestBaseImpl
     private static Object[][] query(int coordinator)
     {
         return cluster.coordinator(coordinator).execute(IN, ONE);
+    }
+
+    /** At ALL: each coordinator knows then that the index of both nodes serves. */
+    private static void awaitRowOfEveryReplica()
+    {
+        for (int node = 1; node <= 2; node++)
+        {
+            int coordinator = node;
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
+                      .until(() -> cluster.coordinator(coordinator).execute(FILTER, ALL).length == 1);
+        }
     }
 
     private static void awaitRow(int coordinator)
@@ -169,8 +199,7 @@ public class JsonIndexAdminTest extends TestBaseImpl
         }
         run(2, "enable_reads");
         run(1, "enable_reads", TABLE);
-        awaitRow(1);
-        awaitRow(2);
+        awaitRowOfEveryReplica();
     }
 
     /** A query that runs when the reads are disabled gets its answer from another replica. */
