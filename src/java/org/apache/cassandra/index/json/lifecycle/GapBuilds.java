@@ -31,7 +31,11 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.lifecycle.View;
+import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
+import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.builds.TableBuilds;
@@ -51,6 +55,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * the journal has as pending for the slice: once the shard is under {@code admission_high_mark}, those are built for it
  * alone, and the slice is served again when nothing of it is pending and the shard has no gap for a memtable that is
  * not flushed. A write dropped meanwhile keeps the slice refused, and its sstable is built next.
+ * <p>
+ * The rows of the memtable that takes the writes are in no sstable yet: a flush of it is asked for when a shard that
+ * is under the mark lacks some, once per {@code gap_flush_min_interval} at most.
  * <p>
  * The sstables of a flush that did not wait for a healthy shard are for its own commit (see {@link FlushRecords}), and
  * are built here only when that commit can no longer come.
@@ -75,6 +82,10 @@ final class GapBuilds
     private final TableBuilds builds;
     /** The shards that missed writes at the last check. Used by the checks, one at a time. */
     private final Map<ShardQueue, Refused> refused = new HashMap<>();
+    /** When a flush was last asked for, null before the first. Used by the checks only. */
+    @Nullable
+    private Long flushedNanos;
+    private volatile long flushes;
     /** Guarded by this. */
     private final List<Rebuild> rebuilds = new ArrayList<>();
     /** Whether a check is scheduled or runs. Guarded by this. */
@@ -182,6 +193,7 @@ final class GapBuilds
     private boolean buildAndServe()
     {
         boolean isAnyLeft = build();
+        flush();
         for (ShardQueue queue : queues.queues())
         {
             if (queue.missesWrites() && !refused.containsKey(queue))
@@ -244,6 +256,48 @@ final class GapBuilds
                 build(gap.getKey(), shards, started);
         }
         return isAnyLeft;
+    }
+
+    /** Asks for the flush of the memtable whose writes a shard dropped. Waits for nothing. */
+    private void flush()
+    {
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        View view = table.getTracker().getView();
+        Memtable memtable = view.getCurrentMemtable();
+        if (!hasGapUnderTheMark(queues.epochOf(memtable), settings.admission_high_mark))
+            return;
+        // no build would read the sstable now, or the flushes of the node are late already
+        if (builds.isHeld() || builds.progress().isStopped() || !view.flushingMemtables.isEmpty()
+            || AbstractAllocatorMemtable.MEMORY_POOL.hasBlockedWrites())
+            return;
+        long now = nanoTime();
+        long interval = TimeUnit.MILLISECONDS.toNanos(settings.gap_flush_min_interval.toMilliseconds());
+        if (flushedNanos != null && now - flushedNanos < interval)
+            return;
+        synchronized (this)
+        {
+            if (isClosed || truncates > 0)
+                return;
+        }
+        flushedNanos = now;
+        flushes++;
+        table.switchMemtableIfCurrent(memtable, ColumnFamilyStore.FlushReason.INDEX_BUILD_STARTED);
+    }
+
+    private boolean hasGapUnderTheMark(long epoch, int highMark)
+    {
+        for (ShardQueue queue : queues.queues())
+        {
+            if (queue.hasGap(epoch) && queue.reportedPressure() < highMark && !queue.hasFailed() && !queue.isClosed())
+                return true;
+        }
+        return false;
+    }
+
+    /** @return the flushes asked for */
+    long flushes()
+    {
+        return flushes;
     }
 
     /**

@@ -99,6 +99,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "RowsReadByBuilds",
                                                             "ShardCommitTime",
                                                             "SlicesBeingHealed",
+                                                            "GapFlushes",
                                                             "StartupRebuilds",
                                                             "UnindexedRanges",
                                                             "WritesRefusedByCoordinator");
@@ -426,7 +427,8 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("Placeholders", 15L),
                                                      Map.entry("EntriesDroppedOverCeiling", 17L),
                                                      Map.entry("AdmissionClosedForSpace", 18L),
-                                                     Map.entry("SlicesBeingHealed", 19L));
+                                                     Map.entry("SlicesBeingHealed", 19L),
+                                                     Map.entry("GapFlushes", 20L));
             for (String name : values.keySet())
                 assertThat(gauge(name, "values")).as(name).isZero();
             open.set(new FixedValues());
@@ -553,6 +555,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public int slicesBeingHealed()
         {
             return 19;
+        }
+
+        @Override
+        public long gapFlushes()
+        {
+            return 20;
         }
 
         @Override

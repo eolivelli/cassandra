@@ -20,7 +20,9 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.Test;
@@ -421,13 +423,102 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
             for (int node = 2; node <= 3; node++)
             {
                 int healed = node;
-                cluster.get(node).flush(KEYSPACE);
                 awaitHealing(cluster, node);
                 setBuilds(cluster, node, true);
                 Awaitility.await().atMost(2, TimeUnit.MINUTES).until(() -> slicesBeingHealed(cluster, healed) == 0);
             }
             assertThat(count(cluster, 1, ALL)).isEqualTo(accepted.size());
         }
+    }
+
+    /**
+     * Two replicas drop writes, new rows, new versions and deletions, one after the other and under the same load. Each
+     * serves the slice again by itself, and has all the rows.
+     */
+    @Test
+    public void testDroppedWritesAreBuiltUnderLoad() throws Exception
+    {
+        try (Cluster cluster = start(Cluster.build(3), "v2", "{'class': 'SimpleStrategy', 'replication_factor': 3}"))
+        {
+            AtomicBoolean isStopped = new AtomicBoolean();
+            AtomicInteger written = new AtomicInteger();
+            CompletableFuture<Void> load = CompletableFuture.runAsync(() -> writeUntil(cluster, isStopped, written));
+            try
+            {
+                for (int node = 2; node <= 3; node++)
+                {
+                    setPressure(cluster, node, OVER_THE_CEILING);
+                    awaitHealing(cluster, node);
+                    awaitWrites(written, 100);
+                }
+                for (int node = 2; node <= 3; node++)
+                {
+                    int healed = node;
+                    assertThat(slicesBeingHealed(cluster, node)).isEqualTo(1);
+                    setPressure(cluster, node, 0);
+                    Awaitility.await().atMost(2, TimeUnit.MINUTES)
+                              .until(() -> slicesBeingHealed(cluster, healed) == 0);
+                    awaitWrites(written, 100);
+                }
+            }
+            finally
+            {
+                isStopped.set(true);
+                load.get(1, TimeUnit.MINUTES);
+            }
+            for (int node = 1; node <= 3; node++)
+            {
+                IInvokableInstance alone = cluster.get(node);
+                assertThat(slicesBeingHealed(cluster, node)).isZero();
+                assertThat(gapFlushes(alone)).as("node " + node).isEqualTo(node == 1 ? 0 : 1);
+                int coordinator = node;
+                cluster.filters().reset();
+                cluster.filters().allVerbs().from(node).drop();
+                for (int value = 0; value < 2; value++)
+                {
+                    String rowsOfTheValue = withKeyspace("SELECT k FROM %s.docs WHERE doc = '{\"a\": " + value +
+                                                         "}' ALLOW FILTERING");
+                    int rows = alone.executeInternal(rowsOfTheValue).length;
+                    assertThat(rows).isPositive();
+                    String query = withKeyspace("SELECT json_index_count(doc) FROM %s.docs WHERE expr(" + INDEX +
+                                                ", '{\"filter\": {\"a\": " + value + "}, \"refresh\": \"wait_for\"}')");
+                    // refused while a node that does not answer is not known as down
+                    Awaitility.await().atMost(2, TimeUnit.MINUTES).ignoreExceptions().untilAsserted(
+                        () -> assertThat(cluster.coordinator(coordinator).execute(query, ConsistencyLevel.ONE)[0][0])
+                              .isEqualTo((long) rows));
+                }
+            }
+        }
+    }
+
+    /** Rows of the value 0, some of which then get the value 1 and others are deleted. */
+    private static void writeUntil(Cluster cluster, AtomicBoolean isStopped, AtomicInteger written)
+    {
+        for (int key = 0; !isStopped.get(); key++)
+        {
+            cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.docs (k, doc) VALUES (?, '{\"a\": 0}')"),
+                                           ALL, key);
+            int changed = key / 2;
+            if (changed % 3 == 1)
+                cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.docs (k, doc) VALUES (?, '{\"a\": 1}')"),
+                                               ALL, changed);
+            else if (changed % 3 == 2)
+                cluster.coordinator(1).execute(withKeyspace("DELETE FROM %s.docs WHERE k = ?"), ALL, changed);
+            written.incrementAndGet();
+        }
+    }
+
+    private static void awaitWrites(AtomicInteger written, int count)
+    {
+        int before = written.get();
+        Awaitility.await().atMost(2, TimeUnit.MINUTES).until(() -> written.get() >= before + count);
+    }
+
+    private static long gapFlushes(IInvokableInstance node)
+    {
+        return node.callOnInstance(
+            () -> ((JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager.getIndexByName(INDEX))
+                  .lifecycle().shards().gapFlushes());
     }
 
     /**

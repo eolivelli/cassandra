@@ -32,6 +32,7 @@ import org.junit.runner.RunWith;
 import org.awaitility.Awaitility;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
@@ -90,7 +91,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = "AFTER INVOKE org.apache.cassandra.index.json.lifecycle.SSTableRecords" +
                                             ".gaps" + FaultPointRule.COMPILE,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
-                                    GapBuildsTest.CHOSEN + "\")") })
+                                    GapBuildsTest.CHOSEN + "\")"),
+                   @BMRule(name = "writes that wait for memtable space",
+                           targetClass = "org.apache.cassandra.utils.memory.MemtablePool",
+                           targetMethod = "hasBlockedWrites",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "org.apache.cassandra.index.json.lifecycle.GapBuildsTest.areWritesBlocked()",
+                           action = "return true"),
+                   @BMRule(name = "the flushes that the index asks for",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.GapBuilds",
+                           targetMethod = "flush",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "!org.apache.cassandra.index.json.lifecycle.GapBuildsTest.areFlushesAsked()",
+                           action = "return") })
 public class GapBuildsTest extends CQLTester
 {
     static final String APPLY = "apply of a batch";
@@ -103,9 +116,14 @@ public class GapBuildsTest extends CQLTester
     @Rule
     public FaultRule faults = new FaultRule();
 
+    private static volatile boolean areWritesBlocked;
+    /** The other tests flush the table themselves. */
+    private static volatile boolean areFlushesAsked;
+
     private StorageCompatibilityMode mode;
     private boolean allowCreate;
     private long window;
+    private DurationSpec.LongMillisecondsBound interval;
     private JsonIndex index;
     private LiveShards shards;
     private ShardQueue lossy;
@@ -120,6 +138,7 @@ public class GapBuildsTest extends CQLTester
         allowCreate = settings.allow_create;
         settings.allow_create = true;
         window = settings.build_window_bytes;
+        interval = settings.gap_flush_min_interval;
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         getCurrentColumnFamilyStore().disableAutoCompaction();
         createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
@@ -140,6 +159,34 @@ public class GapBuildsTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(mode);
         DatabaseDescriptor.getRawConfig().json_index.allow_create = allowCreate;
         DatabaseDescriptor.getRawConfig().json_index.build_window_bytes = window;
+        DatabaseDescriptor.getRawConfig().json_index.gap_flush_min_interval = interval;
+        areWritesBlocked = false;
+        areFlushesAsked = false;
+    }
+
+    /** Called by a rule. */
+    public static boolean areFlushesAsked()
+    {
+        return areFlushesAsked;
+    }
+
+    /** Called by a rule. */
+    public static boolean areWritesBlocked()
+    {
+        return areWritesBlocked;
+    }
+
+    private static void setInterval(String interval)
+    {
+        DatabaseDescriptor.getRawConfig().json_index.gap_flush_min_interval =
+            new DurationSpec.LongMillisecondsBound(interval);
+    }
+
+    private void assertNoFlush(long flushes)
+    {
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.gapFlushes() == flushes);
+        assertRefused();
     }
 
     private void write(int key, int value) throws Throwable
@@ -542,6 +589,47 @@ public class GapBuildsTest extends CQLTester
         Awaitility.await().atMost(1, TimeUnit.MINUTES)
                   .until(() -> shards.unbuilt().incomplete().equals(TokenIntervals.NONE));
         assertServes();
+    }
+
+    /** Nothing flushes the table: the index asks for it, once for a memtable and not too often. */
+    @Test
+    public void testFlushesThatAreAskedFor() throws Throwable
+    {
+        areFlushesAsked = true;
+        dropWrites();
+        assertServes();
+        assertThat(shards.gapFlushes()).isEqualTo(1);
+
+        giveGap();
+        write(key(lossy, NEW, 1), 2);
+        assertNoFlush(1);
+        setInterval("1ms");
+        assertServes();
+        assertThat(shards.gapFlushes()).isEqualTo(2);
+
+        // no gap, no flush
+        write(key(lossy, NEW, 2), 2);
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.gapFlushes() == 2);
+    }
+
+    /** Not while the shard would drop more, the writes of the node wait for memory, or nothing would be built. */
+    @Test
+    public void testFlushesThatAreNotAskedFor() throws Throwable
+    {
+        areFlushesAsked = true;
+        lossy.setPressureFloor(DatabaseDescriptor.getRawConfig().json_index.admission_high_mark);
+        dropWrites();
+        assertNoFlush(0);
+        areWritesBlocked = true;
+        lossy.setPressureFloor(0);
+        assertNoFlush(0);
+        shards.builds().hold();
+        areWritesBlocked = false;
+        assertNoFlush(0);
+        shards.builds().start();
+        assertServes();
+        assertThat(shards.gapFlushes()).isEqualTo(1);
     }
 
     /** No sstable is given to the builds while the shard is over the mark from which writes are refused. */

@@ -1342,6 +1342,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     @Override
+    public long gapFlushes()
+    {
+        return gapBuilds.flushes();
+    }
+
+    @Override
     public long expiredFlushWaits()
     {
         return flushes.expiredWaits();

@@ -875,9 +875,10 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
   closed. This is intended: refusing writes until an sstable is indexed would turn a late index into a table that
   rejects writes. The entries of the next epoch are queued and counted, so a load that is still too high closes
   admission again.
-- When the pressure of the shard is back under half of `admission_high_mark`, the index asks for a flush of the table,
-  so that the gap does not last as long as a slow memtable; at most once per `gap_flush_min_interval` (default 1
-  minute).
+- When the pressure of the shard is back under `admission_high_mark`, the index asks for a flush of the table, so that
+  the gap does not last as long as a slow memtable; at most once per `gap_flush_min_interval` (default 1 minute), and
+  not while a memtable of the table is flushed, writes of any table wait for memtable space, or no build would read the
+  sstable: until the start has replayed the commit log, and after `nodetool stop`. `GapFlushes` counts them.
 - **In memory first, then in the flush record.** A write that is dropped marks its gap on the mutation thread, in
   memory, with no disk access; only the first drop of a shard in an epoch takes the lock. The mark becomes durable in
   the flush record of its epoch. Until that record exists the commit log still holds the writes, and a crash replays
@@ -953,7 +954,8 @@ epoch retired once the shards are empty.
 - **When the slice is served again**: once the shard has no gap for an epoch that has not ended and nothing is pending
   for a gap in the slice. This is decided with the lock of the queue held, under which a write is dropped and its gap is
   marked in one step: a write dropped meanwhile keeps the slice refused, and its sstable is built after its flush.
-- **Under a load that stays too high** the shard drops writes of each memtable, and its slice stays refused.
+- **Under a load that stays too high** the shard drops writes of each memtable, and its slice stays refused. The flushes
+  asked for do not grow with the load, as there is one per `gap_flush_min_interval` at most.
 - **What it does not end**: a shard that has failed; an sstable that a compaction replaced before its build, when it was
   over `build_window_bytes` or over the total of those that are kept; a dropped refresh entry that belongs to no
   memtable; a failed flush; a build stopped with `nodetool stop`. The cures are in [section 21](09-OPERATIONS.md).
