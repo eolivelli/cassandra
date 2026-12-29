@@ -149,18 +149,27 @@ public interface PartitionUpdate extends Partition
      */
     List<CounterMark> collectCounterMarks();
 
+    /**
+     * Asks the indexes of the table whether they admit this update of a client write, and validates it.
+     */
     default void validateIndexedColumns(ClientState state)
     {
-        IndexRegistry.obtain(metadata()).validate(this, state);
+        IndexRegistry indexes = IndexRegistry.obtain(metadata());
+        indexes.admitWrite(partitionKey(), state);
+        indexes.validate(this, state);
     }
 
     /**
+     * Like {@link #validateIndexedColumns(ClientState)}, for a request that must be answered by a deadline.
+     *
      * @param deadlineNanos the deadline of the request, see
      * {@link IndexRegistry#validate(PartitionUpdate, ClientState, long)}
      */
     default void validateIndexedColumns(ClientState state, long deadlineNanos)
     {
-        IndexRegistry.obtain(metadata()).validate(this, state, deadlineNanos);
+        IndexRegistry indexes = IndexRegistry.obtain(metadata());
+        indexes.admitWrite(partitionKey(), state);
+        indexes.validate(this, state, deadlineNanos);
     }
 
     /**

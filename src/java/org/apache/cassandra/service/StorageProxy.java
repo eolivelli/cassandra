@@ -102,6 +102,7 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.IFailureDetector;
 import org.apache.cassandra.hints.Hint;
 import org.apache.cassandra.hints.HintsService;
+import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.locator.AbstractReplicationStrategy;
 import org.apache.cassandra.locator.DynamicEndpointSnitch;
 import org.apache.cassandra.locator.EndpointsForToken;
@@ -517,10 +518,13 @@ public class StorageProxy implements StorageProxyMBean
                                                             key.toString(), keyspaceName, cfName));
         }
 
+        TableMetadata metadata = Schema.instance.validateTable(keyspaceName, cfName);
+        // a write that an index refuses must not cost a Paxos round, nor disturb the other writers of the partition
+        IndexRegistry.obtain(metadata).admitWrite(key, clientState);
+
         // Delegate the whole operation through the Mutator SPI so a custom Mutator observes the
         // begin and the completion of every CAS operation, whichever paxos_variant is configured
         // (the default implementation dispatches to Paxos.cas or legacyCas).
-        TableMetadata metadata = Schema.instance.validateTable(keyspaceName, cfName);
         return mutator.mutateCas(metadata, key, request, consistencyForPaxos, consistencyForCommit,
                                  clientState, nowInSeconds, requestTime);
     }

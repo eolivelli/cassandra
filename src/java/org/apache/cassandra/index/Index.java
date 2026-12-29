@@ -70,6 +70,7 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.internal.CollatedViewIndexBuilder;
@@ -940,6 +941,21 @@ public interface Index
      */
 
     /**
+     * Called on the coordinator of a client write, before anything is sent for it, to let the index refuse the write
+     * whatever its content, for instance because it is overloaded. A conditional write calls it once, before its
+     * Paxos round and whether or not its condition holds; the updates of that round are only
+     * {@linkplain #validate(PartitionUpdate, ClientState, long) validated}. Any other write calls it for each update,
+     * before its validation. It must not block. The default admits every write.
+     *
+     * @param key the partition key of the write
+     * @param state state related to the client connection
+     * @throws OverloadedException if the client must back off and try again later
+     */
+    default void admitWrite(DecoratedKey key, ClientState state) throws OverloadedException
+    {
+    }
+
+    /**
      * Called at write time to ensure that values present in the update
      * are valid according to the rules of all registered indexes which
      * will process it. The partition key as well as the clustering and
@@ -1041,7 +1057,7 @@ public interface Index
 
     /**
      * Called on a coordinator, when {@link #reportsPressure} is true, for each pressure that the answer of a replica
-     * carries for the table of this index, so that {@link #validate(PartitionUpdate, ClientState)} can refuse the next
+     * carries for the table of this index, so that {@link #admitWrite(DecoratedKey, ClientState)} can refuse the next
      * writes before they are sent. Every index of the table that reports pressure receives every pressure reported for
      * the table, by any index of the replica. Called on the response stage, concurrently, before the callback of the
      * answer and possibly after the write has ended; it must not block. If it throws, the error is logged, and the other

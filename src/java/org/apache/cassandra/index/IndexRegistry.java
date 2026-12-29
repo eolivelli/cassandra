@@ -43,6 +43,7 @@ import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -397,6 +398,15 @@ public interface IndexRegistry
     {
         return getBestIndexFor(expression.column(), expression.operator(), hints);
     }
+
+    /**
+     * Asks the indexes whether they admit a client write to the partition, see
+     * {@link Index#admitWrite(DecoratedKey, ClientState)}. The default asks none.
+     */
+    default void admitWrite(DecoratedKey key, ClientState state) throws OverloadedException
+    {
+    }
+
     /**
      * Called at write time to ensure that values present in the update
      * are valid according to the rules of all registered indexes which

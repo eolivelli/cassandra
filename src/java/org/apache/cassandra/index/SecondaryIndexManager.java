@@ -117,6 +117,7 @@ import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.exceptions.TableNotFoundException;
 import org.apache.cassandra.index.Index.IndexBuildingSupport;
 import org.apache.cassandra.index.internal.CassandraIndex;
@@ -1707,6 +1708,13 @@ public class SecondaryIndexManager implements IndexRegistry, INotificationConsum
                                      i -> i.supportsExpression(expression) && indexType.isInstance(i),
                                      expression.isAnyContains())
                          .map(indexType::cast);
+    }
+
+    @Override
+    public void admitWrite(DecoratedKey key, ClientState state) throws OverloadedException
+    {
+        for (Index index : indexes.values())
+            index.admitWrite(key, state);
     }
 
     /**

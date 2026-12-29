@@ -375,7 +375,9 @@ public class BTreePartitionUpdate extends AbstractBTreePartition implements Part
     @Override
     public void validateIndexedColumns(ClientState state)
     {
-        IndexRegistry.obtain(metadata()).validate(this, state);
+        IndexRegistry indexes = IndexRegistry.obtain(metadata());
+        indexes.admitWrite(partitionKey(), state);
+        indexes.validate(this, state);
     }
 
     @VisibleForTesting
