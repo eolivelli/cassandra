@@ -294,7 +294,7 @@ public final class NodeSearches implements ReplicaRequests.Searches
         private boolean isAdmitted;
         /** Whether the search waited for what the query wants to see. Used by the threads that prepare it, in turn. */
         private boolean isReady;
-        /** Whether this node waits for hints, as it was when the search came. As {@link #isReady}. */
+        /** Whether this node waited for hints at some time since the search came. As {@link #isReady}. */
         private boolean nodeAwaitsHints;
         /** The refresh that it waits for, without a thread; null when it does not. Guarded by this. */
         @Nullable
@@ -380,9 +380,10 @@ public final class NodeSearches implements ReplicaRequests.Searches
                 IndexReads index = indexes.apply(table);
                 if (index == null)
                     throw IndexReads.unavailable(table.metadata(), "it has no JSON index on this node");
+                // the wait can start while the search waits for its turn
+                nodeAwaitsHints |= awaitsHints.test(table.keyspace);
                 if (!isReady)
                 {
-                    nodeAwaitsHints = awaitsHints.test(table.keyspace);
                     Future<?> visible = isLeftToOthers() ? null : index.readiness(table, request, deadline);
                     isReady = true;
                     if (visible != null)

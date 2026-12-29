@@ -16,12 +16,19 @@
 
 package org.apache.cassandra.index.json.read;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -212,6 +219,51 @@ public class AwaitedHintsTest
         assertAwaits(true);
         pass(10_000);
         assertAwaits(false);
+    }
+
+    /** The log has the start and the end once, also when the setting turns the wait on or off. */
+    @Test
+    public void logOfTheWait()
+    {
+        Logger logger = (Logger) LoggerFactory.getLogger(AwaitedHints.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try
+        {
+            settings().search_returning_node_after = new DurationSpec.LongMillisecondsBound("0s");
+            hints.nodeStarts();
+            pass(1000);
+            assertThat(appender.list).isEmpty();
+            settings().search_returning_node_after = new DurationSpec.LongMillisecondsBound("10s");
+            pass(1000);
+            pass(1000);
+            assertThat(lines(appender)).singleElement().asString()
+                                       .contains("search other replicas than this node", "10s", "just started");
+            pass(10_000);
+            pass(1000);
+            assertThat(lines(appender)).hasSize(2);
+            assertThat(lines(appender).get(1)).contains("search_returning_node_after (10s) is over");
+            settings().search_returning_node_after = limit;
+            pass(1000);
+            pass(MIN_QUIET_MS);
+            pass(1000);
+            assertThat(lines(appender)).hasSize(4);
+            assertThat(lines(appender).get(3)).contains("no hint of an old write has come for 60 seconds",
+                                                        "nodetool listpendinghints");
+        }
+        finally
+        {
+            logger.detachAppender(appender);
+        }
+    }
+
+    private static List<String> lines(ListAppender<ILoggingEvent> appender)
+    {
+        List<String> lines = new ArrayList<>();
+        for (ILoggingEvent event : appender.list)
+            lines.add(event.getFormattedMessage());
+        return lines;
     }
 
     @Test

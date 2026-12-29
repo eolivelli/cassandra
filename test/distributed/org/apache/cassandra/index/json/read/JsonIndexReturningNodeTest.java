@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.index.json.read;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -28,12 +30,16 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
+import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.IMessageFilters;
 import org.apache.cassandra.distributed.api.SimpleQueryResult;
+import org.apache.cassandra.distributed.api.TokenSupplier;
 import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.service.StorageService;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.JOIN_RING;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
@@ -41,6 +47,7 @@ import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
 import static org.apache.cassandra.distributed.shared.AssertUtils.row;
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -58,6 +65,7 @@ public class JsonIndexReturningNodeTest extends TestBaseImpl
         "SELECT state, queryable, reason FROM system_views.json_index_status " +
         "WHERE keyspace_name = '" + KEYSPACE + "' AND table_name = 'docs'";
     private static final String AWAITS_HINTS = "Awaits hints since ";
+    private static final String LEFT_OUT = "search other replicas than this node until its hints are delivered";
 
     @Test
     public void testOthersAreSearchedUntilTheHintsAreDelivered() throws Throwable
@@ -127,6 +135,96 @@ public class JsonIndexReturningNodeTest extends TestBaseImpl
         }
     }
 
+    /** The others could not reach the node, which did not stop. Its hints tell it. */
+    @Test
+    public void testNodeThatWasUnreachable() throws Throwable
+    {
+        try (Cluster cluster = start(3))
+        {
+            createTable(cluster);
+            write(cluster, 1, 0, 100, ALL);
+            awaitCount(cluster, 3, 100);
+
+            IMessageFilters.Filter to = cluster.filters().allVerbs().to(3).drop();
+            IMessageFilters.Filter from = cluster.filters().allVerbs().from(3).drop();
+            awaitSeen(cluster, 3, "Down");
+            write(cluster, 1, 100, 150, QUORUM);
+            long written = nanoTime();
+            for (int node = 1; node <= 2; node++)
+                awaitCount(cluster, node, 150);
+            // the hints of a write that only timed out are younger
+            Awaitility.await().atMost(2, TimeUnit.MINUTES)
+                      .until(() -> nanoTime() - written > TimeUnit.SECONDS.toNanos(65));
+            assertThat(reason(cluster, 3)).isNull();
+            to.off();
+            from.off();
+            Awaitility.await().atMost(3, TimeUnit.MINUTES).pollInterval(100, TimeUnit.MILLISECONDS)
+                      .until(() -> reason(cluster, 3) != null);
+            assertThat(reason(cluster, 3)).startsWith(AWAITS_HINTS);
+            awaitSeen(cluster, 3, "Up");
+            for (int i = 0; i < 5; i++)
+                assertAnswer(cluster, 3, COUNT, QUORUM, row(150L));
+        }
+    }
+
+    /** Nobody sends hints to a node before it joins the ring, so that time does not count. */
+    @Test
+    public void testNodeThatJoinsTheRingLater() throws Throwable
+    {
+        try (Cluster cluster = start(2))
+        {
+            createTable(cluster);
+            stop(cluster, 2);
+            ClusterUtils.start(cluster.get(2), properties -> properties.set(JOIN_RING, false));
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> reason(cluster, 2) != null);
+            for (int i = 0; i < 3; i++)
+            {
+                String before = reason(cluster, 2);
+                assertThat(before).startsWith(AWAITS_HINTS);
+                Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !before.equals(reason(cluster, 2)));
+            }
+            // nodetool join refuses a node that has its tokens from an earlier start
+            cluster.get(2).runOnInstance(JsonIndexReturningNodeTest::joinRing);
+            Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> reason(cluster, 2) == null);
+        }
+    }
+
+    /** It gets the rows and the writes of its ranges: nobody has hints for it. */
+    @Test
+    public void testNewNode() throws Throwable
+    {
+        try (Cluster cluster = init(build(2).withTokenSupplier(TokenSupplier.evenlyDistributedTokens(3)).start(), 2))
+        {
+            createTable(cluster);
+            write(cluster, 1, 0, 100, ALL);
+            IInvokableInstance joined = ClusterUtils.addInstance(cluster, "datacenter0", "rack0",
+                                                                 config -> config.set("auto_bootstrap", true));
+            joined.startup();
+            awaitSeen(cluster, 3, "Up");
+            awaitQueryable(cluster, 3);
+            assertThat(reason(cluster, 3)).isNull();
+            assertThat(joined.logs().grep(LEFT_OUT).getResult()).isEmpty();
+
+            // nor does the first restart look like a new node
+            stop(cluster, 3);
+            startAgain(cluster, 3);
+            assertThat(reason(cluster, 3)).startsWith(AWAITS_HINTS);
+            assertThat(joined.logs().grep(LEFT_OUT).getResult()).hasSize(1);
+        }
+    }
+
+    private static void joinRing()
+    {
+        try
+        {
+            StorageService.instance.joinRing();
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     private static void searchReturningNodes()
     {
         DatabaseDescriptor.getRawConfig().json_index.search_returning_node_after =
@@ -135,11 +233,15 @@ public class JsonIndexReturningNodeTest extends TestBaseImpl
 
     private static Cluster start(int nodes) throws Throwable
     {
-        return init(Cluster.build(nodes)
-                           .withConfig(config -> config.with(NETWORK, GOSSIP)
-                                                       .set("storage_compatibility_mode", "NONE")
-                                                       .set("json_index", Map.of("allow_create", true)))
-                           .start(), nodes);
+        return init(build(nodes).start(), nodes);
+    }
+
+    private static Cluster.Builder build(int nodes)
+    {
+        return Cluster.build(nodes)
+                      .withConfig(config -> config.with(NETWORK, GOSSIP)
+                                                  .set("storage_compatibility_mode", "NONE")
+                                                  .set("json_index", Map.of("allow_create", true)));
     }
 
     private static void createTable(Cluster cluster)
@@ -167,6 +269,11 @@ public class JsonIndexReturningNodeTest extends TestBaseImpl
     {
         cluster.get(node).startup();
         awaitSeen(cluster, node, "Up");
+        awaitQueryable(cluster, node);
+    }
+
+    private static void awaitQueryable(Cluster cluster, int node)
+    {
         Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions().until(() -> {
             Object[][] rows = cluster.get(node).executeInternal(STATUS);
             return rows.length == 1 && (boolean) rows[0][1];

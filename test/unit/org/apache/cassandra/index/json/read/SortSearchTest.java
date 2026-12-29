@@ -577,8 +577,9 @@ public class SortSearchTest extends CQLTester
         checkReport(answer.excluded, unbuilt, NOT_INDEXED, ALL_QUERIES);
         checkReport(answer.incomplete, others, AWAITS_HINTS, ALL_QUERIES);
         reported.set(TokenIntervals.NONE, unbuilt);
-        checkTwoReports(answer(sort).excluded, others, AWAITS_HINTS, unbuilt, INCOMPLETE);
-        checkTwoReports(answer(accepting(sort)).incomplete, others, AWAITS_HINTS, unbuilt, INCOMPLETE);
+        // the rows of the hints are missing there too
+        checkReport(answer(sort).excluded, TokenIntervals.ALL, AWAITS_HINTS, ALL_QUERIES);
+        checkTwoReports(answer(accepting(sort)).incomplete, TokenIntervals.ALL, AWAITS_HINTS, unbuilt, INCOMPLETE);
         reported.set(TokenIntervals.NONE, TokenIntervals.NONE);
 
         // a row that no shard shows yet
@@ -2435,6 +2436,24 @@ public class SortSearchTest extends CQLTester
         runAll();
         assertThat(running.answer.count).isEqualTo(ROWS);
         assertThat(waiting.calls).isZero();
+    }
+
+    /** The node learns of its hints while the count waits for another one. */
+    @Test
+    public void countThatWaitsWhenTheNodeStartsToAwaitHints() throws Throwable
+    {
+        writeRows();
+        Outcome running = start(countRequest("{}"));
+        started.poll().run();
+        Runnable preparation = started.poll();
+        Outcome waiting = start(countRequest("{}"));
+        runAll();
+        assertThat(waiting.calls).isZero();
+        awaitsHints = true;
+        preparation.run();
+        runAll();
+        assertThat(running.calls).isEqualTo(1);
+        checkReport(waiting.answer.excluded, TokenIntervals.ALL, AWAITS_HINTS, ALL_QUERIES);
     }
 
     // messages

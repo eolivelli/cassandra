@@ -96,7 +96,7 @@ abstract class ReplicaSearch implements AutoCloseable
     final List<SortAnswer.Report> incomplete = new ArrayList<>();
     /** The tokens to search although their index may lack a few rows, since the request accepts it. */
     private TokenIntervals lackingRows = TokenIntervals.NONE;
-    /** The other tokens to search, when this node waits for their hints. */
+    /** The tokens to search, when this node waits for their hints: those above too. */
     private TokenIntervals awaitingHints = TokenIntervals.NONE;
 
     // for the counters
@@ -129,8 +129,8 @@ abstract class ReplicaSearch implements AutoCloseable
                                                                          expression.ids());
         this.notExpired = QueryDescription.longRange(Fields.LOCAL_DELETION_TIME, request.nowInSec + 1, Long.MAX_VALUE);
         exclude(TokenIntervals.difference(request.tokens, replicated), Reason.NOT_OWNED, Scope.ALL_QUERIES);
-        exclude(addParts(shards, TokenIntervals.intersection(request.tokens, replicated)), Reason.NOT_INDEXED,
-                Scope.ALL_QUERIES);
+        exclude(addParts(shards, TokenIntervals.intersection(request.tokens, replicated), awaitsHints),
+                Reason.NOT_INDEXED, Scope.ALL_QUERIES);
         if (awaitsHints)
             noteAwaitedHints();
         this.shareOfNode = shareOf(replicated);
@@ -141,11 +141,12 @@ abstract class ReplicaSearch implements AutoCloseable
 
     /**
      * Gives each token to one shard at most, since the slices of two shards can overlap. The incomplete tokens are
-     * reported, and searched only if the request accepts them.
+     * reported, and searched only if the request accepts them. When this node waits for hints, which counts more, its
+     * parts have them too.
      *
      * @return the tokens that are not indexed: no shard has them, or their rows are not built yet
      */
-    private TokenIntervals addParts(ReadShards shards, TokenIntervals tokensToSearch)
+    private TokenIntervals addParts(ReadShards shards, TokenIntervals tokensToSearch, boolean awaitsHints)
     {
         // before any reader is acquired: a build removes its tokens once new readers show its rows
         UnbuiltTokens reported = shards.unbuilt();
@@ -156,7 +157,7 @@ abstract class ReplicaSearch implements AutoCloseable
         {
             lackingRows = lacking;
         }
-        else
+        else if (!awaitsHints)
         {
             exclude(lacking, Reason.INCOMPLETE, Scope.ALL_QUERIES);
             left = TokenIntervals.difference(left, lacking);
@@ -191,7 +192,7 @@ abstract class ReplicaSearch implements AutoCloseable
             return;
         if (request.acceptIncomplete)
         {
-            awaitingHints = TokenIntervals.difference(TokenIntervals.of(searched), lackingRows);
+            awaitingHints = TokenIntervals.of(searched);
         }
         else
         {

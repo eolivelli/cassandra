@@ -34,22 +34,26 @@ import org.apache.cassandra.utils.Clock;
 import static org.apache.cassandra.concurrent.ScheduledExecutors.scheduledFastTasks;
 
 /**
- * Whether this node still waits for the hints of a time when it was down. Its tables lack the rows of these hints, and
- * so do their indexes: the sorts and the counts, which search one replica of each range, are for the others then.
+ * Whether this node waits for the hints of old writes, as after a time when it was down. Its tables lack the rows of
+ * these hints, and so do their indexes: the sorts and the counts, which search one replica of each range, are for the
+ * others then.
  * <p>
  * The wait starts with the node, or with an old hint. Nobody tells which hint is the last one, so it ends when no old
  * hint has come for some time. It is about the whole node, since the hints of its tables come together. After
  * {@code json_index.search_returning_node_after} the node is searched whether the wait has ended or not.
  * <p>
- * The hints of another node that does not send them are not waited for: it is down too, or they are paused.
+ * The hints that no node sends are not waited for: the nodes that have them are down or paused, or send those of
+ * others first, as each sends to {@code max_hints_delivery_threads} nodes at once.
  */
 public final class AwaitedHints
 {
     /**
-     * The age from which a hint says that this node was away. A write that only timed out leaves a hint too, on a node
-     * that has never been down, and must not take it out of the searches. That hint is younger: the node that holds it
-     * closes its file and sends it in two runs of a task that runs every 10 seconds, so within about 30 seconds of the
-     * write. The rest allows for clocks that differ and for a page that is sent again.
+     * The age from which a hint is of an old write, as the hints for a node that was away. A write that only timed out
+     * leaves a hint too, on a node that has never been down, and must not take it out of the searches. That hint is
+     * younger in general: the node that holds it closes its file and sends it in two runs of a task that runs every 10
+     * seconds, so within about 30 seconds of the write. The rest allows for clocks that differ and for a page that is
+     * sent again. A hint can also be old on a node that was not away: when it waited behind those of others, when it
+     * is of a batch replayed late, or when a former replica passes it on.
      */
     @VisibleForTesting
     static final long OLD_HINT_MS = TimeUnit.SECONDS.toMillis(60);
@@ -80,6 +84,8 @@ public final class AwaitedHints
     private long lastNanos;
     /** Whether the log has the start of the wait and not yet its end. Guarded by this. */
     private boolean isEndToBeLogged;
+    /** Why the wait started. Guarded by this. */
+    private String reason;
 
     private static final class Wait
     {
@@ -112,7 +118,7 @@ public final class AwaitedHints
     {
         if (node != null)
             return node;
-        AwaitedHints installed = new AwaitedHints(Clock.Global.clock(), StorageService.instance::isInitialized);
+        AwaitedHints installed = new AwaitedHints(Clock.Global.clock(), AwaitedHints::isNodeUp);
         // nobody has hints for a node that has not joined before: it gets the rows and the writes of its ranges
         if (!StorageService.instance.isInitialized() && SystemKeyspace.bootstrapComplete())
             installed.nodeStarts();
@@ -121,6 +127,13 @@ public final class AwaitedHints
                                                   TimeUnit.MILLISECONDS);
         node = installed;
         return installed;
+    }
+
+    /** Not without gossip, nor before the node joins the ring: the others send it no hint then. */
+    private static boolean isNodeUp()
+    {
+        StorageService node = StorageService.instance;
+        return node.isInitialized() && node.isGossipActive() && node.hasJoined();
     }
 
     /**
@@ -148,7 +161,7 @@ public final class AwaitedHints
         Wait current = wait;
         if (current == null || clock.nanoTime() - current.startNanos >= limitNanos())
             return null;
-        // the write of a row without another replica fails while this node is down
+        // the write of a row without another replica fails while this node is down, but at the level ANY
         return keyspace.getReplicationStrategy().getReplicationFactor().allReplicas == 1 ? null : current.startMs;
     }
 
@@ -171,7 +184,7 @@ public final class AwaitedHints
     private synchronized void receivedOldHint()
     {
         if (wait == null)
-            start("it receives hints of a time when it was down");
+            start("it receives hints of old writes");
         lastNanos = clock.nanoTime();
     }
 
@@ -179,14 +192,20 @@ public final class AwaitedHints
     {
         wait = new Wait(clock);
         lastNanos = wait.startNanos;
-        isEndToBeLogged = limitNanos() > 0;
-        if (isEndToBeLogged)
-            logger.info("The sorts and the counts of the JSON indexes search other replicas than this node until its " +
-                        "hints are delivered, for {} at most: {}", limit(), reason);
+        this.reason = reason;
+        if (limitNanos() > 0)
+            logStart();
+    }
+
+    private void logStart()
+    {
+        isEndToBeLogged = true;
+        logger.info("The sorts and the counts of the JSON indexes search other replicas than this node until its " +
+                    "hints are delivered, for {} at most: {}", limit(), reason);
     }
 
     /**
-     * Ends the wait when it is time.
+     * Ends the wait when it is time, and logs that the limit is over or was raised.
      */
     @VisibleForTesting
     synchronized void check()
@@ -200,14 +219,20 @@ public final class AwaitedHints
             return;
         }
         long now = clock.nanoTime();
-        if (now - lastNanos >= TimeUnit.MILLISECONDS.toNanos(quietMs()))
+        long quietMs = quietMs();
+        if (now - lastNanos >= TimeUnit.MILLISECONDS.toNanos(quietMs))
         {
             wait = null;
-            logEnd("no more hints of a time when it was down come");
+            logEnd("no hint of an old write has come for " + TimeUnit.MILLISECONDS.toSeconds(quietMs) + " seconds. " +
+                   "Others can still have some, see nodetool listpendinghints on them");
         }
         else if (now - wait.startNanos >= limitNanos())
         {
             logEnd("json_index.search_returning_node_after (" + limit() + ") is over, and hints can still come");
+        }
+        else if (!isEndToBeLogged)
+        {
+            logStart();
         }
     }
 
