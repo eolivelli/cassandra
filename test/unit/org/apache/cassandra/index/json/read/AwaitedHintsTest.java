@@ -205,6 +205,35 @@ public class AwaitedHintsTest
         assertAwaits(false);
     }
 
+    /** All are asked once more, and hold none, before the wait ends. */
+    private void confirm(InetAddressAndPort... nodes)
+    {
+        pass(0);
+        assertAwaits(true);
+        for (InetAddressAndPort node : nodes)
+            holders.answer(node, HeldHints.NONE);
+        pass(0);
+        assertAwaits(false);
+    }
+
+    /** It said that it holds none, and got the hints of a node that left the ring. */
+    @Test
+    public void nodeThatGetsHintsOfAnother()
+    {
+        askable(FIRST, SECOND);
+        hints.nodeStarts();
+        pass(ASK_INTERVAL_MS);
+        holders.answer(FIRST, HeldHints.NONE);
+        holders.answer(SECOND, HeldHints.TO_DELIVER);
+        holders.nodes.remove(SECOND);
+        pass(0);
+        assertAwaits(true);
+        holders.answer(FIRST, HeldHints.TO_DELIVER);
+        pass(ASK_INTERVAL_MS);
+        holders.answer(FIRST, HeldHints.NONE);
+        confirm(FIRST);
+    }
+
     /** The node with hints is asked again until it holds none, however long no hint comes. */
     @Test
     public void nodeWithHints()
@@ -221,8 +250,7 @@ public class AwaitedHintsTest
             assertAwaits(true);
         }
         holders.answer(SECOND, HeldHints.NONE);
-        pass(0);
-        assertAwaits(false);
+        confirm(FIRST, SECOND);
     }
 
     /** It is up, so it may hold hints: only the limit ends the wait. */
@@ -269,7 +297,7 @@ public class AwaitedHintsTest
         assertAwaits(false);
     }
 
-    /** It counts as one without hints when it has said so before, or after the quiet time. */
+    /** It counts as one without hints after the quiet time, or at once when it has just said so. */
     @Test
     public void nodeThatGoesDown()
     {
@@ -277,12 +305,11 @@ public class AwaitedHintsTest
         hints.nodeStarts();
         pass(ASK_INTERVAL_MS);
         holders.answer(FIRST, HeldHints.NONE);
-        holders.answer(SECOND, HeldHints.TO_DELIVER);
-        holders.nodes.put(FIRST, false);
+        holders.answer(SECOND, null);
         holders.nodes.put(SECOND, false);
         pass(MIN_QUIET_MS - ASK_INTERVAL_MS - 1);
         assertAwaits(true);
-        pass(1);
+        pass(ASK_INTERVAL_MS);
         assertAwaits(false);
 
         askable(FIRST, SECOND);
@@ -292,6 +319,47 @@ public class AwaitedHintsTest
         holders.nodes.put(FIRST, false);
         holders.answer(SECOND, HeldHints.NONE);
         pass(0);
+        assertAwaits(false);
+    }
+
+    /** It still holds them, whether it delivered them before or not: only the limit, or its return, ends the wait. */
+    @Test
+    public void nodeWithHintsThatGoesDown()
+    {
+        for (HeldHints held : new HeldHints[]{ HeldHints.TO_DELIVER, HeldHints.PAUSED })
+        {
+            askable(FIRST, SECOND);
+            hints.nodeStarts();
+            pass(ASK_INTERVAL_MS);
+            holders.answer(FIRST, HeldHints.NONE);
+            holders.answer(SECOND, held);
+            holders.nodes.put(SECOND, false);
+            pass(10 * MIN_QUIET_MS);
+            assertAwaits(true);
+            assertThat(hints.down()).containsExactly(SECOND);
+            assertThat(hints.paused()).isEmpty();
+            // the hints of another one do not change that
+            receiveHint(OLD_HINT_MS);
+            pass(ASK_INTERVAL_MS);
+            holders.answer(FIRST, HeldHints.NONE);
+            pass(10 * MIN_QUIET_MS);
+            assertAwaits(true);
+
+            holders.nodes.put(SECOND, true);
+            pass(ASK_INTERVAL_MS);
+            assertThat(hints.down()).isEmpty();
+            holders.answer(SECOND, HeldHints.NONE);
+            confirm(FIRST, SECOND);
+        }
+
+        hints.nodeStarts();
+        pass(ASK_INTERVAL_MS);
+        holders.answer(FIRST, HeldHints.NONE);
+        holders.answer(SECOND, HeldHints.TO_DELIVER);
+        holders.nodes.put(SECOND, false);
+        pass(limit.toMilliseconds() - ASK_INTERVAL_MS - 1);
+        assertAwaits(true);
+        pass(1);
         assertAwaits(false);
     }
 
@@ -337,8 +405,7 @@ public class AwaitedHintsTest
             assertThat(hints.paused()).isEmpty();
             assertAwaits(true);
             holders.answer(SECOND, HeldHints.NONE);
-            pass(0);
-            assertAwaits(false);
+            confirm(FIRST, SECOND);
             assertThat(lines(appender)).hasSize(3);
             assertThat(lines(appender).get(2)).contains("the other nodes hold no hints");
         }
@@ -363,6 +430,10 @@ public class AwaitedHintsTest
         assertThat(holders.questions).isEmpty();
     }
 
+    /** They are part of the protocol: a node of another release sends them. */
+    private static final Map<HeldHints, Integer> ORDINALS = Map.of(HeldHints.NONE, 0, HeldHints.TO_DELIVER, 1,
+                                                                   HeldHints.PAUSED, 2);
+
     @Test
     public void answerOverTheNetwork() throws IOException
     {
@@ -373,7 +444,7 @@ public class AwaitedHintsTest
             try (DataOutputBuffer out = new DataOutputBuffer())
             {
                 serializer.serialize(held, out, version);
-                assertThat(out.toByteArray()).containsExactly(held.ordinal());
+                assertThat(out.toByteArray()).containsExactly(ORDINALS.get(held));
                 assertThat(serializer.serializedSize(held, version)).isEqualTo(1);
                 assertThat(serializer.deserialize(new DataInputBuffer(out.toByteArray()), version)).isEqualTo(held);
             }
@@ -389,7 +460,7 @@ public class AwaitedHintsTest
         assertAwaits(true);
         pass(MIN_QUIET_MS - 1);
         assertAwaits(true);
-        pass(1);
+        pass(ASK_INTERVAL_MS);
         assertAwaits(false);
     }
 
@@ -407,7 +478,7 @@ public class AwaitedHintsTest
         isUp = true;
         pass(MIN_QUIET_MS - 1);
         assertAwaits(true);
-        pass(1);
+        pass(ASK_INTERVAL_MS);
         assertAwaits(false);
     }
 
@@ -436,7 +507,7 @@ public class AwaitedHintsTest
         receiveHint(0);
         receiveHint(-1000);
         receiveHint(OLD_HINT_MS - 1);
-        pass(1);
+        pass(ASK_INTERVAL_MS);
         assertAwaits(false);
     }
 

@@ -1025,26 +1025,29 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
     replayed late, or from a node that is no longer a replica and passes its hint on to all those that are. It may lack
     the row in the first two cases. In the last one it seldom does, and all the replicas can wait together: that costs
     a round trip, and the warning, until the wait ends.
-  - *It ends* when every other node of the ring has said that it holds no hints for this one, each since the last such
-    hint arrived. The node asks them with `JSON_INDEX_HELD_HINTS_REQ`, 2 seconds after the start or the last such hint,
-    and again every 2 seconds those that have not said so. **A restart without hints waits a few seconds**, once the
-    node sees the others up. Only a node that waits asks, and only until `search_returning_node_after`.
-    - *What the holder counts*: the hints in its buffers, in its files, and on their way until they are acknowledged. It
-      also answers that it holds some while it sees the asking node down, as its next write can leave one. Hints that
-      have expired count until they are sent, which does not take long; those of a corrupted file, which are never sent,
-      and writes for which no hint was kept do not.
-    - *A holder that is up and does not answer* is not one without hints: the wait goes on, until the limit at worst.
-      So it does with an HCD 2 build without the verb, whose release number is the same (C38).
+  - *It ends* when every other node of the ring has said, in one round, that it holds no hints for this one, and no such
+    hint has arrived since. An answer of an earlier round is not enough: that node can have been given the hints of one
+    that is decommissioned, or have seen this one down for a while. So when only some were asked again, all are asked
+    once more. The node asks them with `JSON_INDEX_HELD_HINTS_REQ`, 2 seconds after the start or the last such hint, and
+    again every 2 seconds those that have not said so. **A restart without hints waits a few seconds**, once the node
+    sees the others up. Only a node that waits asks, and only until `search_returning_node_after`.
+    - *What the holder counts*: the hints submitted to its mutation stage, in its buffers, in its files, and on their
+      way until they are acknowledged. It also answers that it holds some while it sees the asking node down, as its
+      next write can leave one. Hints that have expired count until they are sent, which does not take long; those of a
+      corrupted file, which are never sent, and writes for which no hint was kept do not.
+    - *A holder that is up and does not answer* is not one without hints: the wait goes on, until the limit at worst. So
+      it does with an HCD 2 build without the verb, whose release number is the same (C38).
     - *A holder whose delivery is paused* (`nodetool pausehandoff`) says so. The wait goes on, until the limit at worst,
       since the node knows that it lacks rows, and leaving it out costs little while other replicas are there. Its log
-      and `json_index_status` name the holder and `nodetool resumehandoff`. `nodetool disablehandoff` only stops new
-      hints: those that are there are delivered.
-    - *A holder that is down*, or of a release that does not know the question, cannot be asked. It counts as one without
-      hints, once no old hint has arrived for 60 seconds, or for twice the time that a page of hints takes at
-      `hinted_handoff_throttle` if that is longer (100 seconds with 100 nodes, 16 minutes with 1000). Not at once, as a
-      node that has just started sees all the others down. One that has said before that it holds none counts so at once.
-      When the holder is back and delivers, its first old hint starts the wait again. The time counts from when the
-      others can reach the node: with gossip on, and in the ring.
+      and `json_index_status` name the holder and `nodetool resumehandoff`. The same holds for a holder that goes down
+      after it said that it has hints, until that node leaves the ring. `nodetool disablehandoff` only
+      stops new hints: those that are there are delivered.
+    - *Another holder that is down*, or one of a release that does not know the question, cannot be asked. It counts as
+      one without hints, once no old hint has arrived for 60 seconds, or for twice the time that a page of hints takes
+      at `hinted_handoff_throttle` if that is longer (100 seconds with 100 nodes, 16 minutes with 1000). Not at once, as
+      a node that has just started sees all the others down. One that goes down in the round in which it said that it
+      holds none counts so at once. When the holder is back and delivers, its first old hint starts the wait again. The
+      time counts from when the others can reach the node: with gossip on, and in the ring.
   - *After `search_returning_node_after`* (default 1 hour) the node is searched whether the hints have ended or not. 0
     turns the rule off.
   - It is for the whole node and all its tables, whose hints come together, but not for a keyspace with one replica: a
@@ -1058,9 +1061,9 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
     arrives, 20 to 30 seconds after it is back, or later when its holders deliver to more than
     `max_hints_delivery_threads` (2) others first: it does not know that it was away, so it does not ask (row 9.9h of
     the plan). The hints of a holder that is down longer than the time above come later, and until the first one the
-    node answers without their rows and without a warning; so do those that a node being decommissioned hands to one
-    that has said that it holds none. Rows without a hint, after an outage longer than `max_hint_window`, need a repair.
-    Clocks that differ by more than about 30 seconds make young hints look old, or old ones young.
+    node answers without their rows and without a warning. Rows without a hint, after an outage longer than
+    `max_hint_window`, need a repair. Clocks that differ by more than about 30 seconds make young hints look old, or old
+    ones young.
   - A coordinator asks the node again for each query until row 4.2 of the plan, which costs one more round trip.
 - **First version of the incomplete reports, for filters.** The coordinator accepts the answer of an incomplete replica
   as it is and gives the client a warning whenever one was used, at every level: one complete replica is not enough, as

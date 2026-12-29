@@ -387,7 +387,7 @@ final class SortReplicas implements SortMerge.Replicas
      * @return the tokens that no candidate is left for
      */
     private TokenIntervals assignIncomplete(RingRange range, TokenIntervals tokens,
-                                                   List<InetAddressAndPort> candidates, Assignment assignment)
+                                            List<InetAddressAndPort> candidates, Assignment assignment)
     {
         List<InetAddressAndPort> ordered = new ArrayList<>(candidates);
         ordered.sort(Comparator.comparing(awaitingHints::contains));

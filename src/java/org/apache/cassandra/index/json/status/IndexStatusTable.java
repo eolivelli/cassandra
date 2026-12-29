@@ -252,7 +252,7 @@ public final class IndexStatusTable extends AbstractVirtualTable
         if (reason == null && queryable && awaitsHintsSince != null)
             reason = "Awaits hints since " + Instant.ofEpochMilli(awaitsHintsSince) + ": sorts and counts search " +
                      "other replicas, if any, until they are delivered, for " +
-                     "json_index.search_returning_node_after at most" + pausedHolders();
+                     "json_index.search_returning_node_after at most" + undeliveredHints();
 
         UnbuiltTokens unbuilt = shards == null ? null : shards.unbuilt();
         Map<String, Object> columns = new LinkedHashMap<>();
@@ -271,10 +271,12 @@ public final class IndexStatusTable extends AbstractVirtualTable
         return columns;
     }
 
-    private static String pausedHolders()
+    private static String undeliveredHints()
     {
-        Set<InetAddressAndPort> nodes = AwaitedHints.pausedHolders();
-        return nodes.isEmpty() ? "" : ". The delivery is paused, until nodetool resumehandoff, on " + nodes;
+        Set<InetAddressAndPort> paused = AwaitedHints.pausedHolders();
+        Set<InetAddressAndPort> down = AwaitedHints.downHolders();
+        return (paused.isEmpty() ? "" : ". The delivery is paused, until nodetool resumehandoff, on " + paused) +
+               (down.isEmpty() ? "" : ". These nodes can hold some and are down: " + down);
     }
 
     /**

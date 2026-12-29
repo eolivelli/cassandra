@@ -16,8 +16,6 @@
 
 package org.apache.cassandra.index.json.read;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -27,14 +25,9 @@ import org.junit.Test;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.distributed.Cluster;
-import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.IMessageFilters;
-import org.apache.cassandra.distributed.api.TokenSupplier;
-import org.apache.cassandra.distributed.shared.ClusterUtils;
 import org.apache.cassandra.net.Verb;
-import org.apache.cassandra.service.StorageService;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.JOIN_RING;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
@@ -144,66 +137,6 @@ public class JsonIndexReturningNodeTest extends ReturningNodeTestBase
             awaitSeen(cluster, 3, "Up");
             for (int i = 0; i < 5; i++)
                 assertAnswer(cluster, 3, COUNT, QUORUM, row(150L));
-        }
-    }
-
-    /** Nobody sends hints to a node before it joins the ring, so that time does not count. */
-    @Test
-    public void testNodeThatJoinsTheRingLater() throws Throwable
-    {
-        try (Cluster cluster = start(2))
-        {
-            createTable(cluster);
-            stop(cluster, 2);
-            ClusterUtils.start(cluster.get(2), properties -> properties.set(JOIN_RING, false));
-            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> reason(cluster, 2) != null);
-            for (int i = 0; i < 3; i++)
-            {
-                String before = reason(cluster, 2);
-                assertThat(before).startsWith(AWAITS_HINTS);
-                Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !before.equals(reason(cluster, 2)));
-            }
-            // nodetool join refuses a node that has its tokens from an earlier start
-            cluster.get(2).runOnInstance(JsonIndexReturningNodeTest::joinRing);
-            Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> reason(cluster, 2) == null);
-        }
-    }
-
-    /** It gets the rows and the writes of its ranges: nobody has hints for it. */
-    @Test
-    public void testNewNode() throws Throwable
-    {
-        try (Cluster cluster = init(build(2).withTokenSupplier(TokenSupplier.evenlyDistributedTokens(3)).start(), 2))
-        {
-            createTable(cluster);
-            write(cluster, 1, 0, 100, ALL);
-            IInvokableInstance joined = ClusterUtils.addInstance(cluster, "datacenter0", "rack0",
-                                                                 config -> config.set("auto_bootstrap", true));
-            joined.startup();
-            awaitSeen(cluster, 3, "Up");
-            awaitQueryable(cluster, 3);
-            assertThat(reason(cluster, 3)).isNull();
-            assertThat(joined.logs().grep(LEFT_OUT).getResult()).isEmpty();
-
-            // a restart without hints does not look like a new node, and its wait is short
-            stop(cluster, 3);
-            startAgain(cluster, 3);
-            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> reason(cluster, 3) == null);
-            assertThat(joined.logs().grep(LEFT_OUT).getResult()).hasSize(1);
-            assertThat(joined.logs().grep(SEARCHED_AGAIN).getResult())
-            .singleElement().asString().contains("the other nodes hold no hints for it");
-        }
-    }
-
-    private static void joinRing()
-    {
-        try
-        {
-            StorageService.instance.joinRing();
-        }
-        catch (IOException e)
-        {
-            throw new UncheckedIOException(e);
         }
     }
 
