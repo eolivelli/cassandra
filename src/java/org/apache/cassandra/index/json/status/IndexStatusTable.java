@@ -17,7 +17,10 @@
 package org.apache.cassandra.index.json.status;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import javax.annotation.Nullable;
@@ -135,6 +138,19 @@ public final class IndexStatusTable extends AbstractVirtualTable
 
     private static void addIndexes(SimpleDataSet rows, ColumnFamilyStore table)
     {
+        for (Map<String, Object> index : indexes(table))
+        {
+            rows.row(table.getKeyspaceName(), table.name, index.remove(INDEX_NAME));
+            index.forEach(rows::column);
+        }
+    }
+
+    /**
+     * @return the name and the regular columns of each JSON index of the table, in the order of the columns
+     */
+    static List<Map<String, Object>> indexes(ColumnFamilyStore table)
+    {
+        List<Map<String, Object>> indexes = new ArrayList<>();
         JsonIndex documents = null;
         for (Index index : table.indexManager.listIndexes())
         {
@@ -144,15 +160,15 @@ public final class IndexStatusTable extends AbstractVirtualTable
         for (Index index : table.indexManager.listIndexes())
         {
             if (index instanceof JsonIndex)
-                addIndex(rows, table, (JsonIndex) index, documents);
+                indexes.add(columns(table, (JsonIndex) index, documents));
         }
+        return indexes;
     }
 
     /**
      * @param documents the document index of the table, null when it has none
      */
-    private static void addIndex(SimpleDataSet rows, ColumnFamilyStore table, JsonIndex index,
-                                 @Nullable JsonIndex documents)
+    private static Map<String, Object> columns(ColumnFamilyStore table, JsonIndex index, @Nullable JsonIndex documents)
     {
         String name = index.getIndexMetadata().name;
         Map<String, String> options = new HashMap<>(index.getIndexMetadata().options);
@@ -204,18 +220,20 @@ public final class IndexStatusTable extends AbstractVirtualTable
                      "import that failed: nodetool rebuild_index builds them";
 
         UnbuiltTokens unbuilt = shards == null ? null : shards.unbuilt();
-        rows.row(table.getKeyspaceName(), table.name, name)
-            .column(KIND, path == null ? "document" : "path")
-            .column(PATH, path)
-            .column(OPTIONS, options)
-            .column(STATE, state)
-            .column(REASON, reason)
-            .column(QUERYABLE, queryable)
-            .column(PROGRESS, builds == null || path != null && built ? null : builds.percent())
-            .column(PENDING_RANGES, unbuilt == null ? null : unbuilt.notIndexed().intervals().size())
-            .column(INCOMPLETE_RANGES, unbuilt == null ? null : unbuilt.incomplete().intervals().size())
-            .column(PLACEHOLDERS, shards == null ? null : shards.placeholders())
-            .column(NODES, nodes(table.getKeyspaceName(), name));
+        Map<String, Object> columns = new LinkedHashMap<>();
+        columns.put(INDEX_NAME, name);
+        columns.put(KIND, path == null ? "document" : "path");
+        columns.put(PATH, path);
+        columns.put(OPTIONS, options);
+        columns.put(STATE, state);
+        columns.put(REASON, reason);
+        columns.put(QUERYABLE, queryable);
+        columns.put(PROGRESS, builds == null || path != null && built ? null : builds.percent());
+        columns.put(PENDING_RANGES, unbuilt == null ? null : unbuilt.notIndexed().intervals().size());
+        columns.put(INCOMPLETE_RANGES, unbuilt == null ? null : unbuilt.incomplete().intervals().size());
+        columns.put(PLACEHOLDERS, shards == null ? null : shards.placeholders());
+        columns.put(NODES, nodes(table.getKeyspaceName(), name));
+        return columns;
     }
 
     /**

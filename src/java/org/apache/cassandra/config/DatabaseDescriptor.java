@@ -1110,6 +1110,7 @@ public class DatabaseDescriptor
         // the defaults are assigned for the Settings virtual table too
         applyJsonIndexDefaults();
         conf.json_index.validate();
+        conf.json_index.keepStartValues();
         logger.info("JSON index settings: {}", conf.json_index);
 
         if (conf.native_transport_min_backoff_on_queue_overload.toMilliseconds() <= 0)

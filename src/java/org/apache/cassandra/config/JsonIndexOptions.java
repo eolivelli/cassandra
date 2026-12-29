@@ -45,6 +45,9 @@ public class JsonIndexOptions
 
     private static final long MIN_FLUSH_WAIT_TIMEOUT_MS = 15_000;
 
+    /** The values at {@link #keepStartValues}, by the name of the setting. */
+    private Map<String, Object> startValues = Map.of();
+
     // ---- shards and write path ----
 
     /** Consent of the operator to {@code CREATE INDEX}, read by the coordinator of the statement only. */
@@ -137,7 +140,7 @@ public class JsonIndexOptions
     public volatile int enable_rebuild_percent = 50;
 
     /** Placeholders per shard above which the shard is rebuilt at startup. */
-    public volatile int max_startup_placeholders = 5_000_000;
+    public int max_startup_placeholders = 5_000_000;
 
     /**
      * Free space to keep in each data directory. {@link #applyDefaults} raises it to {@link #max_segment_size} times
@@ -443,6 +446,83 @@ public class JsonIndexOptions
     }
 
     /**
+     * Keeps the values in force as those that the node started with. Not for a client, which has no use for them.
+     */
+    void keepStartValues()
+    {
+        startValues = values();
+    }
+
+    /**
+     * @return the value that the node started with, {@code null} when the setting had none
+     */
+    @Nullable
+    Object startValue(String name)
+    {
+        return startValues.get(name);
+    }
+
+    /**
+     * @return the settings, by name
+     */
+    static Map<String, Property> properties()
+    {
+        return Properties.defaultLoader().getProperties(JsonIndexOptions.class);
+    }
+
+    /**
+     * @return a copy of the values in force
+     */
+    JsonIndexOptions copy()
+    {
+        JsonIndexOptions copy = new JsonIndexOptions();
+        for (Property property : properties().values())
+            set(property, copy, property.get(this));
+        return copy;
+    }
+
+    /**
+     * Changes a setting while the node runs.
+     */
+    void set(Property property, @Nullable Object value)
+    {
+        set(property, this, value);
+    }
+
+    private static void set(Property property, JsonIndexOptions options, @Nullable Object value)
+    {
+        try
+        {
+            property.set(options, value);
+        }
+        catch (Exception e)
+        {
+            throw new IllegalStateException("json_index." + property.getName() + " cannot be changed", e);
+        }
+    }
+
+    /**
+     * Checks the values with one that was changed while the node runs. What {@link #applyDefaults} would correct at the
+     * start is refused, when the change makes it so.
+     *
+     * @param name of the setting that was changed
+     * @param before the values in force
+     * @param threads {@link Config#native_transport_max_threads}
+     */
+    void validateChange(String name, JsonIndexOptions before, int threads)
+    {
+        validate();
+        if (name.equals("min_free_space") && min_free_space != null && min_free_space.toBytes() < leastFreeSpace())
+            throw invalid(name, "at least max_segment_size * merge_threads (" + bytes(leastFreeSpace()) + ')',
+                          min_free_space);
+        if ((search_max_statements > before.search_max_statements
+             || aggregation_max_statements > before.aggregation_max_statements) && hasTooManyStatements(threads))
+            throw invalid("search_max_statements", "with aggregation_max_statements at most half of " +
+                                                   "native_transport_max_threads (" + threads + ')',
+                          search_max_statements + " and " + aggregation_max_statements);
+    }
+
+    /**
      * Checks the values. {@link #applyDefaults} must have run.
      */
     void validate()
@@ -535,14 +615,19 @@ public class JsonIndexOptions
     @Override
     public String toString()
     {
+        return values().toString();
+    }
+
+    private Map<String, Object> values()
+    {
         Map<String, Object> values = new TreeMap<>();
-        for (Map.Entry<String, Property> entry : Properties.defaultLoader().getProperties(JsonIndexOptions.class).entrySet())
+        for (Map.Entry<String, Property> entry : properties().entrySet())
         {
             Object value = entry.getValue().get(this);
             if (value != null)
                 values.put(entry.getKey(), value);
         }
-        return values.toString();
+        return values;
     }
 
     /**
@@ -553,8 +638,7 @@ public class JsonIndexOptions
         if (min_free_space == null)
             return;
 
-        // a storage size is lower than Long.MAX_VALUE
-        long minimum = Math.min(Long.MAX_VALUE - 1, LongMath.saturatedMultiply(max_segment_size.toBytes(), merge_threads));
+        long minimum = leastFreeSpace();
         if (min_free_space.toBytes() >= minimum)
             return;
 
@@ -563,12 +647,18 @@ public class JsonIndexOptions
         min_free_space = raised;
     }
 
+    private long leastFreeSpace()
+    {
+        // a storage size is lower than Long.MAX_VALUE
+        return Math.min(Long.MAX_VALUE - 1, LongMath.saturatedMultiply(max_segment_size.toBytes(), merge_threads));
+    }
+
     /**
      * Each statement holds one of the threads, and half of them are for the other requests.
      */
     private void lowerMaxStatements(int threads)
     {
-        if ((long) search_max_statements + aggregation_max_statements <= threads / 2)
+        if (!hasTooManyStatements(threads))
             return;
         // not below 1, though both are too many on a node with few threads
         int aggregations = Math.min(aggregation_max_statements, Math.max(1, threads / 8));
@@ -578,6 +668,11 @@ public class JsonIndexOptions
                     search_max_statements, aggregation_max_statements, threads, searches, aggregations);
         search_max_statements = searches;
         aggregation_max_statements = aggregations;
+    }
+
+    private boolean hasTooManyStatements(int threads)
+    {
+        return (long) search_max_statements + aggregation_max_statements > threads / 2;
     }
 
     private static int clamp(int value, int min, int max)
