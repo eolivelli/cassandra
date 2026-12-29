@@ -105,7 +105,9 @@ final class SortAnswer
         /** The index may lack a few rows. Another replica is better, and this one is searched when there is none. */
         INCOMPLETE,
         /** The node does not replicate these tokens, or no longer. */
-        NOT_OWNED
+        NOT_OWNED,
+        /** As {@link #INCOMPLETE}: the node was down, and rows written meanwhile can still come with its hints. */
+        AWAITS_HINTS
     }
 
     /** The queries that a report is for. Written by its ordinal. */

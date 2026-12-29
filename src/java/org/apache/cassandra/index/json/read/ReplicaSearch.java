@@ -96,6 +96,8 @@ abstract class ReplicaSearch implements AutoCloseable
     final List<SortAnswer.Report> incomplete = new ArrayList<>();
     /** The tokens to search although their index may lack a few rows, since the request accepts it. */
     private TokenIntervals lackingRows = TokenIntervals.NONE;
+    /** The other tokens to search, when this node waits for their hints. */
+    private TokenIntervals awaitingHints = TokenIntervals.NONE;
 
     // for the counters
     private final LongAdder segments = new LongAdder();
@@ -105,6 +107,7 @@ abstract class ReplicaSearch implements AutoCloseable
 
     /**
      * @param replicated the tokens that this node replicates: it searches no other, whose rows can be old
+     * @param awaitsHints whether this node waits for the hints of rows that it can lack
      * @param kind of the query in the registry
      * @param stopped whether nobody waits for the answer any more
      */
@@ -113,6 +116,7 @@ abstract class ReplicaSearch implements AutoCloseable
                   JsonExpression expression,
                   ReadShards shards,
                   TokenIntervals replicated,
+                  boolean awaitsHints,
                   RunningQueries queries,
                   String kind,
                   BooleanSupplier stopped)
@@ -127,6 +131,8 @@ abstract class ReplicaSearch implements AutoCloseable
         exclude(TokenIntervals.difference(request.tokens, replicated), Reason.NOT_OWNED, Scope.ALL_QUERIES);
         exclude(addParts(shards, TokenIntervals.intersection(request.tokens, replicated)), Reason.NOT_INDEXED,
                 Scope.ALL_QUERIES);
+        if (awaitsHints)
+            noteAwaitedHints();
         this.shareOfNode = shareOf(replicated);
         this.unfinished = new AtomicInteger(parts.size());
         this.registered = queries.register(table, kind, expression.text());
@@ -171,6 +177,27 @@ abstract class ReplicaSearch implements AutoCloseable
         List<TokenIntervals.Interval> notIndexed = new ArrayList<>(left.intervals());
         notIndexed.addAll(unbuilt.intervals());
         return notIndexed.isEmpty() ? TokenIntervals.NONE : TokenIntervals.of(notIndexed);
+    }
+
+    /**
+     * The tokens that this node would search lack the rows of its hints. It leaves them to others, unless none is left.
+     */
+    private void noteAwaitedHints()
+    {
+        List<TokenIntervals.Interval> searched = new ArrayList<>();
+        for (Part part : parts)
+            searched.addAll(part.tokens.intervals());
+        if (searched.isEmpty())
+            return;
+        if (request.acceptIncomplete)
+        {
+            awaitingHints = TokenIntervals.difference(TokenIntervals.of(searched), lackingRows);
+        }
+        else
+        {
+            exclude(TokenIntervals.of(searched), Reason.AWAITS_HINTS, Scope.ALL_QUERIES);
+            parts.clear();
+        }
     }
 
     /**
@@ -396,11 +423,16 @@ abstract class ReplicaSearch implements AutoCloseable
      */
     final void reportLackingRows()
     {
-        TokenIntervals lacking = lackingRows;
+        reportLacking(lackingRows, Reason.INCOMPLETE);
+        reportLacking(awaitingHints, Reason.AWAITS_HINTS);
+    }
+
+    private void reportLacking(TokenIntervals lacking, Reason reason)
+    {
         for (SortAnswer.Report report : excluded)
             lacking = TokenIntervals.difference(lacking, report.tokens);
         if (!lacking.intervals().isEmpty())
-            incomplete.add(new SortAnswer.Report(lacking, Reason.INCOMPLETE, Scope.ALL_QUERIES));
+            incomplete.add(new SortAnswer.Report(lacking, reason, Scope.ALL_QUERIES));
     }
 
     final SortAnswer.Counters counters(long submittedNanos, long rowsRead)

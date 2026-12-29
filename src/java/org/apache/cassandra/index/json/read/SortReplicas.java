@@ -314,6 +314,7 @@ final class SortReplicas implements SortMerge.Replicas
     /** Those that did not answer a request. */
     private final Set<InetAddressAndPort> failed = new HashSet<>();
     private boolean lacksReceivedRows;
+    private boolean lacksHintedRows;
 
     /**
      * @param ranges the whole ring
@@ -556,7 +557,12 @@ final class SortReplicas implements SortMerge.Replicas
                 continue;
             }
             for (SortAnswer.Report report : answer.incomplete)
-                lacksReceivedRows |= report.scope == SortAnswer.Scope.ALL_QUERIES;
+            {
+                if (report.reason == SortAnswer.Reason.AWAITS_HINTS)
+                    lacksHintedRows |= isOnlyCopy(attempt.endpoint, report.tokens);
+                else
+                    lacksReceivedRows |= report.scope == SortAnswer.Scope.ALL_QUERIES;
+            }
             attempt.leftOut = Math.max(attempt.leftOut,
                                        answer.notes.getOrDefault(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, 0L));
             added.addAll(replaceExcluded(attempt, answer, received.get(i).substitutes));
@@ -610,7 +616,7 @@ final class SortReplicas implements SortMerge.Replicas
         {
             noteFailure(endpoint, reasonOf(report));
             // a replica that leaves them out again would be asked for ever
-            if (acceptIncomplete || report.reason != SortAnswer.Reason.INCOMPLETE)
+            if (acceptIncomplete || !isIncomplete(report))
                 continue;
             for (RingRange range : rangesOf(endpoint))
             {
@@ -624,8 +630,25 @@ final class SortReplicas implements SortMerge.Replicas
 
     private static RequestFailureReason reasonOf(SortAnswer.Report report)
     {
-        return report.reason == SortAnswer.Reason.INCOMPLETE ? RequestFailureReason.INDEX_RANGE_INCOMPLETE
-                                                             : RequestFailureReason.INDEX_NOT_AVAILABLE;
+        return isIncomplete(report) ? RequestFailureReason.INDEX_RANGE_INCOMPLETE
+                                    : RequestFailureReason.INDEX_NOT_AVAILABLE;
+    }
+
+    /** @return whether the replica can be searched for the tokens when no other one is left */
+    private static boolean isIncomplete(SortAnswer.Report report)
+    {
+        return report.reason == SortAnswer.Reason.INCOMPLETE || report.reason == SortAnswer.Reason.AWAITS_HINTS;
+    }
+
+    /** @return whether no other replica is searched for some of the tokens */
+    private boolean isOnlyCopy(InetAddressAndPort endpoint, TokenIntervals tokens)
+    {
+        for (RingRange range : rangesOf(endpoint))
+        {
+            if (range.copies == 1 && !TokenIntervals.intersection(range.tokens, tokens).intervals().isEmpty())
+                return true;
+        }
+        return false;
     }
 
     /** @return why others are to search the tokens that the answer leaves out, null when there are none */
@@ -661,6 +684,14 @@ final class SortReplicas implements SortMerge.Replicas
     boolean lacksReceivedRows()
     {
         return lacksReceivedRows;
+    }
+
+    /**
+     * @return whether some tokens were searched only on a replica that was down and still waits for its hints
+     */
+    boolean lacksHintedRows()
+    {
+        return lacksHintedRows;
     }
 
     /** @return the replicas that were asked */

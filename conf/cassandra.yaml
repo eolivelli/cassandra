@@ -1958,6 +1958,9 @@ transparent_data_encryption_options:
   ## After how long a sorted query or a count asks another replica too when none has answered it yet: at most a third of
   ## its timeout.
   # search_move_after: 3s
+  ## How long sorted queries and counts search other replicas than this node, when they can, after it was down and
+  ## until its hints are delivered. 0s searches it at once.
+  # search_returning_node_after: 1h
   ## Largest number of keys read in one batch of completion reads.
   # fetch_window: 128
   ## Memory of all the requests this node coordinates, and of the entries of the sorted searches it runs for any

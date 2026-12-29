@@ -59,9 +59,10 @@ public class JsonIndexOptionsTest
     /** Documented settings that this release does not have. */
     private static final Pattern NOT_IN_THIS_RELEASE =
         Pattern.compile("generation_build_.*|search_(?!space$|merge_space$|max_moved$|move_after$|queue_timeout$|" +
-                        "threads$|max_concurrent$|max_limit$|max_statements$).*|fetch_margin|fetch_min_time|" +
-                        "aggregation_(?!timeout$|max_statements$|max_concurrent$|max_queued$).*|verify_max_rows|" +
-                        "vector_.*");
+                        "returning_node_after$|threads$|max_concurrent$|max_limit$|max_statements$).*|" +
+                        "fetch_margin|fetch_min_time|" +
+                        "aggregation_(?!timeout$|max_statements$|max_concurrent$|max_queued$).*|" +
+                        "verify_max_rows|vector_.*");
 
     /** Its default is different for each data directory, so it has no value. */
     private static final String MIN_FREE_SPACE = "min_free_space";

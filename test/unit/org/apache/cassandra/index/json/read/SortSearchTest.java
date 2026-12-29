@@ -100,6 +100,7 @@ import org.apache.cassandra.utils.TimeUUID;
 import static org.apache.cassandra.index.json.read.SortAnswer.Note.ESTIMATED_MATCHES;
 import static org.apache.cassandra.index.json.read.SortAnswer.Note.UNDECIDED_DOCUMENTS;
 import static org.apache.cassandra.index.json.read.SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT;
+import static org.apache.cassandra.index.json.read.SortAnswer.Reason.AWAITS_HINTS;
 import static org.apache.cassandra.index.json.read.SortAnswer.Reason.INCOMPLETE;
 import static org.apache.cassandra.index.json.read.SortAnswer.Reason.NOT_INDEXED;
 import static org.apache.cassandra.index.json.read.SortAnswer.Reason.NOT_OWNED;
@@ -145,6 +146,8 @@ public class SortSearchTest extends CQLTester
     /** What the threads of {@link #searches} would run; the tests run it. */
     private final Deque<Runnable> started = new ConcurrentLinkedDeque<>();
     private NodeSearches searches;
+    /** Whether the node waits for hints. */
+    private boolean awaitsHints;
 
     @BeforeClass
     public static void setUpClass()
@@ -209,7 +212,7 @@ public class SortSearchTest extends CQLTester
     {
         return new NodeSearches(new SearchExecutor(started::add, threads, slots),
                                 table -> table == getCurrentColumnFamilyStore() ? index.reads() : null,
-                                SearchSpace.node(), approxTime::now);
+                                SearchSpace.node(), keyspace -> awaitsHints, approxTime::now);
     }
 
     /**
@@ -541,6 +544,60 @@ public class SortSearchTest extends CQLTester
         index.lifecycle().shards().reported().set(TokenIntervals.NONE, TokenIntervals.NONE);
     }
 
+    /** It leaves the tokens to others, without a wait and without a place among the counts, unless none is left. */
+    @Test
+    public void nodeThatAwaitsHints() throws Throwable
+    {
+        writeRows();
+        flush();
+        awaitsHints = true;
+        SortRequest sort = request(BY_AGE, null, null, 1000, MIB);
+        SortAnswer answer = answer(sort);
+        assertThat(answer.entries).isEmpty();
+        checkReport(answer.excluded, TokenIntervals.ALL, AWAITS_HINTS, ALL_QUERIES);
+        answer = answer(accepting(sort));
+        assertThat(keys(answer)).isEqualTo(allRows(AGE.thenComparing(TOKEN)));
+        assertThat(answer.excluded).isEmpty();
+        checkReport(answer.incomplete, TokenIntervals.ALL, AWAITS_HINTS, ALL_QUERIES);
+
+        answer = answer(countRequest("{}"));
+        assertThat(answer.count).isZero();
+        checkReport(answer.excluded, TokenIntervals.ALL, AWAITS_HINTS, ALL_QUERIES);
+        answer = answer(countRequest("{}", TokenIntervals.ALL, true, FBUtilities.nowInSeconds()));
+        assertThat(answer.count).isEqualTo(ROWS);
+        checkReport(answer.incomplete, TokenIntervals.ALL, AWAITS_HINTS, ALL_QUERIES);
+
+        // what the index lacks keeps its own reason
+        TokenIntervals unbuilt = TokenIntervals.of(0, 1L << 62);
+        TokenIntervals others = TokenIntervals.difference(TokenIntervals.ALL, unbuilt);
+        UnbuiltRanges reported = index.lifecycle().shards().reported();
+        reported.set(unbuilt, TokenIntervals.NONE);
+        checkTwoReports(answer(sort).excluded, others, AWAITS_HINTS, unbuilt, NOT_INDEXED);
+        answer = answer(accepting(sort));
+        checkReport(answer.excluded, unbuilt, NOT_INDEXED, ALL_QUERIES);
+        checkReport(answer.incomplete, others, AWAITS_HINTS, ALL_QUERIES);
+        reported.set(TokenIntervals.NONE, unbuilt);
+        checkTwoReports(answer(sort).excluded, others, AWAITS_HINTS, unbuilt, INCOMPLETE);
+        checkTwoReports(answer(accepting(sort)).incomplete, others, AWAITS_HINTS, unbuilt, INCOMPLETE);
+        reported.set(TokenIntervals.NONE, TokenIntervals.NONE);
+
+        // a row that no shard shows yet
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", ROWS, "{}");
+        String fresh = "{\"refresh\": \"wait_for\"}";
+        checkReport(answer(countRequest(fresh)).excluded, TokenIntervals.ALL, AWAITS_HINTS, ALL_QUERIES);
+        awaitsHints = false;
+        assertThat(count("{}")).isEqualTo(ROWS);
+    }
+
+    private static void checkTwoReports(List<SortAnswer.Report> reports, TokenIntervals tokens,
+                                        SortAnswer.Reason reason, TokenIntervals otherTokens,
+                                        SortAnswer.Reason otherReason)
+    {
+        assertThat(reports).extracting(report -> report.reason).containsExactlyInAnyOrder(reason, otherReason);
+        for (SortAnswer.Report report : reports)
+            assertThat(report.tokens).isEqualTo(report.reason == reason ? tokens : otherTokens);
+    }
+
     @Test
     public void rowsAreGivenInTheOrderOfTheSort() throws Throwable
     {
@@ -755,7 +812,7 @@ public class SortSearchTest extends CQLTester
         {
             searches = new NodeSearches(new SearchExecutor(threads, 16, 8),
                                         table -> table == getCurrentColumnFamilyStore() ? index.reads() : null,
-                                        SearchSpace.node(), approxTime::now);
+                                        SearchSpace.node(), keyspace -> awaitsHints, approxTime::now);
             bothSearch = new CountDownLatch(2);
             assertThat(ask(request(BY_AGE, null, null, 1000, MIB)).entries).hasSize(ROWS);
         }
@@ -1470,7 +1527,7 @@ public class SortSearchTest extends CQLTester
         SortRequest request = request(BY_AGE, null, null, 10, MIB);
         searches = new NodeSearches(new SearchExecutor(started::add, 4, 8), table -> {
             throw new IllegalStateException("test");
-        }, SearchSpace.node(), approxTime::now);
+        }, SearchSpace.node(), keyspace -> awaitsHints, approxTime::now);
         assertThat(failure(request)).isEqualTo(RequestFailureReason.UNKNOWN);
     }
 
@@ -1833,7 +1890,7 @@ public class SortSearchTest extends CQLTester
         {
             searches = new NodeSearches(new SearchExecutor(threads, 4, 8),
                                         table -> table == getCurrentColumnFamilyStore() ? index.reads() : null,
-                                        SearchSpace.node(), approxTime::now);
+                                        SearchSpace.node(), keyspace -> awaitsHints, approxTime::now);
             assertThat(index.lifecycle().shards().shards().size()).isGreaterThan(1);
             for (int seed = 0; seed < 25; seed++)
             {
@@ -2519,7 +2576,7 @@ public class SortSearchTest extends CQLTester
         List<SortAnswer.Report> reports = new ArrayList<>();
         for (int r = random.nextInt(3); r > 0; r--)
             reports.add(new SortAnswer.Report(tokens(random),
-                                              SortAnswer.Reason.values()[random.nextInt(3)],
+                                              SortAnswer.Reason.values()[random.nextInt(4)],
                                               SortAnswer.Scope.values()[random.nextInt(2)]));
         return reports;
     }

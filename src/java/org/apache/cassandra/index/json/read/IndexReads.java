@@ -708,17 +708,18 @@ public final class IndexReads
 
     /**
      * @param table of this index
+     * @param awaitsHints whether this node waits for hints
      * @param stopped whether the request was cancelled or its time is over
      * @throws IndexExpressionUnavailableException if this node cannot evaluate the expression, or if no shard is open
      * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when the index
      * is not queryable on this node
      */
-    CountSearch countSearch(ColumnFamilyStore table, SortRequest request, BooleanSupplier stopped)
+    CountSearch countSearch(ColumnFamilyStore table, SortRequest request, boolean awaitsHints, BooleanSupplier stopped)
     {
         TableMetadata metadata = table.metadata();
         JsonExpression expression = (JsonExpression) customExpressionForReplica(metadata, request.expression);
         TokenIntervals tokens = replicatedAndQueryable(table, expression);
-        return new CountSearch(table, request, expression, openShards(metadata), tokens, queries, stopped);
+        return new CountSearch(table, request, expression, openShards(metadata), tokens, awaitsHints, queries, stopped);
     }
 
     /**
@@ -736,6 +737,7 @@ public final class IndexReads
 
     /**
      * @param table of this index
+     * @param awaitsHints whether this node waits for hints
      * @param space for the memory of the entries
      * @param maxTasks how many tasks of the search run at once at most
      * @param stopped whether the request was cancelled or its time is over
@@ -746,6 +748,7 @@ public final class IndexReads
      */
     SortSearch sortSearch(ColumnFamilyStore table,
                           SortRequest request,
+                          boolean awaitsHints,
                           SearchSpace space,
                           int maxTasks,
                           BooleanSupplier stopped)
@@ -758,7 +761,8 @@ public final class IndexReads
         TokenIntervals tokens = replicatedAndQueryable(table, expression);
         ReadShards open = openShards(metadata);
         DocumentSort sort = new DocumentSort(open.documentSettings(), expression.sort());
-        return new SortSearch(table, request, expression, sort, open, tokens, queries, space, maxTasks, stopped);
+        return new SortSearch(table, request, expression, sort, open, tokens, awaitsHints, queries, space, maxTasks,
+                              stopped);
     }
 
     /**

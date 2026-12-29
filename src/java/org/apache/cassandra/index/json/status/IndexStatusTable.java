@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.status;
 
 import java.nio.ByteBuffer;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -46,6 +47,7 @@ import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.builds.BuildProgress;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.lifecycle.LiveShards;
+import org.apache.cassandra.index.json.read.AwaitedHints;
 import org.apache.cassandra.index.json.read.UnbuiltTokens;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.schema.Schema;
@@ -244,6 +246,12 @@ public final class IndexStatusTable extends AbstractVirtualTable
             else
                 reason = reason == null ? readsDisabled : readsDisabled + ". " + reason;
         }
+
+        Long awaitsHintsSince = AwaitedHints.ofNodeSince(table.keyspace);
+        if (reason == null && queryable && awaitsHintsSince != null)
+            reason = "Awaits hints since " + Instant.ofEpochMilli(awaitsHintsSince) + ": sorts and counts search " +
+                     "other replicas, if any, until they are delivered, for " +
+                     "json_index.search_returning_node_after at most";
 
         UnbuiltTokens unbuilt = shards == null ? null : shards.unbuilt();
         Map<String, Object> columns = new LinkedHashMap<>();

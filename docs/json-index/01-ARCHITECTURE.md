@@ -298,7 +298,7 @@ vector use the report.
 | Case | Window | Told to the client |
 | :--- | :--- | :--- |
 | Refresh lag ([section 6.4](04-WRITE-PATH.md)) | the queue delay, plus up to `refresh_interval_ms` (1 s) and the refreshes of a tick; `refresh_max_interval_ms` (5 s) in its place for few changes when `refresh_min_bytes` is set | no; `"refresh": "wait_for"` avoids it |
-| The replica did not receive the write: it was down, or the message was lost. A replica never refuses a write for the index ([section 6.3](04-WRITE-PATH.md)) | until hint delivery (hints are throttled: it can take hours), read repair or repair, as for a base read at `ONE` | no |
+| The replica did not receive the write: it was down, or the message was lost. A replica never refuses a write for the index ([section 6.3](04-WRITE-PATH.md)) | until hint delivery (hints are throttled: it can take hours), read repair or repair, as for a base read at `ONE`. A node that has just come back is left out of the sorts and the counts until then ([section 10.6](06-READ-PATH.md)) | only a sort or a count that no other replica was left for |
 | A write that waits as a refresh entry: a version tie, a loss to a late document, a memtable update that failed ([sections 6.2, 6.3](04-WRITE-PATH.md)) | until the entry is applied: its place in the queue | no |
 | A **gap**: writes the shard did not keep because its queue was full, it failed and was reopened, it was paused for lack of disk space, the index was disabled, or a flush stopped waiting for it | from the gap until its sstables are flushed and built | not indexed |
 | A failed shard, or a shard rebuilt because its files are lost | until its build ends | not indexed |

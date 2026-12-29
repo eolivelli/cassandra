@@ -139,12 +139,13 @@ final class SortSearch extends ReplicaSearch
                DocumentSort sort,
                ReadShards shards,
                TokenIntervals replicated,
+               boolean awaitsHints,
                RunningQueries queries,
                SearchSpace space,
                int maxTasks,
                BooleanSupplier stopped)
     {
-        super(store, request, expression, shards, replicated, queries, KIND, stopped);
+        super(store, request, expression, shards, replicated, awaitsHints, queries, KIND, stopped);
         this.sort = sort;
         this.start = searchStart();
         this.space = space;

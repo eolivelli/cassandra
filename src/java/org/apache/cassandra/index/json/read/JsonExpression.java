@@ -224,16 +224,19 @@ final class JsonExpression extends RowFilter.CustomExpression
      * warning is a contract with the clients.
      *
      * @param lacksReceived whether a replica searched had received rows that its index lacks
+     * @param lacksHinted whether only a replica that was down and waits for its hints was left for some rows
      * @param unplaced how many documents a sort left out at most, since its index cannot sort them
      */
-    void warnIncomplete(boolean lacksReceived, long unplaced)
+    void warnIncomplete(boolean lacksReceived, boolean lacksHinted, long unplaced)
     {
-        if (!lacksReceived && unplaced == 0)
+        if (!lacksReceived && !lacksHinted && unplaced == 0)
             return;
         metrics.incompleteAnswers.mark();
         String start = "The answer of the JSON index " + getTargetIndex().name + " can miss ";
         if (lacksReceived)
             warn("received", start + "rows received by an import or a repair until they are indexed");
+        if (lacksHinted)
+            warn("hints", start + "rows written while a replica was down, until its hints are delivered");
         if (unplaced > 0)
             warn("unplaced", start + "up to " + unplaced + " rows whose documents the sort cannot place");
     }

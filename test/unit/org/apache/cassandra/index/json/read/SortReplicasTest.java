@@ -558,6 +558,31 @@ public class SortReplicasTest
         assertThat(replicas.lacksReceivedRows()).isTrue();
     }
 
+    /** It is asked when the others have failed. Rows are told as missing only where no other replica is searched. */
+    @Test
+    public void replicaThatAwaitsHints()
+    {
+        for (int copies : new int[]{ 1, 2 })
+        {
+            sent.clear();
+            SortReplicas replicas = replicas(List.of(range(0, 99, copies, A, B, C)), request -> {
+                if (!request.endpoint.equals(A))
+                    return request.endpoint.equals(B) || copies == 1 ? failed(INDEX_NOT_AVAILABLE) : null;
+                if (!request.acceptIncomplete)
+                    return excluded(request.tokens, SortAnswer.Reason.AWAITS_HINTS);
+                return new SortReplicas.Answer(answer(List.of(), null, List.of(),
+                                                      reports(request.tokens, SortAnswer.Reason.AWAITS_HINTS)), null);
+            });
+            run(replicas);
+            assertThat(sent.get(sent.size() - 1))
+            .filteredOn(request -> request.endpoint.equals(A))
+            .singleElement()
+            .satisfies(request -> assertThat(request.acceptIncomplete).isTrue());
+            assertThat(replicas.lacksHintedRows()).isEqualTo(copies == 1);
+            assertThat(replicas.lacksReceivedRows()).isFalse();
+        }
+    }
+
     /** One that leaves them out again is not asked for ever. */
     @Test
     public void incompleteTokensThatAreRefusedAgain()

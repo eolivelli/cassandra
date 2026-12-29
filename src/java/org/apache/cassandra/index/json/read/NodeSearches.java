@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -39,6 +40,7 @@ import org.apache.cassandra.concurrent.ImmediateExecutor;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.exceptions.ExpectedReadFailure;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.TableNotFoundException;
@@ -81,6 +83,7 @@ public final class NodeSearches implements ReplicaRequests.Searches
     private final SearchExecutor executor;
     private final Function<ColumnFamilyStore, IndexReads> indexes;
     private final SearchSpace space;
+    private final Predicate<Keyspace> awaitsHints;
     private final LongSupplier clock;
     private final CountQueue counts =
         new CountQueue(() -> DatabaseDescriptor.getRawConfig().json_index.aggregation_max_concurrent,
@@ -98,17 +101,20 @@ public final class NodeSearches implements ReplicaRequests.Searches
     /**
      * @param indexes gives the reads of the document index of a table, null when it has none
      * @param space for the memory of the searches
+     * @param awaitsHints whether this node waits for hints of the tables of a keyspace
      * @param clock in nanoseconds, the approximate clock of the deadlines of the messages
      */
     @VisibleForTesting
     NodeSearches(SearchExecutor executor,
                  Function<ColumnFamilyStore, IndexReads> indexes,
                  SearchSpace space,
+                 Predicate<Keyspace> awaitsHints,
                  LongSupplier clock)
     {
         this.executor = executor;
         this.indexes = indexes;
         this.space = space;
+        this.awaitsHints = awaitsHints;
         this.clock = clock;
     }
 
@@ -168,7 +174,8 @@ public final class NodeSearches implements ReplicaRequests.Searches
             int count = settings.search_threads;
             threads = executorFactory().pooled("JsonIndexSearch", count);
             SearchExecutor executor = new SearchExecutor(threads, count, settings.search_max_concurrent);
-            NodeSearches installed = new NodeSearches(executor, indexes, SearchSpace.node(), approxTime::now);
+            NodeSearches installed = new NodeSearches(executor, indexes, SearchSpace.node(),
+                                                      AwaitedHints.install()::isAwaited, approxTime::now);
             JsonIndexVerbs.installSearch(SortRequest.serializer, SortAnswer.serializer, installed::receive);
             JsonIndexVerbs.installCancel(TimeUUID.Serializer.instance, message -> installed.cancel(message.payload));
             searches = installed;
@@ -287,6 +294,8 @@ public final class NodeSearches implements ReplicaRequests.Searches
         private boolean isAdmitted;
         /** Whether the search waited for what the query wants to see. Used by the threads that prepare it, in turn. */
         private boolean isReady;
+        /** Whether this node waits for hints, as it was when the search came. As {@link #isReady}. */
+        private boolean nodeAwaitsHints;
         /** The refresh that it waits for, without a thread; null when it does not. Guarded by this. */
         @Nullable
         private Future<?> parkedFor;
@@ -373,7 +382,8 @@ public final class NodeSearches implements ReplicaRequests.Searches
                     throw IndexReads.unavailable(table.metadata(), "it has no JSON index on this node");
                 if (!isReady)
                 {
-                    Future<?> visible = index.readiness(table, request, deadline);
+                    nodeAwaitsHints = awaitsHints.test(table.keyspace);
+                    Future<?> visible = isLeftToOthers() ? null : index.readiness(table, request, deadline);
                     isReady = true;
                     if (visible != null)
                     {
@@ -381,15 +391,15 @@ public final class NodeSearches implements ReplicaRequests.Searches
                         return;
                     }
                 }
-                if (count != null && !isAdmitted)
+                if (count != null && !isAdmitted && !isLeftToOthers())
                 {
                     awaitOtherCounts();
                     return;
                 }
                 ReplicaSearch prepared = count != null
-                                         ? index.countSearch(table, request, this::isStopped)
-                                         : index.sortSearch(table, request, space, executor.maxActivePerRequest(),
-                                                            this::isStopped);
+                                         ? index.countSearch(table, request, nodeAwaitsHints, this::isStopped)
+                                         : index.sortSearch(table, request, nodeAwaitsHints, space,
+                                                            executor.maxActivePerRequest(), this::isStopped);
                 search = prepared;
                 List<Runnable> tasks = prepared.tasks(this::add);
                 if (tasks.isEmpty())
@@ -408,6 +418,12 @@ public final class NodeSearches implements ReplicaRequests.Searches
             {
                 end(t);
             }
+        }
+
+        /** @return whether the answer only says that others are to be searched, so that it waits for nothing */
+        private boolean isLeftToOthers()
+        {
+            return nodeAwaitsHints && !request.acceptIncomplete;
         }
 
         /**

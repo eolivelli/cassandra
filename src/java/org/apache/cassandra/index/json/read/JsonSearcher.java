@@ -203,7 +203,7 @@ final class JsonSearcher implements Index.Searcher
                 throw IndexReads.unavailable(command.metadata(), "its JSON index is not built for a part of the " +
                                                                  "ranges of the read on this node");
             if (request == null)
-                expression.warnIncomplete(!incomplete.intervals().isEmpty(), 0);
+                expression.warnIncomplete(!incomplete.intervals().isEmpty(), false, 0);
             return new Matches(controller, stop, query, keys, parts, ranges(notIndexed), ranges(incomplete), start);
         }
         catch (RuntimeException | Error e)

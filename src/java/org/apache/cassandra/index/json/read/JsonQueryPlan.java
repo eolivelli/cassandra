@@ -285,7 +285,7 @@ final class JsonQueryPlan implements Index.QueryPlan
             return;
         isWarned = true;
         // the coordinator has parsed it
-        ((JsonExpression) expression).warnIncomplete(true, 0);
+        ((JsonExpression) expression).warnIncomplete(true, false, 0);
     }
 
     @Override

@@ -647,7 +647,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | Field | Content |
 | :--- | :--- |
 | version | one byte |
-| excluded ranges | (range, reason, scope) for each sub-range **not** searched. The scope is all queries, sorts by path, or one vector index (section 10.6). Reasons: `NOT_INDEXED`, `INCOMPLETE` (only when incomplete ranges are not accepted), `NOT_OWNED` (the node does not replicate it, or no longer) |
+| excluded ranges | (range, reason, scope) for each sub-range **not** searched. The scope is all queries, sorts by path, or one vector index (section 10.6). Reasons: `NOT_INDEXED`, `INCOMPLETE` (only when incomplete ranges are not accepted), `NOT_OWNED` (the node does not replicate it, or no longer), `AWAITS_HINTS` (as `INCOMPLETE`: the node was down and waits for its hints) |
 | incomplete ranges | the sub-ranges searched although incomplete, with the scope as above |
 | entries | in order: sort key of each path or score; token; key; vector id for a vector search; for a sort, the mark **out of place**: the index of the replica has the document at another position, or without a sort key |
 | bound | "exhausted", or a position. It can lie **after** the last entry, when the replica examined and dropped the following ones. With the note "search stopped", "exhausted" means that the replica cannot find more, not that there is no more |
@@ -950,7 +950,8 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
 
 - The **search** of a search-verb query reads one replica per range at every level (guarantee 2). So a sorted find at a
   quorum level can miss a row acknowledged at quorum until the searched replica has it indexed: when it did not receive
-  the write, until a hint or a repair brings it.
+  the write, until a hint or a repair brings it. A node that was down is left out while it waits for its hints
+  ([section 10.6](#106-index-status)).
 - **`sort_searches_quorum`**, off by default, searches for a sort as many replicas as the level reads ([section
   10.4](#104-search-verb-search-then-fetch)): a row acknowledged at a level that overlaps it is then in the index of one
   of them, after the refresh. `"refresh": "wait_for"` with a sort gives read-your-writes only on one node or with this
@@ -1006,6 +1007,34 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
   for repair `large_repair_percent` (default 10): a repair that restores a lost disk brings whole ranges. For the
   survivors of a truncate, one `build_window_bytes` ([section 12](05-BUILDS-LIFECYCLE.md)). Both levels are read from
   the pending set ([sections 9.2, 9.3](05-BUILDS-LIFECYCLE.md)).
+- **A node that was down waits for its hints**, and is left out of the sorts and the counts meanwhile. It lacks the rows
+  of these hints in its table, so no report of its index names them, and a search that asks it alone misses them.
+  - *The node decides*, as only it sees the hints of every other node arrive. It answers with the reason `AWAITS_HINTS`
+    for all the tokens that it would search, at once: it waits neither for a refresh nor for its turn among the counts.
+    The coordinator treats it as incomplete ranges: it asks another replica, and this one again only when no other is
+    left, then with a client warning. The warning is of the same kind as that of an import or a repair, with another
+    cause, and has the same start ([section 5.2](03-CQL.md)). A sort that searches several replicas of each range
+    (`sort_searches_quorum`) uses the node last too, but without the warning, as another one has the rows.
+  - *It starts* when the node starts, or when a hint older than 60 seconds arrives. A write that only timed out leaves a
+    hint too, but a younger one: it is delivered within about 30 seconds.
+  - *It ends* when no such hint has arrived for 60 seconds, or for twice the time that a page of hints takes at
+    `hinted_handoff_throttle` if that is longer (100 seconds with 100 nodes), since no node tells which hint is its
+    last. The time counts from when the others can reach the node.
+  - *After `search_returning_node_after`* (default 1 hour) the node is searched whether the hints have ended or not. 0
+    turns the rule off.
+  - It is for the whole node and all its tables, whose hints come together, but not for a keyspace with one replica: a
+    write to it fails while the node is down.
+  - *A node that joins the ring* has no hints to wait for: the rule does not start with it, also when its start is tried
+    again. Its ranges are not indexed until their rows are built. A range that is not indexed stays so when the node
+    waits for hints too, and is never searched. An index that was just built from the table of a node that waits for
+    hints lacks the same rows as the table: the rule holds for it as well.
+  - Filters without a sort are not changed: they read as many replicas as the level asks.
+  - *What it does not cover.* A node that was unreachable and did not restart is searched until its first old hint
+    arrives, 20 to 30 seconds after it is back: to close this gap, each node would gossip for which others it holds
+    hints, a later step. Rows without a hint, after an outage longer than `max_hint_window`, need a repair. Hints that
+    are paused, or of a holder that is down, are not waited for. Clocks that differ by more than about 30 seconds make
+    young hints look old, or old ones young.
+  - A coordinator asks the node again for each query until row 4.2 of the plan, which costs one more round trip.
 - **First version of the incomplete reports, for filters.** The coordinator accepts the answer of an incomplete replica
   as it is and gives the client a warning whenever one was used, at every level: one complete replica is not enough, as
   the incomplete one can have a newer version that matches and that it has not indexed. The warning is given once for

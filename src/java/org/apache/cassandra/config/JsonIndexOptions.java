@@ -294,6 +294,13 @@ public class JsonIndexOptions
      */
     public volatile DurationSpec.LongMillisecondsBound search_move_after = new DurationSpec.LongMillisecondsBound("3s");
 
+    /**
+     * How long sorts and counts search other replicas than this node, when they can, after it was down and until its
+     * hints are delivered. 0 searches it at once.
+     */
+    public volatile DurationSpec.LongMillisecondsBound search_returning_node_after =
+        new DurationSpec.LongMillisecondsBound("1h");
+
     /** Largest number of keys read in one batch of completion reads. */
     public volatile int fetch_window = 128;
 

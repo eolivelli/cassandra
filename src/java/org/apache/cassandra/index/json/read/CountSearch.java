@@ -57,10 +57,11 @@ final class CountSearch extends ReplicaSearch
                 JsonExpression expression,
                 ReadShards shards,
                 TokenIntervals replicated,
+                boolean awaitsHints,
                 RunningQueries queries,
                 BooleanSupplier stopped)
     {
-        super(store, request, expression, shards, replicated, queries, KIND, stopped);
+        super(store, request, expression, shards, replicated, awaitsHints, queries, KIND, stopped);
         this.max = expression.maxCount();
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
         this.maxRows = settings.max_recheck_rows;

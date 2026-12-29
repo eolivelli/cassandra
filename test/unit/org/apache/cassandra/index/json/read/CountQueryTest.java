@@ -323,6 +323,15 @@ public class CountQueryTest extends CQLTester
         assertThat(limited.count("{\"max_count\": 32}")).isEqualTo(32);
     }
 
+    @Test
+    public void testReplicaThatAwaitsHints()
+    {
+        SortAnswer.Report report = report(1, 5, SortAnswer.Reason.AWAITS_HINTS);
+        checkWarnings("{}", 4, new SortAnswer(4, List.of(), List.of(report), Map.of(), SortAnswer.Counters.NONE),
+                      "The answer of the JSON index " + indexName() + " can miss rows written while a replica was " +
+                      "down, until its hints are delivered");
+    }
+
     /** The client is told, unless what the replicas are sure of reaches the maximum. */
     @Test
     public void testRowsThatWereTooManyToRead()

@@ -264,7 +264,7 @@ final class ReplicaRequests
             // else a node that joined meanwhile can have rows that the search did not see
             if (ring.getRingVersion() == version)
             {
-                expression.warnIncomplete(replicas.lacksReceivedRows(), replicas.leftOut());
+                expression.warnIncomplete(replicas.lacksReceivedRows(), replicas.lacksHintedRows(), replicas.leftOut());
                 return result;
             }
         }

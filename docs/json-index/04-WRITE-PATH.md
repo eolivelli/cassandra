@@ -400,7 +400,8 @@ never creates a hint.
     `json_index_count` was short by the rows written while it was down** when that node answered it, as it asks one
     replica only ([section 10.5](06-READ-PATH.md)). Once they had, the node counted every accepted write alone. The
     hints of the three minutes took half an hour, with `hinted_handoff_throttle` at three times its default for most of
-    it.
+    it. Since then such a node is left out of the counts and the sorts until it has its hints
+    ([section 10.6](06-READ-PATH.md)); this load was not run again with that rule.
 
   Of the queries with `"refresh": "wait_for"`, 5 to 21 of 100 failed in each run, as the writes before them were not
   visible after `refresh_max_interval_ms`. A client is to keep its rate under the one at which
