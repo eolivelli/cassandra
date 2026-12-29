@@ -16,6 +16,11 @@
 
 package org.apache.cassandra.index.json.read;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
@@ -28,6 +33,8 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.hints.HintVerbHandler;
+import org.apache.cassandra.hints.HintsService.HeldHints;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.Clock;
 
@@ -38,12 +45,13 @@ import static org.apache.cassandra.concurrent.ScheduledExecutors.scheduledFastTa
  * these hints, and so do their indexes: the sorts and the counts, which search one replica of each range, are for the
  * others then.
  * <p>
- * The wait starts with the node, or with an old hint. Nobody tells which hint is the last one, so it ends when no old
- * hint has come for some time. It is about the whole node, since the hints of its tables come together. After
- * {@code json_index.search_returning_node_after} the node is searched whether the wait has ended or not.
+ * The wait starts with the node, or with an old hint. The node asks each other one whether it holds hints for it, and
+ * the wait ends when all have said that they hold none, each since the last old hint came. It is about the whole node,
+ * since the hints of its tables come together. After {@code json_index.search_returning_node_after} the node is searched
+ * whether the wait has ended or not.
  * <p>
- * The hints that no node sends are not waited for: the nodes that have them are down or paused, or send those of
- * others first, as each sends to {@code max_hints_delivery_threads} nodes at once.
+ * A node that cannot be asked, as it is down or of an older release, counts as one without hints when no old hint has
+ * come for some time. One that does not answer does not.
  */
 public final class AwaitedHints
 {
@@ -59,14 +67,19 @@ public final class AwaitedHints
     static final long OLD_HINT_MS = TimeUnit.SECONDS.toMillis(60);
 
     /**
-     * The least time without an old hint after which none is waited for. The first ones come within about 30 seconds,
-     * once the others see that the node is up, and those of a page that failed as late after it.
+     * The least time without an old hint after which none is expected of the nodes that cannot be asked. The first ones
+     * come within about 30 seconds, once the others see that the node is up, and those of a page that failed as late
+     * after it. A node that has just started sees all the others down at first.
      */
     @VisibleForTesting
     static final long MIN_QUIET_MS = TimeUnit.SECONDS.toMillis(60);
 
     /** What a node sends before it waits for the acknowledgements: the size of a page of the hints files. */
     private static final int HINTS_PAGE_BYTES = 512 * 1024;
+
+    /** How long after an old hint, and after the last time, the others are asked. */
+    @VisibleForTesting
+    static final long ASK_INTERVAL_MS = 2000;
 
     private static final long CHECK_INTERVAL_MS = 1000;
 
@@ -77,11 +90,20 @@ public final class AwaitedHints
 
     private final Clock clock;
     private final BooleanSupplier isUp;
+    private final HintHolders holders;
     /** The wait, null when there is none. Changed by the synchronized methods, and read by each search. */
     @Nullable
     private volatile Wait wait;
     /** When the last old hint came, or the wait started. Guarded by this. */
     private long lastNanos;
+    /** When the others were asked, or were not to be asked before the interval was over. Guarded by this. */
+    private long lastAskedNanos;
+    /** What the others said since the last old hint, which replaces it. Guarded by this. */
+    private Answers answers = new Answers();
+    /** The nodes that say that they hold hints and do not send them. */
+    private volatile Set<InetAddressAndPort> paused = Set.of();
+    /** Those that the log has for this wait. Guarded by this. */
+    private final Set<InetAddressAndPort> loggedAsPaused = new HashSet<>();
     /** Whether the log has the start of the wait and not yet its end. Guarded by this. */
     private boolean isEndToBeLogged;
     /** Why the wait started. Guarded by this. */
@@ -99,14 +121,22 @@ public final class AwaitedHints
         }
     }
 
+    private static final class Answers
+    {
+        /** The nodes that have not answered yet. */
+        final Set<InetAddressAndPort> asked = new HashSet<>();
+        final Map<InetAddressAndPort, HeldHints> last = new HashMap<>();
+    }
+
     /**
      * @param isUp whether the others can send hints to this node
      */
     @VisibleForTesting
-    AwaitedHints(Clock clock, BooleanSupplier isUp)
+    AwaitedHints(Clock clock, BooleanSupplier isUp, HintHolders holders)
     {
         this.clock = clock;
         this.isUp = isUp;
+        this.holders = holders;
     }
 
     /**
@@ -118,7 +148,8 @@ public final class AwaitedHints
     {
         if (node != null)
             return node;
-        AwaitedHints installed = new AwaitedHints(Clock.Global.clock(), AwaitedHints::isNodeUp);
+        AwaitedHints installed = new AwaitedHints(Clock.Global.clock(), AwaitedHints::isNodeUp,
+                                                  HintHolders.install());
         // nobody has hints for a node that has not joined before: it gets the rows and the writes of its ranges
         if (!StorageService.instance.isInitialized() && SystemKeyspace.bootstrapComplete())
             installed.nodeStarts();
@@ -145,6 +176,21 @@ public final class AwaitedHints
     {
         AwaitedHints hints = node;
         return hints == null ? null : hints.since(keyspace);
+    }
+
+    /**
+     * @return the nodes that hold hints for this one and do not send them, as an operator has paused it
+     */
+    public static Set<InetAddressAndPort> pausedHolders()
+    {
+        AwaitedHints hints = node;
+        return hints == null ? Set.of() : hints.paused();
+    }
+
+    @VisibleForTesting
+    Set<InetAddressAndPort> paused()
+    {
+        return paused;
     }
 
     /**
@@ -185,13 +231,22 @@ public final class AwaitedHints
     {
         if (wait == null)
             start("it receives hints of old writes");
+        expectHints();
+    }
+
+    /** What the others have said does not count any more. */
+    private void expectHints()
+    {
         lastNanos = clock.nanoTime();
+        lastAskedNanos = lastNanos;
+        answers = new Answers();
     }
 
     private void start(String reason)
     {
         wait = new Wait(clock);
-        lastNanos = wait.startNanos;
+        expectHints();
+        loggedAsPaused.clear();
         this.reason = reason;
         if (limitNanos() > 0)
             logStart();
@@ -215,25 +270,96 @@ public final class AwaitedHints
         if (!isUp.getAsBoolean())
         {
             wait = new Wait(clock);
-            lastNanos = wait.startNanos;
+            expectHints();
             return;
         }
         long now = clock.nanoTime();
         long quietMs = quietMs();
-        if (now - lastNanos >= TimeUnit.MILLISECONDS.toNanos(quietMs))
-        {
-            wait = null;
-            logEnd("no hint of an old write has come for " + TimeUnit.MILLISECONDS.toSeconds(quietMs) + " seconds. " +
-                   "Others can still have some, see nodetool listpendinghints on them");
-        }
-        else if (now - wait.startNanos >= limitNanos())
+        boolean isQuiet = now - lastNanos >= TimeUnit.MILLISECONDS.toNanos(quietMs);
+        if (now - wait.startNanos >= limitNanos())
         {
             logEnd("json_index.search_returning_node_after (" + limit() + ") is over, and hints can still come");
+            // as long as hints come they are of this wait, and start no other
+            if (isQuiet)
+                end();
+            return;
         }
-        else if (!isEndToBeLogged)
-        {
+        if (!isEndToBeLogged)
             logStart();
+
+        Map<InetAddressAndPort, Boolean> others = holders.others();
+        if (now - lastAskedNanos >= TimeUnit.MILLISECONDS.toNanos(ASK_INTERVAL_MS))
+        {
+            lastAskedNanos = now;
+            ask(others);
         }
+        findPaused();
+        Set<InetAddressAndPort> notAsked = new TreeSet<>();
+        for (Map.Entry<InetAddressAndPort, Boolean> other : others.entrySet())
+        {
+            if (answers.last.get(other.getKey()) == HeldHints.NONE)
+                continue;
+            if (other.getValue())
+                return;
+            notAsked.add(other.getKey());
+        }
+        if (notAsked.isEmpty())
+        {
+            logEnd("the other nodes hold no hints for it");
+            end();
+        }
+        else if (isQuiet)
+        {
+            logEnd("no hint of an old write has come for " + TimeUnit.MILLISECONDS.toSeconds(quietMs) + " seconds. " +
+                   "These nodes are down or of an older release, and can still have some: " + notAsked);
+            end();
+        }
+    }
+
+    private void end()
+    {
+        wait = null;
+        answers = new Answers();
+        paused = Set.of();
+    }
+
+    /** Asks those that have not said that they hold none, one question at a time. */
+    private void ask(Map<InetAddressAndPort, Boolean> others)
+    {
+        Answers current = answers;
+        for (Map.Entry<InetAddressAndPort, Boolean> other : others.entrySet())
+        {
+            InetAddressAndPort holder = other.getKey();
+            if (other.getValue() && current.last.get(holder) != HeldHints.NONE && current.asked.add(holder))
+                holders.ask(holder, held -> answered(current, holder, held));
+        }
+    }
+
+    /**
+     * @param held null when no answer came
+     */
+    private synchronized void answered(Answers asked, InetAddressAndPort holder, @Nullable HeldHints held)
+    {
+        asked.asked.remove(holder);
+        if (held == null)
+            asked.last.remove(holder);
+        else
+            asked.last.put(holder, held);
+    }
+
+    private void findPaused()
+    {
+        Set<InetAddressAndPort> now = new TreeSet<>();
+        for (Map.Entry<InetAddressAndPort, HeldHints> answer : answers.last.entrySet())
+        {
+            if (answer.getValue() == HeldHints.PAUSED)
+                now.add(answer.getKey());
+        }
+        if (loggedAsPaused.addAll(now))
+            logger.warn("These nodes can hold hints for this one, and their delivery is paused. Until nodetool " +
+                        "resumehandoff on them, or for {}, the sorts and the counts of the JSON indexes search other " +
+                        "replicas: {}", limit(), now);
+        paused = now;
     }
 
     private void logEnd(String reason)
@@ -262,7 +388,8 @@ public final class AwaitedHints
     /**
      * Each other node has its part of the throttle, and sends a page when the one before is acknowledged.
      *
-     * @return how long no old hint comes before none is waited for: twice what a page takes, or more
+     * @return how long no old hint comes before none is expected of the nodes that cannot be asked: twice what a
+     * page takes, or more
      */
     @VisibleForTesting
     static long quietMs(int throttleInKiB, int nodes)

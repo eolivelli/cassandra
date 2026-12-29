@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import javax.annotation.Nullable;
 
@@ -251,7 +252,7 @@ public final class IndexStatusTable extends AbstractVirtualTable
         if (reason == null && queryable && awaitsHintsSince != null)
             reason = "Awaits hints since " + Instant.ofEpochMilli(awaitsHintsSince) + ": sorts and counts search " +
                      "other replicas, if any, until they are delivered, for " +
-                     "json_index.search_returning_node_after at most";
+                     "json_index.search_returning_node_after at most" + pausedHolders();
 
         UnbuiltTokens unbuilt = shards == null ? null : shards.unbuilt();
         Map<String, Object> columns = new LinkedHashMap<>();
@@ -268,6 +269,12 @@ public final class IndexStatusTable extends AbstractVirtualTable
         columns.put(PLACEHOLDERS, shards == null ? null : shards.placeholders());
         columns.put(NODES, nodes(table.getKeyspaceName(), name));
         return columns;
+    }
+
+    private static String pausedHolders()
+    {
+        Set<InetAddressAndPort> nodes = AwaitedHints.pausedHolders();
+        return nodes.isEmpty() ? "" : ". The delivery is paused, until nodetool resumehandoff, on " + nodes;
     }
 
     /**

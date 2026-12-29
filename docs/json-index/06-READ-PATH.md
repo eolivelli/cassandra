@@ -614,7 +614,7 @@ filter does (section 10.3):
   5.2](03-CQL.md)), which names the setting and asks for a lower `LIMIT`. For a vector sort the verified rows count in
   `search_space` only ([section 14.2](07-SEARCH.md)).
 
-**Verbs.** Four constants of `Verb`, with ids that Cassandra does not use ([section 13](10-PROJECT.md)), sent only to
+**Verbs.** Six constants of `Verb`, with ids that Cassandra does not use ([section 13](10-PROJECT.md)), sent only to
 nodes whose gossiped release has them. A node that does not know an id closes the connection, at each such message. The
 check cannot tell an HCD 2 build without the verbs from one that has them, as both gossip the same release number: a
 search must not reach such a node, see C38. A replica that fails with `INCOMPATIBLE_SCHEMA`, as it has opened no JSON
@@ -625,6 +625,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | `JSON_INDEX_SEARCH_REQ` / `_RSP` | the search, below. The message expires at the statement's deadline, not at the verb's default |
 | `JSON_INDEX_CANCEL_REQ`, one way | a search id: the replica stops the search and frees its slot. Sent when the statement ends, or the attempt was replaced. If it is lost the deadline does the same |
 | `JSON_INDEX_STALE_KEYS_REQ`, one way | table, up to 1,000 keys (with the vector id for a vector entry): the replica enqueues refresh entries, or drops the message when their share of the queue is full ([section 6.3](04-WRITE-PATH.md)) |
+| `JSON_INDEX_HELD_HINTS_REQ` / `_RSP` | no content; the answer is one byte: whether the replica holds hints for the sender, and whether it delivers them (section 10.6) |
 
 `JSON_INDEX_SEARCH_REQ`:
 
@@ -1024,11 +1025,26 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
     replayed late, or from a node that is no longer a replica and passes its hint on to all those that are. It may lack
     the row in the first two cases. In the last one it seldom does, and all the replicas can wait together: that costs
     a round trip, and the warning, until the wait ends.
-  - *It ends* when no such hint has arrived for 60 seconds, or for twice the time that a page of hints takes at
-    `hinted_handoff_throttle` if that is longer (100 seconds with 100 nodes), since no node tells which hint is its
-    last. The time counts from when the others can reach the node: with gossip on, and in the ring. So **each restart
-    starts a wait of at least that time**, also without hints: with 1000 nodes 16 minutes. Each node takes the throttle
-    from its own setting, though that of the senders counts: change it on all the nodes.
+  - *It ends* when every other node of the ring has said that it holds no hints for this one, each since the last such
+    hint arrived. The node asks them with `JSON_INDEX_HELD_HINTS_REQ`, 2 seconds after the start or the last such hint,
+    and again every 2 seconds those that have not said so. **A restart without hints waits a few seconds**, once the
+    node sees the others up. Only a node that waits asks, and only until `search_returning_node_after`.
+    - *What the holder counts*: the hints in its buffers, in its files, and on their way until they are acknowledged. It
+      also answers that it holds some while it sees the asking node down, as its next write can leave one. Hints that
+      have expired count until they are sent, which does not take long; those of a corrupted file, which are never sent,
+      and writes for which no hint was kept do not.
+    - *A holder that is up and does not answer* is not one without hints: the wait goes on, until the limit at worst.
+      So it does with an HCD 2 build without the verb, whose release number is the same (C38).
+    - *A holder whose delivery is paused* (`nodetool pausehandoff`) says so. The wait goes on, until the limit at worst,
+      since the node knows that it lacks rows, and leaving it out costs little while other replicas are there. Its log
+      and `json_index_status` name the holder and `nodetool resumehandoff`. `nodetool disablehandoff` only stops new
+      hints: those that are there are delivered.
+    - *A holder that is down*, or of a release that does not know the question, cannot be asked. It counts as one without
+      hints, once no old hint has arrived for 60 seconds, or for twice the time that a page of hints takes at
+      `hinted_handoff_throttle` if that is longer (100 seconds with 100 nodes, 16 minutes with 1000). Not at once, as a
+      node that has just started sees all the others down. One that has said before that it holds none counts so at once.
+      When the holder is back and delivers, its first old hint starts the wait again. The time counts from when the
+      others can reach the node: with gossip on, and in the ring.
   - *After `search_returning_node_after`* (default 1 hour) the node is searched whether the hints have ended or not. 0
     turns the rule off.
   - It is for the whole node and all its tables, whose hints come together, but not for a keyspace with one replica: a
@@ -1038,16 +1054,13 @@ counts; `LIMIT 10000` with all rows on one node; every cursor form.
     waits for hints too, and is never searched. An index that was just built from the table of a node that waits for
     hints lacks the same rows as the table: the rule holds for it as well.
   - Filters without a sort are not changed: they read as many replicas as the level asks.
-  - *What it does not cover.* **Hints that have not started to come**: a node sends the hints of at most
-    `max_hints_delivery_threads` (2) others at once, and all those of one before the next. When more nodes than that
-    come back together, as after the loss of a rack, the last ones get nothing until the first ones are done, take the
-    silence for the end, and answer counts and sorts without the rows, and without a warning, until their hints come:
-    minutes to hours, by the size of the backlog. Their first old hint starts the wait again. The cure is that the nodes
-    tell for which others they hold hints (row 9.9g of the plan).
-    A node that was unreachable and did not restart is searched until its first old hint arrives, 20 to 30 seconds
-    after it is back: the same row of the plan. Rows without a hint, after an outage longer than `max_hint_window`,
-    need a repair. Hints that are paused, or of a holder that is down, are not waited for. Clocks that differ by more
-    than about 30 seconds make young hints look old, or old ones young.
+  - *What it does not cover.* A node that was unreachable and did not restart is searched until its first old hint
+    arrives, 20 to 30 seconds after it is back, or later when its holders deliver to more than
+    `max_hints_delivery_threads` (2) others first: it does not know that it was away, so it does not ask (row 9.9h of
+    the plan). The hints of a holder that is down longer than the time above come later, and until the first one the
+    node answers without their rows and without a warning; so do those that a node being decommissioned hands to one
+    that has said that it holds none. Rows without a hint, after an outage longer than `max_hint_window`, need a repair.
+    Clocks that differ by more than about 30 seconds make young hints look old, or old ones young.
   - A coordinator asks the node again for each query until row 4.2 of the plan, which costs one more round trip.
 - **First version of the incomplete reports, for filters.** The coordinator accepts the answer of an incomplete replica
   as it is and gives the client a warning whenever one was used, at every level: one complete replica is not enough, as

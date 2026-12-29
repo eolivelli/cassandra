@@ -16,9 +16,14 @@
 
 package org.apache.cassandra.index.json.read;
 
+import java.io.IOException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import org.junit.After;
 import org.junit.Before;
@@ -35,12 +40,19 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.hints.HintsService.HeldHints;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.utils.Clock;
 
+import static org.apache.cassandra.index.json.read.AwaitedHints.ASK_INTERVAL_MS;
 import static org.apache.cassandra.index.json.read.AwaitedHints.MIN_QUIET_MS;
 import static org.apache.cassandra.index.json.read.AwaitedHints.OLD_HINT_MS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * When a node that was down waits for its hints, on a clock of the test.
@@ -68,9 +80,59 @@ public class AwaitedHintsTest
         }
     }
 
+    /** Nodes that answer when the test says so. */
+    private static final class TestHolders implements HintHolders
+    {
+        private final Map<InetAddressAndPort, Boolean> nodes = new HashMap<>();
+        private final Map<InetAddressAndPort, List<Consumer<HeldHints>>> questions = new HashMap<>();
+
+        @Override
+        public Map<InetAddressAndPort, Boolean> others()
+        {
+            return nodes;
+        }
+
+        @Override
+        public void ask(InetAddressAndPort holder, Consumer<HeldHints> answer)
+        {
+            assertThat(nodes.get(holder)).isTrue();
+            questions.computeIfAbsent(holder, k -> new ArrayList<>()).add(answer);
+        }
+
+        /** @return the questions to the node that have no answer yet */
+        private int open(InetAddressAndPort holder)
+        {
+            return questions.getOrDefault(holder, List.of()).size();
+        }
+
+        private void answer(InetAddressAndPort holder, HeldHints held)
+        {
+            List<Consumer<HeldHints>> open = questions.remove(holder);
+            assertThat(open).hasSize(1);
+            open.get(0).accept(held);
+        }
+    }
+
+    private static final InetAddressAndPort DOWN = node("127.0.0.2");
+    private static final InetAddressAndPort FIRST = node("127.0.0.3");
+    private static final InetAddressAndPort SECOND = node("127.0.0.4");
+
+    private static InetAddressAndPort node(String address)
+    {
+        try
+        {
+            return InetAddressAndPort.getByName(address);
+        }
+        catch (UnknownHostException e)
+        {
+            throw new AssertionError(e);
+        }
+    }
+
     private final TestClock clock = new TestClock();
     private boolean isUp = true;
-    private final AwaitedHints hints = new AwaitedHints(clock, () -> isUp);
+    private final TestHolders holders = new TestHolders();
+    private final AwaitedHints hints = new AwaitedHints(clock, () -> isUp, holders);
     private DurationSpec.LongMillisecondsBound limit;
 
     @BeforeClass
@@ -87,6 +149,15 @@ public class AwaitedHintsTest
         limit = settings().search_returning_node_after;
         assertThat(limit.toMilliseconds()).isEqualTo(TimeUnit.HOURS.toMillis(1));
         assertAwaits(false);
+        holders.nodes.put(DOWN, false);
+    }
+
+    /** The other nodes are these, and can be asked. */
+    private void askable(InetAddressAndPort... nodes)
+    {
+        holders.nodes.clear();
+        for (InetAddressAndPort node : nodes)
+            holders.nodes.put(node, true);
     }
 
     @After
@@ -115,6 +186,200 @@ public class AwaitedHintsTest
     {
         assertThat(hints.isAwaited(Keyspace.open(KEYSPACE))).isEqualTo(awaits);
         assertThat(hints.isAwaited(Keyspace.open(ONE_REPLICA))).isFalse();
+    }
+
+    /** The wait ends as soon as the last node has said that it holds none. */
+    @Test
+    public void nodesWithoutHints()
+    {
+        askable(FIRST, SECOND);
+        hints.nodeStarts();
+        pass(ASK_INTERVAL_MS - 1);
+        assertThat(holders.questions).isEmpty();
+        pass(1);
+        holders.answer(FIRST, HeldHints.NONE);
+        pass(0);
+        assertAwaits(true);
+        holders.answer(SECOND, HeldHints.NONE);
+        pass(0);
+        assertAwaits(false);
+    }
+
+    /** The node with hints is asked again until it holds none, however long no hint comes. */
+    @Test
+    public void nodeWithHints()
+    {
+        askable(FIRST, SECOND);
+        hints.nodeStarts();
+        pass(ASK_INTERVAL_MS);
+        holders.answer(FIRST, HeldHints.NONE);
+        for (int i = 0; i < 100; i++)
+        {
+            holders.answer(SECOND, HeldHints.TO_DELIVER);
+            pass(ASK_INTERVAL_MS);
+            assertThat(holders.open(FIRST)).isZero();
+            assertAwaits(true);
+        }
+        holders.answer(SECOND, HeldHints.NONE);
+        pass(0);
+        assertAwaits(false);
+    }
+
+    /** It is up, so it may hold hints: only the limit ends the wait. */
+    @Test
+    public void nodeThatDoesNotAnswer()
+    {
+        askable(FIRST, SECOND);
+        hints.nodeStarts();
+        pass(ASK_INTERVAL_MS);
+        holders.answer(FIRST, HeldHints.NONE);
+        // one question at a time
+        pass(ASK_INTERVAL_MS);
+        assertThat(holders.open(SECOND)).isEqualTo(1);
+        holders.answer(SECOND, null);
+        pass(2 * MIN_QUIET_MS);
+        assertThat(holders.open(SECOND)).isEqualTo(1);
+        assertAwaits(true);
+        pass(limit.toMilliseconds());
+        assertAwaits(false);
+    }
+
+    /** What was said, or asked, before an old hint came does not count: its node may have held it. */
+    @Test
+    public void answersBeforeAHint()
+    {
+        askable(FIRST, SECOND);
+        hints.nodeStarts();
+        pass(ASK_INTERVAL_MS);
+        holders.answer(FIRST, HeldHints.NONE);
+        Consumer<HeldHints> before = holders.questions.remove(SECOND).get(0);
+        receiveHint(OLD_HINT_MS);
+        before.accept(HeldHints.NONE);
+        pass(ASK_INTERVAL_MS - 1);
+        assertThat(holders.questions).isEmpty();
+        assertAwaits(true);
+        pass(1);
+        holders.answer(SECOND, HeldHints.NONE);
+        pass(0);
+        assertAwaits(true);
+        // the hint of a write that timed out changes nothing
+        receiveHint(OLD_HINT_MS - 1);
+        holders.answer(FIRST, HeldHints.NONE);
+        pass(0);
+        assertAwaits(false);
+    }
+
+    /** It counts as one without hints when it has said so before, or after the quiet time. */
+    @Test
+    public void nodeThatGoesDown()
+    {
+        askable(FIRST, SECOND);
+        hints.nodeStarts();
+        pass(ASK_INTERVAL_MS);
+        holders.answer(FIRST, HeldHints.NONE);
+        holders.answer(SECOND, HeldHints.TO_DELIVER);
+        holders.nodes.put(FIRST, false);
+        holders.nodes.put(SECOND, false);
+        pass(MIN_QUIET_MS - ASK_INTERVAL_MS - 1);
+        assertAwaits(true);
+        pass(1);
+        assertAwaits(false);
+
+        askable(FIRST, SECOND);
+        hints.nodeStarts();
+        pass(ASK_INTERVAL_MS);
+        holders.answer(FIRST, HeldHints.NONE);
+        holders.nodes.put(FIRST, false);
+        holders.answer(SECOND, HeldHints.NONE);
+        pass(0);
+        assertAwaits(false);
+    }
+
+    /** As after the start, when all the others look down until gossip tells otherwise. */
+    @Test
+    public void nodeThatComesUp()
+    {
+        holders.nodes.put(FIRST, false);
+        hints.nodeStarts();
+        pass(MIN_QUIET_MS - 1);
+        askable(DOWN, FIRST);
+        pass(ASK_INTERVAL_MS);
+        assertAwaits(true);
+        holders.answer(DOWN, HeldHints.NONE);
+        holders.answer(FIRST, HeldHints.NONE);
+        pass(0);
+        assertAwaits(false);
+    }
+
+    /** Its hints are missing, and nobody knows when they come: the others are searched until the limit. */
+    @Test
+    public void nodeWhoseDeliveryIsPaused()
+    {
+        ListAppender<ILoggingEvent> appender = appender();
+        try
+        {
+            askable(FIRST, SECOND);
+            hints.nodeStarts();
+            pass(ASK_INTERVAL_MS);
+            holders.answer(FIRST, HeldHints.NONE);
+            for (int i = 0; i < 100; i++)
+            {
+                holders.answer(SECOND, HeldHints.PAUSED);
+                pass(ASK_INTERVAL_MS);
+                assertAwaits(true);
+                assertThat(hints.paused()).containsExactly(SECOND);
+            }
+            assertThat(lines(appender)).hasSize(2);
+            assertThat(lines(appender).get(1)).contains("paused", "resumehandoff", "127.0.0.4")
+                                              .doesNotContain("127.0.0.3");
+            holders.answer(SECOND, HeldHints.TO_DELIVER);
+            pass(ASK_INTERVAL_MS);
+            assertThat(hints.paused()).isEmpty();
+            assertAwaits(true);
+            holders.answer(SECOND, HeldHints.NONE);
+            pass(0);
+            assertAwaits(false);
+            assertThat(lines(appender)).hasSize(3);
+            assertThat(lines(appender).get(2)).contains("the other nodes hold no hints");
+        }
+        finally
+        {
+            ((Logger) LoggerFactory.getLogger(AwaitedHints.class)).detachAppender(appender);
+        }
+    }
+
+    /** The others are asked neither when the rule is off nor after the limit. */
+    @Test
+    public void nobodyIsAskedInVain()
+    {
+        askable(FIRST);
+        settings().search_returning_node_after = new DurationSpec.LongMillisecondsBound("0s");
+        hints.nodeStarts();
+        pass(ASK_INTERVAL_MS);
+        assertAwaits(false);
+        settings().search_returning_node_after = new DurationSpec.LongMillisecondsBound("10s");
+        pass(8000);
+        assertAwaits(false);
+        assertThat(holders.questions).isEmpty();
+    }
+
+    @Test
+    public void answerOverTheNetwork() throws IOException
+    {
+        HintHolders.HeldHintsSerializer serializer = HintHolders.HeldHintsSerializer.instance;
+        int version = MessagingService.current_version;
+        for (HeldHints held : HeldHints.values())
+        {
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                serializer.serialize(held, out, version);
+                assertThat(out.toByteArray()).containsExactly(held.ordinal());
+                assertThat(serializer.serializedSize(held, version)).isEqualTo(1);
+                assertThat(serializer.deserialize(new DataInputBuffer(out.toByteArray()), version)).isEqualTo(held);
+            }
+        }
+        assertThatThrownBy(() -> serializer.deserialize(new DataInputBuffer(new byte[]{ 3 }), version))
+        .isInstanceOf(IOException.class);
     }
 
     @Test
@@ -225,10 +490,7 @@ public class AwaitedHintsTest
     @Test
     public void logOfTheWait()
     {
-        Logger logger = (Logger) LoggerFactory.getLogger(AwaitedHints.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        logger.addAppender(appender);
+        ListAppender<ILoggingEvent> appender = appender();
         try
         {
             settings().search_returning_node_after = new DurationSpec.LongMillisecondsBound("0s");
@@ -250,12 +512,20 @@ public class AwaitedHintsTest
             pass(1000);
             assertThat(lines(appender)).hasSize(4);
             assertThat(lines(appender).get(3)).contains("no hint of an old write has come for 60 seconds",
-                                                        "nodetool listpendinghints");
+                                                        "127.0.0.2");
         }
         finally
         {
-            logger.detachAppender(appender);
+            ((Logger) LoggerFactory.getLogger(AwaitedHints.class)).detachAppender(appender);
         }
+    }
+
+    private static ListAppender<ILoggingEvent> appender()
+    {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(AwaitedHints.class)).addAppender(appender);
+        return appender;
     }
 
     private static List<String> lines(ListAppender<ILoggingEvent> appender)
