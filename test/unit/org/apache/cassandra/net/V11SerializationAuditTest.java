@@ -259,6 +259,7 @@ public class V11SerializationAuditTest extends CQLTester
         assertTrue(refused.contains(Verb.JSON_INDEX_SEARCH_REQ));
         assertTrue(refused.contains(Verb.JSON_INDEX_CANCEL_REQ));
         assertTrue(refused.contains(Verb.JSON_INDEX_STALE_KEYS_REQ));
+        assertTrue(refused.contains(Verb.JSON_INDEX_HELD_HINTS_REQ));
         // the test verbs have the ids of Cassandra 3.0's BOOTSTRAP_TOKEN and TREE_REQUEST, which DSE dropped
         assertTrue(refused.contains(Verb._TEST_1));
         assertTrue(refused.contains(Verb._TEST_2));

@@ -30,6 +30,7 @@ import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(BMUnitRunner.class)
@@ -70,5 +71,27 @@ public class HintsBufferPoolTest
                 pool.offer(returnedBuffers.poll().recycle());
 
         assertTrue(blockedOnBackpressure);
+    }
+
+    /** The hints of a full buffer count until they are flushed. */
+    @Test
+    public void testCanHoldHints()
+    {
+        Queue<HintsBuffer> fullBuffers = new ConcurrentLinkedQueue<>();
+        HintsBufferPool pool = new HintsBufferPool(256, (buffer, p) -> fullBuffers.offer(buffer));
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        assertFalse(pool.canHoldHints(first));
+
+        pool.write(ImmutableList.of(first), HintsBufferTest.createHint(0, 0));
+        assertTrue(pool.canHoldHints(first));
+        assertFalse(pool.canHoldHints(second));
+        while (fullBuffers.isEmpty())
+            pool.write(ImmutableList.of(second), HintsBufferTest.createHint(1, 1));
+        assertTrue(pool.canHoldHints(first));
+
+        pool.offer(fullBuffers.poll().recycle());
+        assertFalse(pool.canHoldHints(first));
+        assertTrue(pool.canHoldHints(second));
     }
 }

@@ -224,6 +224,8 @@ public class Verb
     public static Verb JSON_INDEX_SEARCH_REQ     = new Verb("JSON_INDEX_SEARCH_REQ",     500, P3, rangeTimeout, IMMEDIATE,        () -> JsonIndexVerbs.searchRequest,     () -> JsonIndexVerbs.searchRequest, JSON_INDEX_SEARCH_RSP);
     public static Verb JSON_INDEX_CANCEL_REQ     = new Verb("JSON_INDEX_CANCEL_REQ",     502, P1, rangeTimeout, IMMEDIATE,        () -> JsonIndexVerbs.cancelRequest,     () -> JsonIndexVerbs.cancelRequest);
     public static Verb JSON_INDEX_STALE_KEYS_REQ = new Verb("JSON_INDEX_STALE_KEYS_REQ", 503, P2, rpcTimeout,   IMMEDIATE,        () -> JsonIndexVerbs.staleKeysRequest,  () -> JsonIndexVerbs.staleKeysRequest);
+    public static Verb JSON_INDEX_HELD_HINTS_RSP = new Verb("JSON_INDEX_HELD_HINTS_RSP", 505, P2, rpcTimeout,   REQUEST_RESPONSE, () -> JsonIndexVerbs.heldHintsResponse, () -> ResponseVerbHandler.instance);
+    public static Verb JSON_INDEX_HELD_HINTS_REQ = new Verb("JSON_INDEX_HELD_HINTS_REQ", 504, P2, rpcTimeout,   IMMEDIATE,        () -> JsonIndexVerbs.heldHintsRequest,  () -> JsonIndexVerbs.heldHintsRequest, JSON_INDEX_HELD_HINTS_RSP);
 
     // generic failure response
     public static Verb FAILURE_RSP            = new Verb("FAILURE_RSP",            99,  P0, noTimeout,       REQUEST_RESPONSE,  () -> RequestFailureReason.serializer,      CustomResponseVerbHandlerProvider.instance                     );

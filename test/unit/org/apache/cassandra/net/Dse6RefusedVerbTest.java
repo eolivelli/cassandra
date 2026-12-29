@@ -140,10 +140,11 @@ public class Dse6RefusedVerbTest
         JsonIndexVerbs.installSearch(NoPayload.serializer, NoPayload.serializer, message -> {});
         JsonIndexVerbs.installCancel(NoPayload.serializer, message -> {});
         JsonIndexVerbs.installStaleKeys(NoPayload.serializer, message -> {});
+        JsonIndexVerbs.installHeldHints(NoPayload.serializer, NoPayload.serializer, message -> {});
         try
         {
             for (Verb verb : new Verb[]{ Verb.JSON_INDEX_SEARCH_REQ, Verb.JSON_INDEX_CANCEL_REQ,
-                                         Verb.JSON_INDEX_STALE_KEYS_REQ })
+                                         Verb.JSON_INDEX_STALE_KEYS_REQ, Verb.JSON_INDEX_HELD_HINTS_REQ })
             {
                 CompletableFuture<RequestFailureReason> failure = new CompletableFuture<>();
                 messaging.sendWithCallback(Message.out(verb, noPayload), peer, failureCallback(failure));
@@ -157,6 +158,8 @@ public class Dse6RefusedVerbTest
             JsonIndexVerbs.searchResponse.uninstall();
             JsonIndexVerbs.cancelRequest.uninstall();
             JsonIndexVerbs.staleKeysRequest.uninstall();
+            JsonIndexVerbs.heldHintsRequest.uninstall();
+            JsonIndexVerbs.heldHintsResponse.uninstall();
             messaging.closeOutboundNow(peer);
             inbound.close().get(30, TimeUnit.SECONDS);
             forget(messaging, peer, minClusterVersionBefore);

@@ -117,6 +117,15 @@ final class HintsBuffer
     }
 
     /**
+     * @return whether a hint of the host id waits to be flushed
+     */
+    boolean hasHints(UUID hostId)
+    {
+        Queue<Integer> bufferOffsets = offsets.get(hostId);
+        return bufferOffsets != null && !bufferOffsets.isEmpty();
+    }
+
+    /**
      * Coverts the queue of offsets for the selected host id into an iterator of hints encoded as ByteBuffers.
      */
     Iterator<ByteBuffer> consumingHintsIterator(UUID hostId)

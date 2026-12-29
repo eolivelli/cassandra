@@ -20,6 +20,7 @@ package org.apache.cassandra.hints;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Iterator;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -119,6 +120,14 @@ final class HintsWriteExecutor
         {
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * Runs the task when no hint is being flushed.
+     */
+    <T> Future<T> submit(Callable<T> task)
+    {
+        return executor.submit(task);
     }
 
     Future<?> closeWriter(HintsStore store)

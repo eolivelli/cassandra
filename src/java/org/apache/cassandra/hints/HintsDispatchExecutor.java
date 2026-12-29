@@ -107,6 +107,21 @@ final class HintsDispatchExecutor
         return scheduledDispatches.containsKey(store.hostId);
     }
 
+    /**
+     * To be called on the thread that closes the files of hints, so that none is added meanwhile.
+     *
+     * @return whether the store has hints in a file that is complete, those being dispatched included. True for every
+     * store while a transfer runs
+     */
+    boolean hasHints(HintsStore store)
+    {
+        // no dispatch can take a file from the store meanwhile
+        synchronized (transferLock)
+        {
+            return !transfer.isDone() || isScheduled(store) || store.hasFiles();
+        }
+    }
+
     Future dispatch(HintsStore store)
     {
         return dispatch(store, store.hostId);

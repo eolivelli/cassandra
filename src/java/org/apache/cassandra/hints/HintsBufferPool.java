@@ -20,6 +20,7 @@ package org.apache.cassandra.hints;
 import java.io.Closeable;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
@@ -43,6 +44,8 @@ final class HintsBufferPool implements Closeable
     private final int bufferSize;
     private final FlushCallback flushCallback;
     private int allocatedBuffers = 0;
+    // the full buffers that are not offered back yet
+    private final AtomicInteger buffersToFlush = new AtomicInteger();
 
     HintsBufferPool(int bufferSize, FlushCallback flushCallback)
     {
@@ -90,8 +93,21 @@ final class HintsBufferPool implements Closeable
 
     void offer(HintsBuffer buffer)
     {
+        buffersToFlush.decrementAndGet();
         if (!reserveBuffers.offer(buffer))
             throw new RuntimeException("Failed to store buffer");
+    }
+
+    /**
+     * To be called on the thread that flushes the buffers, so that none is being flushed.
+     *
+     * @return whether a buffer holds a hint of the host id; true also when a full buffer waits for its flush, whatever
+     * it holds
+     */
+    boolean canHoldHints(UUID hostId)
+    {
+        HintsBuffer current = currentBuffer;
+        return current != null && current.hasHints(hostId) || buffersToFlush.get() > 0;
     }
 
     // A wrapper to ensure a non-null currentBuffer value on the first call.
@@ -127,7 +143,11 @@ final class HintsBufferPool implements Closeable
                 throw new UncheckedInterruptedException(e);
             }
         }
-        currentBuffer = buffer == null ? createBuffer() : buffer;
+        if (buffer == null)
+            buffer = createBuffer();
+        // before the switch, for canHoldHints
+        buffersToFlush.incrementAndGet();
+        currentBuffer = buffer;
 
         return true;
     }

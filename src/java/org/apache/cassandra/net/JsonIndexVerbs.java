@@ -58,6 +58,8 @@ public final class JsonIndexVerbs
     static final Payload searchResponse = new Payload();
     static final Payload cancelRequest = new Payload();
     static final Payload staleKeysRequest = new Payload();
+    static final Payload heldHintsRequest = new Payload();
+    static final Payload heldHintsResponse = new Payload();
 
     private JsonIndexVerbs()
     {
@@ -90,6 +92,17 @@ public final class JsonIndexVerbs
     public static <T> void installStaleKeys(IVersionedAsymmetricSerializer<T, T> request, IVerbHandler<T> handler)
     {
         staleKeysRequest.install(request, Objects.requireNonNull(handler));
+    }
+
+    /**
+     * Installs what the index does with the question whether this node holds hints for the sender, and its answer.
+     */
+    public static <Q, R> void installHeldHints(IVersionedAsymmetricSerializer<Q, Q> request,
+                                               IVersionedAsymmetricSerializer<R, R> response,
+                                               IVerbHandler<Q> handler)
+    {
+        heldHintsResponse.install(response, null);
+        heldHintsRequest.install(request, Objects.requireNonNull(handler));
     }
 
     /**

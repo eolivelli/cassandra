@@ -62,6 +62,7 @@ import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.exceptions.WriteTimeoutException;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.IFailureDetector;
+import org.apache.cassandra.hints.HintsService.HeldHints;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.Message;
@@ -625,6 +626,55 @@ public class HintsServiceTest
      * Registers a member of the cluster hints can be written for: a host the endpoint provider resolves, unlike
      * a random host id, which is a host that left. Whether it is alive is up to the liveness predicate.
      */
+    /** A hint counts wherever it is, until it is delivered. */
+    @Test
+    public void testHeldHints() throws Exception
+    {
+        UUID host = StorageService.instance.getLocalHostUUID();
+        UUID other = addMember("127.0.0.2");
+        HintsService service = HintsService.instance;
+        service.pauseDispatch();
+        assertHeld(HeldHints.NONE, host);
+
+        writeHints(host, 1);
+        assertHeld(HeldHints.PAUSED, host);
+        assertHeld(HeldHints.NONE, other);
+        service.flushAndFsyncBlockingly(Collections.singleton(host));
+        HintsStore store = service.getCatalog().get(host);
+        assertTrue(store.isWriting());
+        assertHeld(HeldHints.PAUSED, host);
+        store.closeWriter();
+        assertTrue(store.hasFiles());
+        assertHeld(HeldHints.PAUSED, host);
+
+        service.resumeDispatch();
+        AtomicReference<HeldHints> whileSent = new AtomicReference<>();
+        MockMessagingService.when(verb(HINT_REQ)).respond((message, to) -> {
+            assertFalse(store.hasFiles());
+            whileSent.set(service.heldHints(host).syncUninterruptibly().getNow());
+            return Message.internalResponse(HINT_RSP, NoPayload.noPayload);
+        });
+        service.dispatcherExecutor().dispatch(store).get(30, TimeUnit.SECONDS);
+        assertEquals(HeldHints.TO_DELIVER, whileSent.get());
+        assertHeld(HeldHints.NONE, host);
+    }
+
+    /** Each write of its ranges can leave a hint until this node sees it up. */
+    @Test
+    public void testHeldHintsOfANodeThatIsDown() throws Exception
+    {
+        UUID host = StorageService.instance.getLocalHostUUID();
+        isAlive.set(false);
+        assertHeld(HeldHints.TO_DELIVER, host);
+        isAlive.set(true);
+        assertHeld(HeldHints.NONE, host);
+    }
+
+    private static void assertHeld(HeldHints expected, UUID hostId) throws Exception
+    {
+        assertEquals(expected, HintsService.instance.heldHints(hostId).get(30, TimeUnit.SECONDS));
+    }
+
     private UUID addMember(String address) throws UnknownHostException
     {
         InetAddressAndPort endpoint = InetAddressAndPort.getByName(address);

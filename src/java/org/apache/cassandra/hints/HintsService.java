@@ -76,6 +76,17 @@ public final class HintsService implements HintsServiceMBean
 
     public static final String MBEAN_NAME = "org.apache.cassandra.hints:type=HintsService";
 
+    /** What this node will send to another one. */
+    public enum HeldHints
+    {
+        /** Nothing: all the hints written for the node were delivered, deleted, or are of corrupted files. */
+        NONE,
+        /** It holds hints, or can write one at any moment since it sees the node down. */
+        TO_DELIVER,
+        /** As {@link #TO_DELIVER}, and it delivers none before {@link #resumeDispatch}. */
+        PAUSED
+    }
+
     private static final int MIN_BUFFER_SIZE = 32 << 20;
     static final ImmutableMap<String, Object> EMPTY_PARAMS = ImmutableMap.of();
 
@@ -84,6 +95,8 @@ public final class HintsService implements HintsServiceMBean
     private final HintsBufferPool bufferPool;
     final HintsDispatchExecutor dispatchExecutor;
     final AtomicBoolean isDispatchPaused;
+
+    private final Predicate<UUID> isAlive;
 
     private volatile boolean isShutDown = false;
 
@@ -101,6 +114,7 @@ public final class HintsService implements HintsServiceMBean
     @VisibleForTesting
     HintsService(Predicate<UUID> isAlive)
     {
+        this.isAlive = isAlive;
         File hintsDirectory = DatabaseDescriptor.getHintsDirectory();
         int maxDeliveryThreads = DatabaseDescriptor.getMaxHintsDeliveryThreads();
 
@@ -291,6 +305,28 @@ public final class HintsService implements HintsServiceMBean
         if (store == null)
             return 0;
         return store.getTotalFileSize();
+    }
+
+    /**
+     * Tells what this node will send to another one, wherever the hints are: in a buffer, in a file, or on their way.
+     * Hints that have expired count until they are sent or deleted. The answer waits for the flushes that were asked
+     * for before, and reads no file.
+     *
+     * @param hostId host id of the other node
+     * @throws java.util.concurrent.RejectedExecutionException once the service is shut down
+     */
+    public Future<HeldHints> heldHints(UUID hostId)
+    {
+        // hints go from the buffers to the files on this thread only: each is seen in one of them
+        return writeExecutor.submit(() -> {
+            HintsStore store = catalog.getNullable(hostId);
+            boolean isHeld = !isAlive.test(hostId)
+                             || bufferPool.canHoldHints(hostId)
+                             || store != null && (store.isWriting() || dispatchExecutor.hasHints(store));
+            if (!isHeld)
+                return HeldHints.NONE;
+            return isDispatchPaused.get() ? HeldHints.PAUSED : HeldHints.TO_DELIVER;
+        });
     }
 
     /**

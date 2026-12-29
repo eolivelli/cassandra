@@ -73,8 +73,12 @@ public class VerbTest
         assertEquals(501, Verb.JSON_INDEX_SEARCH_RSP.id);
         assertEquals(502, Verb.JSON_INDEX_CANCEL_REQ.id);
         assertEquals(503, Verb.JSON_INDEX_STALE_KEYS_REQ.id);
+        assertEquals(504, Verb.JSON_INDEX_HELD_HINTS_REQ.id);
+        assertEquals(505, Verb.JSON_INDEX_HELD_HINTS_RSP.id);
         assertEquals(Verb.JSON_INDEX_SEARCH_RSP, Verb.JSON_INDEX_SEARCH_REQ.responseVerb);
         assertTrue(Verb.JSON_INDEX_SEARCH_RSP.isResponse());
+        assertEquals(Verb.JSON_INDEX_HELD_HINTS_RSP, Verb.JSON_INDEX_HELD_HINTS_REQ.responseVerb);
+        assertTrue(Verb.JSON_INDEX_HELD_HINTS_RSP.isResponse());
     }
 
     /** A search never runs on the threads of the reads, nor takes the connection of gossip. */
@@ -84,21 +88,26 @@ public class VerbTest
         // for the timeouts
         DatabaseDescriptor.daemonInitialization();
         for (Verb request : new Verb[]{ Verb.JSON_INDEX_SEARCH_REQ, Verb.JSON_INDEX_CANCEL_REQ,
-                                        Verb.JSON_INDEX_STALE_KEYS_REQ })
+                                        Verb.JSON_INDEX_STALE_KEYS_REQ, Verb.JSON_INDEX_HELD_HINTS_REQ })
             assertEquals(request.name(), Stage.IMMEDIATE, request.stage);
         assertEquals(Stage.REQUEST_RESPONSE, Verb.JSON_INDEX_SEARCH_RSP.stage);
+        assertEquals(Stage.REQUEST_RESPONSE, Verb.JSON_INDEX_HELD_HINTS_RSP.stage);
 
         assertEquals(Verb.Priority.P3, Verb.JSON_INDEX_SEARCH_REQ.priority);
         assertEquals(Verb.Priority.P2, Verb.JSON_INDEX_SEARCH_RSP.priority);
         assertEquals(Verb.Priority.P1, Verb.JSON_INDEX_CANCEL_REQ.priority);
         assertEquals(Verb.Priority.P2, Verb.JSON_INDEX_STALE_KEYS_REQ.priority);
+        assertEquals(Verb.Priority.P2, Verb.JSON_INDEX_HELD_HINTS_REQ.priority);
+        assertEquals(Verb.Priority.P2, Verb.JSON_INDEX_HELD_HINTS_RSP.priority);
 
         long rangeTimeout = DatabaseDescriptor.getRangeRpcTimeout(NANOSECONDS);
         assertEquals(rangeTimeout, Verb.JSON_INDEX_SEARCH_REQ.expiresAfterNanos());
         assertEquals(rangeTimeout, Verb.JSON_INDEX_SEARCH_RSP.expiresAfterNanos());
         assertEquals(rangeTimeout, Verb.JSON_INDEX_CANCEL_REQ.expiresAfterNanos());
-        assertEquals(DatabaseDescriptor.getRpcTimeout(NANOSECONDS),
-                     Verb.JSON_INDEX_STALE_KEYS_REQ.expiresAfterNanos());
+        long rpcTimeout = DatabaseDescriptor.getRpcTimeout(NANOSECONDS);
+        assertEquals(rpcTimeout, Verb.JSON_INDEX_STALE_KEYS_REQ.expiresAfterNanos());
+        assertEquals(rpcTimeout, Verb.JSON_INDEX_HELD_HINTS_REQ.expiresAfterNanos());
+        assertEquals(rpcTimeout, Verb.JSON_INDEX_HELD_HINTS_RSP.expiresAfterNanos());
     }
 
     @Test

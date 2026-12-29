@@ -51,7 +51,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class JsonIndexVerbsTest
 {
     private static final Verb[] REQUESTS = { Verb.JSON_INDEX_SEARCH_REQ, Verb.JSON_INDEX_CANCEL_REQ,
-                                             Verb.JSON_INDEX_STALE_KEYS_REQ };
+                                             Verb.JSON_INDEX_STALE_KEYS_REQ, Verb.JSON_INDEX_HELD_HINTS_REQ };
 
     @BeforeClass
     public static void startup()
@@ -66,10 +66,12 @@ public class JsonIndexVerbsTest
         JsonIndexVerbs.searchResponse.uninstall();
         JsonIndexVerbs.cancelRequest.uninstall();
         JsonIndexVerbs.staleKeysRequest.uninstall();
+        JsonIndexVerbs.heldHintsRequest.uninstall();
+        JsonIndexVerbs.heldHintsResponse.uninstall();
     }
 
     /**
-     * Each request reaches the handler that was installed for its verb, and the answer of a search is read back.
+     * Each request reaches the handler that was installed for its verb, and the answers are read back.
      */
     @Test
     public void installedHandlersReceiveTheirMessages() throws IOException
@@ -81,13 +83,22 @@ public class JsonIndexVerbsTest
                                              message -> received.add("cancel " + message.payload));
         JsonIndexVerbs.<String>installStaleKeys(StringSerializer.serializer,
                                                 message -> received.add("stale " + message.payload));
+        JsonIndexVerbs.<String, String>installHeldHints(StringSerializer.serializer, StringSerializer.serializer,
+                                                        message -> received.add("hints " + message.payload));
         for (Verb verb : REQUESTS)
             verb.handler().doVerb(roundTrip(Message.out(verb, "payload")));
-        assertThat(received).containsExactly("search payload", "cancel payload", "stale payload");
+        assertThat(received).containsExactly("search payload", "cancel payload", "stale payload",
+                                             "hints payload");
 
-        Message<Object> request = roundTrip(Message.out(Verb.JSON_INDEX_SEARCH_REQ, "payload"));
+        assertAnswer(Verb.JSON_INDEX_SEARCH_REQ, Verb.JSON_INDEX_SEARCH_RSP);
+        assertAnswer(Verb.JSON_INDEX_HELD_HINTS_REQ, Verb.JSON_INDEX_HELD_HINTS_RSP);
+    }
+
+    private static void assertAnswer(Verb requestVerb, Verb answerVerb) throws IOException
+    {
+        Message<Object> request = roundTrip(Message.out(requestVerb, "payload"));
         Message<Object> answer = roundTrip(request.responseWith("answer"));
-        assertThat(answer.verb()).isEqualTo(Verb.JSON_INDEX_SEARCH_RSP);
+        assertThat(answer.verb()).isEqualTo(answerVerb);
         assertThat(answer.payload).isEqualTo("answer");
     }
 
