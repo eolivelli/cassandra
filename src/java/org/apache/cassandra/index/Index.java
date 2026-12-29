@@ -2193,6 +2193,9 @@ public interface Index
          * counted and thrown. It is not called for a timeout, for a read aborted by a threshold
          * ({@link org.apache.cassandra.exceptions.ReadAbortException}), nor for the reads of single partitions. If it
          * throws, the failure is thrown as it is.
+         * </p>
+         * It is called once for a read that fails, on the thread of the statement, where the index may also add client
+         * warnings about the failure.
          *
          * @return the error to give the client instead, when the query must be changed for it to succeed: it does not
          * count as a failure of the read. Null to throw the failure
