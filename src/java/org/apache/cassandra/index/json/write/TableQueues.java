@@ -274,7 +274,8 @@ public final class TableQueues implements AutoCloseable
      *
      * @param of the shards to look at
      * @return why these shards miss documents that they were given, null when they miss none. The number of writes is
-     * that of the table, and can be off by those dropped while the shards came to miss none
+     * that of the table, and can be off by those dropped while the shards came to miss none, and by the keys to read
+     * again that no write asked for
      */
     @Nullable
     public String losses(Collection<ShardQueue> of)
@@ -321,17 +322,6 @@ public final class TableQueues implements AutoCloseable
         for (ShardQueue queue : queues())
         {
             if (queue.hasFailed())
-                return true;
-        }
-        return false;
-    }
-
-    /** @return whether a shard misses a write whose row no build finds, which only {@link #truncating} ends */
-    public boolean missesWithoutEpoch()
-    {
-        for (ShardQueue queue : queues())
-        {
-            if (queue.missesWithoutEpoch())
                 return true;
         }
         return false;
@@ -573,7 +563,8 @@ public final class TableQueues implements AutoCloseable
      * Queues a refresh entry of the key, or drops it when there is no room. A key whose refresh entry has not started
      * its read has no other: that one stands for this request too, without room.
      *
-     * @param epoch of the write that it stands for, 0 when none
+     * @param epoch of the write that it stands for, 0 when none: the document stored then hides no row, and is a
+     * placeholder, which {@link PlaceholderRefresh} has read again
      */
     void enqueueRefresh(DecoratedKey key, long epoch)
     {
@@ -622,10 +613,12 @@ public final class TableQueues implements AutoCloseable
     /**
      * Drops an entry that found no room, a full shard or one that takes no entry. A write entry, or a refresh entry
      * that stands for a write, leaves a gap of its epoch in its shard, which drops the other entries of the epoch too.
+     * One that stands for none leaves nothing.
      */
     void dropWithGap(QueueEntry entry)
     {
-        queueOf(entry.key()).missWrite(entry.epoch());
+        if (entry.kind() != QueueEntry.Kind.REFRESH || entry.epoch() != 0)
+            queueOf(entry.key()).missWrite(entry.epoch());
         drop(entry);
     }
 

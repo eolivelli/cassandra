@@ -243,8 +243,6 @@ public final class ShardQueue
      * before the entry leaves the queue.
      */
     private volatile boolean missesWrites;
-    /** Whether an entry without an epoch was dropped since the shard was last emptied. Written under this. */
-    private volatile boolean missesWithoutEpoch;
     /** The entries of builds queued so far. */
     private final LongAdder builtEntries = new LongAdder();
     /** Whether the pool was told of entries that no thread looked at since. Guarded by this. */
@@ -966,17 +964,11 @@ public final class ShardQueue
         missesWrites = isMissing;
     }
 
-    /** @return whether a dropped entry belongs to no memtable: no flush tells where its row is */
-    public boolean missesWithoutEpoch()
-    {
-        return missesWithoutEpoch;
-    }
-
     /**
-     * An entry is dropped before it is queued. The shard gets a {@linkplain #gap gap} for its epoch at the same time,
-     * without which {@link #endMisses} could come between the two.
+     * An entry of a write is dropped before it is queued. The shard gets a {@linkplain #gap gap} for its epoch at the
+     * same time, without which {@link #endMisses} could come between the two.
      *
-     * @param epoch of the entry, 0 when none
+     * @param epoch of the memtable of the write
      */
     void missWrite(long epoch)
     {
@@ -984,10 +976,7 @@ public final class ShardQueue
         synchronized (this)
         {
             setMissesWrites(true);
-            if (epoch == 0)
-                missesWithoutEpoch = true;
-            else
-                markGap(epoch, dropped);
+            markGap(epoch, dropped);
         }
         for (QueueEntry entry : dropped)
             table.dropForGap(entry);
@@ -1004,7 +993,7 @@ public final class ShardQueue
      */
     public synchronized boolean endMisses(BooleanSupplier isBuilt)
     {
-        if (missesWrites && !missesWithoutEpoch && !failed && gaps.isEmpty() && isBuilt.getAsBoolean())
+        if (missesWrites && !failed && gaps.isEmpty() && isBuilt.getAsBoolean())
             setMissesWrites(false);
         return !missesWrites;
     }
@@ -1818,7 +1807,7 @@ public final class ShardQueue
             if (servedOf(entry) == Served.LIVE)
                 table.metrics().queueDelay.update(now - entry.enqueuedNanos, TimeUnit.NANOSECONDS);
         }
-        // no flush waits for these: they belong to no write, and what stays stored until then hides no row
+        // no flush waits for these: they belong to no write, and the placeholder stored until then hides no row
         for (QueueEntry entry : refreshes)
             table.enqueueRefresh(entry.key(), 0);
         refreshIfOver(pool.versionMapShare());
@@ -2809,7 +2798,6 @@ public final class ShardQueue
         dropQueued();
         // the rows of the epochs that a flush did not wait for are truncated, or built from the table
         gaps.clear();
-        missesWithoutEpoch = false;
         setMissesWrites(false);
         // the segments go too: what is written from now on is not dropped for them
         updateBacklog(pool.backlogLimit());

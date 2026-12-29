@@ -49,7 +49,6 @@ import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.write.ShardQueue;
-import org.apache.cassandra.index.json.write.TableQueuesAccess;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -187,6 +186,18 @@ public class GapBuildsTest extends CQLTester
         Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES)
                   .until(() -> shards.gapFlushes() == flushes);
         assertRefused();
+    }
+
+    private void awaitApplied()
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.queues().queues().stream().allMatch(queue -> queue.pending() == 0));
+    }
+
+    private void refreshShards() throws IOException
+    {
+        for (ShardQueue queue : shards.queues().queues())
+            queue.shard().engine().refresh();
     }
 
     private void write(int key, int value) throws Throwable
@@ -416,20 +427,32 @@ public class GapBuildsTest extends CQLTester
         assertServes();
     }
 
-    /** No flush has the row of a refresh that belongs to no memtable. */
+    /**
+     * Two writes of the same timestamp leave a placeholder, and the refresh that reads the row is dropped: no row is
+     * hidden, so the slice is served, and the placeholder is read again as any other.
+     */
     @Test
-    public void testDroppedRefreshWithoutAMemtable() throws Throwable
+    public void testDroppedRefreshOfAPlaceholder() throws Throwable
     {
-        lossy.setLiveWaitFloor(25, TimeUnit.SECONDS);
-        TableQueuesAccess.refresh(shards.queues(), getCurrentColumnFamilyStore()
-                                                   .decorateKey(Int32Type.instance.decompose(key(lossy, 0, 0))), 0);
+        int key = key(lossy, NEW, 0);
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?) USING TIMESTAMP 100", key, "{\"v\":1}");
+        awaitApplied();
+        long dropped = shards.droppedEntries();
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?) USING TIMESTAMP 100", key, "{\"v\":2}");
+            apply.awaitHit();
+            lossy.setLiveWaitFloor(25, TimeUnit.SECONDS);
+        }
+        awaitApplied();
+        assertThat(shards.droppedEntries()).isEqualTo(dropped + 1);
         lossy.setLiveWaitFloor(0, TimeUnit.SECONDS);
-        write(NEW, 1);
-        flush();
-        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> lossy.missesWrites());
-        assertRefused();
-        assertThat(shards.lossesReason()).contains("nodetool rebuild_index");
-        index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+        assertThat(lossy.missesWrites()).isFalse();
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
+        // the placeholder is visible to its refresh
+        refreshShards();
+        shards.refreshPlaceholders().get(1, TimeUnit.MINUTES);
+        refreshShards();
         assertServes();
     }
 

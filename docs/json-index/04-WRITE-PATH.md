@@ -88,11 +88,12 @@ version of the entry and the version the document stores in `_ver`. Applied in t
    - an entry that is itself such a deletion, or such an expired value, would replace a document that is not one: the
      sstable read by a build may already be compacted away, with the deletion purged.
 
-   In the first case a placeholder takes the place of the deletion at once, which would hide the row if the refresh
-   entry were lost. When the row that the refresh entry reads is still such a deletion, a placeholder is stored, not the
-   deletion: a compaction that started before older rows came, from a stream or an import, does not see them; it purges
-   the deletion after that read, and the older rows are back without a write. With a very short `gc_grace_seconds` the
-   deletions read this way leave placeholders, which every query checks against the row.
+   In both cases a placeholder takes the place of the stored document at once. The stored deletion would hide the row,
+   and the stored value would be counted, if the refresh entry were dropped. When the row that the refresh entry reads
+   is still such a deletion, a placeholder is stored, not the deletion: a compaction that started before older rows
+   came, from a stream or an import, does not see them; it purges the deletion after that read, and the older rows are
+   back without a write. With a very short `gc_grace_seconds` the deletions read this way leave placeholders, which
+   every query checks against the row.
 
 Rules 2 to 6 end with the same document whatever the order of arrival. Rule 1 does not: it can leave a stale live
 document, which the matcher rejects, but aggregations can differ between replicas because of it.
@@ -961,8 +962,8 @@ epoch retired once the shards are empty.
 - **Under a load that stays too high** the shard drops writes of each memtable, and its slice stays refused. The flushes
   asked for do not grow with the load, as there is one per `gap_flush_min_interval` at most.
 - **What it does not end**: a shard that has failed; an sstable that a compaction replaced before its build, when it was
-  over `build_window_bytes` or over the total of those that are kept; a dropped refresh entry that belongs to no
-  memtable; a failed flush; a build stopped with `nodetool stop`. The cures are in [section 21](09-OPERATIONS.md).
+  over `build_window_bytes` or over the total of those that are kept; a failed flush; a build stopped with
+  `nodetool stop`. The cures are in [section 21](09-OPERATIONS.md).
 - **`nodetool rebuild_index`** builds the whole table, whose flush ends the gaps, and empties the shards only when they
   miss what no build finds. It fails as soon as a shard drops a write of a memtable that it does not flush; the node
   then builds those rows as above.

@@ -62,9 +62,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * The sstables of a flush that did not wait for a healthy shard are for its own commit (see {@link FlushRecords}), and
  * are built here only when that commit can no longer come.
  * <p>
- * This looks once a second, as long as something is left. It ends nothing for a failed shard, a write without a
- * memtable, an sstable that left the table before its build, a flush that failed, nor after a build that the user
- * stopped.
+ * This looks once a second, as long as something is left. It ends nothing for a failed shard, an sstable that left the
+ * table before its build, a flush that failed, nor after a build that the user stopped.
  * <p>
  * Thread-safe. The lock of this object is taken before that of the builds, and after that of a queue by {@link #look}
  * alone.
@@ -416,7 +415,7 @@ final class GapBuilds
     {
         for (ShardQueue queue : queues.queues())
         {
-            if (queue.missesWithoutEpoch() || queue.missesWrites() && sstables.hasGapToCheck(queue.slice()))
+            if (queue.missesWrites() && sstables.hasGapToCheck(queue.slice()))
                 return true;
         }
         return false;

@@ -820,12 +820,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      * Records first in the journal which sstables have left the table.
      *
      * @return whether a build of the whole table would leave the index unable to answer: the shards may hold documents
-     * that the table lacks, which a build does not remove, or lack what is not known, as a dropped write that belongs
-     * to no memtable. Not once they were emptied, although that build still runs
+     * that the table lacks, which a build does not remove, or lack what is not known. Not once they were emptied,
+     * although that build still runs
      */
     boolean needsEmptyShards()
     {
-        return unrecorded.change() != null || sstables.recordGoneAndNeedsCheck() || queues.missesWithoutEpoch();
+        return unrecorded.change() != null || sstables.recordGoneAndNeedsCheck();
     }
 
     @Override

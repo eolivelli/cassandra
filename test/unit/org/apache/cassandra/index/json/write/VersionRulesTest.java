@@ -180,7 +180,7 @@ public class VersionRulesTest
         // the entry is the deletion that may be purged
         VersionMap.Entry live = new VersionMap.Entry(value(9, "a"), 0, false, false, null);
         assertThat(VersionRules.decide(deletion(10, 100), 0, false, live, epoch -> false, DocumentVersion::isDeletion))
-        .isEqualTo(KEEP_AND_READ);
+        .isEqualTo(PLACEHOLDER);
         assertThat(VersionRules.decide(deletion(10, 100), 0, false, live, epoch -> false, version -> false))
         .isEqualTo(WRITE);
         assertThat(VersionRules.decide(deletion(11, 100), 0, false, stored, epoch -> false, version -> true))
