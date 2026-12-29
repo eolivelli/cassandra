@@ -519,11 +519,14 @@ public class StorageProxy implements StorageProxyMBean
         }
 
         TableMetadata metadata = Schema.instance.validateTable(keyspaceName, cfName);
+        // checked before the admission, whose refusal tells the client to try again
+        consistencyForPaxos.validateForCas(keyspaceName, clientState);
+        consistencyForCommit.validateForCasCommit(Keyspace.open(keyspaceName).getReplicationStrategy(), keyspaceName, clientState);
         // a write that an index refuses must not cost a Paxos round, nor disturb the other writers of the partition
         IndexRegistry.obtain(metadata).admitWrite(key, clientState);
 
         // Delegate the whole operation through the Mutator SPI so a custom Mutator observes the
-        // begin and the completion of every CAS operation, whichever paxos_variant is configured
+        // begin and the completion of every CAS operation that is admitted, whichever paxos_variant is configured
         // (the default implementation dispatches to Paxos.cas or legacyCas).
         return mutator.mutateCas(metadata, key, request, consistencyForPaxos, consistencyForCommit,
                                  clientState, nowInSeconds, requestTime);
@@ -699,7 +702,8 @@ public class StorageProxy implements StorageProxyMBean
         }
         catch (OverloadedException e)
         {
-            // Thrown by checkHintOverload during the commit phase, or by a Mutator.onCasCommit veto.
+            // Thrown by an index that validates the updates in makeUpdates, by checkHintOverload during the commit
+            // phase, or by a Mutator.onCasCommit veto.
             metrics.casWriteMetrics.unavailables.mark();
             metrics.writeMetricsForLevel(consistencyForPaxos).unavailables.mark();
             Tracing.trace(OVERLOADED_TRACE_MESSAGE);

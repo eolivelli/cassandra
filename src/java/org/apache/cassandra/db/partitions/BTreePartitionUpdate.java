@@ -44,10 +44,8 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.Rows;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.rows.UnfilteredRowIterators;
-import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
-import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.utils.btree.BTree;
 import org.apache.cassandra.utils.btree.UpdateFunction;
 
@@ -370,14 +368,6 @@ public class BTreePartitionUpdate extends AbstractBTreePartition implements Part
         // Please read the warning in BTreeRow.setValue before using this method.
         BTreeRow row = (BTreeRow) mark.row();
         row.setValue(mark.column(), mark.path(), value);
-    }
-
-    @Override
-    public void validateIndexedColumns(ClientState state)
-    {
-        IndexRegistry indexes = IndexRegistry.obtain(metadata());
-        indexes.admitWrite(partitionKey(), state);
-        indexes.validate(this, state);
     }
 
     @VisibleForTesting

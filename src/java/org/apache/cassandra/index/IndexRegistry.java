@@ -401,7 +401,8 @@ public interface IndexRegistry
 
     /**
      * Asks the indexes whether they admit a client write to the partition, see
-     * {@link Index#admitWrite(DecoratedKey, ClientState)}. The default asks none.
+     * {@link Index#admitWrite(DecoratedKey, ClientState)}. The default asks none: a registry that
+     * holds indexes must override it.
      */
     default void admitWrite(DecoratedKey key, ClientState state) throws OverloadedException
     {

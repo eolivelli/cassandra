@@ -166,7 +166,9 @@ public interface Mutator
      * conditional batch. This is the operation-level Paxos entry point, called exactly once per
      * client operation regardless of the configured {@code paxos_variant} (the default
      * implementation dispatches to the v2 engine or the legacy v1 flow), of internal
-     * prepare/propose retries under contention, and of the outcome.
+     * prepare/propose retries under contention, and of the outcome. It is not called for an operation
+     * refused before it starts: by the partition denylist, for an invalid consistency level, or by an index
+     * that does not admit the write ({@link org.apache.cassandra.index.Index#admitWrite}).
      * <p>
      * Completion is the return or throw of this call, on the calling thread:
      * <ul>

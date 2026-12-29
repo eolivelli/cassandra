@@ -941,11 +941,12 @@ public interface Index
      */
 
     /**
-     * Called on the coordinator of a client write, before anything is sent for it, to let the index refuse the write
+     * Called on the coordinator of a client write, before any of it is written, to let the index refuse the write
      * whatever its content, for instance because it is overloaded. A conditional write calls it once, before its
      * Paxos round and whether or not its condition holds; the updates of that round are only
      * {@linkplain #validate(PartitionUpdate, ClientState, long) validated}. Any other write calls it for each update,
-     * before its validation. It must not block. The default admits every write.
+     * before its validation. Also called for the statements that a node runs internally. Not called for hints, batchlog
+     * replay, repair, streams or the commits of Paxos. It must not block. The default admits every write.
      *
      * @param key the partition key of the write
      * @param state state related to the client connection
