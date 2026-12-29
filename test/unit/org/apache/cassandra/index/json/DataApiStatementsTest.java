@@ -1020,8 +1020,8 @@ public class DataApiStatementsTest extends CQLTester
             {
                 assertThatThrownBy(() -> net(statement, key("a"), "{}"))
                 .isInstanceOf(OverloadedException.class)
-                .hasMessageContaining("The JSON index " + INDEX + " is overloaded, has failed or is down on more " +
-                                      "than half of the replicas of the key in the datacenter");
+                .hasMessageContaining("The JSON index " + INDEX + " is overloaded, misses writes, has failed or is " +
+                                      "down on more than half of the replicas of the key in the datacenter");
             }
         }
         finally

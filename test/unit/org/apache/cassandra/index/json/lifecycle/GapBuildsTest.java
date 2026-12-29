@@ -98,6 +98,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                                             ".gaps" + FaultPointRule.COMPILE,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     GapBuildsTest.CHOSEN + "\")"),
+                   @BMRule(name = "a look for the sstables to build",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.SSTableRecords",
+                           targetMethod = "gaps",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    GapBuildsTest.LOOK + "\")"),
                    @BMRule(name = "the second look before a slice is served again",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.GapBuilds",
                            targetMethod = "buildAndServe",
@@ -128,6 +134,7 @@ public class GapBuildsTest extends CQLTester
     static final String APPLY = "apply of a batch";
     static final String END_FLUSH = "end of a flush";
     static final String CHOSEN = "sstables chosen";
+    static final String LOOK = "look for sstables";
     static final String SECOND_LOOK = "second look";
     static final String SYNC_JOURNAL = "sync of a journal";
     private static final int ROWS = 300;
@@ -250,7 +257,13 @@ public class GapBuildsTest extends CQLTester
     /** @return the lines of the log that say that a slice is served again, while the action runs */
     private static long servedAgain(ThrowingRunnable action) throws Throwable
     {
-        Logger logger = (Logger) LoggerFactory.getLogger(GapBuilds.class);
+        return logged(GapBuilds.class, "serves the queries of the slice", action);
+    }
+
+    /** @return the lines of the log of the class with the text, while the action runs */
+    private static long logged(Class<?> source, String text, ThrowingRunnable action) throws Throwable
+    {
+        Logger logger = (Logger) LoggerFactory.getLogger(source);
         ListAppender<ILoggingEvent> log = new ListAppender<>();
         log.start();
         logger.addAppender(log);
@@ -264,8 +277,7 @@ public class GapBuildsTest extends CQLTester
         {
             logger.detachAppender(log);
         }
-        return List.copyOf(log.list).stream()
-                   .filter(line -> line.getFormattedMessage().contains("serves the queries of the slice")).count();
+        return List.copyOf(log.list).stream().filter(line -> line.getFormattedMessage().contains(text)).count();
     }
 
     private interface ThrowingRunnable
@@ -796,7 +808,7 @@ public class GapBuildsTest extends CQLTester
     public void testShardUnderPressure() throws Throwable
     {
         ColumnFamilyStore table = getCurrentColumnFamilyStore();
-        lossy.setPressureFloor(ShardQueue.MAX_BUILD_PRESSURE);
+        lossy.setPressureFloor(ShardQueue.maxBuildPressure());
         dropWrites();
         flush();
         long read = shards.rowsReadByBuilds();
@@ -811,7 +823,39 @@ public class GapBuildsTest extends CQLTester
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().isIdle());
         assertThat(shards.rowsReadByBuilds()).isEqualTo(read + 1);
         assertRefused();
-        lossy.setPressureFloor(ShardQueue.MAX_BUILD_PRESSURE - 1);
+        lossy.setPressureFloor(ShardQueue.maxBuildPressure() - 1);
+        assertServes();
+    }
+
+    /** The writes are built although some looks for what to build failed. */
+    @Test
+    public void testLooksThatFail() throws Throwable
+    {
+        try (Fault look = FaultPoints.fail(LOOK, () -> new IllegalStateException("broken")))
+        {
+            dropWrites();
+            flush();
+            look.awaitHits(3);
+            assertRefused();
+        }
+        assertServes();
+    }
+
+    /** The queries are refused anew after a truncate, which ended the first losses, and the log says it. */
+    @Test
+    public void testWritesDroppedAgainAfterATruncate() throws Throwable
+    {
+        assertThat(logged(GapBuilds.class, "refuses the queries of the slice", () -> {
+            assertThat(logged(GapBuilds.class, "refuses the queries of the slice", this::dropWrites)).isEqualTo(1);
+            // no check between the two
+            try (Fault chosen = FaultPoints.stop(CHOSEN))
+            {
+                chosen.awaitHit();
+                truncateLater().get(1, TimeUnit.MINUTES);
+                dropWrites();
+            }
+        })).isEqualTo(2);
+        flush();
         assertServes();
     }
 
@@ -944,7 +988,7 @@ public class GapBuildsTest extends CQLTester
     public void testRebuildOfAnSSTableGivenForOneShard() throws Throwable
     {
         ShardQueue busy = shards.queues().queues().get(1);
-        busy.setPressureFloor(ShardQueue.MAX_BUILD_PRESSURE);
+        busy.setPressureFloor(ShardQueue.maxBuildPressure());
         shards.builds().hold();
         dropWrites();
         busy.gap(shards.gapBuilds().currentEpoch());

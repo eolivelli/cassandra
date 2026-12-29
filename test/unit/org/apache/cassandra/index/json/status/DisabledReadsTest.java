@@ -39,6 +39,8 @@ import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.jboss.byteman.contrib.bmunit.BMRule;
 import org.jboss.byteman.contrib.bmunit.BMRules;
@@ -256,6 +258,31 @@ public class DisabledReadsTest extends CQLTester
         operations.disableReads(table());
         assertThat(status()).containsEntry("state", "failed");
         assertThat(status().get("reason")).contains("; reads disabled by an operator since ");
+    }
+
+    /** The losses are told beside the switch, count for the admission as ever, and are built meanwhile. */
+    @Test
+    public void testWritesDroppedWhileTheReadsAreDisabled() throws Throwable
+    {
+        createIndexedTable();
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(index());
+        TableQueues queues = index.lifecycle().shards().queues();
+        assertThat(operations.disableReads(table())).hasSize(1);
+        assertThat(queues.queues()).allMatch(queue -> !queue.missesWrites());
+        long epoch = queues.epochOf(getCurrentColumnFamilyStore().getTracker().getView().getCurrentMemtable());
+        for (ShardQueue queue : queues.queues())
+            queue.gap(epoch);
+        execute("INSERT INTO %s (k, doc) VALUES (2, '{\"a\":1}')");
+        assertThat(queues.queues()).anyMatch(ShardQueue::missesWrites);
+        assertThat(status()).containsEntry("state", "reads disabled").containsEntry("queryable", "false");
+        assertThat(status().get("reason")).matches("reads disabled by an operator since 20\\S+Z\\. .*")
+                                         .contains("1 writes of the table were dropped");
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> queues.queues().stream().noneMatch(ShardQueue::missesWrites));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).untilAsserted(this::assertDisabled);
+        operations.enableReads(table());
+        awaitRows(2);
     }
 
     /** The shards that open refuse the reads that were disabled before, and record it. */

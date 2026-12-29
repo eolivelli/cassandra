@@ -35,6 +35,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.index.json.engine.InMemoryMergeExecutor;
 import org.apache.cassandra.index.json.engine.LuceneShards;
 import org.apache.cassandra.index.json.engine.MergeGuard;
@@ -177,6 +178,27 @@ public class PressureTest
         private void advance(long time, TimeUnit unit)
         {
             nanos += unit.toNanos(time);
+        }
+    }
+
+    /** Under the mark by a margin, and always one that a shard with nothing to do is under. */
+    @Test
+    public void testMaxBuildPressure()
+    {
+        JsonIndexOptions options = DatabaseDescriptor.getRawConfig().json_index;
+        int mark = options.admission_high_mark;
+        try
+        {
+            int[][] expected = { { 100, 50 }, { 60, 50 }, { 59, 49 }, { 12, 2 }, { 11, 1 }, { 1, 1 } };
+            for (int[] of : expected)
+            {
+                options.admission_high_mark = of[0];
+                assertThat(ShardQueue.maxBuildPressure()).as("mark " + of[0]).isEqualTo(of[1]);
+            }
+        }
+        finally
+        {
+            options.admission_high_mark = mark;
         }
     }
 

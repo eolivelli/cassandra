@@ -255,7 +255,8 @@ public final class IndexWrites
         // one that is over the mark and misses writes builds them only once fewer writes come
         return isOverloaded(over.size() - unavailable, unavailable + count(under, isDownOrFailed.or(isHealing)),
                             over.size() + under.size())
-               ? "is overloaded, has failed or is down on more than half of the replicas of the key in the datacenter"
+               ? "is overloaded, misses writes, has failed or is down on more than half of the replicas of the key in " +
+                 "the datacenter"
                : null;
     }
 

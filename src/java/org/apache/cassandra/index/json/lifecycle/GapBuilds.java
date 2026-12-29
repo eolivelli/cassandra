@@ -75,7 +75,6 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 final class GapBuilds
 {
     private static final Logger logger = LoggerFactory.getLogger(GapBuilds.class);
-    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
     private static final long CHECK_MILLIS = 1000;
 
@@ -186,7 +185,9 @@ final class GapBuilds
         catch (Throwable t)
         {
             // looked at again
-            noSpamLogger.error("The writes that the JSON index of {} dropped are not built now", table.metadata(), t);
+            String message = "The writes that the JSON index of {} dropped are not built now";
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, message + table.metadata().id, 1, TimeUnit.MINUTES,
+                             message, table.metadata(), t);
         }
         finally
         {
@@ -427,7 +428,7 @@ final class GapBuilds
                (needsRebuild() ? "nodetool rebuild_index: the rows of some can only be built from the whole table"
                                : "their rows are built again, which starts by itself once their memtable is " +
                                  "flushed and the pressure of their shard is under " +
-                                 ShardQueue.MAX_BUILD_PRESSURE + '%');
+                                 ShardQueue.maxBuildPressure() + '%');
     }
 
     /** @return whether a shard misses writes that only a build into empty shards ends */

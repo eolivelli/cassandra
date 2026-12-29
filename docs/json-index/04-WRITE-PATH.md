@@ -953,9 +953,9 @@ epoch retired once the shards are empty.
 - **What is built**: the sstables of the flushes of the gaps, for the slice of the shard alone, as those that the table
   receives ([section 9.1](05-BUILDS-LIFECYCLE.md)). They have the deletions too, and the version rules (section 6.2)
   keep what the shard got since. The index looks once a second while something is left, and gives an sstable to the
-  builds once the pressure of the shard is under 50%, from which a build waits: one that waits would hold the only build
-  of the table. A table has one build at a time, so a slice has one too. It takes from the limit of the compactions as
-  the others.
+  builds once the pressure of the shard is under 50%, or under `admission_high_mark` less 10 points when that is lower,
+  from which a build waits. A table has one build at a time, so a slice has one too. It takes from the limit of the
+  compactions as the others.
 - **When the slice is served again**: once the shard has no gap for an epoch that has not ended and nothing is pending
   for a gap in the slice. This is decided with the lock of the queue held, under which a write is dropped and its gap is
   marked in one step: a write dropped meanwhile keeps the slice refused, and its sstable is built after its flush.

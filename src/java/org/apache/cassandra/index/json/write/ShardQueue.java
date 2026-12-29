@@ -42,6 +42,7 @@ import com.google.common.base.Preconditions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
@@ -112,8 +113,10 @@ public final class ShardQueue
      */
     @VisibleForTesting
     static final int SLOW_BATCHES = 8;
-    /** The pressure, in percent, from which a build waits: under the one that closes admission. */
-    public static final int MAX_BUILD_PRESSURE = 50;
+    /** The highest that {@link #maxBuildPressure} can be. */
+    private static final int MAX_BUILD_PRESSURE = 50;
+    /** How far under {@code admission_high_mark} a build leaves the pressure, at least. */
+    private static final int BUILD_PRESSURE_MARGIN = 10;
 
     /** The kinds of entries that share the indexer time of the shard. */
     @VisibleForTesting
@@ -2738,12 +2741,22 @@ public final class ShardQueue
     }
 
     /**
+     * @return the pressure, in percent, from which a build waits: under the one that closes admission, so that a build
+     * alone has no write refused
+     */
+    public static int maxBuildPressure()
+    {
+        int highMark = DatabaseDescriptor.getRawConfig().json_index.admission_high_mark;
+        return Math.max(1, Math.min(MAX_BUILD_PRESSURE, highMark - BUILD_PRESSURE_MARGIN));
+    }
+
+    /**
      * @return whether the shard takes what a build reads now: it {@linkplain #mayBuild may} and is under {@link
-     * #MAX_BUILD_PRESSURE}, so that a build alone makes it drop no write
+     * #maxBuildPressure}
      */
     public boolean takesBuild()
     {
-        return mayBuild() && pressure().percent() < MAX_BUILD_PRESSURE;
+        return mayBuild() && pressure().percent() < maxBuildPressure();
     }
 
     /**

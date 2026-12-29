@@ -65,7 +65,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class JsonIndexAdmissionTest extends TestBaseImpl
 {
     private static final String INDEX = "docs_index";
-    private static final String REFUSED = "is overloaded, has failed or is down on more than half of the replicas";
+    private static final String REFUSED = "is overloaded, misses writes, has failed or is down on more than half of " +
+                                          "the replicas";
     private static final int AT_THE_MARK = 60;
     /** Over the mark, and under the ceiling of the work that a shard takes. */
     private static final int OVER_THE_MARK = 70;
