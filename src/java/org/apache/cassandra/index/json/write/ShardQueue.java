@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongPredicate;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
@@ -238,10 +239,14 @@ public final class ShardQueue
     /** Set while a truncate empties the shard: no thread takes an entry. Guarded by this. */
     private boolean truncating;
     /**
-     * Whether an entry was dropped since the shard was last emptied. Written under this, before the entry leaves the
-     * queue.
+     * Whether an entry was dropped since the shard was last emptied or had all its rows built. Written under this,
+     * before the entry leaves the queue.
      */
     private volatile boolean missesWrites;
+    /** Whether an entry without an epoch was dropped since the shard was last emptied. Written under this. */
+    private volatile boolean missesWithoutEpoch;
+    /** The entries of builds queued so far. */
+    private final LongAdder builtEntries = new LongAdder();
     /** Whether the pool was told of entries that no thread looked at since. Guarded by this. */
     private boolean signalled;
     /** The bytes of the shard on disk, as measured last. */
@@ -450,10 +455,17 @@ public final class ShardQueue
                 return false;
             signal = enqueue(entry, Lane.BUILD);
         }
+        builtEntries.increment();
         failIfInconsistent();
         if (signal)
             pool.signal();
         return true;
+    }
+
+    /** @return the entries that builds have queued so far */
+    public long builtEntries()
+    {
+        return builtEntries.sum();
     }
 
     /**
@@ -925,9 +937,20 @@ public final class ShardQueue
         return gaps.contains(epoch);
     }
 
+    /** @return whether the shard has a gap for an epoch above this one */
+    public synchronized boolean hasGapAbove(long epoch)
+    {
+        for (long gap : gaps)
+        {
+            if (gap > epoch)
+                return true;
+        }
+        return false;
+    }
+
     /**
-     * @return whether an entry of the shard was dropped since a truncate last emptied it: true before the entry stops
-     * holding {@link #visibleBefore}, and before the table counts it as dropped
+     * @return whether the shard misses an entry that was dropped, until {@link #endMisses} or a truncate: true before
+     * the entry stops holding {@link #visibleBefore}, and before the table counts it as dropped
      */
     public boolean missesWrites()
     {
@@ -943,10 +966,47 @@ public final class ShardQueue
         missesWrites = isMissing;
     }
 
-    /** An entry of the shard is dropped before it is queued. */
-    synchronized void missWrite()
+    /** @return whether a dropped entry belongs to no memtable: no flush tells where its row is */
+    public boolean missesWithoutEpoch()
     {
-        setMissesWrites(true);
+        return missesWithoutEpoch;
+    }
+
+    /**
+     * An entry is dropped before it is queued. The shard gets a {@linkplain #gap gap} for its epoch at the same time,
+     * without which {@link #endMisses} could come between the two.
+     *
+     * @param epoch of the entry, 0 when none
+     */
+    void missWrite(long epoch)
+    {
+        List<QueueEntry> dropped = new ArrayList<>();
+        synchronized (this)
+        {
+            setMissesWrites(true);
+            if (epoch == 0)
+                missesWithoutEpoch = true;
+            else
+                markGap(epoch, dropped);
+        }
+        for (QueueEntry entry : dropped)
+            table.dropForGap(entry);
+        failIfInconsistent();
+    }
+
+    /**
+     * The rows of the entries dropped are built: the shard misses none from now on, unless it has a gap for an epoch
+     * that has not ended or something is left to build.
+     *
+     * @param isBuilt whether the rows of the epochs that have ended are visible in the shard. Asked with the lock of
+     * the queue held, so that an entry dropped meanwhile is told after it
+     * @return whether the shard misses no write
+     */
+    public synchronized boolean endMisses(BooleanSupplier isBuilt)
+    {
+        if (missesWrites && !missesWithoutEpoch && !failed && gaps.isEmpty() && isBuilt.getAsBoolean())
+            setMissesWrites(false);
+        return !missesWrites;
     }
 
     /**
@@ -2749,6 +2809,7 @@ public final class ShardQueue
         dropQueued();
         // the rows of the epochs that a flush did not wait for are truncated, or built from the table
         gaps.clear();
+        missesWithoutEpoch = false;
         setMissesWrites(false);
         // the segments go too: what is written from now on is not dropped for them
         updateBacklog(pool.backlogLimit());

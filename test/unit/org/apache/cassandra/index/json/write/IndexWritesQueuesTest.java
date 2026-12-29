@@ -206,7 +206,7 @@ public class IndexWritesQueuesTest extends CQLTester
         assertThat(opened.queue.pending()).isZero();
         assertThat(opened.queues.droppedEntries()).isEqualTo(2);
         assertThat(opened.queues.droppedOverCeiling()).isEqualTo(1);
-        assertThat(opened.queues.failure())
+        assertThat(opened.queues.losses())
         .isEqualTo("2 writes of the table were dropped without being indexed, 1 of them because an older write " +
                    "of their shard had waited as long as a flush waits, 1 of them because their shard misses other " +
                    "writes of the same memtable");
@@ -221,11 +221,11 @@ public class IndexWritesQueuesTest extends CQLTester
         opened = new QueueFixture.OnTable(table, index, pool(), folder.getRoot().toPath());
         Memtable memtable = table.getTracker().getView().getCurrentMemtable();
         opened.queue.gap(opened.queues.epochOf(memtable));
-        assertThat(opened.queues.failure()).isNull();
+        assertThat(opened.queues.losses()).isNull();
         prepare(index, table, WriteOptions.DEFAULT, WriteOrigin.LOCAL).indexer(memtable).completed(true);
         assertThat(opened.queue.pending()).isZero();
         assertThat(opened.queues.droppedByGaps()).isEqualTo(1);
-        assertThat(opened.queues.failure()).startsWith("1 writes of the table were dropped");
+        assertThat(opened.queues.losses()).startsWith("1 writes of the table were dropped");
 
         opened.queue.fail(new IllegalStateException("broken"));
         prepare(index, table, WriteOptions.DEFAULT, WriteOrigin.LOCAL).indexer(memtable).completed(true);

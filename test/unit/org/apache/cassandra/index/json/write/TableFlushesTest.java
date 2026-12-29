@@ -355,7 +355,7 @@ public class TableFlushesTest
         assertThat(toBuild.get(first)).hasSize(2);
         assertThat(first.hasGaps()).isFalse();
         assertThat(fixture.table.droppedEntries()).isZero();
-        assertThat(fixture.table.failure()).isNull();
+        assertThat(fixture.table.losses()).isNull();
     }
 
     /**

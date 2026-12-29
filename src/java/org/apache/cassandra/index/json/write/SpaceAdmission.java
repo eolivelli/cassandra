@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Whether a replica asks the coordinators to refuse the writes for it alone, as its table has little room left in the
- * space of the write entries: a write that finds none is dropped, and the index fails.
+ * space of the write entries: a write that finds none is dropped, and its slice is refused until it is built again.
  * <p>
  * It asks from {@link #CLOSES_AT} on, until the table is back under the mark of the admission, and for {@link #LONGEST}
  * at most. After that it does not ask again before the table has been under the mark: a replica that is too slow does

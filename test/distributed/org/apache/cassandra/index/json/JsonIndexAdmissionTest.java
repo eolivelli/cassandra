@@ -36,6 +36,7 @@ import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.gms.FailureDetector;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
+import org.apache.cassandra.index.json.builds.TableBuilds;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.StorageMetrics;
@@ -117,6 +118,33 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
         cluster.get(node).runOnInstance(() -> IndexStatusManager.instance.propagateLocalIndexStatus(
             KEYSPACE, INDEX, Index.Status.valueOf(name)));
         awaitStatus(cluster, node, status);
+    }
+
+    /** The index of the node stays built, and refuses the queries of its only shard. */
+    private static void awaitHealing(Cluster cluster, int node)
+    {
+        Awaitility.await().atMost(2, TimeUnit.MINUTES).until(() -> slicesBeingHealed(cluster, node) == 1);
+        awaitStatus(cluster, node, Index.Status.BUILD_SUCCEEDED);
+    }
+
+    private static int slicesBeingHealed(Cluster cluster, int node)
+    {
+        return cluster.get(node).callOnInstance(
+            () -> ((JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager.getIndexByName(INDEX))
+                  .lifecycle().shards().slicesBeingHealed());
+    }
+
+    /** Whether the node builds the rows that its shard dropped. */
+    private static void setBuilds(Cluster cluster, int node, boolean areBuilt)
+    {
+        cluster.get(node).runOnInstance(() -> {
+            TableBuilds builds = ((JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager
+                                                      .getIndexByName(INDEX)).lifecycle().shards().builds();
+            if (areBuilt)
+                builds.start();
+            else
+                builds.hold();
+        });
     }
 
     private static void setPressure(Cluster cluster, int node, int percent)
@@ -346,19 +374,21 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
     }
 
     /**
-     * A replica that is over its ceiling alone drops its writes and its index fails; the writes go on. A failed index
-     * counts once another replica is over the mark, and {@code rebuild_index} brings it back.
+     * A replica that is over its ceiling alone drops its writes and refuses the queries of their slice; the writes go
+     * on. It counts once another replica is over the mark, and builds the rows by itself.
      */
     @Test
-    public void testReplicasWhoseIndexFailed() throws Exception
+    public void testReplicasThatDropWrites() throws Exception
     {
         try (Cluster cluster = start(Cluster.build(3), "v2", "{'class': 'SimpleStrategy', 'replication_factor': 3}"))
         {
             setTtl(cluster, "1h");
+            setBuilds(cluster, 2, false);
+            setBuilds(cluster, 3, false);
             setPressure(cluster, 2, OVER_THE_CEILING);
             for (int i = 0; i < 5; i++)
                 write(cluster, 1);
-            awaitStatus(cluster, 2, Index.Status.BUILD_FAILED);
+            awaitHealing(cluster, 2);
             write(cluster, 1);
             assertBaseTableIsComplete(cluster);
             for (int coordinator : new int[]{ 1, 3 })
@@ -369,7 +399,7 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
             write(cluster, 1);
             assertRefused(cluster, 1);
 
-            // the third one fails too, with the writes that a coordinator without its figure lets pass
+            // the third one drops some too, with the writes that a coordinator without its figure lets pass
             setTtl(cluster, "1ms");
             setPressure(cluster, 3, OVER_THE_CEILING);
             Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions().until(() -> {
@@ -377,7 +407,7 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
                 return true;
             });
             accepted.add(nextKey++);
-            awaitStatus(cluster, 3, Index.Status.BUILD_FAILED);
+            awaitHealing(cluster, 3);
             setTtl(cluster, "1h");
             for (int i = 0; i < 3; i++)
                 write(cluster, 1);
@@ -390,8 +420,11 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
             assertBaseTableIsComplete(cluster);
             for (int node = 2; node <= 3; node++)
             {
-                cluster.get(node).nodetoolResult("rebuild_index", KEYSPACE, "docs", INDEX).asserts().success();
-                awaitStatus(cluster, node, Index.Status.BUILD_SUCCEEDED);
+                int healed = node;
+                cluster.get(node).flush(KEYSPACE);
+                awaitHealing(cluster, node);
+                setBuilds(cluster, node, true);
+                Awaitility.await().atMost(2, TimeUnit.MINUTES).until(() -> slicesBeingHealed(cluster, healed) == 0);
             }
             assertThat(count(cluster, 1, ALL)).isEqualTo(accepted.size());
         }
@@ -565,8 +598,9 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
     }
 
     /**
-     * The replicas of a remote datacenter do not count, though they are the most: over their ceiling they fail, and
-     * under the mark they do not make up for the one here. The only replica here does not count once its index failed.
+     * The replicas of a remote datacenter do not count, though they are the most: over their ceiling they drop
+     * writes, and under the mark they do not make up for the one here. The only replica here does not count once it has
+     * dropped some.
      */
     @Test
     public void testOtherDatacenter() throws Exception
@@ -576,6 +610,8 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
                                      "{'class': 'NetworkTopologyStrategy', 'datacenter1': 1, 'datacenter2': 2}"))
         {
             setTtl(cluster, "1h");
+            for (int node = 1; node <= 3; node++)
+                setBuilds(cluster, node, false);
             setPressure(cluster, 1, OVER_THE_MARK);
             assertRefused(cluster, 1);
             setPressure(cluster, 1, 0);
@@ -587,8 +623,8 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
                     write(cluster, 1);
                 assertThat(knowsNoPressure(cluster, 1)).isTrue();
             }
-            awaitStatus(cluster, 2, Index.Status.BUILD_FAILED);
-            awaitStatus(cluster, 3, Index.Status.BUILD_FAILED);
+            awaitHealing(cluster, 2);
+            awaitHealing(cluster, 3);
             write(cluster, 1);
             assertBaseTableIsComplete(cluster);
             assertThat(count(cluster, 1, ConsistencyLevel.LOCAL_QUORUM)).isEqualTo(accepted.size());
@@ -599,7 +635,7 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
             assertRefused(cluster, 1);
             // the writes of another datacenter are not refused for the replica here
             write(cluster, 2);
-            awaitStatus(cluster, 1, Index.Status.BUILD_FAILED);
+            awaitHealing(cluster, 1);
             write(cluster, 1);
             assertBaseTableIsComplete(cluster);
         }

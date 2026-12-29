@@ -236,6 +236,8 @@ public final class IndexStatusTable extends AbstractVirtualTable
         else if (builds != null && builds.failure() != null)
             reason = "The last build failed, and is tried again before any other, so rows received since wait too: " +
                      builds.failure();
+        else if (built && shards != null && shards.lossesReason() != null)
+            reason = shards.lossesReason();
         else if (built && shards != null && shards.hasRangesWithoutABuild())
             reason = "No build of some of the rows received runs or is asked for now, as after a stream or an " +
                      "import that failed: nodetool rebuild_index builds them";

@@ -853,7 +853,7 @@ public class SSTableRecordsTest extends CQLTester
         {
             getCurrentColumnFamilyStore().indexManager.truncateAllIndexesBlocking(Clock.Global.currentTimeMillis());
             sync.awaitHit();
-            assertThat(shards.queues().failure()).isNull();
+            assertThat(shards.queues().losses()).isNull();
         }
         assertTruncated(shards);
     }

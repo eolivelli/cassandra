@@ -583,8 +583,8 @@ public class StartupLossTest extends CQLTester
     }
 
     /**
-     * The shards dropped writes, a deletion among them: the index refuses its queries until a rebuild of the user,
-     * which finds every row in the table. It then serves, can fail again, and a start builds nothing.
+     * The shards dropped writes, a deletion among them: the index refuses their slices until a rebuild of the user,
+     * which flushes the rows and builds them. It can miss writes again, and a start builds nothing.
      */
     @Test
     public void testRebuildAfterDroppedWrites() throws Throwable
@@ -671,7 +671,7 @@ public class StartupLossTest extends CQLTester
             giveBack.run();
         }
         assertThat(queues.droppedEntries()).isEqualTo(2);
-        assertThat(queues.failure()).contains("1 of them because the table had no room left");
+        assertThat(queues.losses()).contains("1 of them because the table had no room left");
         assertThat(shards.unbuilt().notIndexed())
             .as("without room").isEqualTo(TokenIntervals.union(slice, UnbuiltRanges.tokensOf(List.of(full.slice()))));
     }
@@ -801,6 +801,8 @@ public class StartupLossTest extends CQLTester
         assertThat(shards.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
         changeRows(0);
         assertThat(shards.unbuilt().notIndexed()).isEqualTo(slice);
+        // what the node builds by itself is for the start
+        shards.builds().hold();
         flush();
         assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
         index.lifecycle().closeShards(false);
@@ -1243,89 +1245,56 @@ public class StartupLossTest extends CQLTester
         assertThat(documents(shards)).isEqualTo(before).isPositive();
     }
 
-    /** The status tells what ends the failure: a start of the node, no longer a rebuild. */
+    /** Dropped writes do not fail the index, but a failed shard does, until a start of the node. */
     @Test
     public void testFailedShardAfterDroppedWrites() throws Throwable
     {
         createIndexedRows();
         missWrites(0);
-        assertThat(index.status().failure()).contains("were dropped");
         index.lifecycle().shards().queues().queues().get(0).fail(new IOException("Input/output error"));
         Awaitility.await().atMost(1, TimeUnit.MINUTES)
-                  .until(() -> index.status().failure().contains("failed and takes no entry any more"));
+                  .until(() -> index.status().failure() != null);
+        assertThat(index.status().failure()).contains("failed and takes no entry any more");
         assertThat(index.status().failure()).endsWith("Input/output error");
         assertThatThrownBy(() -> index.lifecycle().rebuild().get()).rootCause()
                                                                    .hasMessageContaining("cannot be rebuilt")
                                                                    .hasMessageEndingWith("Input/output error");
     }
 
-    /** The rebuild that misses writes again fails with the reason, and the next one ends it. */
+    /** The rebuild fails with the reason as soon as a memtable that it does not flush misses writes. */
     @Test
     public void testWritesDroppedDuringARebuild() throws Throwable
     {
         createIndexedRows();
         missWrites(0);
         TableQueues queues = index.lifecycle().shards().queues();
+        long epoch = index.lifecycle().shards().gapBuilds().currentEpoch();
         Future<?> rebuild;
         int added = 0;
         try (Fault apply = FaultPoints.stop(APPLY).mayBeMissed())
         {
             rebuild = index.lifecycle().rebuild();
-            // the flush of the rebuild can end the memtable of the gap before the write
-            while (queues.failure() == null)
+            while (queues.queues().stream().noneMatch(queue -> queue.hasGapAbove(epoch)))
             {
                 giveGaps();
                 insert(5000 + added, 5001 + added);
                 added++;
             }
+            // before the rows are built
+            assertThatThrownBy(() -> rebuild.get(1, TimeUnit.MINUTES))
+                .rootCause().hasMessageContaining("dropped writes again while it was rebuilt")
+                            .hasMessageContaining("writes of the table were dropped");
         }
-        assertThatThrownBy(() -> rebuild.get(1, TimeUnit.MINUTES))
-            .rootCause().hasMessageContaining("failed again while it was rebuilt")
-                        .hasMessageContaining("writes of the table were dropped");
         index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
         assertServes(ROWS + added);
     }
 
-    /** What told it had read the reason before the shards were emptied. */
-    @Test
-    public void testFailureToldAfterARebuildThatEndedIt() throws Throwable
-    {
-        createIndexedRows();
-        missWrites(0);
-        String reason = index.status().failure();
-        index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
-        index.lifecycle().shardsToldFailed(reason);
-        assertServes(ROWS);
-    }
-
-    /** A tick of the refreshes tells the dropped writes just before a rebuild or a truncate ends what they caused. */
-    @Test
-    public void testFailureToldWhileTheShardsAreEmptied() throws Throwable
-    {
-        createIndexedRows();
-        List<Callable<?>> emptyings = List.of(() -> index.lifecycle().rebuild().get(1, TimeUnit.MINUTES),
-                                              index.lifecycle().getTruncateTask(0));
-        for (int round = 0; round < emptyings.size(); round++)
-        {
-            missWrites(round);
-            FutureTask<?> emptying = new FutureTask<>(emptyings.get(round));
-            try (Fault empty = FaultPoints.stop(EMPTY))
-            {
-                new Thread(emptying).start();
-                empty.awaitHit();
-                index.lifecycle().shardsToldFailed(index.status().failure());
-            }
-            emptying.get(1, TimeUnit.MINUTES);
-            assertServes(ROWS);
-        }
-    }
-
-    /** Neither is refused for the writes dropped before, which the first one ends. */
+    /** Neither is refused for the documents that the table may lack, which the first one removes. */
     @Test
     public void testTwoRebuildsAtOnce() throws Throwable
     {
         createIndexedRows();
-        missWrites(0);
+        loseSSTable(index.lifecycle().shards(), ROWS);
         List<FutureTask<?>> rebuilds = new ArrayList<>();
         try (Fault empty = FaultPoints.stop(EMPTY))
         {
@@ -1356,7 +1325,7 @@ public class StartupLossTest extends CQLTester
                 giveGaps();
                 insert(ROWS + round, ROWS + round + 1);
                 execute("DELETE FROM %s WHERE k = ?", round);
-                assertThat(index.lifecycle().shards().queues().failure()).isNotNull();
+                assertThat(index.lifecycle().shards().queues().losses()).isNotNull();
                 stop.set(false);
                 AtomicInteger next = new AtomicInteger();
                 List<Future<?>> writers = new ArrayList<>();
@@ -1433,9 +1402,10 @@ public class StartupLossTest extends CQLTester
         giveGaps();
         insert(ROWS + round, ROWS + round + 1);
         execute("DELETE FROM %s WHERE k = ?", round);
-        assertThat(queues.failure()).startsWith("2 writes of the table were dropped");
-        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> index.status().failure() != null);
-        assertThat(table.indexManager.isIndexQueryable(index)).isFalse();
+        assertThat(queues.losses()).startsWith("2 writes of the table were dropped");
+        assertThat(index.lifecycle().shards().unbuilt().notIndexed()).isNotEqualTo(TokenIntervals.NONE);
+        assertThat(index.status().failure()).isNull();
+        assertThat(table.indexManager.isIndexQueryable(index)).isTrue();
     }
 
     private void assertServes(long rows) throws IOException
@@ -1445,6 +1415,7 @@ public class StartupLossTest extends CQLTester
                                && documents(index.lifecycle().shards()) == rows);
         assertThat(index.status().failure()).isNull();
         assertThat(index.lifecycle().shards().queues().failure()).isNull();
+        assertThat(index.lifecycle().shards().queues().losses()).isNull();
         assertThat(index.lifecycle().shards().unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
     }
 

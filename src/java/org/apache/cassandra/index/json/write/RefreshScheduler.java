@@ -624,7 +624,7 @@ public final class RefreshScheduler
 
         /**
          * A write queued at the time of the watermark may not be visible yet. True also when the shard dropped a
-         * write queued before: the caller looks for the failure of the table afterwards.
+         * write queued before: the caller looks for its losses afterwards.
          */
         static boolean isVisible(ShardQueue shard, long sinceNanos)
         {
@@ -769,10 +769,8 @@ public final class RefreshScheduler
         private boolean closed;
         /** The works of shards of the table that have started and not ended. Guarded by this. */
         private int running;
-        /** The {@link TableQueues#truncates} for which {@link #failed} was told. Used by the ticks only. */
-        private long toldFailed = -1;
         /** Whether {@link #failed} was told of the failure of a shard, which nothing ends. Used by the ticks only. */
-        private boolean toldFailedShard;
+        private boolean toldFailed;
         /** Added to under this, before the close. */
         private final Set<VisibilityWait> waits = ConcurrentHashMap.newKeySet();
         /** Whether the timer has a wake of the table to run: one serves all the reads that wait. */
@@ -871,20 +869,25 @@ public final class RefreshScheduler
          * @param deadlineNanos of the read, in the time of {@code Clock.Global.nanoTime()}
          * @return {@code null} when they show it now. Otherwise a future that succeeds once they do, and fails with an
          * {@link IndexOverloadedException} after {@code refresh_max_interval_ms}, at the deadline or when the node
-         * stops, or as the table refuses it when it misses documents or closes its shards
+         * stops, or as the table refuses it when these shards miss documents, a shard fails or they are closed
          * @throws IndexOverloadedException when {@code refresh_wait_max_requests} reads wait already
-         * @throws RuntimeException the refusal of the table when it misses documents or has closed its shards
+         * @throws RuntimeException the refusal of the table when these shards miss documents, a shard has failed or
+         * they are closed
          */
         @Nullable
         public Future<?> awaitVisible(Predicate<IndexShard> read, long sinceNanos, long deadlineNanos)
         {
+            List<ShardQueue> asked = new ArrayList<>();
             List<ShardQueue> behind = new ArrayList<>();
             for (ShardRefresh shard : shards)
             {
-                if (read.test(shard.queue.shard()) && !VisibilityWait.isVisible(shard.queue, sinceNanos))
+                if (!read.test(shard.queue.shard()))
+                    continue;
+                asked.add(shard.queue);
+                if (!VisibilityWait.isVisible(shard.queue, sinceNanos))
                     behind.add(shard.queue);
             }
-            RuntimeException refusal = refusal();
+            RuntimeException refusal = refusal(asked);
             if (refusal != null)
                 throw refusal;
             if (behind.isEmpty())
@@ -923,14 +926,16 @@ public final class RefreshScheduler
         /**
          * Asked after the watermarks, as a dropped entry does not hold them.
          *
-         * @return why the watermarks of the shards prove nothing, null when they do
+         * @return why the watermarks of these shards prove nothing, null when they do
          */
         @Nullable
-        private RuntimeException refusal()
+        private RuntimeException refusal(List<ShardQueue> asked)
         {
             if (isClosed())
                 return unavailable("its shards are closed");
             String failure = queues.failure();
+            if (failure == null)
+                failure = queues.losses(asked);
             return failure == null ? null : unavailable(failure);
         }
 
@@ -957,8 +962,8 @@ public final class RefreshScheduler
         }
 
         /**
-         * Ends the waits whose shards show what they wait for, and fails those that lasted too long, or all of them
-         * when the table misses documents or the node stops.
+         * Ends the waits whose shards show what they wait for, and fails those that lasted too long or whose shards
+         * miss documents, or all of them when a shard has failed or the node stops.
          */
         private void endWaits()
         {
@@ -973,14 +978,14 @@ public final class RefreshScheduler
             List<VisibilityWait> behind = new ArrayList<>();
             for (VisibilityWait wait : looked)
                 (wait.isOver() ? over : behind).add(wait);
-            RuntimeException failure = refusal();
             for (VisibilityWait wait : over)
-                end(wait, failure);
-            if (failure == null && settings.isStopping())
-                failure = refusedAtShutdown();
+                end(wait, refusal(wait.shards));
+            RuntimeException stopping = settings.isStopping() ? refusedAtShutdown() : null;
             for (VisibilityWait wait : behind)
             {
-                RuntimeException reason = failure == null ? tooLong(wait) : failure;
+                RuntimeException reason = refusal(wait.shards);
+                if (reason == null)
+                    reason = stopping == null ? tooLong(wait) : stopping;
                 if (reason != null)
                     end(wait, reason);
             }
@@ -1042,17 +1047,13 @@ public final class RefreshScheduler
 
         private void tellFailure()
         {
-            long truncates = queues.truncates();
-            // before the reason, which may then be told once too often, never too few
-            boolean hasFailedShard = queues.hasFailedShard();
-            if (isClosed() || (toldFailed == truncates && (toldFailedShard || !hasFailedShard)))
+            if (toldFailed || isClosed())
                 return;
             String failure = queues.failure();
             if (failure == null)
                 return;
             failed.accept(failure);
-            toldFailed = truncates;
-            toldFailedShard = hasFailedShard;
+            toldFailed = true;
         }
 
         /**

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
@@ -63,7 +64,7 @@ import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
  * <p>
  * The sstables of a flush that did not wait for a shard stay pending for it only until the shard has committed what it
  * holds of the epoch, which a scheduled check sees, and asks for. A crash before the record of that leaves them
- * pending.
+ * pending. Those of a shard that can never commit the epoch are for the {@link GapBuilds}.
  * <p>
  * Thread-safe. The locks are taken in this order: that of a queue, that of this object, that of the journal.
  */
@@ -91,6 +92,9 @@ final class FlushRecords implements TableQueues.GapListener
     private final Map<Long, List<LeftOut>> leftOut = new HashMap<>();
     /** The shards that a flush did not wait for, once its epoch has ended, until they commit. Guarded by this. */
     private final List<LeftOut> uncommitted = new ArrayList<>();
+    /** Told of what is to be built. Set once, after the first writes. */
+    @Nullable
+    private volatile GapBuilds gapBuilds;
     /** Guarded by this. */
     private boolean isPolling;
     /** Whether a check of {@link #uncommitted} is scheduled or runs. Guarded by this. */
@@ -112,6 +116,44 @@ final class FlushRecords implements TableQueues.GapListener
         this.sstableRecords = sstableRecords;
         this.unrecorded = unrecorded;
         this.epochs = queues.epochs();
+    }
+
+    /** @param gapBuilds told of the shards that miss writes and of those that never commit what they held */
+    void builtBy(GapBuilds gapBuilds)
+    {
+        this.gapBuilds = gapBuilds;
+        gapBuilds.look();
+    }
+
+    private void lookForGaps()
+    {
+        GapBuilds builds = gapBuilds;
+        if (builds != null)
+            builds.look();
+    }
+
+    /**
+     * @return whether the shard may still commit what it holds of a flush that did not wait for it, or this has not
+     * been looked at since it cannot: its sstable is not to be built
+     */
+    synchronized boolean mayCommit(ShardQueue queue, SSTableId sstable)
+    {
+        for (LeftOut shard : uncommitted)
+        {
+            if (shard.queue == queue && shard.flush.sstables.contains(sstable))
+                return true;
+        }
+        for (Flush flush : recorded.values())
+        {
+            if (!flush.sstables.contains(sstable))
+                continue;
+            for (LeftOut shard : flush.leftOut)
+            {
+                if (shard.queue == queue)
+                    return true;
+            }
+        }
+        return false;
     }
 
     /** A flush whose record is written. */
@@ -202,6 +244,8 @@ final class FlushRecords implements TableQueues.GapListener
     {
         // without the lock of the records of the sstables, under which files are read
         sstableRecords.reported().setLossy(queue.slice(), isMissing);
+        if (isMissing)
+            lookForGaps();
     }
 
     private static void setGap(List<LeftOut> shards, ShardQueue queue, long epoch)
@@ -639,12 +683,14 @@ final class FlushRecords implements TableQueues.GapListener
             shards = new ArrayList<>(uncommitted);
         }
         List<LeftOut> done = new ArrayList<>();
+        boolean isAnyLost = false;
         // takes the locks of the queues: without the lock
         for (LeftOut shard : shards)
         {
             boolean isCommitted = shard.isCommitted();
             if (shard.isLost())
             {
+                isAnyLost = true;
                 done.add(shard);
             }
             else if (isCommitted)
@@ -664,6 +710,8 @@ final class FlushRecords implements TableQueues.GapListener
         {
             uncommitted.removeAll(done);
         }
+        if (isAnyLost)
+            lookForGaps();
     }
 
     /** @return the epochs that keep shards for a flush without a record */

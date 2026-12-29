@@ -147,6 +147,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private final SSTableRecords sstables;
     private final Unrecorded unrecorded;
     private final TableBuilds builds;
+    private final GapBuilds gapBuilds;
     private final PathIndexes pathIndexes;
     private final PlaceholderRefresh placeholders;
     private final TableEngineSettings settings;
@@ -179,6 +180,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                        SSTableRecords sstables,
                        Unrecorded unrecorded,
                        TableBuilds builds,
+                       GapBuilds gapBuilds,
                        PathIndexes pathIndexes,
                        PlaceholderRefresh placeholders,
                        TableEngineSettings settings,
@@ -202,6 +204,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         this.sstables = sstables;
         this.unrecorded = unrecorded;
         this.builds = builds;
+        this.gapBuilds = gapBuilds;
         this.pathIndexes = pathIndexes;
         this.placeholders = placeholders;
         this.settings = settings;
@@ -226,8 +229,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      * @param view of a document index, whose options can be read
      * @param writes of the index, which queue nothing yet
      * @param isStart whether the node starts, and no write has reached the table yet
-     * @param failed told, with the reason, when a shard fails or a write is dropped without being indexed: once until
-     * the shards are emptied
+     * @param failed told, with the reason, when a shard fails: once
      * @param buildEnded told when a build ends
      * @param pathBuildEnded told when a build of path indexes ends
      * @param journalChanged told when {@link #journalFailure} or {@link #unrecordedChange} changes, by a thread that
@@ -380,6 +382,8 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                     indexDirectories, isResumed ? ", with what they held at the last stop" : "");
         TableBuilds builds = new TableBuilds(table, queues, view.column(), buildEnded, flushes, sstables, false);
         sstables.builtBy(builds);
+        GapBuilds gapBuilds = new GapBuilds(table, queues, records, sstables, builds);
+        records.builtBy(gapBuilds);
         PathIndexes pathIndexes = new PathIndexes(table, queues, flushes, view.column(), pathIndexesOfTable,
                                                   pathBuildEnded);
         if (isStart)
@@ -388,7 +392,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             pathIndexes.hold();
         }
         return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, journal, queues, refreshes,
-                              flushes, records, sstables, unrecorded, builds, pathIndexes,
+                              flushes, records, sstables, unrecorded, builds, gapBuilds, pathIndexes,
                               new PlaceholderRefresh(queues, table.getPartitioner()), settings, documents, node, writes,
                               isResumed, rebuilt);
     }
@@ -704,6 +708,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      */
     void stopBackground()
     {
+        gapBuilds.close();
         builds.close();
         pathIndexes.close();
         placeholders.close();
@@ -815,12 +820,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
      * Records first in the journal which sstables have left the table.
      *
      * @return whether a build of the whole table would leave the index unable to answer: the shards may hold documents
-     * that the table lacks, which a build does not remove, as after a deletion that they dropped, or lack what is not
-     * known. Not once they were emptied, although that build still runs
+     * that the table lacks, which a build does not remove, or lack what is not known, as a dropped write that belongs
+     * to no memtable. Not once they were emptied, although that build still runs
      */
     boolean needsEmptyShards()
     {
-        return unrecorded.change() != null || sstables.recordGoneAndNeedsCheck() || queues.canRecover();
+        return unrecorded.change() != null || sstables.recordGoneAndNeedsCheck() || queues.missesWithoutEpoch();
     }
 
     @Override
@@ -957,6 +962,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         synchronized (truncateLock)
         {
             List<Long> epochs = records.truncatedEpochs();
+            gapBuilds.truncating();
             // before the queues: what a build that runs reads from now on is refused
             builds.truncate();
             pathIndexes.truncate();
@@ -989,6 +995,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                             records.retire(epochs);
                             sstables.emptied(before);
                             unrecorded.clear(marks);
+                            gapBuilds.truncated();
                         }
                     }
                     return null;
@@ -1223,6 +1230,18 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         return pathIndexes.progress();
     }
 
+    GapBuilds gapBuilds()
+    {
+        return gapBuilds;
+    }
+
+    /** @return why the queries of some slices are refused after dropped writes and what ends it, null when none is */
+    @Nullable
+    public String lossesReason()
+    {
+        return gapBuilds.reason();
+    }
+
     PathIndexes pathIndexes()
     {
         return pathIndexes;
@@ -1314,6 +1333,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     public int shardsWithGaps()
     {
         return (int) sum(queue -> queue.hasGaps() ? 1 : 0);
+    }
+
+    @Override
+    public int slicesBeingHealed()
+    {
+        return gapBuilds.slices();
     }
 
     @Override

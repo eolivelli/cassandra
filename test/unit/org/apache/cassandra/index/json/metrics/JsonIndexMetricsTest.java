@@ -98,6 +98,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "RejectedDocuments",
                                                             "RowsReadByBuilds",
                                                             "ShardCommitTime",
+                                                            "SlicesBeingHealed",
                                                             "StartupRebuilds",
                                                             "UnindexedRanges",
                                                             "WritesRefusedByCoordinator");
@@ -424,7 +425,8 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("StartupRebuilds", 14L),
                                                      Map.entry("Placeholders", 15L),
                                                      Map.entry("EntriesDroppedOverCeiling", 17L),
-                                                     Map.entry("AdmissionClosedForSpace", 18L));
+                                                     Map.entry("AdmissionClosedForSpace", 18L),
+                                                     Map.entry("SlicesBeingHealed", 19L));
             for (String name : values.keySet())
                 assertThat(gauge(name, "values")).as(name).isZero();
             open.set(new FixedValues());
@@ -545,6 +547,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public int shardsWithGaps()
         {
             return 5;
+        }
+
+        @Override
+        public int slicesBeingHealed()
+        {
+            return 19;
         }
 
         @Override

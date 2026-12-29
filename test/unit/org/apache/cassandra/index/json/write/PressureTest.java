@@ -532,28 +532,28 @@ public class PressureTest
         complete(prepare(shard, 1), 5);
         complete(prepare(shard, 2), 5);
         String overCeiling = " of them because an older write of their shard had waited as long as a flush waits";
-        assertThat(fixture.table.failure()).isEqualTo("2 writes of the table were dropped without being indexed, 2" +
+        assertThat(fixture.table.losses()).isEqualTo("2 writes of the table were dropped without being indexed, 2" +
                                                       overCeiling);
         fixture.table.truncate(fixture.table.truncating(), 1, TimeUnit.MINUTES, 1, 0);
-        assertThat(fixture.table.failure()).isNull();
+        assertThat(fixture.table.losses()).isNull();
 
         shard.queue.setLiveWaitFloor(0, TimeUnit.SECONDS);
         QueueEntry entry = QueueEntry.of(QueueFixture.update(shard.key(1), "{}", 1), COLUMN);
         entry.setEpoch(6);
         fixture.table.dropWithoutRoom(entry, false);
         String withoutRoom = ", 1 of them because the table had no room left for its queued writes";
-        assertThat(fixture.table.failure()).isEqualTo("1 writes of the table were dropped without being indexed" +
+        assertThat(fixture.table.losses()).isEqualTo("1 writes of the table were dropped without being indexed" +
                                                       withoutRoom);
         QueueEntry replayed = QueueEntry.of(QueueFixture.update(shard.key(1), "{}", 1), COLUMN);
         replayed.setEpoch(6);
         fixture.table.dropWithoutRoom(replayed, true);
-        assertThat(fixture.table.failure()).isEqualTo("2 writes of the table were dropped without being indexed" +
+        assertThat(fixture.table.losses()).isEqualTo("2 writes of the table were dropped without being indexed" +
                                                       withoutRoom + ", 1 of them because the replay of the commit " +
                                                       "log stopped waiting for the shards to apply what they held");
         fixture.table.truncate(fixture.table.truncating(), 1, TimeUnit.MINUTES, 1, 0);
         shard.queue.setLiveWaitFloor(25, TimeUnit.SECONDS);
         complete(prepare(shard, 3), 7);
-        assertThat(fixture.table.failure()).isEqualTo("1 writes of the table were dropped without being indexed, 1" +
+        assertThat(fixture.table.losses()).isEqualTo("1 writes of the table were dropped without being indexed, 1" +
                                                       overCeiling);
     }
 
@@ -1084,7 +1084,7 @@ public class PressureTest
         // before the shard is measured by a tick
         shard.queue.updateBacklog(limit);
         assertThat(shard.queue.dropsLiveEntries()).isFalse();
-        assertThat(fixture.table.failure()).isNull();
+        assertThat(fixture.table.losses()).isNull();
     }
 
     /**
@@ -1114,7 +1114,7 @@ public class PressureTest
         fixture.truncate(1, TimeUnit.MINUTES);
         shard.queue.updateBacklog(limit);
         assertThat(shard.queue.dropsLiveEntries()).isFalse();
-        assertThat(fixture.table.failure()).isNull();
+        assertThat(fixture.table.losses()).isNull();
     }
 
     /**

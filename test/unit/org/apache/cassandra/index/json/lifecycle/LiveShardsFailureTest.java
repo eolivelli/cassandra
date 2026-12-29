@@ -1516,7 +1516,8 @@ public class LiveShardsFailureTest extends CQLTester
         committing(StreamOperation.DECOMMISSION, sstables);
         try (Fault record = FaultPoints.fail(RECORD_RANGE_BUILT, () -> new IllegalStateException("no record")))
         {
-            index.rebuild().get(1, TimeUnit.MINUTES);
+            // the build alone: a rebuild of the user looks at the changes again
+            index.lifecycle().shards().builds().rebuild(false).get(1, TimeUnit.MINUTES);
             assertThat(record.hits()).isPositive();
         }
         assertThat(index.lifecycle().shards().pending()).isEmpty();
@@ -2600,7 +2601,7 @@ public class LiveShardsFailureTest extends CQLTester
         assertThat(first.lifecycle().closing().isDone()).isTrue();
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 2, "{\"a\":2}");
         getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
-        assertThat(second.lifecycle().shards().queues().failure()).isNull();
+        assertThat(second.lifecycle().shards().queues().losses()).isNull();
         // the row that the first index had is built
         awaitStatus("docs", Index.Status.BUILD_SUCCEEDED);
         assertThat(liveDocuments(second)).isEqualTo(2);
@@ -2757,7 +2758,7 @@ public class LiveShardsFailureTest extends CQLTester
         .hasMessageContaining("is still open in");
         execute("INSERT INTO %s (k, doc) VALUES (?, ?)", 1, "{\"a\":1}");
         getCurrentColumnFamilyStore().forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
-        assertThat(index.lifecycle().shards().queues().failure()).isNull();
+        assertThat(index.lifecycle().shards().queues().losses()).isNull();
         assertThat(liveDocuments(index)).isEqualTo(1);
     }
 

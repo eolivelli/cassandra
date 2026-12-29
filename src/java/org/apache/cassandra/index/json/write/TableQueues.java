@@ -20,7 +20,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
@@ -82,14 +81,12 @@ public final class TableQueues implements AutoCloseable
     private final LongAdder droppedWithoutRoom = new LongAdder();
     /** The writes of the commit log replay that stopped waiting for room. */
     private final LongAdder droppedInReplay = new LongAdder();
-    /** What these count when the shards were last emptied. */
+    /** What these count when the shards last came to miss no write. */
     private volatile long droppedBefore;
     private volatile long droppedByGapsBefore;
     private volatile long droppedOverCeilingBefore;
     private volatile long droppedWithoutRoomBefore;
     private volatile long droppedInReplayBefore;
-    /** Counts the truncates, once each has made the shards forget what they missed. */
-    private final AtomicLong truncates = new AtomicLong();
     /** Set once, by {@link #open}. */
     private volatile ShardRing<ShardQueue> ring;
     /** Guarded by this. */
@@ -197,16 +194,21 @@ public final class TableQueues implements AutoCloseable
      */
     public List<ShardQueue.Barrier> truncating()
     {
+        forgetDrops();
+        List<ShardQueue.Barrier> barriers = new ArrayList<>();
+        for (ShardQueue queue : queues())
+            barriers.add(queue.truncating());
+        return barriers;
+    }
+
+    /** The shards miss no write any more: {@link #losses} does not count those dropped until now. */
+    public void forgetDrops()
+    {
         droppedByGapsBefore = droppedByGaps();
         droppedOverCeilingBefore = droppedOverCeiling();
         droppedWithoutRoomBefore = droppedWithoutRoom.sum();
         droppedInReplayBefore = droppedInReplay.sum();
         droppedBefore = droppedEntries();
-        List<ShardQueue.Barrier> barriers = new ArrayList<>();
-        for (ShardQueue queue : queues())
-            barriers.add(queue.truncating());
-        truncates.incrementAndGet();
-        return barriers;
     }
 
     /**
@@ -253,13 +255,7 @@ public final class TableQueues implements AutoCloseable
         }
     }
 
-    /**
-     * An entry that is dropped is told here before it stops holding the watermark of its shard: a caller that reads
-     * {@link ShardQueue#visibleBefore} first and this next misses no drop.
-     *
-     * @return why the shards of the table miss documents, null when they miss none: the failure of a shard, if one has
-     * failed, before the writes dropped, whose number can be off by those dropped while a truncate started
-     */
+    /** @return the failure of a shard, null when none has failed: only a new start of the node ends it */
     @Nullable
     public String failure()
     {
@@ -269,7 +265,21 @@ public final class TableQueues implements AutoCloseable
                 return "The shard " + queue + " failed and takes no entry any more: " +
                        Throwables.getRootCause(queue.failure());
         }
-        for (ShardQueue queue : queues())
+        return null;
+    }
+
+    /**
+     * An entry that is dropped is told here before it stops holding the watermark of its shard: a caller that reads
+     * {@link ShardQueue#visibleBefore} first and this next misses no drop.
+     *
+     * @param of the shards to look at
+     * @return why these shards miss documents that they were given, null when they miss none. The number of writes is
+     * that of the table, and can be off by those dropped while the shards came to miss none
+     */
+    @Nullable
+    public String losses(Collection<ShardQueue> of)
+    {
+        for (ShardQueue queue : of)
         {
             if (!queue.missesWrites())
                 continue;
@@ -298,6 +308,13 @@ public final class TableQueues implements AutoCloseable
         return null;
     }
 
+    /** @return as {@link #losses(Collection)}, for every shard */
+    @Nullable
+    public String losses()
+    {
+        return losses(queues());
+    }
+
     /** @return whether a shard has failed, which only a new start of the node ends */
     public boolean hasFailedShard()
     {
@@ -309,23 +326,15 @@ public final class TableQueues implements AutoCloseable
         return false;
     }
 
-    /** @return whether the shards miss writes, which {@link #truncating} ends, and none has failed */
-    public boolean canRecover()
+    /** @return whether a shard misses a write whose row no build finds, which only {@link #truncating} ends */
+    public boolean missesWithoutEpoch()
     {
-        if (hasFailedShard())
-            return false;
         for (ShardQueue queue : queues())
         {
-            if (queue.missesWrites())
+            if (queue.missesWithoutEpoch())
                 return true;
         }
         return false;
-    }
-
-    /** @return changes once a truncate has ended the {@link #failure} of before, but for that of a failed shard */
-    long truncates()
-    {
-        return truncates.get();
     }
 
     public boolean hasShards()
@@ -387,8 +396,8 @@ public final class TableQueues implements AutoCloseable
         }
 
         /**
-         * A shard is about to miss a write that it was given, or no longer misses any as it is emptied. Told as
-         * {@link #gapMarked}, before a query can see the shard without the write.
+         * A shard is about to miss a write that it was given, or no longer misses any, as it is emptied or their rows
+         * are built. Told as {@link #gapMarked}, before a query can see the shard without the write.
          */
         default void missesWrites(ShardQueue queue, boolean isMissing)
         {
@@ -616,10 +625,8 @@ public final class TableQueues implements AutoCloseable
      */
     void dropWithGap(QueueEntry entry)
     {
-        queueOf(entry.key()).missWrite();
+        queueOf(entry.key()).missWrite(entry.epoch());
         drop(entry);
-        if (entry.epoch() != 0)
-            queueOf(entry.key()).gap(entry.epoch());
     }
 
     /**

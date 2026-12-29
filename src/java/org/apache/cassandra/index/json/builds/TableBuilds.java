@@ -119,6 +119,21 @@ public final class TableBuilds implements AutoCloseable
         BY_RANGE
     }
 
+    /** Sstables whose rows are to be built. */
+    private static final class Added
+    {
+        final Refs<SSTableReader> references;
+        /** The shards that lack the rows, null for all. */
+        @Nullable
+        final Set<ShardQueue> shards;
+
+        Added(Refs<SSTableReader> references, @Nullable Set<ShardQueue> shards)
+        {
+            this.references = references;
+            this.shards = shards;
+        }
+    }
+
     private static final Logger logger = LoggerFactory.getLogger(TableBuilds.class);
 
     /** How often a scan that waits looks whether it is stopped. */
@@ -153,8 +168,8 @@ public final class TableBuilds implements AutoCloseable
     private long built;
     /** Whether the next build reads rows that the index refuses its queries without. Guarded by this. */
     private boolean awaited;
-    /** The sstables added that no build has taken. Guarded by this. */
-    private List<Refs<SSTableReader>> added = new ArrayList<>();
+    /** The sstables whose rows are to be built that no build has taken. Guarded by this. */
+    private List<Added> added = new ArrayList<>();
     /** Whether the next build is one that the user asked for, or its retry. Guarded by this. */
     private boolean forUser;
     /** The requests of a rebuild that no build has taken. Guarded by this. */
@@ -368,13 +383,36 @@ public final class TableBuilds implements AutoCloseable
             return;
         Refs<SSTableReader> references = Refs.tryRef(sstables);
         if (references != null)
-            added.add(references);
+            added.add(new Added(references, null));
         if (references == null || referencedBytes() > maxReferencedBytes)
         {
             releaseAdded();
             whole = true;
         }
         startNext();
+    }
+
+    /**
+     * Builds the rows that sstables have for these shards alone, however large they are. The reads find the slices of
+     * the shards in the reports until then. Nothing after a build that was stopped, nor once closed.
+     *
+     * @param references to the sstables, which this gives back
+     */
+    public synchronized void buildSSTables(Refs<SSTableReader> references, Set<ShardQueue> shards)
+    {
+        if (closed || stopped)
+        {
+            references.close();
+            return;
+        }
+        added.add(new Added(references, shards));
+        startNext();
+    }
+
+    /** @return whether a build of the whole table runs, is asked for or waits to be tried again */
+    public synchronized boolean isWholeAsked()
+    {
+        return whole || running != null && running.whole && !running.cancelled;
     }
 
     /**
@@ -390,11 +428,11 @@ public final class TableBuilds implements AutoCloseable
         return held;
     }
 
-    private static void addIds(List<Refs<SSTableReader>> added, Set<SSTableId> ids)
+    private static void addIds(List<Added> added, Set<SSTableId> ids)
     {
-        for (Refs<SSTableReader> references : added)
+        for (Added sstables : added)
         {
-            for (SSTableReader sstable : references)
+            for (SSTableReader sstable : sstables.references)
                 ids.add(sstable.descriptor.id);
         }
     }
@@ -410,9 +448,9 @@ public final class TableBuilds implements AutoCloseable
     private long referencedBytes()
     {
         long bytes = 0;
-        for (Refs<SSTableReader> references : added)
+        for (Added sstables : added)
         {
-            for (SSTableReader sstable : references)
+            for (SSTableReader sstable : sstables.references)
                 bytes += sstable.onDiskLength();
         }
         return bytes;
@@ -421,8 +459,8 @@ public final class TableBuilds implements AutoCloseable
     /** Guarded by this. */
     private void releaseAdded()
     {
-        for (Refs<SSTableReader> references : added)
-            references.close();
+        for (Added sstables : added)
+            sstables.references.close();
         added = new ArrayList<>();
     }
 
@@ -661,7 +699,7 @@ public final class TableBuilds implements AutoCloseable
         private final Set<ShardQueue> slices;
         /** Whether the shards lack rows without this build that the reads do not report. */
         private final boolean awaited;
-        private final List<Refs<SSTableReader>> added;
+        private final List<Added> added;
         /** Whether the user asked for it, or for the one that failed before it. */
         private final boolean forUser;
         private final List<AsyncPromise<Void>> rebuilds;
@@ -689,7 +727,7 @@ public final class TableBuilds implements AutoCloseable
               long asked,
               Set<ShardQueue> slices,
               boolean awaited,
-              List<Refs<SSTableReader>> added,
+              List<Added> added,
               boolean forUser,
               List<AsyncPromise<Void>> rebuilds)
         {
@@ -703,22 +741,28 @@ public final class TableBuilds implements AutoCloseable
             source = rewrites ? "the whole table for its new sort paths" : source(whole, slices, added);
         }
 
-        private static String source(boolean whole, Set<ShardQueue> slices, List<Refs<SSTableReader>> added)
+        private static String source(boolean whole, Set<ShardQueue> slices, List<Added> added)
         {
             if (whole)
                 return "the whole table";
-            int sstables = 0;
-            for (Refs<SSTableReader> references : added)
-                sstables += references.size();
-            if (slices.isEmpty())
-                return sstables + " sstables added";
-            return "the slices of " + slices.size() + " shards and " + sstables + " sstables";
+            int all = 0;
+            int ofSomeShards = 0;
+            for (Added sstables : added)
+            {
+                all += sstables.references.size();
+                if (sstables.shards != null)
+                    ofSomeShards += sstables.references.size();
+            }
+            String read = all + " sstables";
+            if (ofSomeShards > 0)
+                read += ", " + ofSomeShards + " of them for shards that dropped writes";
+            return slices.isEmpty() ? read : "the slices of " + slices.size() + " shards and " + read;
         }
 
         void release()
         {
-            for (Refs<SSTableReader> references : added)
-                references.close();
+            for (Added sstables : added)
+                sstables.references.close();
         }
 
         void start()
@@ -815,8 +859,11 @@ public final class TableBuilds implements AutoCloseable
             // before the sstables are chosen: a truncate that starts later refuses the rows read from them
             long truncates = shard.startedTruncates();
             Set<SSTableReader> sstables = new HashSet<>();
-            for (Refs<SSTableReader> references : added)
-                sstables.addAll(references);
+            for (Added some : added)
+            {
+                if (some.shards == null || some.shards.contains(shard))
+                    sstables.addAll(some.references);
+            }
             if (!isWhole(shard))
             {
                 // the build is of the slices of others
@@ -864,12 +911,14 @@ public final class TableBuilds implements AutoCloseable
             synchronized (TableBuilds.this)
             {
                 // the end of a failed build gives them to the next one
-                for (Refs<SSTableReader> references : added)
+                for (Added sstables : added)
                 {
-                    for (SSTableReader sstable : references)
+                    if (sstables.shards != null)
+                        continue;
+                    for (SSTableReader sstable : sstables.references)
                         pending.releaseIfHolds(sstable);
                 }
-                added.add(pending);
+                added.add(new Added(pending, null));
             }
         }
 

@@ -206,7 +206,7 @@ final class SSTableRecords implements BuildRecords
     {
         for (PendingEntry entry : pending())
         {
-            if (entry.source() != null && entry.cause().is(PendingEntry.Cause.GAP))
+            if (entry.source() != null && isGap(entry))
                 gapsLeft.add(entry.source());
         }
         report();
@@ -273,7 +273,7 @@ final class SSTableRecords implements BuildRecords
         List<PendingEntry> ofGaps = new ArrayList<>();
         for (PendingEntry entry : pending)
         {
-            if (entry.cause().is(PendingEntry.Cause.GAP))
+            if (isGap(entry))
                 ofGaps.add(entry);
         }
         notIndexed.addAll(tokens(ofGaps, PendingEntry.Cause.GAP).intervals());
@@ -1191,6 +1191,64 @@ final class SSTableRecords implements BuildRecords
         for (Ref<SSTableReader> reference : references.values())
             pending.tryRef(reference.get());
         return pending;
+    }
+
+    /**
+     * Takes first the references to the small sstables that wait for this, as a gap can come after its flush.
+     *
+     * @return the pending entries of the sstables of flushes that a shard misses writes of, by sstable that can be read
+     */
+    synchronized Map<SSTableReader, List<Range<Token>>> gaps()
+    {
+        if (isClosed)
+            return Map.of();
+        Map<SSTableId, SSTableReader> readable = new HashMap<>();
+        for (SSTableReader sstable : table.getLiveSSTables())
+            readable.put(sstable.descriptor.id, sstable);
+        arrived(readable.values());
+        for (Map.Entry<SSTableId, Ref<SSTableReader>> reference : references.entrySet())
+            readable.put(reference.getKey(), reference.getValue().get());
+        Map<SSTableReader, List<Range<Token>>> gaps = new HashMap<>();
+        for (PendingEntry entry : pending())
+        {
+            SSTableReader sstable = isGap(entry) && entry.source() != null ? readable.get(entry.source()) : null;
+            if (sstable != null)
+                gaps.computeIfAbsent(sstable, s -> new ArrayList<>()).addAll(entry.ranges());
+        }
+        return gaps;
+    }
+
+    /**
+     * @return whether nothing in the slice is pending as a shard misses writes of a flush. Takes the lock of the
+     * journal alone
+     */
+    boolean hasNoGap(Range<Token> slice)
+    {
+        for (PendingEntry entry : pending())
+        {
+            if (isGap(entry) && slice.intersects(entry.ranges()))
+                return false;
+        }
+        return true;
+    }
+
+    /**
+     * @return whether the slice misses writes whose sstable has left the table before it was built: only a build into
+     * empty shards ends that. Takes the lock of the journal alone
+     */
+    boolean hasGapToCheck(Range<Token> slice)
+    {
+        for (PendingEntry entry : pending())
+        {
+            if (isGap(entry) && entry.source() == null && slice.intersects(entry.ranges()))
+                return true;
+        }
+        return false;
+    }
+
+    private static boolean isGap(PendingEntry entry)
+    {
+        return entry.cause().is(PendingEntry.Cause.GAP);
     }
 
     /**

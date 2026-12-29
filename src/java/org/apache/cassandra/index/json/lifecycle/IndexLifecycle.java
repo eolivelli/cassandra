@@ -696,7 +696,6 @@ public final class IndexLifecycle
         // what failed shards miss is not in the table: no build ends what their journal says of it
         if (voids != this.voids || shards != open || open.queues().failure() != null)
             return;
-        endFailure();
         if (holdsNoRow)
         {
             open.sstableRecords().tableIsEmpty(looked);
@@ -842,13 +841,12 @@ public final class IndexLifecycle
 
     /**
      * Builds the rows of the table again, and goes on after a build that was stopped, also one of path indexes. When the
-     * shards may hold documents that the table lacks, miss rows that the journal does not know of or have dropped
-     * writes, they are emptied first, and the index refuses its queries until the build ends; they are not, and this
-     * fails, while the journal cannot say so or when one of them has failed. That of a path index makes every document
-     * of the table again.
+     * shards may hold documents that the table lacks or miss rows that the journal does not know of, they are emptied
+     * first, and the index refuses its queries until the build ends; they are not, and this fails, while the journal
+     * cannot say so or when one of them has failed. That of a path index makes every document of the table again.
      *
-     * @return completed when they are built, or with the reason why they are not: also when they dropped writes again
-     * during the build
+     * @return completed when they are built, or with the reason why they are not: also as soon as they drop writes
+     * again, of which the build may miss the rows
      * @see Index#rebuild()
      */
     public Future<?> rebuild()
@@ -908,7 +906,6 @@ public final class IndexLifecycle
             return ImmediateFuture.failure(new IllegalStateException(
                 "A truncate, a drop or the close of the index ended the rebuild"));
 
-        endFailure();
         checked = haveEarlierWritesEnded();
         // the check that ran was voided, and asks for a build of its own
         if (!checked)
@@ -926,22 +923,12 @@ public final class IndexLifecycle
         boolean missesRows = isEmptied || !awaited.isEmpty();
         awaited.clear();
         open.pathIndexes().retry();
+        long epoch = open.gapBuilds().currentEpoch();
         Future<?> rebuild = open.builds().rebuild(missesRows);
         reportCoverage();
         // no build reads a row for the documents of the writes that the table has lost
-        return FutureCombiner.allOf(List.of(rebuild, open.refreshPlaceholders()))
-                             .flatMap(ended -> missesNothing(open));
-    }
-
-    /** @return failed when the shards miss writes that they dropped during a rebuild */
-    private Future<Void> missesNothing(LiveShards open)
-    {
-        String failure = open.queues().failure();
-        return failure == null
-               ? ImmediateFuture.success(null)
-               : ImmediateFuture.failure(new IllegalStateException(
-                   "JSON index " + view.metadata().name + " on " + table.metadata() + " failed again while it was " +
-                   "rebuilt: " + failure));
+        return FutureCombiner.allOf(List.of(rebuild, open.refreshPlaceholders(),
+                                            open.gapBuilds().served(rebuild, epoch)));
     }
 
     private Future<?> rebuildPathIndexes()
@@ -958,12 +945,8 @@ public final class IndexLifecycle
         return open.pathIndexes().rebuild();
     }
 
-    /**
-     * As {@link #shardsFailed}, with what the shards miss now: they may have been emptied, or one may have failed,
-     * since the reason was read.
-     */
-    @VisibleForTesting
-    synchronized void shardsToldFailed(String reason)
+    /** As {@link #shardsFailed}, for the open shards: others may have been open when the failure was read. */
+    private synchronized void shardsToldFailed(String reason)
     {
         LiveShards open = shards;
         String failure = open == null ? reason : open.queues().failure();
@@ -972,27 +955,10 @@ public final class IndexLifecycle
     }
 
     /**
-     * The shards were emptied after they missed writes, and what the table holds is built. Guarded by this.
-     */
-    private void endFailure()
-    {
-        if (shardsFailure == null)
-            return;
-        logger.info("JSON index {} on {} was emptied and is built again. It had failed: {}", view.metadata().name,
-                    table.metadata(), shardsFailure);
-        shardsFailure = null;
-        reportStatus();
-    }
-
-    /**
-     * The shards miss documents: the index fails until {@link #rebuild} or a truncate empties the shards or, when one
-     * of them failed, until the node restarts or the index is dropped.
-     *
-     * @param reason replaces an earlier one, as that a shard has failed comes after the writes that it dropped
+     * A shard has failed: the index fails until the node restarts or the index is dropped.
      */
     private synchronized void shardsFailed(String reason)
     {
-        // no check is voided: each looks for a failure at its end, and only what empties the shards ends one
         covered = false;
         shardsFailure = reason;
         reportStatus();

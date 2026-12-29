@@ -55,6 +55,7 @@ import org.apache.cassandra.locator.AbstractReplicationStrategy;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.Replica;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -141,11 +142,11 @@ public final class IndexWrites
 
     /**
      * Refuses the write as overloaded when more than half of the replicas of its key in the datacenter of this node
-     * are at or over {@code admission_high_mark}, those that are down or whose index has failed included once one is:
-     * this node, when it is one of them, by the pressure of its own shard; another replica by the last one it reported,
-     * for {@code admission_pressure_ttl}. One replica is enough when it asks for it, as it has little room left, unless
-     * it is down or its index has failed. Nothing is persisted on any replica then, and nothing is hinted. Nothing is
-     * refused when {@code json_index.skip_validation} is true.
+     * are at or over {@code admission_high_mark}, those that are down, whose index has failed or whose shard of the key
+     * misses writes that it dropped included once one is: this node, when it is one of them, by its own shard; another
+     * replica by what it reported last, for {@code admission_pressure_ttl}. One replica is enough when it asks for it,
+     * as it has little room left, unless it is one of those included. Nothing is persisted on any replica then, and
+     * nothing is hinted. Nothing is refused when {@code json_index.skip_validation} is true.
      *
      * @see Index#admitWrite(DecoratedKey, ClientState)
      */
@@ -206,8 +207,8 @@ public final class IndexWrites
 
     /**
      * @return how the replicas of the key in the datacenter of this node are overloaded, null when they are not: one
-     * has little room left, or {@link #isOverloaded(int, int, int)}, where a replica that is down or whose index has
-     * failed counts apart, every other by its pressure
+     * has little room left, or {@link #isOverloaded(int, int, int)}, where a replica that is down, whose index has
+     * failed or whose shard misses writes counts apart, every other by its pressure
      */
     @Nullable
     private String overload(DecoratedKey key, String keyspace, int highMark)
@@ -241,35 +242,42 @@ public final class IndexWrites
         if (over.isEmpty())
             return null;
         String name = view.get().metadata().name;
-        if (countUnavailable(withoutRoom, keyspace, name) < withoutRoom.size())
+        Predicate<InetAddressAndPort> isUnavailable = replica -> {
+            if (!FailureDetector.instance.isAlive(replica) ||
+                IndexStatusManager.instance.getIndexStatus(replica, keyspace, name) == Index.Status.BUILD_FAILED)
+                return true;
+            return own != null && replica.equals(FBUtilities.getBroadcastAddressAndPort())
+                   ? own.missesWrites()
+                   : pressures.isHealing(replica, key.getToken(), now, ttl);
+        };
+        if (count(withoutRoom, isUnavailable) < withoutRoom.size())
             return "has little room left for more writes on a replica of the key";
-        int unavailable = countUnavailable(over, keyspace, name);
-        return isOverloaded(over.size() - unavailable, unavailable + countUnavailable(under, keyspace, name),
+        int unavailable = count(over, isUnavailable);
+        return isOverloaded(over.size() - unavailable, unavailable + count(under, isUnavailable),
                             over.size() + under.size())
                ? "is overloaded, has failed or is down on more than half of the replicas of the key in the datacenter"
                : null;
     }
 
-    /** @return how many of the replicas are down, as this node sees them now, or have an index that has failed */
-    private static int countUnavailable(List<InetAddressAndPort> replicas, String keyspace, String name)
+    private static int count(List<InetAddressAndPort> replicas, Predicate<InetAddressAndPort> counts)
     {
-        int unavailable = 0;
+        int count = 0;
         for (InetAddressAndPort replica : replicas)
         {
-            if (!FailureDetector.instance.isAlive(replica) ||
-                IndexStatusManager.instance.getIndexStatus(replica, keyspace, name) == Index.Status.BUILD_FAILED)
-                unavailable++;
+            if (counts.test(replica))
+                count++;
         }
-        return unavailable;
+        return count;
     }
 
     /**
-     * Decides which replicas count as overloaded. One that is down or whose index has failed serves no query, so the
-     * others must be kept from failing too: it counts once another is over the mark, and never alone, or the writes
-     * would be refused until it is back. That an index is being built counts for nothing.
+     * Decides which replicas count as overloaded. One that is down, whose index has failed or whose shard misses writes
+     * that it dropped serves no query of the key, so the others must be kept from failing too: it counts once another
+     * is over the mark, and never alone, or the writes would be refused until it is back. That an index is being built
+     * otherwise counts for nothing.
      *
      * @param overMark the other replicas, with a pressure at or over the mark
-     * @param unavailable the replicas that are down or whose index has failed
+     * @param unavailable the replicas that serve no query of the key
      * @param replicas all the replicas of the key in the datacenter
      * @return whether more than half of the replicas count
      */
@@ -424,7 +432,8 @@ public final class IndexWrites
     }
 
     /**
-     * @return the pressure on the shard of the key, null when it is under {@code admission_high_mark}
+     * @return the pressure on the shard of the key, null when it is under {@code admission_high_mark} and the shard
+     * misses no write that it dropped
      * @see Index#reportedPressure
      */
     @Nullable
@@ -435,9 +444,10 @@ public final class IndexWrites
             return null;
         ShardQueue queue = current.queueOf(update.partitionKey());
         int percent = queue.reportedPressure();
-        if (percent < DatabaseDescriptor.getRawConfig().json_index.admission_high_mark)
+        boolean servesReads = !queue.missesWrites();
+        if (servesReads && percent < DatabaseDescriptor.getRawConfig().json_index.admission_high_mark)
             return null;
-        return new Index.ReportedPressure(queue.slice(), percent, queue.closesAdmission());
+        return new Index.ReportedPressure(queue.slice(), percent, queue.closesAdmission(), servesReads);
     }
 
     /**

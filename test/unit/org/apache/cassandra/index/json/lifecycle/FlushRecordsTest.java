@@ -585,6 +585,8 @@ public class FlushRecordsTest extends CQLTester
             ShardQueue queue = shards.queues().queues().get(0);
             ShardQueue other = shards.queues().queues().get(1);
             held = queue;
+            // the sstables would not stay pending
+            shards.builds().hold();
             shortenFlushWait();
             try (Fault apply = FaultPoints.stop(APPLY_BATCH))
             {
@@ -649,6 +651,8 @@ public class FlushRecordsTest extends CQLTester
             ShardQueue queue = shards.queues().queues().get(0);
             ShardQueue other = shards.queues().queues().get(1);
             held = queue;
+            // the sstables would not stay pending
+            shards.builds().hold();
             shortenFlushWait();
             try (Fault apply = FaultPoints.stop(APPLY_BATCH))
             {
@@ -686,6 +690,8 @@ public class FlushRecordsTest extends CQLTester
     {
         LiveShards shards = live(createJsonIndex());
         ShardQueue queue = shards.queues().queues().get(0);
+        // the sstables would not stay pending
+        shards.builds().hold();
         insert(0, 10);
         long epoch = currentEpoch(shards);
         queue.notCommitted(epoch);

@@ -1,0 +1,576 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.cassandra.index.json.lifecycle;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import org.awaitility.Awaitility;
+
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.config.JsonIndexOptions;
+import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.db.compaction.OperationType;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.builds.TableBuilds;
+import org.apache.cassandra.index.json.builds.UnbuiltRanges;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.fault.Fault;
+import org.apache.cassandra.index.json.fault.FaultPointRule;
+import org.apache.cassandra.index.json.fault.FaultPoints;
+import org.apache.cassandra.index.json.fault.FaultRule;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableQueuesAccess;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.streaming.StreamOperation;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.concurrent.Refs;
+import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMRules;
+import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * A shard that dropped writes, on a node that goes on: its slice alone is refused until the rows are built from the
+ * sstables of the flushes, and is then answered as the table is.
+ */
+@RunWith(BMUnitRunner.class)
+@BMRules(rules = { @BMRule(name = "a batch applied to a shard",
+                           targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
+                           targetMethod = "apply",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    GapBuildsTest.APPLY + "\")"),
+                   @BMRule(name = "no directory stalls while a test holds a batch",
+                           targetClass = "org.apache.cassandra.index.json.write.IndexerPool",
+                           targetMethod = "detectStalls",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "return"),
+                   @BMRule(name = "a flush of a table of the test",
+                           targetClass = "org.apache.cassandra.db.lifecycle.Tracker",
+                           targetMethod = "replaceFlushed",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           condition = "$0.cfstore.keyspace.getName().startsWith(\"cql_test_keyspace\")",
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    GapBuildsTest.END_FLUSH + "\")"),
+                   @BMRule(name = "the sstables to build are chosen",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.GapBuilds",
+                           targetMethod = "build()",
+                           targetLocation = "AFTER INVOKE org.apache.cassandra.index.json.lifecycle.SSTableRecords" +
+                                            ".gaps" + FaultPointRule.COMPILE,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    GapBuildsTest.CHOSEN + "\")") })
+public class GapBuildsTest extends CQLTester
+{
+    static final String APPLY = "apply of a batch";
+    static final String END_FLUSH = "end of a flush";
+    static final String CHOSEN = "sstables chosen";
+    private static final int ROWS = 300;
+    /** Of the keys that only a test writes. */
+    private static final int NEW = 10_000;
+
+    @Rule
+    public FaultRule faults = new FaultRule();
+
+    private StorageCompatibilityMode mode;
+    private boolean allowCreate;
+    private long window;
+    private JsonIndex index;
+    private LiveShards shards;
+    private ShardQueue lossy;
+    private LiveShards opened;
+
+    @Before
+    public void createIndexedRows() throws Throwable
+    {
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+        allowCreate = settings.allow_create;
+        settings.allow_create = true;
+        window = settings.build_window_bytes;
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        getCurrentColumnFamilyStore().disableAutoCompaction();
+        createIndexAsync("CREATE CUSTOM INDEX docs ON %s (doc) USING 'JsonIndex'");
+        index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("docs");
+        index.lifecycle().initialization().get(1, TimeUnit.MINUTES);
+        shards = index.lifecycle().shards();
+        lossy = shards.queues().queues().get(0);
+        for (int key = 0; key < ROWS; key++)
+            write(key, 0);
+        flush();
+    }
+
+    @After
+    public void restore()
+    {
+        if (opened != null)
+            opened.close(1, TimeUnit.MINUTES, true);
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        DatabaseDescriptor.getRawConfig().json_index.allow_create = allowCreate;
+        DatabaseDescriptor.getRawConfig().json_index.build_window_bytes = window;
+    }
+
+    private void write(int key, int value) throws Throwable
+    {
+        execute("INSERT INTO %s (k, doc) VALUES (?, ?)", key, "{\"v\":" + value + '}');
+    }
+
+    private void delete(int key) throws Throwable
+    {
+        execute("DELETE FROM %s WHERE k = ?", key);
+    }
+
+    /** @return the key of this number, from 0, among those of the shard from the first one on */
+    private int key(ShardQueue queue, int from, int number)
+    {
+        int key = from - 1;
+        for (int found = -1; found < number; )
+        {
+            key++;
+            Token token = getCurrentColumnFamilyStore().decorateKey(Int32Type.instance.decompose(key)).getToken();
+            if (queue.slice().contains(token))
+                found++;
+        }
+        return key;
+    }
+
+    /** The shard drops the writes of the memtable from now on, until its flush. */
+    private void giveGap()
+    {
+        lossy.gap(shards.gapBuilds().currentEpoch());
+    }
+
+    /** The shard drops a new row, a new version, which a value of 1 tells, and a deletion. */
+    private void dropWrites() throws Throwable
+    {
+        giveGap();
+        write(key(lossy, NEW, 0), 1);
+        write(key(lossy, 0, 0), 1);
+        delete(key(lossy, 0, 1));
+        assertRefused();
+    }
+
+    private void assertRefused()
+    {
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(UnbuiltRanges.tokensOf(List.of(lossy.slice())));
+        assertThat(shards.slicesBeingHealed()).isEqualTo(1);
+        assertThat(shards.lossesReason()).contains("writes of the table were dropped")
+                                         .contains("The queries of 1 token slices are refused");
+        assertThat(index.status().failure()).isNull();
+        assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable(index)).isTrue();
+    }
+
+    private void awaitServed(LiveShards of)
+    {
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> of.unbuilt().notIndexed().equals(TokenIntervals.NONE));
+    }
+
+    /** Every slice is served, and the shards have what the table has. */
+    private void assertServes() throws Throwable
+    {
+        awaitServed(shards);
+        assertRows(shards);
+        assertThat(shards.slicesBeingHealed()).isZero();
+        assertThat(shards.lossesReason()).isNull();
+        assertThat(shards.queues().losses()).isNull();
+        assertThat(shards.needsEmptyShards()).isFalse();
+        assertThat(index.status().failure()).isNull();
+    }
+
+    private void assertRows(LiveShards of) throws Throwable
+    {
+        long rows = 0;
+        for (int value = 0; value < 4; value++)
+        {
+            long expected = 0;
+            for (Object[] row : getRows(execute("SELECT doc FROM %s")))
+            {
+                if (row[0].equals("{\"v\":" + value + '}'))
+                    expected++;
+            }
+            rows += expected;
+            assertThat(LiveShardsTest.count(index, of, "{\"v\":" + value + '}')).as("value " + value)
+                                                                                 .isEqualTo(expected);
+        }
+        assertThat(rows).isEqualTo(execute("SELECT k FROM %s").size());
+    }
+
+    /** The slice is served by itself after the flush. No other slice is read, and a start has nothing to build. */
+    @Test
+    public void testDroppedWritesAreBuilt() throws Throwable
+    {
+        long truncates = lossy.startedTruncates();
+        long read = shards.rowsReadByBuilds();
+        write(key(shards.queues().queues().get(1), NEW, 0), 1);
+        dropWrites();
+        // no build finds them before
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES)
+                  .until(() -> !shards.unbuilt().notIndexed().equals(TokenIntervals.NONE));
+        flush();
+        assertServes();
+        assertThat(shards.rowsReadByBuilds() - read).as("the new row, the new version and the deletion").isEqualTo(3);
+        assertThat(lossy.startedTruncates()).isEqualTo(truncates);
+        assertThat(shards.pending()).isEmpty();
+
+        assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+        index.lifecycle().closeShards(false);
+        start();
+        assertThat(opened.unbuilt().notIndexed()).isEqualTo(TokenIntervals.NONE);
+        assertThat(opened.pending()).isEmpty();
+        assertRows(opened);
+    }
+
+    private void start() throws IOException
+    {
+        opened = LiveShards.open(getCurrentColumnFamilyStore(), index.lifecycle().view(), index.writes(), true,
+                                 reason -> {}, () -> {}, () -> {}, () -> {});
+        assertThat(opened.isResumed()).isTrue();
+        assertThat(opened.startupRebuilds()).isZero();
+        opened.buildPending(getCurrentColumnFamilyStore());
+        opened.startBuilds();
+    }
+
+    /** The shards got later writes of the keys, or their deletions, before the sstable of the dropped ones is read. */
+    @Test
+    public void testKeysWrittenAgainBeforeTheBuild() throws Throwable
+    {
+        shards.builds().hold();
+        giveGap();
+        for (int number = 0; number < 6; number++)
+        {
+            int key = key(lossy, 0, number);
+            if (number % 2 == 0)
+                write(key, 1);
+            else
+                delete(key);
+        }
+        flush();
+        write(key(lossy, 0, 0), 2);
+        write(key(lossy, 0, 1), 2);
+        delete(key(lossy, 0, 2));
+        delete(key(lossy, 0, 3));
+        assertRefused();
+        shards.builds().start();
+        assertServes();
+        flush();
+        assertServes();
+    }
+
+    /** The slice is refused until the rows of both memtables are built, whichever is flushed when the first ends. */
+    @Test
+    public void testWritesDroppedOfTwoMemtables() throws Throwable
+    {
+        dropWrites();
+        flush();
+        giveGap();
+        write(key(lossy, NEW, 1), 2);
+        delete(key(lossy, 0, 0));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.pending().isEmpty());
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> lossy.missesWrites());
+        assertRefused();
+        flush();
+        assertServes();
+    }
+
+    @Test
+    public void testWritesDroppedDuringTheBuild() throws Throwable
+    {
+        dropWrites();
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            flush();
+            // of the build, as no other write comes
+            apply.awaitHit();
+            giveGap();
+            write(key(lossy, NEW, 1), 2);
+        }
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.pending().isEmpty());
+        assertRefused();
+        flush();
+        assertServes();
+    }
+
+    /** The sstable stays on disk until its build, with the deletions that the compaction purges. */
+    @Test
+    public void testSSTableCompactedBeforeItsBuild() throws Throwable
+    {
+        shards.builds().hold();
+        dropWrites();
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> !shards.sstableRecords().referenced().isEmpty());
+        // from the next second on
+        alterTable("ALTER TABLE %s WITH gc_grace_seconds = 0");
+        Awaitility.await().pollDelay(2, TimeUnit.SECONDS).until(() -> true);
+        compactTable();
+        assertThat(getCurrentColumnFamilyStore().getLiveSSTables()).hasSize(1);
+        shards.builds().start();
+        assertServes();
+        assertThat(shards.sstableRecords().referenced()).isEmpty();
+    }
+
+    private void compactTable()
+    {
+        // the system tables of the test are those of its own mode
+        DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        compact();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+    }
+
+    /** What is not kept for the build has to be built into empty shards, as the user asks. */
+    @Test
+    public void testLargeSSTableCompactedBeforeItsBuild() throws Throwable
+    {
+        DatabaseDescriptor.getRawConfig().json_index.build_window_bytes = 1;
+        // or a build has its own reference
+        lossy.setPressureFloor(DatabaseDescriptor.getRawConfig().json_index.admission_high_mark);
+        dropWrites();
+        flush();
+        compactTable();
+        lossy.setPressureFloor(0);
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> lossy.missesWrites());
+        assertRefused();
+        assertThat(shards.lossesReason()).contains("nodetool rebuild_index");
+        assertThat(shards.needsEmptyShards()).isTrue();
+        index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+        assertServes();
+    }
+
+    /** No flush has the row of a refresh that belongs to no memtable. */
+    @Test
+    public void testDroppedRefreshWithoutAMemtable() throws Throwable
+    {
+        lossy.setLiveWaitFloor(25, TimeUnit.SECONDS);
+        TableQueuesAccess.refresh(shards.queues(), getCurrentColumnFamilyStore()
+                                                   .decorateKey(Int32Type.instance.decompose(key(lossy, 0, 0))), 0);
+        lossy.setLiveWaitFloor(0, TimeUnit.SECONDS);
+        write(NEW, 1);
+        flush();
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> lossy.missesWrites());
+        assertRefused();
+        assertThat(shards.lossesReason()).contains("nodetool rebuild_index");
+        index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+        assertServes();
+    }
+
+    /** The memtable of a failed flush is in no sstable: the slice is refused until the node starts again. */
+    @Test
+    public void testFailedFlush() throws Throwable
+    {
+        dropWrites();
+        try (Fault end = FaultPoints.fail(END_FLUSH, () -> new IllegalStateException("broken disk")))
+        {
+            assertThatThrownBy(() -> flush());
+        }
+        write(key(lossy, NEW, 1), 2);
+        flush();
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> lossy.missesWrites());
+        assertRefused();
+    }
+
+    @Test
+    public void testTruncateDuringTheBuild() throws Throwable
+    {
+        for (boolean isApplying : new boolean[]{ true, false })
+        {
+            dropWrites();
+            if (isApplying)
+            {
+                Future<?> truncate;
+                try (Fault apply = FaultPoints.stop(APPLY))
+                {
+                    flush();
+                    apply.awaitHit();
+                    truncate = truncateLater();
+                    Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !lossy.missesWrites());
+                }
+                truncate.get(1, TimeUnit.MINUTES);
+            }
+            else
+            {
+                shards.builds().hold();
+                flush();
+                truncateLater().get(1, TimeUnit.MINUTES);
+                shards.builds().start();
+            }
+            awaitServed(shards);
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.pending().isEmpty());
+            assertServes();
+            for (int key = 0; key < 100; key++)
+                write(key, 0);
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> shards.queues().queues().stream().allMatch(queue -> queue.pending() == 0));
+            for (ShardQueue queue : shards.queues().queues())
+                queue.shard().engine().refresh();
+            assertServes();
+        }
+    }
+
+    /** The sstable was chosen before the truncate, and something still reads its files. */
+    @Test
+    public void testTruncateOnceTheSSTableIsChosen() throws Throwable
+    {
+        lossy.setPressureFloor(DatabaseDescriptor.getRawConfig().json_index.admission_high_mark);
+        dropWrites();
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !shards.pending().isEmpty());
+        long read = shards.rowsReadByBuilds();
+        try (Refs<SSTableReader> ignored = Refs.ref(getCurrentColumnFamilyStore().getLiveSSTables()))
+        {
+            try (Fault chosen = FaultPoints.stop(CHOSEN))
+            {
+                chosen.awaitHit();
+                lossy.setPressureFloor(0);
+                truncateLater().get(1, TimeUnit.MINUTES);
+            }
+            Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES)
+                      .until(() -> shards.builds().isIdle());
+            assertThat(shards.rowsReadByBuilds()).isEqualTo(read);
+            assertServes();
+        }
+    }
+
+    private Future<?> truncateLater()
+    {
+        FutureTask<?> truncate = new FutureTask<>(getCurrentColumnFamilyStore()::truncateBlockingWithoutSnapshot, null);
+        new Thread(truncate, "truncate").start();
+        return truncate;
+    }
+
+    /** A stopped build is for the user to ask again, which does not empty the shards. */
+    @Test
+    public void testStoppedBuild() throws Throwable
+    {
+        dropWrites();
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            flush();
+            apply.awaitHit();
+            CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
+        }
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().progress().isStopped());
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> lossy.missesWrites());
+        assertRefused();
+        long truncates = lossy.startedTruncates();
+        index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+        assertServes();
+        assertThat(lossy.startedTruncates()).isEqualTo(truncates);
+    }
+
+    /** The node stops in the middle of the build: the next start goes on with it. */
+    @Test
+    public void testStartDuringTheBuild() throws Throwable
+    {
+        dropWrites();
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            flush();
+            apply.awaitHit();
+            assertThat(shards.journal().journal().sync(TimeUnit.MINUTES.toNanos(1))).isTrue();
+            shards.stopBackground();
+        }
+        index.lifecycle().closeShards(false);
+        start();
+        assertThat(opened.pending()).isNotEmpty();
+        awaitServed(opened);
+        assertThat(opened.pending()).isEmpty();
+        assertRows(opened);
+    }
+
+    /** The table receives an sstable while the slice is built: both end, and neither serves the rows of the other. */
+    @Test
+    public void testImportDuringTheBuild() throws Throwable
+    {
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        shards.builds().hold();
+        dropWrites();
+        flush();
+        Set<SSTableReader> before = Set.copyOf(table.getLiveSSTables());
+        ShardQueue other = shards.queues().queues().get(1);
+        int imported = key(other, NEW, 5);
+        write(imported, 3);
+        flush();
+        SSTableReader received = null;
+        for (SSTableReader sstable : table.getLiveSSTables())
+        {
+            if (!before.contains(sstable))
+                received = sstable;
+        }
+        SSTableRecords records = shards.sstableRecords();
+        records.committing(TimeUUID.Generator.nextTimeUUID(), OperationType.UNKNOWN, StreamOperation.BULK_LOAD,
+                           List.of(), List.of(received));
+        records.added(List.of(received), false);
+        assertThat(shards.unbuilt().incomplete()).isNotEqualTo(TokenIntervals.NONE);
+        assertRefused();
+        shards.builds().buildSSTables(List.of(received), TableBuilds.Coverage.BY_RANGE);
+        records.handedOver(List.of(received));
+        shards.builds().start();
+        assertServes();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.unbuilt().incomplete().equals(TokenIntervals.NONE));
+        assertServes();
+    }
+
+    /** No sstable is given to the builds while the shard is over the mark from which writes are refused. */
+    @Test
+    public void testShardUnderPressure() throws Throwable
+    {
+        lossy.setPressureFloor(DatabaseDescriptor.getRawConfig().json_index.admission_high_mark);
+        dropWrites();
+        flush();
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES)
+                  .until(() -> shards.builds().isIdle());
+        assertRefused();
+        lossy.setPressureFloor(0);
+        assertServes();
+    }
+
+    /** The healthy shards are built, and the failed one holds nothing of them. */
+    @Test
+    public void testFailedShardBesideTheBuild() throws Throwable
+    {
+        ShardQueue failed = shards.queues().queues().get(1);
+        dropWrites();
+        long epoch = shards.gapBuilds().currentEpoch();
+        failed.gap(epoch);
+        write(key(failed, NEW, 0), 1);
+        failed.fail(new IOException("Input/output error"));
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !lossy.missesWrites());
+        assertThat(shards.unbuilt().notIndexed()).isEqualTo(UnbuiltRanges.tokensOf(List.of(failed.slice())));
+        assertThat(shards.builds().progress().isStopped()).isFalse();
+    }
+}

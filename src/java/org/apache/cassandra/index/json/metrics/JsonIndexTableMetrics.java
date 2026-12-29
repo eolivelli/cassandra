@@ -50,6 +50,9 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         /** @return the shards that have a gap */
         int shardsWithGaps();
 
+        /** @return the shards that dropped writes and whose slices are refused until their rows are built */
+        int slicesBeingHealed();
+
         /** @return the flushes that did not wait for every shard */
         long expiredFlushWaits();
 
@@ -103,6 +106,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         gauge("EntriesDropped", open, Shards::droppedEntries);
         gauge("EntriesDroppedOverCeiling", open, Shards::droppedOverCeiling);
         gauge("Gaps", open, Shards::shardsWithGaps);
+        gauge("SlicesBeingHealed", open, Shards::slicesBeingHealed);
         gauge("FlushWaitsExpired", open, Shards::expiredFlushWaits);
         gauge("RejectedDocuments", open, Shards::rejectedDocuments);
         gauge("RefreshReadFailures", open, Shards::failedReads);

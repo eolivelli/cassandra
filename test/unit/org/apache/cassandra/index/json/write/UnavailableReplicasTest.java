@@ -31,6 +31,7 @@ import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
@@ -110,6 +111,18 @@ public class UnavailableReplicasTest extends CQLTester
         index.onReplicaPressure(replica, new Index.ReportedPressure(new Range<>(minimum, minimum), percent, refuse));
     }
 
+    /** The index of the replica does not serve this slice, and serves the others. */
+    private void reportHealing(InetAddressAndPort replica, int percent, boolean refuse, Range<Token> slice)
+    {
+        index.onReplicaPressure(replica, new Index.ReportedPressure(slice, percent, refuse, false));
+    }
+
+    private Range<Token> sliceOfTheKey()
+    {
+        long token = key.getToken().getLongValue();
+        return new Range<>(new LongToken(token - 10), new LongToken(token + 10));
+    }
+
     private void admit()
     {
         index.writes().admitWrite(key);
@@ -165,6 +178,61 @@ public class UnavailableReplicasTest extends CQLTester
         assertThatThrownBy(this::admit).isInstanceOf(OverloadedException.class)
                                        .hasMessageContaining("has little room left");
         setAlive(replicas[0], false);
+        admit();
+    }
+
+    /** Replicas that build the slice of the key again count for nothing alone, whatever their pressure. */
+    @Test
+    public void testHealingAlone()
+    {
+        report(replicas[2], MARK - 1, false);
+        for (int healing = 0; healing < 2; healing++)
+        {
+            for (int percent : new int[]{ 0, 100 })
+            {
+                reportHealing(replicas[healing], percent, false, sliceOfTheKey());
+                admit();
+            }
+        }
+    }
+
+    @Test
+    public void testHealingAndAnotherOverTheMark()
+    {
+        reportHealing(replicas[0], 0, false, sliceOfTheKey());
+        report(replicas[1], MARK - 1, false);
+        admit();
+        report(replicas[1], MARK, false);
+        assertRefused();
+    }
+
+    @Test
+    public void testHealingThenServedAgain()
+    {
+        report(replicas[1], MARK, false);
+        reportHealing(replicas[0], 0, false, sliceOfTheKey());
+        assertRefused();
+        index.onReplicaPressure(replicas[0], new Index.ReportedPressure(sliceOfTheKey(), 0, false));
+        admit();
+    }
+
+    /** Its own room is no reason to refuse the writes that the others can take. */
+    @Test
+    public void testHealingWithLittleRoom()
+    {
+        report(replicas[0], 80, true);
+        assertThatThrownBy(this::admit).isInstanceOf(OverloadedException.class)
+                                       .hasMessageContaining("has little room left");
+        reportHealing(replicas[0], 80, true, sliceOfTheKey());
+        admit();
+    }
+
+    @Test
+    public void testHealingOfAnotherSlice()
+    {
+        long token = key.getToken().getLongValue();
+        reportHealing(replicas[0], 0, false, new Range<>(new LongToken(token), new LongToken(token + 10)));
+        report(replicas[1], MARK, false);
         admit();
     }
 }

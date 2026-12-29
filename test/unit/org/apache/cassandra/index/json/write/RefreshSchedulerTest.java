@@ -634,6 +634,33 @@ public class RefreshSchedulerTest
         assertThat(shard.queue.missesWrites()).isTrue();
     }
 
+    /** Only the waits for the writes of the shard that dropped one fail, until its rows are built. */
+    @Test
+    public void testDroppedWriteFailsTheWaitsForItsShardAlone() throws Exception
+    {
+        register();
+        maxInterval = TimeUnit.MINUTES.toNanos(10);
+        QueueFixture.Shard dropping = fixture.shards.get(0);
+        QueueFixture.Shard other = fixture.shards.get(1);
+        for (QueueFixture.Shard shard : List.of(dropping, other))
+            table.enqueueRefresh(QueueFixture.decorated(shard.key(0)), 5);
+        Future<?> failing = registered.awaitVisible(read -> read == dropping.shard, nanoTime(), NO_DEADLINE);
+        Future<?> waiting = registered.awaitVisible(read -> read == other.shard, nanoTime(), NO_DEADLINE);
+        dropping.queue.gap(5);
+        tick(1);
+        assertThat(failing.cause()).isInstanceOf(IndexExpressionUnavailableException.class)
+                                   .hasMessageContaining("dropped without being indexed");
+        assertThat(waiting.isDone()).isFalse();
+        assertThatThrownBy(() -> registered.awaitVisible(read -> read == dropping.shard, nanoTime(), NO_DEADLINE))
+            .isInstanceOf(IndexExpressionUnavailableException.class);
+
+        assertThat(dropping.queue.endMisses(() -> true)).as("the memtable is not flushed").isFalse();
+        dropping.queue.endEpoch(5);
+        assertThat(dropping.queue.endMisses(() -> false)).isFalse();
+        assertThat(dropping.queue.endMisses(() -> true)).isTrue();
+        assertThat(registered.awaitVisible(read -> read == dropping.shard, nanoTime(), NO_DEADLINE)).isNull();
+    }
+
     /** A drop between the ends of two waits fails those that waited for the dropped entry. */
     @Test
     public void testNoWaitEndsWithADrop() throws Exception
@@ -1163,11 +1190,11 @@ public class RefreshSchedulerTest
             if (throwing.getAndDecrement() > 0)
                 throw new IllegalStateException("status");
             told.add(reason);
-        }))
+        }, 2))
         {
             changeAll();
             change(other, other.shards.get(0));
-            other.table.dropWithGap(QueueEntry.refresh(QueueFixture.decorated(1), 0));
+            other.shards.get(1).queue.fail(new IllegalStateException("broken"));
             assertThat(tick(INTERVAL)).isEqualTo(3);
             assertThat(told).isEmpty();
             assertThat(scheduler.failures()).isEqualTo(1);
@@ -1181,9 +1208,15 @@ public class RefreshSchedulerTest
     /** @return another table with one shard, registered with the scheduler after the first one */
     private QueueFixture otherTable(Consumer<String> told) throws IOException
     {
-        QueueFixture other = new QueueFixture(folder.newFolder().toPath(), 1, 1L << 30, Long.MAX_VALUE, 1,
+        return otherTable(told, 1);
+    }
+
+    private QueueFixture otherTable(Consumer<String> told, int shards) throws IOException
+    {
+        QueueFixture other = new QueueFixture(folder.newFolder().toPath(), 1, 1L << 30, Long.MAX_VALUE, shards,
                                               this::factory);
-        other.addShard("data1", ShardRole.SERVING, 10);
+        for (int i = 0; i < shards; i++)
+            other.addShard("data1", ShardRole.SERVING, 10);
         scheduler.register(other.open(), () -> bufferShare, told, IndexExpressionUnavailableException::new);
         return other;
     }
@@ -1770,40 +1803,20 @@ public class RefreshSchedulerTest
         assertThat(failed).hasSize(1);
     }
 
-    /** What the operator has to do is not the same: the failure of a shard is told also after a dropped write. */
+    /** The rows of a dropped write are built again: the index does not fail for it. */
     @Test
-    public void testFailedShardIsToldAfterADroppedWrite() throws Exception
+    public void testDroppedWriteIsNotToldAsAFailure() throws Exception
     {
         register();
         table.dropWithGap(QueueEntry.refresh(QueueFixture.decorated(fixture.shards.get(0).key(0)), 0));
         tick(INTERVAL);
-        assertThat(failed).hasSize(1);
+        assertThat(failed).isEmpty();
         fixture.shards.get(1).queue.fail(new IllegalStateException("broken"));
         tick(2 * INTERVAL);
-        assertThat(failed).hasSize(2);
-        assertThat(failed.get(1)).contains("failed and takes no entry any more").endsWith("broken");
-        tick(3 * INTERVAL);
-        assertThat(failed).hasSize(2);
-    }
-
-    @Test
-    public void testDroppedWriteIsToldOnceUntilATruncate() throws Exception
-    {
-        register();
-        table.dropWithGap(QueueEntry.refresh(QueueFixture.decorated(fixture.shards.get(0).key(0)), 0));
-        tick(INTERVAL);
-        assertThat(failed).containsExactly("1 writes of the table were dropped without being indexed");
-        table.dropWithGap(QueueEntry.refresh(QueueFixture.decorated(fixture.shards.get(0).key(0)), 0));
-        tick(2 * INTERVAL);
         assertThat(failed).hasSize(1);
-
-        table.truncate(table.truncating(), 1, TimeUnit.MINUTES, 1, 1);
+        assertThat(failed.get(0)).contains("failed and takes no entry any more").endsWith("broken");
         tick(3 * INTERVAL);
         assertThat(failed).hasSize(1);
-        table.dropWithGap(QueueEntry.refresh(QueueFixture.decorated(fixture.shards.get(0).key(0)), 0));
-        tick(4 * INTERVAL);
-        assertThat(failed).hasSize(2);
-        assertThat(failed.get(1)).startsWith("1 writes of the table were dropped");
     }
 
     @Test
