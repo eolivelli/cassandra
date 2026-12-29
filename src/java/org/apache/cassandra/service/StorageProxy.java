@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -384,6 +385,10 @@ public class StorageProxy implements StorageProxyMBean
             return new AtomicInteger(0);
         }
     };
+
+    // apart from hintsInProgress, whose load() gives a new counter to each call: counting there would make
+    // checkHintOverload refuse writes that it lets pass now
+    private static final ConcurrentMap<InetAddressAndPort, AtomicInteger> hintsToWrite = new ConcurrentHashMap<>();
 
     private static final DenylistMetrics denylistMetrics = new DenylistMetrics();
 
@@ -3504,7 +3509,10 @@ public class StorageProxy implements StorageProxyMBean
             {
                 StorageMetrics.totalHintsInProgress.dec(targets.size());
                 for (InetAddressAndPort target : targets.endpoints())
+                {
                     getHintsInProgressFor(target).decrementAndGet();
+                    hintsToWrite.get(target).decrementAndGet();
+                }
             }
         }
 
@@ -3547,6 +3555,15 @@ public class StorageProxy implements StorageProxyMBean
         {
             throw new AssertionError(e);
         }
+    }
+
+    /**
+     * @return whether a hint for the endpoint was submitted that {@link HintsService} does not have yet
+     */
+    public static boolean hasHintsToWrite(InetAddressAndPort endpoint)
+    {
+        AtomicInteger count = hintsToWrite.get(endpoint);
+        return count != null && count.get() > 0;
     }
 
     public static void submitHint(Mutation mutation, Replica target, AbstractWriteResponseHandler<IMutation> responseHandler)
@@ -3602,7 +3619,10 @@ public class StorageProxy implements StorageProxyMBean
     {
         StorageMetrics.totalHintsInProgress.inc(runnable.targets.size());
         for (Replica target : runnable.targets)
+        {
             getHintsInProgressFor(target.endpoint()).incrementAndGet();
+            hintsToWrite.computeIfAbsent(target.endpoint(), endpoint -> new AtomicInteger()).incrementAndGet();
+        }
         return (Future<Void>) Stage.MUTATION.submit(runnable);
     }
 

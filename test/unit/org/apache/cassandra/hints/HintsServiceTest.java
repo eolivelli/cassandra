@@ -52,6 +52,7 @@ import org.junit.Test;
 import com.codahale.metrics.Counter;
 import com.datastax.driver.core.utils.MoreFutures;
 import org.apache.cassandra.SchemaLoader;
+import org.apache.cassandra.concurrent.Stage;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.db.DecoratedKey;
@@ -622,10 +623,6 @@ public class HintsServiceTest
         assertFalse(HintsService.instance.dispatcherExecutor().isTransferring());
     }
 
-    /**
-     * Registers a member of the cluster hints can be written for: a host the endpoint provider resolves, unlike
-     * a random host id, which is a host that left. Whether it is alive is up to the liveness predicate.
-     */
     /** A hint counts wherever it is, until it is delivered. */
     @Test
     public void testHeldHints() throws Exception
@@ -659,6 +656,55 @@ public class HintsServiceTest
         assertHeld(HeldHints.NONE, host);
     }
 
+    /** The mutation stage, which writes the hints, can be behind. */
+    @Test
+    public void testHeldHintsThatAreSubmitted() throws Exception
+    {
+        UUID host = addMember("127.0.0.2");
+        UUID other = addMember("127.0.0.3");
+        HintsService.instance.pauseDispatch();
+        CountDownLatch release = new CountDownLatch(1);
+        int threads = Stage.MUTATION.getMaximumPoolSize();
+        try
+        {
+            for (int i = 0; i < threads; i++)
+                Stage.MUTATION.execute(() -> Uninterruptibles.awaitUninterruptibly(release));
+            assertHeld(HeldHints.NONE, host);
+            Mutation mutation = new RowUpdateBuilder(metadata, 0, "key").clustering("column0").add("val", "value").build();
+            StorageProxy.submitHint(mutation, ReplicaUtils.full(members.get(0)), null);
+            assertHeld(HeldHints.PAUSED, host);
+            assertHeld(HeldHints.NONE, other);
+        }
+        finally
+        {
+            release.countDown();
+        }
+        Awaitility.await().atMost(30, TimeUnit.SECONDS)
+                  .until(() -> !StorageProxy.hasHintsToWrite(members.get(0)));
+        assertHeld(HeldHints.PAUSED, host);
+        HintsService.instance.deleteAllHints();
+    }
+
+    /** What a transfer has taken from the store to send it to another node is not delivered yet. */
+    @Test
+    public void testHeldHintsDuringATransfer() throws Exception
+    {
+        UUID target = StorageService.instance.getLocalHostUUID();
+        UUID host = addMember("127.0.0.2");
+        HintsService service = HintsService.instance;
+        service.pauseDispatch();
+        HintsStore store = writeAndFlushHints(host, 1);
+        AtomicReference<HeldHints> whileSent = new AtomicReference<>();
+        MockMessagingService.when(verb(HINT_REQ)).respond((message, to) -> {
+            assertFalse(store.hasFiles());
+            whileSent.set(service.heldHints(host).syncUninterruptibly().getNow());
+            return Message.internalResponse(HINT_RSP, NoPayload.noPayload);
+        });
+        service.transferHints(() -> target).get(30, TimeUnit.SECONDS);
+        assertEquals(HeldHints.TO_DELIVER, whileSent.get());
+        assertHeld(HeldHints.NONE, host);
+    }
+
     /** Each write of its ranges can leave a hint until this node sees it up. */
     @Test
     public void testHeldHintsOfANodeThatIsDown() throws Exception
@@ -675,6 +721,10 @@ public class HintsServiceTest
         assertEquals(expected, HintsService.instance.heldHints(hostId).get(30, TimeUnit.SECONDS));
     }
 
+    /**
+     * Registers a member of the cluster hints can be written for: a host the endpoint provider resolves, unlike
+     * a random host id, which is a host that left. Whether it is alive is up to the liveness predicate.
+     */
     private UUID addMember(String address) throws UnknownHostException
     {
         InetAddressAndPort endpoint = InetAddressAndPort.getByName(address);

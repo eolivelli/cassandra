@@ -76,7 +76,7 @@ public final class HintsService implements HintsServiceMBean
 
     public static final String MBEAN_NAME = "org.apache.cassandra.hints:type=HintsService";
 
-    /** What this node will send to another one. */
+    /** What this node will send to another one. Nodes send each other the ordinals: add new ones at the end. */
     public enum HeldHints
     {
         /** Nothing: all the hints written for the node were delivered, deleted, or are of corrupted files. */
@@ -308,9 +308,9 @@ public final class HintsService implements HintsServiceMBean
     }
 
     /**
-     * Tells what this node will send to another one, wherever the hints are: in a buffer, in a file, or on their way.
-     * Hints that have expired count until they are sent or deleted. The answer waits for the flushes that were asked
-     * for before, and reads no file.
+     * Tells what this node will send to another one, wherever the hints are: submitted to the mutation stage,
+     * in a buffer, in a file, or on their way. Hints that have expired count until they are sent or deleted. The answer
+     * waits for the flushes that were asked for before, and reads no file.
      *
      * @param hostId host id of the other node
      * @throws java.util.concurrent.RejectedExecutionException once the service is shut down
@@ -319,8 +319,12 @@ public final class HintsService implements HintsServiceMBean
     {
         // hints go from the buffers to the files on this thread only: each is seen in one of them
         return writeExecutor.submit(() -> {
+            InetAddressAndPort endpoint = HintsEndpointProvider.instance.endpointForHost(hostId);
+            // first: once a submitted hint does not count any more, it is in a buffer
+            boolean isSubmitted = endpoint != null && StorageProxy.hasHintsToWrite(endpoint);
             HintsStore store = catalog.getNullable(hostId);
-            boolean isHeld = !isAlive.test(hostId)
+            boolean isHeld = isSubmitted
+                             || !isAlive.test(hostId)
                              || bufferPool.canHoldHints(hostId)
                              || store != null && (store.isWriting() || dispatchExecutor.hasHints(store));
             if (!isHeld)
