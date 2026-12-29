@@ -21,8 +21,11 @@ package org.apache.cassandra.hints;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongConsumer;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -58,6 +61,22 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
 
     private static final Logger logger = LoggerFactory.getLogger(HintVerbHandler.class);
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.SECONDS);
+    private static final List<LongConsumer> listeners = new CopyOnWriteArrayList<>();
+
+    /**
+     * @param listener gets the creation time, in milliseconds since the epoch, of each hint that this node is a replica
+     * for, before the hint is applied
+     */
+    public static void addListener(LongConsumer listener)
+    {
+        listeners.add(listener);
+    }
+
+    @VisibleForTesting
+    static void removeListener(LongConsumer listener)
+    {
+        listeners.remove(listener);
+    }
 
     @Override
     public void doVerb(Message<HintMessage> message)
@@ -144,6 +163,8 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
             // coordinated from and so may well be another datacenter; Mutation.without preserves it across
             // the truncation filtering Hint.applyFuture does.
             hint.mutation.withOrigin(WriteOrigin.fromMessage(message));
+            for (LongConsumer listener : listeners)
+                listener.accept(hint.creationTime);
             hint.applyFuture().addCallback(o -> respond(message), e -> logger.debug("Failed to apply hint", e));
         }
     }
