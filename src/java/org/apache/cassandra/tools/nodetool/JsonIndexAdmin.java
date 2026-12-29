@@ -110,6 +110,35 @@ public abstract class JsonIndexAdmin extends NodeToolCmd
         }
     }
 
+    @Command(name = "disable_reads", description = "Refuse the index queries on this node and end those that run: " +
+                                                   "other replicas answer them. The writes are still indexed")
+    public static class DisableReadsCmd extends JsonIndexAdmin
+    {
+        @Arguments(usage = "[<keyspace>.<table>]", description = "The table, all of them by default")
+        private List<String> args = new ArrayList<>();
+
+        @Override
+        void execute(JsonIndexOperationsMBean node, PrintStream out)
+        {
+            for (String line : node.disableReads(oneAtMost(args, "disable_reads takes one table at most")))
+                out.println(line);
+        }
+    }
+
+    @Command(name = "enable_reads", description = "Answer the index queries on this node again")
+    public static class EnableReadsCmd extends JsonIndexAdmin
+    {
+        @Arguments(usage = "[<keyspace>.<table>]", description = "The table, all of them by default")
+        private List<String> args = new ArrayList<>();
+
+        @Override
+        void execute(JsonIndexOperationsMBean node, PrintStream out)
+        {
+            for (String line : node.enableReads(oneAtMost(args, "enable_reads takes one table at most")))
+                out.println(line);
+        }
+    }
+
     /** @return the only argument, null when there is none */
     private static String oneAtMost(List<String> args, String message)
     {

@@ -105,4 +105,26 @@ public class JsonIndexAdminTest extends TestBaseImpl
         assertThat(run(1, "get", "max_in_values")).containsPattern("max_in_values +5 +yaml +5");
         assertThat(query(1)).hasNumberOfRows(1);
     }
+
+    @Test
+    public void testAnotherReplicaAnswersForANodeWhoseReadsAreDisabled() throws Throwable
+    {
+        assertThat(run(1, "disable_reads", TABLE)).contains(TABLE + ": reads disabled");
+        assertThat(run(1, "status", TABLE)).containsPattern("queryable +: false").contains("disable_reads");
+        assertThat(run(2, "status", TABLE)).containsPattern("queryable +: true");
+        assertThat(query(1)).hasNumberOfRows(1);
+        // it survives a restart
+        cluster.get(1).shutdown().get(1, TimeUnit.MINUTES);
+        cluster.get(1).startup();
+        assertThat(run(1, "status", TABLE)).containsPattern("queryable +: false").contains("disable_reads");
+        awaitRow(1);
+
+        run(2, "disable_reads");
+        assertThatThrownBy(() -> query(2)).hasStackTraceContaining("NOT_AVAILABLE");
+        assertThatThrownBy(() -> query(1)).hasStackTraceContaining("NOT_AVAILABLE");
+        run(2, "enable_reads");
+        run(1, "enable_reads", TABLE);
+        awaitRow(1);
+        awaitRow(2);
+    }
 }

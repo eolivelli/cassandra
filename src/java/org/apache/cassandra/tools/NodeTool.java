@@ -313,7 +313,9 @@ public class NodeTool
                .withDefaultCommand(JsonIndexAdmin.StatusCmd.class)
                .withCommand(JsonIndexAdmin.StatusCmd.class)
                .withCommand(JsonIndexAdmin.GetCmd.class)
-               .withCommand(JsonIndexAdmin.SetCmd.class);
+               .withCommand(JsonIndexAdmin.SetCmd.class)
+               .withCommand(JsonIndexAdmin.DisableReadsCmd.class)
+               .withCommand(JsonIndexAdmin.EnableReadsCmd.class);
 
         return builder;
     }

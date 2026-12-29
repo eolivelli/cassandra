@@ -102,6 +102,10 @@ public class JsonIndexAdminTest extends CQLTester
         assertRefused("set takes a setting and a value", "set", "max_in_values", "1", "--reset");
         assertRefused("get takes one setting at most", "get", "max_in_values", "build_share");
         assertRefused("status takes one table at most", "status", "a.b", "c.d");
+        assertRefused("disable_reads takes one table at most", "disable_reads", "a.b", "c.d");
+        assertRefused("enable_reads takes one table at most", "enable_reads", "a.b", "c.d");
+        assertRefused("There is no table none.none", "disable_reads", "none.none");
+        assertRefused("There is no table none.none", "enable_reads", "none.none");
         assertRefused("There is no setting json_index.none", "set", "none", "1");
         assertRefused("There is no setting json_index.none", "get", "none");
         assertRefused("json_index.queue_space is read at the start of the node", "set", "queue_space", "1GiB");
@@ -111,7 +115,7 @@ public class JsonIndexAdminTest extends CQLTester
     }
 
     @Test
-    public void testStatus() throws Throwable
+    public void testStatusAndReads() throws Throwable
     {
         StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
         boolean allowCreate = options().allow_create;
@@ -125,6 +129,13 @@ public class JsonIndexAdminTest extends CQLTester
             Awaitility.await().atMost(1, TimeUnit.MINUTES).untilAsserted(
                 () -> assertThat(run("status", KEYSPACE + '.' + currentTable()))
                       .containsPattern("index_name +: docs").containsPattern("state +: built"));
+            String table = KEYSPACE + '.' + currentTable();
+            assertThat(run("disable_reads", table)).isEqualToIgnoringNewLines(table + ": reads disabled");
+            assertThat(run("status", table)).containsPattern("queryable +: false");
+            assertThat(run("disable_reads")).contains(table + ": reads disabled");
+            assertThat(run("enable_reads", table)).isEqualToIgnoringNewLines(table + ": reads enabled");
+            assertThat(run("enable_reads")).contains(table + ": reads enabled");
+            assertThat(run("status", table)).containsPattern("queryable +: true");
             // without a command
             assertThat(run()).containsPattern("table_name +: " + currentTable());
         }
