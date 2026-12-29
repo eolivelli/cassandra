@@ -26,6 +26,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IMessageFilters;
+import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.net.Verb;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
@@ -34,6 +35,7 @@ import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
 import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Counts and sorts, which search one replica of each range, while a node that was down waits for its hints.
@@ -102,6 +104,19 @@ public class JsonIndexReturningNodeTest extends ReturningNodeTestBase
                              "down, until its hints are delivered";
             assertAnswer(cluster, 2, COUNT, ONE, List.of(warning), row(100L));
 
+            // the wait goes on while the reads are disabled, and they are refused for that
+            String reason = reason(cluster, 2);
+            String since = reason.substring(0, reason.indexOf(": sorts and counts"));
+            assertThat(since).startsWith(AWAITS_HINTS);
+            assertThat(jsonIndex(cluster, 2, "status")).contains(since);
+            jsonIndex(cluster, 2, "disable_reads");
+            assertThatThrownBy(() -> cluster.coordinator(2).execute(COUNT, ONE))
+            .hasStackTraceContaining("INDEX_BUILD_IN_PROGRESS");
+            assertThat(reason(cluster, 2)).startsWith("reads disabled by an operator since ");
+            jsonIndex(cluster, 2, "enable_reads");
+            assertThat(reason(cluster, 2)).startsWith(since);
+            assertAnswer(cluster, 2, COUNT, ONE, List.of(warning), row(100L));
+
             cluster.get(2).runOnInstance(JsonIndexReturningNodeTest::searchReturningNodes);
             assertAnswer(cluster, 2, COUNT, ONE, row(100L));
             assertThat(reason(cluster, 2)).isNull();
@@ -138,6 +153,13 @@ public class JsonIndexReturningNodeTest extends ReturningNodeTestBase
             for (int i = 0; i < 5; i++)
                 assertAnswer(cluster, 3, COUNT, QUORUM, row(150L));
         }
+    }
+
+    private static String jsonIndex(Cluster cluster, int node, String command)
+    {
+        NodeToolResult result = cluster.get(node).nodetoolResult("json_index", command, TABLE);
+        result.asserts().success();
+        return result.getStdout();
     }
 
     private static void searchReturningNodes()
