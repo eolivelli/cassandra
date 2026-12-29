@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 
 import org.slf4j.Logger;
@@ -43,8 +44,10 @@ import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
 import org.apache.cassandra.utils.concurrent.Future;
+import org.apache.cassandra.utils.concurrent.FutureCombiner;
 import org.apache.cassandra.utils.concurrent.Refs;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -52,12 +55,13 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 /**
  * Builds, while the node runs, the rows of the writes that the shards of a table dropped. The reads refuse the slice of
  * such a shard from the first dropped write on. The rows are in the sstables of the flushes of their memtables, which
- * the journal has as pending for the slice: once the shard is under {@code admission_high_mark}, those are built for it
- * alone, and the slice is served again when nothing of it is pending and the shard has no gap for a memtable that is
- * not flushed. A write dropped meanwhile keeps the slice refused, and its sstable is built next.
+ * the journal has as pending for the slice: once the shard {@linkplain ShardQueue#takesBuild takes} what a build reads,
+ * as until then the build would hold the only one that the table runs, those are built for it alone, and the slice is
+ * served again when nothing of it is pending and the shard has no gap for a memtable that is not flushed. A write
+ * dropped meanwhile keeps the slice refused, and its sstable is built next.
  * <p>
  * The rows of the memtable that takes the writes are in no sstable yet: a flush of it is asked for when a shard that
- * is under the mark lacks some, once per {@code gap_flush_min_interval} at most.
+ * is under {@code admission_high_mark} lacks some, once per {@code gap_flush_min_interval} at most.
  * <p>
  * The sstables of a flush that did not wait for a healthy shard are for its own commit (see {@link FlushRecords}), and
  * are built here only when that commit can no longer come.
@@ -71,6 +75,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 final class GapBuilds
 {
     private static final Logger logger = LoggerFactory.getLogger(GapBuilds.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
 
     private static final long CHECK_MILLIS = 1000;
 
@@ -114,10 +119,13 @@ final class GapBuilds
         final long sinceNanos = nanoTime();
         /** The {@link ShardQueue#builtEntries} then. */
         final long builtEntries;
+        /** The {@link ShardQueue#startedTruncates} then: others empty the shard, for a truncate or a rebuild. */
+        final long truncates;
 
-        Refused(long builtEntries)
+        Refused(ShardQueue queue)
         {
-            this.builtEntries = builtEntries;
+            this.builtEntries = queue.builtEntries();
+            this.truncates = queue.startedTruncates();
         }
     }
 
@@ -125,11 +133,14 @@ final class GapBuilds
     private static final class Rebuild
     {
         final Future<?> build;
-        /** That of the memtable when it started: the build flushes it and those before. */
-        final long epoch;
+        /**
+         * That of the memtable when the build started, which flushes it and those before; {@link Long#MAX_VALUE} until
+         * then.
+         */
+        final AtomicLong epoch;
         final AsyncPromise<Void> served = new AsyncPromise<>();
 
-        Rebuild(Future<?> build, long epoch)
+        Rebuild(Future<?> build, AtomicLong epoch)
         {
             this.build = build;
             this.epoch = epoch;
@@ -175,7 +186,7 @@ final class GapBuilds
         catch (Throwable t)
         {
             // looked at again
-            logger.error("The writes that the JSON index of {} dropped are not built now", table.metadata(), t);
+            noSpamLogger.error("The writes that the JSON index of {} dropped are not built now", table.metadata(), t);
         }
         finally
         {
@@ -195,9 +206,10 @@ final class GapBuilds
         flush();
         for (ShardQueue queue : queues.queues())
         {
-            if (queue.missesWrites() && !refused.containsKey(queue))
+            Refused known = refused.get(queue);
+            if (queue.missesWrites() && (known == null || known.truncates != queue.startedTruncates()))
             {
-                refused.put(queue, new Refused(queue.builtEntries()));
+                refused.put(queue, new Refused(queue));
                 logger.warn("The JSON index of {} refuses the queries of the slice {} until its rows are built again: " +
                             "{}", table.metadata(), queue.slice(), queues.losses(List.of(queue)));
             }
@@ -207,7 +219,7 @@ final class GapBuilds
                                || sstables.hasNoGap(slice) && queue.endMisses(() -> sstables.hasNoGap(slice));
             isAnyLeft |= !isServed && !queue.hasFailed();
             Refused since = isServed ? refused.remove(queue) : null;
-            if (since != null)
+            if (since != null && since.truncates == queue.startedTruncates())
                 logger.info("The JSON index of {} serves the queries of the slice {} again, after {} ms: {} rows " +
                             "were built", table.metadata(), slice,
                             TimeUnit.NANOSECONDS.toMillis(nanoTime() - since.sinceNanos),
@@ -220,7 +232,7 @@ final class GapBuilds
     }
 
     /**
-     * Asks for the builds of the sstables that shards lack, one at a time for a shard.
+     * Asks for the builds of the sstables that shards lack and take now, one at a time for a shard.
      *
      * @return whether some are left
      */
@@ -249,8 +261,7 @@ final class GapBuilds
             if (shards.isEmpty())
                 continue;
             isAnyLeft = true;
-            int highMark = DatabaseDescriptor.getRawConfig().json_index.admission_high_mark;
-            shards.removeIf(queue -> queue.reportedPressure() >= highMark);
+            shards.removeIf(queue -> !queue.takesBuild());
             if (!shards.isEmpty() && !held.contains(sstable))
                 build(gap.getKey(), shards, started);
         }
@@ -330,17 +341,24 @@ final class GapBuilds
     }
 
     /**
-     * @param build of the whole table, asked for by the user
-     * @param epoch the {@link #currentEpoch} before
-     * @return completed once the build has ended and the shards miss no write, or failed when they drop writes of the
-     * memtables that the build does not flush, which are built later, or miss some that no build finds
+     * Builds the whole table, as asked by the user.
+     *
+     * @param awaited see {@link TableBuilds#rebuild}
+     * @return completed once the build has ended and the shards miss no write, or failed when the build fails, when
+     * they drop writes of memtables that it does not flush, which are built later, or when they miss some that no build
+     * finds
      */
-    synchronized Future<Void> served(Future<?> build, long epoch)
+    Future<?> rebuild(boolean awaited)
     {
+        AtomicLong epoch = new AtomicLong(Long.MAX_VALUE);
+        Future<?> build = builds.rebuild(awaited, () -> epoch.set(currentEpoch()));
         Rebuild rebuild = new Rebuild(build, epoch);
-        rebuilds.add(rebuild);
-        look();
-        return rebuild.served;
+        synchronized (this)
+        {
+            rebuilds.add(rebuild);
+            look();
+        }
+        return FutureCombiner.allOf(List.of(build, rebuild.served));
     }
 
     /** @return the epoch of the memtable that takes the writes now */
@@ -364,7 +382,7 @@ final class GapBuilds
             String losses = queues.losses();
             boolean isStuck = isBuilt && (queues.hasFailedShard() || builds.progress().isStopped() || needsRebuild());
             for (ShardQueue queue : queues.queues())
-                isStuck |= queue.hasGapAbove(rebuild.epoch);
+                isStuck |= queue.hasGapAbove(rebuild.epoch.get());
             if (losses != null && isStuck && !(isBuilt && !rebuild.build.isSuccess()))
                 ended.put(rebuild, losses);
             else if (isBuilt && (losses == null || !rebuild.build.isSuccess()))
@@ -407,7 +425,9 @@ final class GapBuilds
             return null;
         return losses + ". The queries of " + slices() + " token slices are refused until " +
                (needsRebuild() ? "nodetool rebuild_index: the rows of some can only be built from the whole table"
-                               : "their rows are built again, which starts by itself");
+                               : "their rows are built again, which starts by itself once their memtable is " +
+                                 "flushed and the pressure of their shard is under " +
+                                 ShardQueue.MAX_BUILD_PRESSURE + '%');
     }
 
     /** @return whether a shard misses writes that only a build into empty shards ends */

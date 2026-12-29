@@ -134,6 +134,18 @@ public final class TableBuilds implements AutoCloseable
         }
     }
 
+    /** A request of the user, completed when its build ends. */
+    private static final class Rebuild extends AsyncPromise<Void>
+    {
+        /** Told when that build starts, before it flushes the table. */
+        final Runnable started;
+
+        Rebuild(Runnable started)
+        {
+            this.started = started;
+        }
+    }
+
     private static final Logger logger = LoggerFactory.getLogger(TableBuilds.class);
 
     /** How often a scan that waits looks whether it is stopped. */
@@ -173,7 +185,7 @@ public final class TableBuilds implements AutoCloseable
     /** Whether the next build is one that the user asked for, or its retry. Guarded by this. */
     private boolean forUser;
     /** The requests of a rebuild that no build has taken. Guarded by this. */
-    private List<AsyncPromise<Void>> rebuilds = new ArrayList<>();
+    private List<Rebuild> rebuilds = new ArrayList<>();
     /** The last build started, until it ends. Guarded by this. */
     @Nullable
     private Build running;
@@ -310,15 +322,16 @@ public final class TableBuilds implements AutoCloseable
      * fails or is stopped: it only adds rows to the shards.
      *
      * @param awaited whether the shards miss rows that this does not know of
+     * @param started told when that build starts, before it flushes the table; not when it ends without a start
      * @return completed when that build ends, or with the failure or the stop of a build that ends first; one that
      * failed is tried again
      */
-    public synchronized Future<?> rebuild(boolean awaited)
+    public synchronized Future<?> rebuild(boolean awaited, Runnable started)
     {
         if (closed)
             return ImmediateFuture.failure(new IllegalStateException("The index of " + table.metadata() +
                                                                      " is closed"));
-        AsyncPromise<Void> rebuild = new AsyncPromise<>();
+        Rebuild rebuild = new Rebuild(started);
         rebuilds.add(rebuild);
         forUser = true;
         this.awaited |= awaited;
@@ -444,12 +457,18 @@ public final class TableBuilds implements AutoCloseable
         return LongMath.saturatedMultiply((long) settings.build_threads, settings.build_window_bytes);
     }
 
-    /** Guarded by this. */
+    /**
+     * Guarded by this.
+     *
+     * @return the bytes of the sstables to build for every shard: the others are kept however large they are
+     */
     private long referencedBytes()
     {
         long bytes = 0;
         for (Added sstables : added)
         {
+            if (sstables.shards != null)
+                continue;
             for (SSTableReader sstable : sstables.references)
                 bytes += sstable.onDiskLength();
         }
@@ -534,9 +553,9 @@ public final class TableBuilds implements AutoCloseable
             running.cancelled = true;
     }
 
-    private static void end(List<AsyncPromise<Void>> rebuilds, @Nullable Throwable failure)
+    private static void end(List<Rebuild> rebuilds, @Nullable Throwable failure)
     {
-        for (AsyncPromise<Void> rebuild : rebuilds)
+        for (Rebuild rebuild : rebuilds)
         {
             if (failure == null)
                 rebuild.trySuccess(null);
@@ -548,7 +567,7 @@ public final class TableBuilds implements AutoCloseable
     private void ended(Build build)
     {
         Throwable outcome = null;
-        List<AsyncPromise<Void>> asked = build.rebuilds;
+        List<Rebuild> asked = build.rebuilds;
         synchronized (this)
         {
             running = null;
@@ -607,9 +626,9 @@ public final class TableBuilds implements AutoCloseable
      *
      * @return the requests of a rebuild, with those that no build has taken, which none will take soon
      */
-    private List<AsyncPromise<Void>> withThoseThatWait(List<AsyncPromise<Void>> asked)
+    private List<Rebuild> withThoseThatWait(List<Rebuild> asked)
     {
-        List<AsyncPromise<Void>> all = new ArrayList<>(asked);
+        List<Rebuild> all = new ArrayList<>(asked);
         all.addAll(rebuilds);
         rebuilds = new ArrayList<>();
         return all;
@@ -702,7 +721,7 @@ public final class TableBuilds implements AutoCloseable
         private final List<Added> added;
         /** Whether the user asked for it, or for the one that failed before it. */
         private final boolean forUser;
-        private final List<AsyncPromise<Void>> rebuilds;
+        private final List<Rebuild> rebuilds;
         private final long started = nanoTime();
         /** The rows queued by the scans. */
         private final LongAdder rows = new LongAdder();
@@ -729,7 +748,7 @@ public final class TableBuilds implements AutoCloseable
               boolean awaited,
               List<Added> added,
               boolean forUser,
-              List<AsyncPromise<Void>> rebuilds)
+              List<Rebuild> rebuilds)
         {
             this.whole = whole;
             this.asked = asked;
@@ -780,6 +799,8 @@ public final class TableBuilds implements AutoCloseable
             }
             try
             {
+                for (Rebuild rebuild : rebuilds)
+                    rebuild.started.run();
                 if ((whole || !slices.isEmpty()) && !cancelled)
                     flush();
                 begun = records.begin();

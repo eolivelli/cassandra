@@ -60,9 +60,6 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  */
 public final class TableQueues implements AutoCloseable
 {
-    /** The pressure of a shard, in percent, from which a build waits: under the one that closes admission. */
-    private static final int MAX_BUILD_PRESSURE = 50;
-
     private final String table;
     private final IndexerPool pool;
     private final QueueSpace.Share writes;
@@ -531,8 +528,7 @@ public final class TableQueues implements AutoCloseable
 
     /**
      * Queues what a build read from an sstable, or a key whose row it has read again, in the build lane of the shard.
-     * Waits for room in the space of the builds, and until the shard may take entries of a build and is under {@link
-     * #MAX_BUILD_PRESSURE}, so that a build alone makes the shard drop no write.
+     * Waits for room in the space of the builds, and until the shard {@linkplain ShardQueue#takesBuild takes} it.
      *
      * @param queue of the shard of the key
      * @param entry without an epoch
@@ -544,8 +540,7 @@ public final class TableQueues implements AutoCloseable
     public boolean enqueueBuild(ShardQueue queue, QueueEntry entry, long truncates, BooleanSupplier stop)
     throws InterruptedException
     {
-        if (!builds.reserve(entry.bytes(),
-                            () -> queue.mayBuild() && queue.pressure().percent() < MAX_BUILD_PRESSURE, stop))
+        if (!builds.reserve(entry.bytes(), queue::takesBuild, stop))
             return false;
         entry.charge = builds;
         if (queue.placeBuild(entry, truncates))

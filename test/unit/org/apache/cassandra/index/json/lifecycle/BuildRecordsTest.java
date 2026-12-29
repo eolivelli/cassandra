@@ -283,7 +283,7 @@ public class BuildRecordsTest extends CQLTester
         assertThat(table.getLiveSSTables()).doesNotContain(sstable);
         assertThat(records.pending()).extracting(PendingEntry::source).containsExactly(sstable.descriptor.id);
 
-        shards.builds().rebuild(false).get(1, TimeUnit.MINUTES);
+        shards.builds().rebuild(false, () -> {}).get(1, TimeUnit.MINUTES);
         assertThat(records.pending()).isEmpty();
         assertThat(records.referenced()).isEmpty();
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> sstable.selfRef().globalCount() == 0);
@@ -314,7 +314,7 @@ public class BuildRecordsTest extends CQLTester
         TimeUUID drop = TimeUUID.Generator.nextTimeUUID();
         records.committing(drop, OperationType.REMOVE_UNREADEABLE, null, List.of(sstable), List.of());
         records.aborted(drop);
-        shards.builds().rebuild(false).get(1, TimeUnit.MINUTES);
+        shards.builds().rebuild(false, () -> {}).get(1, TimeUnit.MINUTES);
         records.tableIsEmpty(records.look());
         assertThat(records.pending()).hasSize(1);
         assertThat(records.pending().get(0).mode().is(PendingEntry.Mode.CHECKED)).isTrue();

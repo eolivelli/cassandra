@@ -1517,7 +1517,7 @@ public class LiveShardsFailureTest extends CQLTester
         try (Fault record = FaultPoints.fail(RECORD_RANGE_BUILT, () -> new IllegalStateException("no record")))
         {
             // the build alone: a rebuild of the user looks at the changes again
-            index.lifecycle().shards().builds().rebuild(false).get(1, TimeUnit.MINUTES);
+            index.lifecycle().shards().builds().rebuild(false, () -> {}).get(1, TimeUnit.MINUTES);
             assertThat(record.hits()).isPositive();
         }
         assertThat(index.lifecycle().shards().pending()).isEmpty();

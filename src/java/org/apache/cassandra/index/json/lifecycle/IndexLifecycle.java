@@ -923,12 +923,10 @@ public final class IndexLifecycle
         boolean missesRows = isEmptied || !awaited.isEmpty();
         awaited.clear();
         open.pathIndexes().retry();
-        long epoch = open.gapBuilds().currentEpoch();
-        Future<?> rebuild = open.builds().rebuild(missesRows);
+        Future<?> rebuild = open.gapBuilds().rebuild(missesRows);
         reportCoverage();
         // no build reads a row for the documents of the writes that the table has lost
-        return FutureCombiner.allOf(List.of(rebuild, open.refreshPlaceholders(),
-                                            open.gapBuilds().served(rebuild, epoch)));
+        return FutureCombiner.allOf(List.of(rebuild, open.refreshPlaceholders()));
     }
 
     private Future<?> rebuildPathIndexes()
@@ -946,7 +944,8 @@ public final class IndexLifecycle
     }
 
     /** As {@link #shardsFailed}, for the open shards: others may have been open when the failure was read. */
-    private synchronized void shardsToldFailed(String reason)
+    @VisibleForTesting
+    synchronized void shardsToldFailed(String reason)
     {
         LiveShards open = shards;
         String failure = open == null ? reason : open.queues().failure();

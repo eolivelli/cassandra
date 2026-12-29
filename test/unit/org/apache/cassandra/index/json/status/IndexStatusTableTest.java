@@ -50,6 +50,8 @@ import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
 import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableQueues;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -312,6 +314,50 @@ public class IndexStatusTableTest extends CQLTester
             assertThat(row("docs").getInt(ranges)).isZero();
             assertThat(reason("docs")).isNull();
         }
+    }
+
+    /** A shard dropped writes: the index stays built, and the reason says whether the node builds them by itself. */
+    @Test
+    public void testSliceThatIsRefused() throws Throwable
+    {
+        createRows();
+        createDocumentIndex();
+        awaitState("docs", "built");
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        table.disableAutoCompaction();
+        TableQueues queues = ((JsonIndex) table.indexManager.getIndexByName("docs")).lifecycle().shards().queues();
+        ShardQueue queue = queues.queues().get(0);
+        // nothing is flushed nor built
+        queue.setPressureFloor(DatabaseDescriptor.getRawConfig().json_index.admission_high_mark);
+        long window = DatabaseDescriptor.getRawConfig().json_index.build_window_bytes;
+        try
+        {
+            queue.gap(queues.epochOf(table.getCurrentMemtable()));
+            for (int k = 0; k < 300; k++)
+                execute("INSERT INTO %s (k, doc) VALUES (?, '{\"a\":1}')", k);
+            assertState("docs", "built", true);
+            assertThat(reason("docs")).contains("writes of the table were dropped without being indexed")
+                                      .contains("The queries of 1 token slices are refused")
+                                      .contains("starts by itself").doesNotContain("rebuild_index");
+
+            // the sstable is too large to be kept for its build
+            DatabaseDescriptor.getRawConfig().json_index.build_window_bytes = 1;
+            flush();
+            // the system tables of the test are those of its own mode
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            compact();
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            assertState("docs", "built", true);
+            assertThat(reason("docs")).contains("nodetool rebuild_index").doesNotContain("starts by itself");
+        }
+        finally
+        {
+            DatabaseDescriptor.getRawConfig().json_index.build_window_bytes = window;
+            queue.setPressureFloor(0);
+        }
+        rebuild("docs");
+        assertState("docs", "built", true);
+        assertThat(reason("docs")).isNull();
     }
 
     private String reason(String index) throws Exception

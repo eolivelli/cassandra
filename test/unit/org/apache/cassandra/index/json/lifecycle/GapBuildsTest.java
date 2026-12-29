@@ -17,17 +17,23 @@
 package org.apache.cassandra.index.json.lifecycle;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.slf4j.LoggerFactory;
 
 import org.awaitility.Awaitility;
 
@@ -49,6 +55,7 @@ import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.fault.FaultPoints;
 import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.index.json.write.TableQueuesAccess;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -91,6 +98,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                                             ".gaps" + FaultPointRule.COMPILE,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     GapBuildsTest.CHOSEN + "\")"),
+                   @BMRule(name = "the second look before a slice is served again",
+                           targetClass = "org.apache.cassandra.index.json.lifecycle.GapBuilds",
+                           targetMethod = "buildAndServe",
+                           targetLocation = "AT INVOKE org.apache.cassandra.index.json.write.ShardQueue.endMisses" +
+                                            FaultPointRule.COMPILE,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    GapBuildsTest.SECOND_LOOK + "\")"),
+                   @BMRule(name = "a sync of a journal",
+                           targetClass = "org.apache.cassandra.index.json.journal.JournalCopy",
+                           targetMethod = "sync",
+                           targetLocation = "AT INVOKE force" + FaultPointRule.COMPILE,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    GapBuildsTest.SYNC_JOURNAL + "\")"),
                    @BMRule(name = "writes that wait for memtable space",
                            targetClass = "org.apache.cassandra.utils.memory.MemtablePool",
                            targetMethod = "hasBlockedWrites",
@@ -108,6 +128,8 @@ public class GapBuildsTest extends CQLTester
     static final String APPLY = "apply of a batch";
     static final String END_FLUSH = "end of a flush";
     static final String CHOSEN = "sstables chosen";
+    static final String SECOND_LOOK = "second look";
+    static final String SYNC_JOURNAL = "sync of a journal";
     private static final int ROWS = 300;
     /** Of the keys that only a test writes. */
     private static final int NEW = 10_000;
@@ -183,9 +205,20 @@ public class GapBuildsTest extends CQLTester
 
     private void assertNoFlush(long flushes)
     {
+        assertFlushesStay(flushes);
+        assertRefused();
+    }
+
+    private void assertFlushesStay(long flushes)
+    {
         Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES)
                   .until(() -> shards.gapFlushes() == flushes);
-        assertRefused();
+    }
+
+    private void refresh(int key, long epoch)
+    {
+        TableQueuesAccess.refresh(shards.queues(), getCurrentColumnFamilyStore()
+                                                   .decorateKey(Int32Type.instance.decompose(key)), epoch);
     }
 
     private void awaitApplied()
@@ -194,10 +227,50 @@ public class GapBuildsTest extends CQLTester
                   .until(() -> shards.queues().queues().stream().allMatch(queue -> queue.pending() == 0));
     }
 
+    /** While a batch of the build is held: it could end before it looks whether it is stopped. */
+    private void stopBuild()
+    {
+        CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().progress().isStopped());
+    }
+
     private void refreshShards() throws IOException
     {
         for (ShardQueue queue : shards.queues().queues())
             queue.shard().engine().refresh();
+    }
+
+    private Future<?> later(String name, Runnable action)
+    {
+        FutureTask<?> task = new FutureTask<>(action, null);
+        new Thread(task, name).start();
+        return task;
+    }
+
+    /** @return the lines of the log that say that a slice is served again, while the action runs */
+    private static long servedAgain(ThrowingRunnable action) throws Throwable
+    {
+        Logger logger = (Logger) LoggerFactory.getLogger(GapBuilds.class);
+        ListAppender<ILoggingEvent> log = new ListAppender<>();
+        log.start();
+        logger.addAppender(log);
+        try
+        {
+            action.run();
+            // the check that finds the slice served may come after a read does
+            Awaitility.await().pollDelay(2, TimeUnit.SECONDS).until(() -> true);
+        }
+        finally
+        {
+            logger.detachAppender(log);
+        }
+        return List.copyOf(log.list).stream()
+                   .filter(line -> line.getFormattedMessage().contains("serves the queries of the slice")).count();
+    }
+
+    private interface ThrowingRunnable
+    {
+        void run() throws Throwable;
     }
 
     private void write(int key, int value) throws Throwable
@@ -297,8 +370,10 @@ public class GapBuildsTest extends CQLTester
         // no build finds them before
         Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES)
                   .until(() -> !shards.unbuilt().notIndexed().equals(TokenIntervals.NONE));
-        flush();
-        assertServes();
+        assertThat(servedAgain(() -> {
+            flush();
+            assertServes();
+        })).isEqualTo(1);
         assertThat(shards.rowsReadByBuilds() - read).as("the new row, the new version and the deletion").isEqualTo(3);
         assertThat(lossy.startedTruncates()).isEqualTo(truncates);
         assertThat(shards.pending()).isEmpty();
@@ -469,10 +544,16 @@ public class GapBuildsTest extends CQLTester
         flush();
         Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> lossy.missesWrites());
         assertRefused();
+        assertThat(shards.lossesReason()).contains("once their memtable is flushed");
     }
 
     @Test
     public void testTruncateDuringTheBuild() throws Throwable
+    {
+        assertThat(servedAgain(this::truncateDuringTheBuild)).isZero();
+    }
+
+    private void truncateDuringTheBuild() throws Throwable
     {
         for (boolean isApplying : new boolean[]{ true, false })
         {
@@ -501,10 +582,8 @@ public class GapBuildsTest extends CQLTester
             assertServes();
             for (int key = 0; key < 100; key++)
                 write(key, 0);
-            Awaitility.await().atMost(1, TimeUnit.MINUTES)
-                      .until(() -> shards.queues().queues().stream().allMatch(queue -> queue.pending() == 0));
-            for (ShardQueue queue : shards.queues().queues())
-                queue.shard().engine().refresh();
+            awaitApplied();
+            refreshShards();
             assertServes();
         }
     }
@@ -535,9 +614,7 @@ public class GapBuildsTest extends CQLTester
 
     private Future<?> truncateLater()
     {
-        FutureTask<?> truncate = new FutureTask<>(getCurrentColumnFamilyStore()::truncateBlockingWithoutSnapshot, null);
-        new Thread(truncate, "truncate").start();
-        return truncate;
+        return later("truncate", getCurrentColumnFamilyStore()::truncateBlockingWithoutSnapshot);
     }
 
     /** A stopped build is for the user to ask again, which does not empty the shards. */
@@ -549,9 +626,8 @@ public class GapBuildsTest extends CQLTester
         {
             flush();
             apply.awaitHit();
-            CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
+            stopBuild();
         }
-        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().progress().isStopped());
         Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> lossy.missesWrites());
         assertRefused();
         long truncates = lossy.startedTruncates();
@@ -655,18 +731,324 @@ public class GapBuildsTest extends CQLTester
         assertThat(shards.gapFlushes()).isEqualTo(1);
     }
 
-    /** No sstable is given to the builds while the shard is over the mark from which writes are refused. */
+    /** Not while the table is flushed or truncated already, after a stopped build nor for a failed shard. */
+    @Test
+    public void testNoFlushForNothing() throws Throwable
+    {
+        areFlushesAsked = true;
+        setInterval("1ms");
+        Future<?> flush;
+        try (Fault end = FaultPoints.stop(END_FLUSH))
+        {
+            write(NEW, 1);
+            flush = later("flush", this::flush);
+            end.awaitHit();
+            dropWrites();
+            assertNoFlush(0);
+        }
+        flush.get(1, TimeUnit.MINUTES);
+        assertServes();
+        long flushes = shards.gapFlushes();
+        assertThat(flushes).isPositive();
+
+        Future<?> truncate;
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            write(key(lossy, NEW, 1), 1);
+            apply.awaitHit();
+            long truncates = lossy.startedTruncates();
+            truncate = truncateLater();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> lossy.startedTruncates() > truncates);
+            dropWrites();
+            assertNoFlush(flushes);
+        }
+        truncate.get(1, TimeUnit.MINUTES);
+        assertServes();
+        flushes = shards.gapFlushes();
+
+        areFlushesAsked = false;
+        dropWrites();
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            flush();
+            apply.awaitHit();
+            stopBuild();
+        }
+        giveGap();
+        write(key(lossy, NEW, 2), 1);
+        areFlushesAsked = true;
+        assertNoFlush(flushes);
+        areFlushesAsked = false;
+        index.lifecycle().rebuild().get(1, TimeUnit.MINUTES);
+        assertServes();
+
+        dropWrites();
+        lossy.fail(new IOException("Input/output error"));
+        areFlushesAsked = true;
+        assertFlushesStay(flushes);
+    }
+
+    /**
+     * No sstable is given to the builds while the shard would not take its rows, as a build that waits for one shard
+     * holds those of the others.
+     */
     @Test
     public void testShardUnderPressure() throws Throwable
     {
-        lossy.setPressureFloor(DatabaseDescriptor.getRawConfig().json_index.admission_high_mark);
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        lossy.setPressureFloor(ShardQueue.MAX_BUILD_PRESSURE);
         dropWrites();
         flush();
+        long read = shards.rowsReadByBuilds();
         Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES)
                   .until(() -> shards.builds().isIdle());
+        Set<SSTableReader> before = Set.copyOf(table.getLiveSSTables());
+        write(key(shards.queues().queues().get(1), NEW, 5), 3);
+        flush();
+        List<SSTableReader> imported = new ArrayList<>(table.getLiveSSTables());
+        imported.removeAll(before);
+        shards.builds().buildSSTables(imported, TableBuilds.Coverage.BY_RANGE);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().isIdle());
+        assertThat(shards.rowsReadByBuilds()).isEqualTo(read + 1);
         assertRefused();
-        lossy.setPressureFloor(0);
+        lossy.setPressureFloor(ShardQueue.MAX_BUILD_PRESSURE - 1);
         assertServes();
+    }
+
+    /** A write dropped after the first look, and in a flush that has ended, is seen by the second one. */
+    @Test
+    public void testWriteDroppedBeforeTheSecondLook() throws Throwable
+    {
+        dropWrites();
+        try (Fault second = FaultPoints.stop(SECOND_LOOK))
+        {
+            flush();
+            second.awaitHit();
+            shards.builds().hold();
+            giveGap();
+            write(key(lossy, NEW, 1), 2);
+            flush();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !lossy.hasGaps());
+        }
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> lossy.missesWrites());
+        assertRefused();
+        shards.builds().start();
+        assertServes();
+    }
+
+    /** The reason of a later loss counts its own writes. */
+    @Test
+    public void testReasonOfALaterLoss() throws Throwable
+    {
+        dropWrites();
+        assertThat(shards.lossesReason()).startsWith("3 writes of the table were dropped");
+        flush();
+        assertServes();
+        giveGap();
+        write(key(lossy, NEW, 1), 2);
+        assertThat(shards.lossesReason()).startsWith("1 writes of the table were dropped");
+    }
+
+    /** An sstable is given to the builds once, also while its build runs. */
+    @Test
+    public void testChecksDuringTheBuild() throws Throwable
+    {
+        long read = shards.rowsReadByBuilds();
+        dropWrites();
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            flush();
+            apply.awaitHit();
+            // some checks
+            Awaitility.await().pollDelay(3, TimeUnit.SECONDS).until(() -> true);
+        }
+        assertServes();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().isIdle());
+        assertThat(shards.rowsReadByBuilds()).isEqualTo(read + 3);
+    }
+
+    /**
+     * Nothing is given to the builds while that of the whole table is asked for, which reads it too. It ends the losses
+     * until its own flush, those of memtables that came after the request included.
+     */
+    @Test
+    public void testRebuildThatWaits() throws Throwable
+    {
+        long read = shards.rowsReadByBuilds();
+        shards.builds().hold();
+        Future<?> rebuild = index.lifecycle().rebuild();
+        dropWrites();
+        flush();
+        giveGap();
+        write(key(lossy, NEW, 1), 2);
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> !rebuild.isDone());
+        assertThat(shards.builds().held()).isEmpty();
+        shards.builds().start();
+        rebuild.get(1, TimeUnit.MINUTES);
+        assertServes();
+        assertThat(shards.rowsReadByBuilds() - read).as("the rows, two new ones and one deleted").isEqualTo(ROWS + 2);
+    }
+
+    /** The gap comes once the table has the sstable, which is kept for the build from the next check on. */
+    @Test
+    public void testGapAfterTheFlush() throws Throwable
+    {
+        shards.builds().hold();
+        int key = key(lossy, NEW, 0);
+        write(key, 1);
+        awaitApplied();
+        try (Fault sync = FaultPoints.stop(SYNC_JOURNAL))
+        {
+            dropAfterTheFlush(key);
+        }
+        Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                  .until(() -> !shards.sstableRecords().referenced().isEmpty());
+        compactTable();
+        shards.builds().start();
+        assertServes();
+    }
+
+    /** The epoch of the memtable does not end before the journal is synced, for which its flush does not wait long. */
+    private void dropAfterTheFlush(int key)
+    {
+        long epoch = shards.gapBuilds().currentEpoch();
+        flush();
+        assertThat(shards.queues().epochs().hasEnded(epoch)).isFalse();
+        lossy.gap(epoch);
+        refresh(key, epoch);
+        assertRefused();
+    }
+
+    /** A flush leaves the shard out, whose gap drops nothing: nothing else tells that its sstable is to be built. */
+    @Test
+    public void testGapThatDropsNothing() throws Throwable
+    {
+        write(key(lossy, NEW, 0), 1);
+        awaitApplied();
+        long epoch = shards.gapBuilds().currentEpoch();
+        lossy.notCommitted(epoch);
+        lossy.gap(epoch);
+        assertThat(lossy.missesWrites()).isFalse();
+        long read = shards.rowsReadByBuilds();
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.rowsReadByBuilds() > read);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.pending().isEmpty());
+        assertServes();
+    }
+
+    /**
+     * An sstable that waits to be built for one shard has the only deletion of a row of another one, whose pressure
+     * kept it from being built there: the build of the table reads it for both.
+     */
+    @Test
+    public void testRebuildOfAnSSTableGivenForOneShard() throws Throwable
+    {
+        ShardQueue busy = shards.queues().queues().get(1);
+        busy.setPressureFloor(ShardQueue.MAX_BUILD_PRESSURE);
+        shards.builds().hold();
+        dropWrites();
+        busy.gap(shards.gapBuilds().currentEpoch());
+        delete(key(busy, 0, 0));
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !shards.builds().held().isEmpty());
+        // from the next second on
+        alterTable("ALTER TABLE %s WITH gc_grace_seconds = 0");
+        Awaitility.await().pollDelay(2, TimeUnit.SECONDS).until(() -> true);
+        compactTable();
+        Future<?> rebuild = index.lifecycle().rebuild();
+        busy.setPressureFloor(0);
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            shards.builds().start();
+            apply.awaitHit();
+            // no other build comes after it
+            shards.builds().hold();
+        }
+        rebuild.get(1, TimeUnit.MINUTES);
+        assertServes();
+    }
+
+    /** @return a rebuild whose build has ended, and which waits for a write dropped meanwhile */
+    private Future<?> rebuildThatWaitsForALaterBuild() throws Throwable
+    {
+        Future<?> rebuild;
+        int key = key(lossy, NEW, 0);
+        write(key, 1);
+        awaitApplied();
+        long epoch = shards.gapBuilds().currentEpoch();
+        try (Fault sync = FaultPoints.stop(SYNC_JOURNAL);
+             Fault apply = FaultPoints.stop(APPLY))
+        {
+            rebuild = index.lifecycle().rebuild();
+            apply.awaitHit();
+            shards.builds().hold();
+            assertThat(shards.queues().epochs().hasEnded(epoch)).isFalse();
+            lossy.gap(epoch);
+            refresh(key, epoch);
+        }
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !shards.builds().held().isEmpty());
+        Awaitility.await().during(3, TimeUnit.SECONDS).atMost(1, TimeUnit.MINUTES).until(() -> !rebuild.isDone());
+        return rebuild;
+    }
+
+    /** The rebuild fails once the build that it waits for is stopped, as nothing builds the rows any more. */
+    @Test
+    public void testStopOfTheBuildThatARebuildWaitsFor() throws Throwable
+    {
+        Future<?> rebuild = rebuildThatWaitsForALaterBuild();
+        try (Fault apply = FaultPoints.stop(APPLY))
+        {
+            shards.builds().start();
+            apply.awaitHit();
+            stopBuild();
+        }
+        assertThatThrownBy(() -> rebuild.get(1, TimeUnit.MINUTES)).rootCause()
+                                                                 .hasMessageContaining("dropped writes again");
+        assertRefused();
+    }
+
+    @Test
+    public void testCloseWhileARebuildWaits() throws Throwable
+    {
+        Future<?> rebuild = rebuildThatWaitsForALaterBuild();
+        index.lifecycle().closeShards(false);
+        assertThatThrownBy(() -> rebuild.get(1, TimeUnit.MINUTES)).rootCause().hasMessageContaining("is closed");
+    }
+
+    /** What waits to be built for some shards does not make a small import a build of the whole table. */
+    @Test
+    public void testSmallImportBesideALargeGap() throws Throwable
+    {
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        shards.builds().hold();
+        giveGap();
+        for (int number = 0; number < 200; number++)
+            write(key(lossy, NEW, 0) + number, 1);
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !shards.builds().held().isEmpty());
+        Set<SSTableReader> before = Set.copyOf(table.getLiveSSTables());
+        write(key(shards.queues().queues().get(1), 0, 0), 3);
+        flush();
+        List<SSTableReader> imported = new ArrayList<>(table.getLiveSSTables());
+        imported.removeAll(before);
+        settings.build_window_bytes = imported.get(0).onDiskLength() / settings.build_threads + 1;
+        shards.builds().buildSSTables(imported, TableBuilds.Coverage.BY_RANGE);
+        assertThat(shards.builds().isWholeAsked()).isFalse();
+        assertThat(shards.builds().held()).hasSize(2);
+        shards.builds().start();
+        assertServes();
+    }
+
+    /** A failure told by shards that others have replaced since is not that of the index. */
+    @Test
+    public void testFailureOfTheShardsOfBefore() throws Throwable
+    {
+        index.lifecycle().shardsToldFailed("the disk of before");
+        assertThat(index.status().failure()).isNull();
+        lossy.fail(new IOException("Input/output error"));
+        index.lifecycle().shardsToldFailed("the disk of before");
+        assertThat(index.status().failure()).contains("Input/output error").doesNotContain("the disk of before");
     }
 
     /** The healthy shards are built, and the failed one holds nothing of them. */

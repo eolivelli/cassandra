@@ -112,6 +112,8 @@ public final class ShardQueue
      */
     @VisibleForTesting
     static final int SLOW_BATCHES = 8;
+    /** The pressure, in percent, from which a build waits: under the one that closes admission. */
+    public static final int MAX_BUILD_PRESSURE = 50;
 
     /** The kinds of entries that share the indexer time of the shard. */
     @VisibleForTesting
@@ -2733,6 +2735,15 @@ public final class ShardQueue
     public boolean mayBuild()
     {
         return !backlogOverLimit && !pressure().isFull();
+    }
+
+    /**
+     * @return whether the shard takes what a build reads now: it {@linkplain #mayBuild may} and is under {@link
+     * #MAX_BUILD_PRESSURE}, so that a build alone makes it drop no write
+     */
+    public boolean takesBuild()
+    {
+        return mayBuild() && pressure().percent() < MAX_BUILD_PRESSURE;
     }
 
     /**

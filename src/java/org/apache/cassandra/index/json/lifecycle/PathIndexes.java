@@ -193,7 +193,7 @@ final class PathIndexes
      */
     synchronized Future<?> rebuild()
     {
-        return builds.rebuild(true);
+        return builds.rebuild(true, () -> {});
     }
 
     private void buildEnded()
