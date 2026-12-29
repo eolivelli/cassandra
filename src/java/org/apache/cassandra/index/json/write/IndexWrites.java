@@ -60,7 +60,7 @@ import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
- * The writes of a JSON index: the validation of the documents of the writes that this node coordinates, and the
+ * The writes of a JSON index: the admission and the validation of the writes that this node coordinates, and the
  * indexers of the writes that reach it, which queue their entries for the open shards of the table. Only the document
  * index of a table handles them, and an inert index none.
  */

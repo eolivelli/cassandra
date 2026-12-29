@@ -26,8 +26,9 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
-import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.exceptions.OverloadedException;
@@ -53,7 +54,7 @@ public class UnavailableReplicasTest extends CQLTester
     private boolean allowCreate;
     private DurationSpec.LongMillisecondsBound ttl;
     private JsonIndex index;
-    private PartitionUpdate update;
+    private DecoratedKey key;
 
     @Before
     public void createReplicas() throws Throwable
@@ -78,7 +79,7 @@ public class UnavailableReplicasTest extends CQLTester
         executeFormattedQuery("CREATE CUSTOM INDEX ON " + keyspace + '.' + table + " (doc) USING 'JsonIndex'");
         ColumnFamilyStore store = Keyspace.open(keyspace).getColumnFamilyStore(table);
         index = (JsonIndex) store.indexManager.listIndexes().iterator().next();
-        update = PartitionUpdate.simpleBuilder(store.metadata(), 1).build();
+        key = store.metadata().partitioner.decorateKey(Int32Type.instance.decompose(1));
     }
 
     @After
@@ -109,15 +110,15 @@ public class UnavailableReplicasTest extends CQLTester
         index.onReplicaPressure(replica, new Index.ReportedPressure(new Range<>(minimum, minimum), percent, refuse));
     }
 
-    private void validate()
+    private void admit()
     {
-        index.writes().admitWrite(update.partitionKey());
+        index.writes().admitWrite(key);
     }
 
     private void assertRefused()
     {
-        assertThatThrownBy(this::validate).isInstanceOf(OverloadedException.class)
-                                          .hasMessageContaining("has failed or is down on more than half");
+        assertThatThrownBy(this::admit).isInstanceOf(OverloadedException.class)
+                                       .hasMessageContaining("has failed or is down on more than half");
     }
 
     /** With any number of them down the writes go on, also when the last figures of those are over the mark. */
@@ -129,7 +130,7 @@ public class UnavailableReplicasTest extends CQLTester
         {
             report(replicas[down], 100, false);
             setAlive(replicas[down], false);
-            validate();
+            admit();
         }
     }
 
@@ -138,7 +139,7 @@ public class UnavailableReplicasTest extends CQLTester
     {
         setAlive(replicas[0], false);
         report(replicas[1], MARK - 1, false);
-        validate();
+        admit();
         report(replicas[1], MARK, false);
         assertRefused();
     }
@@ -147,11 +148,11 @@ public class UnavailableReplicasTest extends CQLTester
     public void testDownThenUpAgain()
     {
         report(replicas[1], MARK, false);
-        validate();
+        admit();
         setAlive(replicas[0], false);
         assertRefused();
         setAlive(replicas[0], true);
-        validate();
+        admit();
         setAlive(replicas[0], false);
         assertRefused();
     }
@@ -161,9 +162,9 @@ public class UnavailableReplicasTest extends CQLTester
     public void testDownWithLittleRoom()
     {
         report(replicas[0], 80, true);
-        assertThatThrownBy(this::validate).isInstanceOf(OverloadedException.class)
-                                          .hasMessageContaining("has little room left");
+        assertThatThrownBy(this::admit).isInstanceOf(OverloadedException.class)
+                                       .hasMessageContaining("has little room left");
         setAlive(replicas[0], false);
-        validate();
+        admit();
     }
 }

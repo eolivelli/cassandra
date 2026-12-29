@@ -486,9 +486,19 @@ public class JsonQueryTest extends CQLTester
             }
             executeNet("INSERT INTO %s (k, doc) VALUES (2, '{}')");
             assertRows(execute("SELECT k FROM %s WHERE k IN (1, 2, 10, 11)"), row(1), row(2), row(10), row(11));
+
+            // the switch of the validation is one of the admission too
+            pressure(mark);
+            settings().skip_validation = true;
+            executeNet("INSERT INTO %s (k, doc) VALUES (3, '{}')");
+            assertThat(executeNet("INSERT INTO %s (k, doc) VALUES (4, '{}') IF NOT EXISTS").wasApplied()).isTrue();
+            settings().skip_validation = false;
+            assertThatThrownBy(() -> executeNet("INSERT INTO %s (k, doc) VALUES (5, '{}')"))
+            .isInstanceOf(com.datastax.driver.core.exceptions.OverloadedException.class);
         }
         finally
         {
+            settings().skip_validation = false;
             pressure(0);
             Paxos.setPaxosVariant(variant);
         }
