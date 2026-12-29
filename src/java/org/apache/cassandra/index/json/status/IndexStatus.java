@@ -104,15 +104,17 @@ public final class IndexStatus
 
     /**
      * Reports that the index cannot serve, and why.
+     *
+     * @param readsDisabled since when an operator has the reads disabled as well, null when they are not
      */
-    public void failed(String reason)
+    public void failed(String reason, @Nullable String readsDisabled)
     {
         if (manager == null)
             return;
         if (!reason.equals(failure))
             logger.warn("JSON index {} cannot serve: {}", index.getIndexMetadata().name, reason);
         failure = reason;
-        readsDisabled = null;
+        this.readsDisabled = readsDisabled;
         manager.reportIndexFailed(index);
     }
 
@@ -126,8 +128,7 @@ public final class IndexStatus
     }
 
     /**
-     * @return since when an operator has the reads disabled, null when they are not or when the index cannot serve for
-     * another reason
+     * @return since when an operator has the reads disabled, null when they are not
      */
     @Nullable
     public String readsDisabled()

@@ -235,6 +235,29 @@ public class DisabledReadsTest extends CQLTester
         awaitRows(1);
     }
 
+    /** An index that has failed says that its reads are disabled too, until they are enabled. */
+    @Test
+    public void testReadsDisabledOfAFailedIndex() throws Throwable
+    {
+        createIndexedTable();
+        operations.disableReads(table());
+        JsonIndex index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(index());
+        index.lifecycle().shards().queues().queues().iterator().next().fail(new IllegalStateException("broken"));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> status().get("state").equals("failed"));
+        assertThat(status().get("reason")).contains("broken")
+                                         .matches(".*; reads disabled by an operator since 20\\S+Z");
+
+        assertThat(operations.enableReads(table())).hasSize(1).first().asString()
+        .contains("reads enabled, but the index cannot be queried yet: failed: ").contains("broken")
+        .doesNotContain("reads disabled");
+        assertThat(status()).containsEntry("state", "failed");
+        assertThat(status().get("reason")).doesNotContain("reads disabled");
+
+        operations.disableReads(table());
+        assertThat(status()).containsEntry("state", "failed");
+        assertThat(status().get("reason")).contains("; reads disabled by an operator since ");
+    }
+
     /** The shards that open refuse the reads that were disabled before, and record it. */
     @Test
     public void testReadsDisabledWhileTheIndexOpens() throws Throwable

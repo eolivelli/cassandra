@@ -1048,7 +1048,7 @@ public class DataApiStatementsTest extends CQLTester
         createCollection(" WITH OPTIONS = {'sort_paths': 'v'}");
         index().status().building();
         assertReadFailure(RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
-        index().status().failed("a test");
+        index().status().failed("a test", null);
         assertReadFailure(RequestFailureReason.INDEX_NOT_AVAILABLE);
 
         // the reasons that no read of this release gives yet have the same form

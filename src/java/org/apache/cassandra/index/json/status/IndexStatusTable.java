@@ -236,9 +236,14 @@ public final class IndexStatusTable extends AbstractVirtualTable
         else if (built && shards != null && shards.hasRangesWithoutABuild())
             reason = "No build of some of the rows received runs or is asked for now, as after a stream or an " +
                      "import that failed: nodetool rebuild_index builds them";
-        // what else keeps it from serving, once they are enabled
-        if (!built && failure == null && readsDisabled != null)
-            reason = reason == null ? readsDisabled : readsDisabled + ". " + reason;
+        // with what else keeps it from serving, once they are enabled
+        if (!built && readsDisabled != null)
+        {
+            if (failure != null)
+                reason = failure + "; " + readsDisabled;
+            else
+                reason = reason == null ? readsDisabled : readsDisabled + ". " + reason;
+        }
 
         UnbuiltTokens unbuilt = shards == null ? null : shards.unbuilt();
         Map<String, Object> columns = new LinkedHashMap<>();

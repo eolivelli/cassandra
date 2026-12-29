@@ -1440,7 +1440,7 @@ public final class IndexLifecycle
         if (failure == null && open != null)
             failure = open.journalFailure();
         if (failure != null)
-            status.failed(failure);
+            status.failed(failure, readsDisabled);
         else if (readsDisabled != null)
             status.readsDisabled(readsDisabled);
         else if (covered && current.handlesDocuments() && shards != null)
