@@ -95,6 +95,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * whole table is built instead. The scans share the throughput of the compactions of the node. The row of a key that
  * such an sstable has once it left the table is read from the table instead, see {@link ScannedSSTables}.
  * <p>
+ * A scan whose shard is under pressure takes no row for as long as that lasts. When others wait meanwhile it ends, and
+ * the next build reads its sstables again.
+ * <p>
  * A build ends when its rows, and the base rows read again for them, are visible to the readers of the shards and, when
  * it is recorded for the next start of the node, in a durable commit of each shard. One that fails is tried again
  * after {@code shard_rebuild_backoff}, doubled at each failure in a row up to an hour. One stopped by the user, or by
@@ -152,6 +155,12 @@ public final class TableBuilds implements AutoCloseable
     /** How often a scan that waits looks whether it is stopped. */
     private static final long STOP_POLL_MILLIS = 100;
 
+    /**
+     * How long a scan of some sstables waits for its shard to take one row while other builds wait for it: it ends
+     * then, and the next build of the table reads them again.
+     */
+    private static final long MAX_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30);
+
     private static final long MAX_BACKOFF_MILLIS = TimeUnit.HOURS.toMillis(1);
 
     /** How much a scan reads between two requests to the rate limiter of the compactions. */
@@ -167,6 +176,7 @@ public final class TableBuilds implements AutoCloseable
     private final BuildRecords records;
     private final TableFlushes flushes;
     private final boolean rewrites;
+    private volatile long maxWaitNanos = MAX_WAIT_NANOS;
     /** The rows that the builds have queued. */
     private final LongAdder rowsRead = new LongAdder();
     /** Whether the builds wait for {@link #start}. Guarded by this. */
@@ -421,6 +431,34 @@ public final class TableBuilds implements AutoCloseable
         }
         added.add(new Added(references, shards));
         startNext();
+    }
+
+    @VisibleForTesting
+    public void setMaxWait(long time, TimeUnit unit)
+    {
+        maxWaitNanos = unit.toNanos(time);
+    }
+
+    /** @return whether a build waits for the end of the one that runs, or for its threads */
+    private boolean doOthersWait()
+    {
+        synchronized (this)
+        {
+            if (whole || !slices.isEmpty() || !added.isEmpty())
+                return true;
+        }
+        return executor().getPendingTaskCount() > 0;
+    }
+
+    /**
+     * The next build reads the sstables again for the shard, unless this one was ended meanwhile.
+     */
+    private synchronized void giveBack(Build build, ShardQueue shard, Collection<SSTableReader> sstables)
+    {
+        if (build.cancelled || build.stopped)
+            return;
+        added.add(new Added(Refs.ref(sstables), Set.of(shard)));
+        awaited |= build.awaited;
     }
 
     /** @return whether a build of the whole table runs, is asked for or waits to be tried again */
@@ -986,6 +1024,13 @@ public final class TableBuilds implements AutoCloseable
                 {
                     if (!scan.run() && !cancelled)
                     {
+                        if (scan.hasGivenUp)
+                        {
+                            logger.info("The build of {} ends for now, as the shard is under pressure and others wait",
+                                        shard);
+                            giveBack(this, shard, sstables);
+                            return;
+                        }
                         if (!scan.isStopRequested() && !shard.hasFailed() && !shard.isClosed())
                             throw new IllegalStateException("A truncate of " + shard + " started during its build");
                         stopped = true;
@@ -1008,6 +1053,8 @@ public final class TableBuilds implements AutoCloseable
             private final long truncates;
             /** The bytes on disk of a byte read. */
             private final double compressionRatio;
+            /** Whether the scan ended for the builds that wait. */
+            private boolean hasGivenUp;
             /** The bytes read that the rate limiter has counted. */
             private long throttledBytes;
 
@@ -1036,6 +1083,16 @@ public final class TableBuilds implements AutoCloseable
             private boolean ends()
             {
                 return cancelled || stopped || isStopRequested();
+            }
+
+            /**
+             * @param sinceNanos when the scan began to wait for its shard
+             * @return whether to stop waiting. A build of all the rows of the slice does not give up: it would start
+             * from nothing again
+             */
+            private boolean stopsWaiting(long sinceNanos)
+            {
+                return ends() || !isWhole(shard) && nanoTime() - sinceNanos > maxWaitNanos && doOthersWait();
             }
 
             /**
@@ -1129,8 +1186,14 @@ public final class TableBuilds implements AutoCloseable
                             continue;
                         if (rewrites)
                             entry.setRewrites();
-                        if (!queues.enqueueBuild(shard, entry, () -> scanned.mayDiffer(entry), truncates, this::ends))
+                        long since = nanoTime();
+                        if (!queues.enqueueBuild(shard, entry, () -> scanned.mayDiffer(entry), truncates,
+                                                 () -> stopsWaiting(since)))
+                        {
+                            hasGivenUp = !ends() && !shard.hasFailed() && !shard.isClosed()
+                                         && shard.startedTruncates() == truncates;
                             return false;
+                        }
                         rows.increment();
                         rowsRead.increment();
                     }

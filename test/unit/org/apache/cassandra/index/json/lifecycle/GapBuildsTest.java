@@ -139,6 +139,7 @@ public class GapBuildsTest extends CQLTester
     static final String LOOK = "look for sstables";
     static final String SECOND_LOOK = "second look";
     static final String SYNC_JOURNAL = "sync of a journal";
+    private static final String GIVES_UP = "as the shard is under pressure and others wait";
     private static final int ROWS = 300;
     /** Of the keys that only a test writes. */
     private static final int NEW = 10_000;
@@ -932,6 +933,119 @@ public class GapBuildsTest extends CQLTester
         assertThat(shards.rowsReadByBuilds()).isEqualTo(read + 1);
         assertRefused();
         lossy.setPressureFloor(ShardQueue.maxBuildPressure() - 1);
+        assertServes();
+    }
+
+    /** Gives an sstable of one new row of the shard to the builds, as an import does. */
+    private void importRow(ShardQueue queue) throws Throwable
+    {
+        ColumnFamilyStore table = getCurrentColumnFamilyStore();
+        Set<SSTableReader> before = Set.copyOf(table.getLiveSSTables());
+        write(key(queue, NEW, 5), 3);
+        flush();
+        List<SSTableReader> imported = new ArrayList<>(table.getLiveSSTables());
+        imported.removeAll(before);
+        shards.builds().buildSSTables(imported, TableBuilds.Coverage.BY_RANGE);
+    }
+
+    /** A build that has started when its shard comes under pressure waits for it alone, and ends for another one. */
+    @Test
+    public void testPressureOnceTheBuildHasStarted() throws Throwable
+    {
+        shards.builds().setMaxWait(100, TimeUnit.MILLISECONDS);
+        startUnderPressure();
+        long read = shards.rowsReadByBuilds();
+        assertThat(logged(TableBuilds.class, GIVES_UP, () -> {})).isZero();
+        assertThat(logged(TableBuilds.class, GIVES_UP, () -> {
+            importRow(shards.queues().queues().get(1));
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.rowsReadByBuilds() == read + 1);
+        })).isEqualTo(1);
+        assertRefused();
+        lossy.setPressureFloor(0);
+        assertServes();
+        assertThat(shards.rowsReadByBuilds()).isEqualTo(read + 4);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().isIdle());
+    }
+
+    /** The build of the dropped writes has started, and its shard takes nothing. */
+    private void startUnderPressure() throws Throwable
+    {
+        shards.builds().hold();
+        dropWrites();
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !shards.builds().held().isEmpty());
+        lossy.setPressureFloor(ShardQueue.maxBuildPressure());
+        shards.builds().start();
+    }
+
+    /** What a scan leaves of an import is built once the shard takes it: nothing else gives it to the builds. */
+    @Test
+    public void testPressureOnceTheBuildOfAnImportHasStarted() throws Throwable
+    {
+        shards.builds().setMaxWait(100, TimeUnit.MILLISECONDS);
+        shards.builds().hold();
+        importRow(lossy);
+        long read = shards.rowsReadByBuilds();
+        lossy.setPressureFloor(ShardQueue.maxBuildPressure());
+        shards.builds().start();
+        importRow(shards.queues().queues().get(1));
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.rowsReadByBuilds() == read + 1);
+        assertThat(shards.builds().isIdle()).isFalse();
+        lossy.setPressureFloor(0);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().isIdle());
+        assertThat(shards.rowsReadByBuilds()).isEqualTo(read + 2);
+        assertServes();
+    }
+
+    /** The scans that wait do not hold the threads of the node from the builds of another table. */
+    @Test
+    public void testPressureOnAsManyShardsAsThreads() throws Throwable
+    {
+        int threads = DatabaseDescriptor.getRawConfig().json_index.build_threads;
+        List<ShardQueue> busy = shards.queues().queues().subList(0, threads);
+        shards.builds().setMaxWait(100, TimeUnit.MILLISECONDS);
+        shards.builds().hold();
+        for (ShardQueue queue : busy)
+        {
+            queue.gap(shards.gapBuilds().currentEpoch());
+            write(key(queue, NEW, 0), 1);
+        }
+        flush();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> !shards.builds().held().isEmpty());
+        for (ShardQueue queue : busy)
+            queue.setPressureFloor(ShardQueue.maxBuildPressure());
+        shards.builds().start();
+        try
+        {
+            createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+            write(0, 0);
+            createIndexAsync("CREATE CUSTOM INDEX other ON %s (doc) USING 'JsonIndex'");
+            JsonIndex other = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName("other");
+            Awaitility.await().atMost(1, TimeUnit.MINUTES)
+                      .until(() -> getCurrentColumnFamilyStore().indexManager.isIndexQueryable(other));
+        }
+        finally
+        {
+            for (ShardQueue queue : busy)
+                queue.setPressureFloor(0);
+        }
+        awaitServed(shards);
+        assertThat(LiveShardsTest.count(index, shards, "{\"v\":1}")).isEqualTo(threads);
+    }
+
+    /** The build of the whole table goes on waiting: it would start again from nothing. */
+    @Test
+    public void testPressureDuringARebuild() throws Throwable
+    {
+        shards.builds().setMaxWait(100, TimeUnit.MILLISECONDS);
+        lossy.setPressureFloor(ShardQueue.maxBuildPressure());
+        Future<?> rebuild = index.lifecycle().rebuild();
+        long read = shards.rowsReadByBuilds();
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.rowsReadByBuilds() > read);
+        assertThat(logged(TableBuilds.class, GIVES_UP, () -> importRow(shards.queues().queues().get(1)))).isZero();
+        assertThat(rebuild.isDone()).isFalse();
+        lossy.setPressureFloor(0);
+        rebuild.get(1, TimeUnit.MINUTES);
         assertServes();
     }
 

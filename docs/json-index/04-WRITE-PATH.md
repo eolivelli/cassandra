@@ -962,6 +962,12 @@ epoch retired once the shards are empty.
   at most one base read per key of the sstables that left, whatever is compacted meanwhile, in the lane of the builds.
   The same holds for a key found in several sstables, one of them read by a compaction that already ran, when the scan
   finds a deletion that may be purged.
+- **A shard that comes back under pressure during its build** holds that build, the only one of the table, and one of
+  `build_threads`. When its scan could queue no row for 30 seconds and another build of the table or of the node waits,
+  the scan ends, and the next build of the table reads its sstables again from their start. The same holds for the
+  sstables of a stream or an import. **A build of a whole slice does not give way**, as it would start from nothing:
+  `nodetool rebuild_index` and the build of an empty shard hold the other builds of the table, and their threads, for
+  as long as the pressure lasts.
 - **When the slice is served again**: once the shard has no gap for an epoch that has not ended and nothing is pending
   for a gap in the slice. This is decided with the lock of the queue held, under which a write is dropped and its gap is
   marked in one step: a write dropped meanwhile keeps the slice refused, and its sstable is built after its flush.

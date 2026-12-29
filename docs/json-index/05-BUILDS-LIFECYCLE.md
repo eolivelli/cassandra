@@ -198,7 +198,8 @@ The sstables that a stream or an import adds are scanned the same way, each unde
 the table; when the references pass `build_threads` × `build_window_bytes` they are given back and the whole table is
 scanned, which does not see a deletion that a compaction purged meanwhile: the document it deleted stays in the shard,
 and the read of the base row leaves it out of the answers. One build of a table runs at a time: the sstables that come
-during it wait for its slowest shard, and what they refuse stays refused, also in the shards that have ended. An
+during it wait for its slowest shard, and what they refuse stays refused, also in the shards that have ended. A shard
+under pressure that takes nothing for 30 seconds is left to a later build then, unless its whole slice is built. An
 sstable that left the table before its scan ends has the rows of its keys read from the table instead ([section
 6.5](04-WRITE-PATH.md)). There are no windows and no resume where it ended. A new sort path is built by a second scan of this kind, with its own threads
 (section 9.4). It records nothing, as only the builds of the document index change the pending set, and waits for no
