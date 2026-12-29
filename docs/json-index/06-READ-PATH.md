@@ -1102,6 +1102,25 @@ for a JSON index, and after a restart the index reports *building* again, then i
 
 The real state and its reason are in `system_views.json_index_status` ([section 8.2](04-WRITE-PATH.md)).
 
+**How a client learns the reason of a read that failed**, on whichever node it was found:
+
+| Native protocol | In the error response |
+| :--- | :--- |
+| version 5 | the code of the reason of each replica that failed, and the warning below |
+| version 4 | the number of failures, without their reasons, and the warning `The read of the JSON index <name> failed: INDEX_BUILD_IN_PROGRESS, INDEX_NOT_AVAILABLE` |
+
+The coordinator gives the warning once, for a filter, `SELECT count(*)`, a sort and a count of the index, when a reason is
+`INDEX_NOT_AVAILABLE`, `INDEX_BUILD_IN_PROGRESS`, `INDEX_OVERLOADED` or `INDEX_RANGE_INCOMPLETE`. It has the names of
+all the reasons, those of other causes such as `TIMEOUT` included, each once and in alphabetical order. The text is a
+contract ([section 5.2](03-CQL.md)). There is none when the read times out, nor for `INDEX_RESULT_TOO_LARGE`, which has
+an error of its own.
+
+The text of the error on the wire names the reason of each replica too, in both versions. **The Java driver 4 gives an
+application neither**: its `ReadFailureException` has a text of its own, and the `ExecutionInfo` of a request that failed
+has no warnings and no custom payload. An application needs access to the response itself.
+
+Other rules of the status:
+
 - **A release that does not know the index.** A node whose release no longer knows the index class registers a no-op
   index that is not queryable ([section 13](10-PROJECT.md)). A node of an older release is kept out by the version gates
   of [section 5.2](03-CQL.md).

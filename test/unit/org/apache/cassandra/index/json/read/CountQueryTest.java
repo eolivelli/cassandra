@@ -276,10 +276,20 @@ public class CountQueryTest extends CQLTester
         {
             FakeSearches searches = new FakeSearches();
             searches.answer(3, report(1, 5, reason));
-            assertThatThrownBy(() -> searches.count("{}"))
-            .isInstanceOfSatisfying(ReadFailureException.class,
-                                    e -> assertThat(e.failureReasonByEndpoint.values())
-                                         .containsExactly(RequestFailureReason.INDEX_NOT_AVAILABLE));
+            ClientWarn.instance.captureWarnings();
+            try
+            {
+                assertThatThrownBy(() -> searches.count("{}"))
+                .isInstanceOfSatisfying(ReadFailureException.class,
+                                        e -> assertThat(e.failureReasonByEndpoint.values())
+                                             .containsExactly(RequestFailureReason.INDEX_NOT_AVAILABLE));
+                assertThat(ClientWarn.instance.getWarnings())
+                .containsExactly("The read of the JSON index " + indexName() + " failed: INDEX_NOT_AVAILABLE");
+            }
+            finally
+            {
+                ClientWarn.instance.resetWarnings();
+            }
         }
     }
 

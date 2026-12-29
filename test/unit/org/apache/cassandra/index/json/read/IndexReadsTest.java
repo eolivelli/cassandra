@@ -1318,6 +1318,50 @@ public class IndexReadsTest extends CQLTester
         assertThat(keys).hasSize(ROWS / 3).allMatch(k -> k % 3 == 0);
     }
 
+    /** The clients know the text. */
+    @Test
+    public void testWarningOfAFailedRead()
+    {
+        Index.QueryPlan plan = reads.queryPlanFor(command("{}").rowFilter(), false);
+        String start = "The read of the JSON index " + index.getIndexMetadata().name + " failed: ";
+        for (RequestFailureReason reason : List.of(RequestFailureReason.INDEX_NOT_AVAILABLE,
+                                                   RequestFailureReason.INDEX_BUILD_IN_PROGRESS,
+                                                   RequestFailureReason.INDEX_OVERLOADED,
+                                                   RequestFailureReason.INDEX_RANGE_INCOMPLETE))
+            assertThat(warningsOf(plan, failure(reason))).containsExactly(start + reason);
+        assertThat(warningsOf(plan, failure(RequestFailureReason.INDEX_NOT_AVAILABLE,
+                                            RequestFailureReason.INDEX_BUILD_IN_PROGRESS,
+                                            RequestFailureReason.INDEX_NOT_AVAILABLE)))
+            .containsExactly(start + "INDEX_BUILD_IN_PROGRESS, INDEX_NOT_AVAILABLE");
+        assertThat(warningsOf(plan, failure(RequestFailureReason.TIMEOUT, RequestFailureReason.INDEX_OVERLOADED)))
+            .containsExactly(start + "INDEX_OVERLOADED, TIMEOUT");
+        assertThat(warningsOf(plan, failure(RequestFailureReason.READ_TOO_MANY_TOMBSTONES,
+                                            RequestFailureReason.TIMEOUT))).isNull();
+    }
+
+    /** @param reasons of as many replicas */
+    private static ReadFailureException failure(RequestFailureReason... reasons)
+    {
+        Map<InetAddressAndPort, RequestFailureReason> byReplica = new HashMap<>();
+        for (RequestFailureReason reason : reasons)
+            byReplica.put(SortReplicasTest.endpoint(byReplica.size() + 1), reason);
+        return new ReadFailureException(ConsistencyLevel.QUORUM, 0, 2, false, byReplica);
+    }
+
+    private static List<String> warningsOf(Index.QueryPlan plan, ReadFailureException failure)
+    {
+        ClientWarn.instance.captureWarnings();
+        try
+        {
+            plan.invalidRequest(failure);
+            return ClientWarn.instance.getWarnings();
+        }
+        finally
+        {
+            ClientWarn.instance.resetWarnings();
+        }
+    }
+
     @Test
     public void testPlanOfTheCoordinator() throws Exception
     {
@@ -1352,6 +1396,7 @@ public class IndexReadsTest extends CQLTester
         assertThat(plan.invalidRequest(new ReadFailureException(ConsistencyLevel.QUORUM, 0, 2, false,
                                                                 Map.of(self, RequestFailureReason.INDEX_OVERLOADED))))
             .isNull();
+        assertThat(warningsOf(plan, tooLarge)).isNull();
         // all the ranges at once when this node has less than a page
         long estimate = plan.getEstimatedResultRows();
         assertThat(estimate).isPositive();

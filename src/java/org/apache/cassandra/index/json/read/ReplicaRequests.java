@@ -215,7 +215,7 @@ final class ReplicaRequests
 
     /**
      * Searches the whole ring, again when it changes meanwhile, and warns the client of the rows that the answer can
-     * miss.
+     * miss, or of the reasons of the index for which the statement fails.
      *
      * @param order null for a search that is not continued
      * @param searchesEveryCopy whether as many replicas search each token as the level reads, rather than one
@@ -224,6 +224,20 @@ final class ReplicaRequests
      */
     <T> T search(@Nullable SortOrder order, boolean searchesEveryCopy, SortReplicas.Transport transport, long deadline,
                  Function<SortReplicas, T> search)
+    {
+        try
+        {
+            return searchRing(order, searchesEveryCopy, transport, deadline, search);
+        }
+        catch (ReadFailureException e)
+        {
+            FailureWarning.warn(expression, e);
+            throw e;
+        }
+    }
+
+    private <T> T searchRing(@Nullable SortOrder order, boolean searchesEveryCopy, SortReplicas.Transport transport,
+                             long deadline, Function<SortReplicas, T> search)
     {
         TokenMetadata ring = Keyspace.open(table.keyspace).getReplicationStrategy().getTokenMetadata();
         while (true)

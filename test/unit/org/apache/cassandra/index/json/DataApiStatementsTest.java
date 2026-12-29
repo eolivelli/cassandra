@@ -55,9 +55,11 @@ import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.exceptions.RequestFailureReason;
+import org.apache.cassandra.exceptions.TransportException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.builds.UnbuiltRanges;
@@ -66,9 +68,11 @@ import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.transport.CBUtil;
+import org.apache.cassandra.transport.Message;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.SimpleClient;
 import org.apache.cassandra.transport.messages.ErrorMessage;
+import org.apache.cassandra.transport.messages.QueryMessage;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.concurrent.OpOrder;
@@ -1035,13 +1039,13 @@ public class DataApiStatementsTest extends CQLTester
     }
 
     /**
-     * What a failed read has on the wire: the text of the message names the reason in every version, the codes are sent
-     * from version 5 on only.
+     * What a failed read has on the wire: the text of the message and a warning name the reason in every version, the
+     * codes are sent from version 5 on only.
      */
     @Test
     public void testReadFailuresOnTheWire() throws Throwable
     {
-        createCollection();
+        createCollection(" WITH OPTIONS = {'sort_paths': 'v'}");
         index().status().building();
         assertReadFailure(RequestFailureReason.INDEX_BUILD_IN_PROGRESS);
         index().status().failed("a test");
@@ -1123,22 +1127,34 @@ public class DataApiStatementsTest extends CQLTester
 
     private void assertReadFailure(RequestFailureReason reason) throws Exception
     {
-        String query = formatQuery("SELECT key FROM %s WHERE " + EXPR.replace("?", "'{}'"));
+        String where = " FROM %s WHERE " + EXPR;
+        List<String> queries = List.of("SELECT key" + where.replace("?", "'{}'"),
+                                       "SELECT COUNT(*)" + where.replace("?", "'{}'"),
+                                       "SELECT json_index_count(doc_json)" + where.replace("?", "'{}'"),
+                                       "SELECT key" + where.replace("?", "'{\"sort\": {\"v\": 1}}'") + " LIMIT 5");
+        String warning = "The read of the JSON index " + INDEX + " failed: " + reason;
         for (ProtocolVersion version : new ProtocolVersion[]{ ProtocolVersion.V4, ProtocolVersion.V5 })
         {
             try (SimpleClient client = newSimpleClient(version))
             {
-                assertThatThrownBy(() -> client.execute(query, org.apache.cassandra.db.ConsistencyLevel.LOCAL_QUORUM))
-                .hasCauseInstanceOf(org.apache.cassandra.exceptions.ReadFailureException.class)
-                .satisfies(thrown -> {
+                for (String query : queries)
+                {
+                    Message.Response response = client.execute(
+                        new QueryMessage(formatQuery(query), QueryOptions.forInternalCalls(
+                            org.apache.cassandra.db.ConsistencyLevel.LOCAL_QUORUM, List.of())), false);
+                    assertThat(response).as(query).isInstanceOf(ErrorMessage.class);
+                    TransportException error = ((ErrorMessage) response).error;
+                    assertThat(error).as(query)
+                                     .isInstanceOf(org.apache.cassandra.exceptions.ReadFailureException.class);
                     Collection<RequestFailureReason> reasons =
-                        ((org.apache.cassandra.exceptions.ReadFailureException) thrown.getCause())
-                        .failureReasonByEndpoint.values();
+                        ((org.apache.cassandra.exceptions.ReadFailureException) error).failureReasonByEndpoint.values();
                     if (version == ProtocolVersion.V4)
-                        assertThat(reasons).isEmpty();
+                        assertThat(reasons).as(query).isEmpty();
                     else
-                        assertThat(reasons).containsExactly(reason);
-                });
+                        assertThat(reasons).as(query).containsExactly(reason);
+                    assertThat(response.getWarnings()).as(query).filteredOn(w -> w.contains("JSON index"))
+                                                      .containsExactly(warning);
+                }
             }
         }
     }

@@ -268,7 +268,10 @@ final class JsonQueryPlan implements Index.QueryPlan
     @Nullable
     public InvalidRequestException invalidRequest(ReadFailureException failure)
     {
-        return ExpensiveQuery.refused(expression, failure);
+        InvalidRequestException refused = ExpensiveQuery.refused(expression, failure);
+        if (refused == null)
+            FailureWarning.warn(expression, failure);
+        return refused;
     }
 
     private void warnIfIncomplete()

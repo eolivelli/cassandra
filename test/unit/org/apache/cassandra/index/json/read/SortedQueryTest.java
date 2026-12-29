@@ -534,9 +534,19 @@ public class SortedQueryTest extends CQLTester
 
         void assertFailure(RequestFailureReason reason)
         {
-            assertThatThrownBy(this::execute)
-            .isInstanceOfSatisfying(org.apache.cassandra.exceptions.ReadFailureException.class,
-                                    e -> assertThat(e.failureReasonByEndpoint.values()).containsExactly(reason));
+            ClientWarn.instance.captureWarnings();
+            try
+            {
+                assertThatThrownBy(this::execute)
+                .isInstanceOfSatisfying(org.apache.cassandra.exceptions.ReadFailureException.class,
+                                        e -> assertThat(e.failureReasonByEndpoint.values()).containsExactly(reason));
+                assertThat(ClientWarn.instance.getWarnings())
+                .containsExactly("The read of the JSON index " + index.getIndexMetadata().name + " failed: " + reason);
+            }
+            finally
+            {
+                ClientWarn.instance.resetWarnings();
+            }
         }
     }
 

@@ -436,7 +436,10 @@ beginnings of the messages below; a test pins each whole sentence. `<name>` is t
 | `The answer of the JSON index <name> can miss up to <n> rows whose documents the sort cannot place` | a sort by path, when every replica of a range has more cut or rejected documents than a request may read ([section 10.4](06-READ-PATH.md)). Two replicas can count the same document |
 | `The answer of the JSON index <name> can be off because of <n> documents: the index cannot tell whether they match, and they are too many to be read` | `json_index_count`, when a replica whose answer was used has more documents that its index cannot decide on than a request may read ([section 11](06-READ-PATH.md)), unless `max_count` is reached without them |
 
-A read by key has no such warning: it does not use the index. The warnings of `CREATE INDEX` and `ALTER TABLE` are not
+A read that fails for a reason of the index has another one, `The read of the JSON index <name> failed: <reasons>`, also
+a contract, pinned by a test ([section 10.6](06-READ-PATH.md)).
+
+A read by key has no warning: it does not use the index. The warnings of `CREATE INDEX` and `ALTER TABLE` are not
 about an answer and have their own texts.
 
 **What a client can rely on to tell the errors apart.** The class of the exception, and these beginnings of the message,
@@ -477,11 +480,11 @@ invalid request, not as a failure of the reads. No room, too many statements, an
 timeout are not such errors: they can pass without a change of the query.
 
 Any other read that fails on a replica is a `ReadFailure`. **Version 4 of the native protocol carries the number of
-failures and no reason**: a client sees that the read failed, not that an index was building or overloaded. Version 5
-carries a code for each replica: `INDEX_NOT_AVAILABLE` 6, `INDEX_BUILD_IN_PROGRESS` 503, `INDEX_OVERLOADED` 505,
-`INDEX_RANGE_INCOMPLETE` 507; 506, `INDEX_RESULT_TOO_LARGE`, is sent only between nodes. A read that runs or waits when
-its table is dropped fails with `UNKNOWN_TABLE` 501, as one that comes after the drop, and with `INDEX_NOT_AVAILABLE`
-when only the index is dropped.
+failures and no codes**: only the text of the error and the warning of the response tell an index that is building from
+one that is overloaded ([section 10.6](06-READ-PATH.md)). Version 5 carries a code for each replica:
+`INDEX_NOT_AVAILABLE` 6, `INDEX_BUILD_IN_PROGRESS` 503, `INDEX_OVERLOADED` 505, `INDEX_RANGE_INCOMPLETE` 507; 506,
+`INDEX_RESULT_TOO_LARGE`, is sent only between nodes. A read that runs or waits when its table is dropped fails with
+`UNKNOWN_TABLE` 501, as one that comes after the drop, and with `INDEX_NOT_AVAILABLE` when only the index is dropped.
 
 **Version gates.** DDL is gated on the minimum version of the cluster. `Gossiper.getMinVersion()` does not give it for a
 minute counted from the first question; the oldest release of the nodes in gossip and in the ring is then used, and a
