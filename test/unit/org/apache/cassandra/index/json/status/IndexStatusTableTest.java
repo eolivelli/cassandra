@@ -227,6 +227,15 @@ public class IndexStatusTableTest extends CQLTester
             assertThat(docs.getBoolean("queryable")).isFalse();
             assertThat(docs.getString("reason")).contains("is tried again").contains("bad row");
             assertThat(row("by_a").getBoolean("queryable")).isFalse();
+
+            String table = KEYSPACE + '.' + currentTable();
+            JsonIndexOperations.instance.disableReads(table);
+            assertState("docs", "reads disabled", false);
+            assertThat(reason("docs")).startsWith("reads disabled by an operator since ").contains("is tried again")
+                                      .contains("bad row");
+            assertThat(JsonIndexOperations.instance.enableReads(table)).hasSize(1).first().asString()
+            .startsWith(table + ": reads enabled, but the index cannot be queried yet: failed: ").contains("bad row");
+            assertState("docs", "failed", false);
         }
         rebuild("docs");
         awaitState("docs", "built");

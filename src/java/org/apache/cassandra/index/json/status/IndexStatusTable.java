@@ -80,6 +80,7 @@ public final class IndexStatusTable extends AbstractVirtualTable
     private static final String BUILDING = "building";
     private static final String FAILED = "failed";
     private static final String STOPPED = "stopped";
+    private static final String READS_DISABLED = "reads disabled";
     private static final String UNKNOWN = "unknown";
     private static final String DOWN = "down";
 
@@ -166,6 +167,20 @@ public final class IndexStatusTable extends AbstractVirtualTable
     }
 
     /**
+     * @param index the document index of the table
+     * @return its state on this node, with the reason if there is one; null when it can be queried
+     */
+    @Nullable
+    static String whyNotQueryable(ColumnFamilyStore table, JsonIndex index)
+    {
+        Map<String, Object> columns = columns(table, index, index);
+        if ((Boolean) columns.get(QUERYABLE))
+            return null;
+        Object reason = columns.get(REASON);
+        return reason == null ? (String) columns.get(STATE) : columns.get(STATE) + ": " + reason;
+    }
+
+    /**
      * @param documents the document index of the table, null when it has none
      */
     private static Map<String, Object> columns(ColumnFamilyStore table, JsonIndex index, @Nullable JsonIndex documents)
@@ -186,6 +201,7 @@ public final class IndexStatusTable extends AbstractVirtualTable
         boolean built = table.indexManager.isIndexQueryable(index);
         boolean queryable = built && documents != null && table.indexManager.isIndexQueryable(documents);
         String failure = index.status().failure();
+        String readsDisabled = index.status().readsDisabled();
         IndexOptions known = index.lifecycle().view().options();
         String laterFeature = known == null ? null : known.laterFeature();
         String state;
@@ -194,6 +210,8 @@ public final class IndexStatusTable extends AbstractVirtualTable
             state = BUILT;
         else if (failure != null)
             state = FAILED;
+        else if (readsDisabled != null)
+            state = READS_DISABLED;
         else if (builds != null && builds.isStopped())
             state = STOPPED;
         else if (builds != null && builds.failure() != null)
@@ -218,6 +236,9 @@ public final class IndexStatusTable extends AbstractVirtualTable
         else if (built && shards != null && shards.hasRangesWithoutABuild())
             reason = "No build of some of the rows received runs or is asked for now, as after a stream or an " +
                      "import that failed: nodetool rebuild_index builds them";
+        // what else keeps it from serving, once they are enabled
+        if (!built && failure == null && readsDisabled != null)
+            reason = reason == null ? readsDisabled : readsDisabled + ". " + reason;
 
         UnbuiltTokens unbuilt = shards == null ? null : shards.unbuilt();
         Map<String, Object> columns = new LinkedHashMap<>();

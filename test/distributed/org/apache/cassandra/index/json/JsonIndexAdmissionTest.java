@@ -224,6 +224,64 @@ public class JsonIndexAdmissionTest extends TestBaseImpl
         }
     }
 
+    /**
+     * A node whose reads are disabled takes the writes: it counts by its pressure, as before.
+     */
+    @Test
+    public void testReplicasWhoseReadsAreDisabled() throws Exception
+    {
+        try (Cluster cluster = start(Cluster.build(3), "v2", "{'class': 'SimpleStrategy', 'replication_factor': 3}"))
+        {
+            setTtl(cluster, "1h");
+            setPressure(cluster, 2, OVER_THE_MARK);
+            writeFromAll(cluster);
+            switchReads(cluster, 3, "disable_reads", Index.Status.FULL_REBUILD_STARTED);
+            writeFromAll(cluster);
+            switchReads(cluster, 3, "enable_reads", Index.Status.BUILD_SUCCEEDED);
+
+            for (int node = 1; node <= 3; node++)
+                setPressure(cluster, node, OVER_THE_CEILING);
+            assertRefusedByOthers(cluster);
+            for (int node = 1; node <= 3; node++)
+                switchReads(cluster, node, "disable_reads", Index.Status.FULL_REBUILD_STARTED);
+            assertRefusedByOthers(cluster);
+
+            for (int node = 1; node <= 3; node++)
+            {
+                setPressure(cluster, node, 0);
+                switchReads(cluster, node, "enable_reads", Index.Status.BUILD_SUCCEEDED);
+            }
+            setTtl(cluster, "1ms");
+            awaitAdmission(cluster, 1);
+            assertBaseTableIsComplete(cluster);
+            // no write was dropped
+            assertThat(count(cluster, 1, ALL)).isEqualTo(accepted.size());
+        }
+    }
+
+    /** Twice: a coordinator learns the figures from the answers to the first write. */
+    private void writeFromAll(Cluster cluster)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            for (int coordinator = 1; coordinator <= 3; coordinator++)
+                write(cluster, coordinator);
+        }
+    }
+
+    /** By those that know the figure of the second node, beside their own. */
+    private void assertRefusedByOthers(Cluster cluster)
+    {
+        for (int coordinator : new int[]{ 1, 3, 1, 3 })
+            assertRefused(cluster, coordinator);
+    }
+
+    private static void switchReads(Cluster cluster, int node, String command, Index.Status status)
+    {
+        cluster.get(node).nodetoolResult("json_index", command, withKeyspace("%s.docs")).asserts().success();
+        awaitStatus(cluster, node, status);
+    }
+
     /** The part of the space of the queued writes that the table holds on the node, in percent, 0 for its own. */
     private static void setSpace(Cluster cluster, int node, int percent)
     {

@@ -27,9 +27,9 @@ import org.apache.cassandra.index.SecondaryIndexManager;
 
 /**
  * The build status of a JSON index, which the index reports itself: building from its registration, built when its
- * shards hold every row of its table, failed with a reason when it cannot serve. The status is sent to the other nodes;
- * the reason stays on this node. An inert index reports nothing. Whether a status can be queried is for
- * {@code IndexLifecycle#isQueryable}.
+ * shards hold every row of its table, failed with a reason when it cannot serve. While an operator has the reads of an
+ * index disabled, it is building for the other nodes. The status is sent to the other nodes; the reason stays on this
+ * node. An inert index reports nothing. Whether a status can be queried is for {@code IndexLifecycle#isQueryable}.
  */
 public final class IndexStatus
 {
@@ -40,6 +40,8 @@ public final class IndexStatus
     private final SecondaryIndexManager manager;
     @Nullable
     private volatile String failure;
+    @Nullable
+    private volatile String readsDisabled;
 
     /**
      * @param manager the index manager of the table, null for an inert index
@@ -71,6 +73,20 @@ public final class IndexStatus
     public void building()
     {
         failure = null;
+        readsDisabled = null;
+        if (manager != null)
+            manager.reportIndexBuilding(index);
+    }
+
+    /**
+     * Reports that the index takes the writes and refuses the reads, and since when. The other nodes are told that it
+     * is building: they ask other replicas, and count this one by its pressure when they admit writes, which they
+     * would not do for a failed one.
+     */
+    public void readsDisabled(String reason)
+    {
+        failure = null;
+        readsDisabled = reason;
         if (manager != null)
             manager.reportIndexBuilding(index);
     }
@@ -81,6 +97,7 @@ public final class IndexStatus
     public void built()
     {
         failure = null;
+        readsDisabled = null;
         if (manager != null)
             manager.reportIndexBuilt(index);
     }
@@ -95,6 +112,7 @@ public final class IndexStatus
         if (!reason.equals(failure))
             logger.warn("JSON index {} cannot serve: {}", index.getIndexMetadata().name, reason);
         failure = reason;
+        readsDisabled = null;
         manager.reportIndexFailed(index);
     }
 
@@ -105,5 +123,15 @@ public final class IndexStatus
     public String failure()
     {
         return failure;
+    }
+
+    /**
+     * @return since when an operator has the reads disabled, null when they are not or when the index cannot serve for
+     * another reason
+     */
+    @Nullable
+    public String readsDisabled()
+    {
+        return readsDisabled;
     }
 }

@@ -23,7 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -37,7 +37,6 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.journal.PendingEntry;
-import org.apache.cassandra.index.json.lifecycle.IndexLifecycle;
 import org.apache.cassandra.index.json.lifecycle.LiveShards;
 import org.apache.cassandra.index.json.read.UnbuiltTokens;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
@@ -71,8 +70,8 @@ public final class JsonIndexOperations implements JsonIndexOperationsMBean
         List<Map<String, String>> indexes = new ArrayList<>();
         for (ColumnFamilyStore store : tables(table))
         {
-            IndexLifecycle documents = documentIndex(store);
-            LiveShards shards = documents == null ? null : documents.shards();
+            JsonIndex documents = documentIndex(store);
+            LiveShards shards = documents == null ? null : documents.lifecycle().shards();
             for (Map<String, Object> columns : IndexStatusTable.indexes(store))
             {
                 Map<String, String> index = new LinkedHashMap<>();
@@ -164,12 +163,12 @@ public final class JsonIndexOperations implements JsonIndexOperationsMBean
      * @return that of the document index of the table, null when it has none
      */
     @Nullable
-    private static IndexLifecycle documentIndex(ColumnFamilyStore table)
+    private static JsonIndex documentIndex(ColumnFamilyStore table)
     {
         for (Index index : table.indexManager.listIndexes())
         {
             if (index instanceof JsonIndex && ((JsonIndex) index).lifecycle().view().handlesDocuments())
-                return ((JsonIndex) index).lifecycle();
+                return (JsonIndex) index;
         }
         return null;
     }
@@ -225,25 +224,29 @@ public final class JsonIndexOperations implements JsonIndexOperationsMBean
     @Override
     public List<String> disableReads(@Nullable String table)
     {
-        return onIndexes(table, index -> index.disableReads()
-                                         ? "reads disabled"
-                                         : "reads disabled until the node stops: the journal of the index cannot " +
-                                           "record it, so a restart enables them again");
+        return onIndexes(table, (store, index) -> {
+            if (index.lifecycle().disableReads())
+                return "reads disabled";
+            return "reads disabled, but it is not recorded yet: a restart may enable them again. Run the command " +
+                   "again to record it";
+        });
     }
 
     @Override
     public List<String> enableReads(@Nullable String table)
     {
-        return onIndexes(table, index -> {
-            index.enableReads();
-            return "reads enabled";
+        return onIndexes(table, (store, index) -> {
+            index.lifecycle().enableReads();
+            String reason = IndexStatusTable.whyNotQueryable(store, index);
+            return reason == null ? "reads enabled" : "reads enabled, but the index cannot be queried yet: " + reason;
         });
     }
 
     /**
      * @param operation on the document index of a table, which tells what it did
      */
-    private static List<String> onIndexes(@Nullable String name, Function<IndexLifecycle, String> operation)
+    private static List<String> onIndexes(@Nullable String name,
+                                          BiFunction<ColumnFamilyStore, JsonIndex, String> operation)
     {
         List<String> results = new ArrayList<>();
         boolean hasFailed = false;
@@ -252,10 +255,10 @@ public final class JsonIndexOperations implements JsonIndexOperationsMBean
             String result;
             try
             {
-                IndexLifecycle index = documentIndex(table);
+                JsonIndex index = documentIndex(table);
                 if (index == null)
                     throw new IllegalStateException("it has no document index");
-                result = operation.apply(index);
+                result = operation.apply(table, index);
             }
             catch (RuntimeException e)
             {

@@ -32,6 +32,7 @@ import org.awaitility.Awaitility;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.index.IndexBuildInProgressException;
 import org.apache.cassandra.index.IndexNotAvailableException;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.fault.Fault;
@@ -140,10 +141,12 @@ public class DisabledReadsTest extends CQLTester
 
     private void assertDisabled()
     {
-        assertThatThrownBy(this::rows).isInstanceOf(IndexNotAvailableException.class);
-        assertThat(status()).containsEntry("queryable", "false").containsEntry("state", "failed")
-                            .containsEntry("reason", "its reads are disabled on this node by nodetool json_index " +
-                                                     "disable_reads");
+        assertThatThrownBy(this::rows).isInstanceOf(IndexBuildInProgressException.class);
+        Map<String, String> status = status();
+        assertThat(status).containsEntry("queryable", "false").containsEntry("state", "reads disabled");
+        assertThat(status.get("reason")).matches("reads disabled by an operator since 20\\S+Z");
+        // for the other nodes
+        assertThat(status.get("nodes")).contains("=building").doesNotContain("failed");
     }
 
     @Test
@@ -154,9 +157,11 @@ public class DisabledReadsTest extends CQLTester
         assertDisabled();
         execute("INSERT INTO %s (k, doc) VALUES (2, '{\"a\":1}')");
         flush();
-        // again
+        // again: since the first time
+        String since = status().get("reason");
         assertThat(operations.disableReads(table())).containsExactly(table() + ": reads disabled");
         assertDisabled();
+        assertThat(status()).containsEntry("reason", since);
 
         assertThat(operations.enableReads(table())).containsExactly(table() + ": reads enabled");
         assertThat(status()).containsEntry("queryable", "true").doesNotContainKey("reason");
@@ -206,7 +211,7 @@ public class DisabledReadsTest extends CQLTester
         assertThat(operations.status(first).get(0)).containsEntry("queryable", "true");
     }
 
-    /** The reads are refused all the same, and the command says that a restart enables them. */
+    /** The reads are refused all the same, and the command says that a restart may enable them. */
     @Test
     public void testAJournalThatCannotBeWritten() throws Throwable
     {
@@ -215,7 +220,8 @@ public class DisabledReadsTest extends CQLTester
              Fault sync = FaultPoints.fail(SYNC_JOURNAL, () -> new IOException("Input/output error")))
         {
             assertThat(operations.disableReads(table())).hasSize(1).first().asString()
-                                                        .contains("reads disabled until the node stops");
+                                                        .contains("reads disabled, but it is not recorded yet");
+            // failed, for the journal
             assertThatThrownBy(this::rows).isInstanceOf(IndexNotAvailableException.class);
             assertThatThrownBy(() -> operations.enableReads(table()))
             .isInstanceOf(IllegalStateException.class)
@@ -224,6 +230,39 @@ public class DisabledReadsTest extends CQLTester
         }
         // its files are tried again
         Awaitility.await().atMost(1, TimeUnit.MINUTES).untilAsserted(this::assertDisabled);
+        Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
+                  .until(() -> operations.enableReads(table()).size() == 1);
+        awaitRows(1);
+    }
+
+    /** The shards that open refuse the reads that were disabled before, and record it. */
+    @Test
+    public void testReadsDisabledWhileTheIndexOpens() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\":1}')");
+        try (Fault write = FaultPoints.stop(WRITE_JOURNAL))
+        {
+            createIndexAsync("CREATE CUSTOM INDEX " + index() + " ON %s (doc) USING 'JsonIndex'");
+            write.awaitHit();
+            assertThat(operations.disableReads(table())).hasSize(1).first().asString()
+                                                        .contains("reads disabled, but it is not recorded yet");
+            assertDisabled();
+            assertThatThrownBy(() -> operations.enableReads(table()))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("has no open shard on this node")
+            .hasMessageContaining("run the command again once it is open");
+        }
+        ((JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(index())).lifecycle().initialization()
+                                                                                       .get(1, TimeUnit.MINUTES);
+        assertDisabled();
+        try (Fault write = FaultPoints.fail(WRITE_JOURNAL, () -> new IOException("Input/output error"));
+             Fault sync = FaultPoints.fail(SYNC_JOURNAL, () -> new IOException("Input/output error")))
+        {
+            // it writes only what the journal has
+            assertThatThrownBy(() -> operations.enableReads(table())).hasMessageContaining("the reads stay disabled");
+            write.awaitHit();
+        }
         Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
                   .until(() -> operations.enableReads(table()).size() == 1);
         awaitRows(1);
@@ -241,11 +280,20 @@ public class DisabledReadsTest extends CQLTester
             createIndexAsync("CREATE CUSTOM INDEX " + index() + " ON %s (doc) USING 'JsonIndex'");
             Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> status().get("state").equals("failed"));
         }
+        assertThat(operations.disableReads(null)).contains(served + ": reads disabled")
+                                                 .anyMatch(line -> line.startsWith(table() + ": reads disabled, but"));
+        assertThat(status()).containsEntry("state", "failed");
+        assertThat(operations.status(served).get(0)).containsEntry("queryable", "false");
         for (String name : new String[]{ table(), null })
-            assertThatThrownBy(() -> operations.disableReads(name))
+            assertThatThrownBy(() -> operations.enableReads(name))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining(table() + ": failed: The index " + index() + " has no open shard on this node");
-        assertThat(operations.status(served).get(0)).containsEntry("queryable", "false");
-        assertThat(operations.enableReads(served)).isEqualTo(List.of(served + ": reads enabled"));
+        assertThat(operations.status(served).get(0)).containsEntry("queryable", "true");
+
+        // the refusal goes with the index
+        dropIndex("DROP INDEX %s." + index());
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"a\":1}')");
+        createIndexAsync("CREATE CUSTOM INDEX " + index() + " ON %s (doc) USING 'JsonIndex'");
+        awaitRows(1);
     }
 }

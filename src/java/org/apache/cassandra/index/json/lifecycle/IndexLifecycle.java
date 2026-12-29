@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.lifecycle;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -82,6 +83,7 @@ import org.apache.cassandra.utils.concurrent.FutureCombiner;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 
+import static org.apache.cassandra.utils.Clock.Global.currentTimeMillis;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
 /**
@@ -121,9 +123,6 @@ public final class IndexLifecycle
     public static final String DIRECTORY = Directories.JSON_INDEX_SUBDIR;
 
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
-
-    private static final String READS_DISABLED = "its reads are disabled on this node by nodetool json_index " +
-                                                 "disable_reads";
 
     /** How often the opening looks at the writes that started before the shards opened. */
     private static final long WRITE_POLL_MILLIS = 10;
@@ -181,8 +180,9 @@ public final class IndexLifecycle
     /** Why the shards miss documents, until they are emptied. Guarded by this. */
     @Nullable
     private String shardsFailure;
-    /** Whether the open shards refuse the reads because an operator disabled them. Guarded by this. */
-    private boolean readsDisabled;
+    /** Since when an operator has the reads refused, null while they are served. Guarded by this. */
+    @Nullable
+    private String readsDisabled;
     /** Held while a switch of the reads is recorded, which can wait for a disk. Taken before the lock of this. */
     private final Object readsSwitchLock = new Object();
     /** The role of the index at the end of its last initialization, null before. Guarded by this. */
@@ -359,11 +359,16 @@ public final class IndexLifecycle
             // without the lock, which the close of the shards that this index had before takes
             if (!awaitCloses(List.of(closing)))
                 return null;
+            Opening opening;
             synchronized (shardsLock)
             {
-                if (closing.isDone())
-                    return openUnderLock(isStart);
+                if (!closing.isDone())
+                    continue;
+                opening = openUnderLock(isStart);
             }
+            if (opening != null)
+                recordReadsDisabledBefore(opening.shards);
+            return opening;
         }
     }
 
@@ -543,7 +548,7 @@ public final class IndexLifecycle
         }
         // before a read can find the shards
         if (settingsOf(opened).areReadsDisabled())
-            refuseReads();
+            refuseReads("before the index opened at " + now());
         // subscribed before the check, so that an sstable is seen by one of them
         shards = opened;
         // the schema may have changed since the shards started to open
@@ -1027,10 +1032,11 @@ public final class IndexLifecycle
 
     /**
      * Refuses the reads of the index on this node, then ends those that run. The writes are indexed as before. In force
-     * at once, also when it cannot be recorded.
+     * at once, also when it cannot be recorded and while no shard is open: those that open next refuse the reads too.
      *
-     * @return whether it is recorded, and so survives a restart of the node
-     * @throws IllegalStateException when no shard is open
+     * @return whether it is recorded, and so survives a restart of the node. Otherwise a later checkpoint of the
+     * journal, or the opening of the shards, may still record it.
+     * @throws IllegalStateException when the index is not the document index of its table, or closed for good
      */
     public boolean disableReads()
     {
@@ -1039,20 +1045,45 @@ public final class IndexLifecycle
             LiveShards open;
             synchronized (this)
             {
-                open = requireShards();
-                refuseReads();
+                if (shardsClosed || !view.handlesDocuments())
+                    throw noShards();
+                open = shards;
+                refuseReads("since " + now());
                 reportStatus();
             }
-            try
+            return open != null && recordReadsDisabled(open);
+        }
+    }
+
+    /**
+     * Records in the journal of shards that have opened that the reads were disabled before.
+     */
+    private void recordReadsDisabledBefore(LiveShards opened)
+    {
+        synchronized (readsSwitchLock)
+        {
+            synchronized (this)
             {
-                return recordReadsDisabled(open, true) == Journal.SwitchResult.DURABLE;
+                if (shards != opened || readsDisabled == null)
+                    return;
             }
-            catch (RuntimeException e)
-            {
-                logger.warn("That the reads of JSON index {} on {} are disabled is not recorded",
-                            view.metadata().name, table.metadata(), e);
-                return false;
-            }
+            if (!settingsOf(opened).areReadsDisabled())
+                recordReadsDisabled(opened);
+        }
+    }
+
+    /** Guarded by {@link #readsSwitchLock}. */
+    private boolean recordReadsDisabled(LiveShards open)
+    {
+        try
+        {
+            return recordReadsDisabled(open, true) == Journal.SwitchResult.DURABLE;
+        }
+        catch (RuntimeException e)
+        {
+            logger.warn("That the reads of JSON index {} on {} are disabled is not recorded",
+                        view.metadata().name, table.metadata(), e);
+            return false;
         }
     }
 
@@ -1068,7 +1099,9 @@ public final class IndexLifecycle
             LiveShards open;
             synchronized (this)
             {
-                open = requireShards();
+                open = shards;
+                if (open == null)
+                    throw noShards();
             }
             if (settingsOf(open).areReadsDisabled()
                 && recordReadsDisabled(open, false) != Journal.SwitchResult.DURABLE)
@@ -1085,14 +1118,10 @@ public final class IndexLifecycle
         }
     }
 
-    /** Guarded by this. */
-    private LiveShards requireShards()
+    private IllegalStateException noShards()
     {
-        LiveShards open = shards;
-        if (open == null)
-            throw new IllegalStateException("The index " + view.metadata().name + " has no open shard on this node, " +
-                                            "and serves no read");
-        return open;
+        return new IllegalStateException("The index " + view.metadata().name + " has no open shard on this node, and " +
+                                         "serves no read: run the command again once it is open");
     }
 
     /** Guarded by {@link #readsSwitchLock}. */
@@ -1108,17 +1137,27 @@ public final class IndexLifecycle
         return open.journal().journal().read(JournalState::settings);
     }
 
-    /** Guarded by this. */
-    private void refuseReads()
+    /**
+     * Guarded by this.
+     *
+     * @param when they were disabled, unless they are already
+     */
+    private void refuseReads(String when)
     {
-        readsDisabled = true;
-        RunningQueries.node().refuse(table.metadata().id, READS_DISABLED);
+        if (readsDisabled == null)
+            readsDisabled = "reads disabled by an operator " + when;
+        RunningQueries.node().refuse(table.metadata().id, readsDisabled);
+    }
+
+    private static Instant now()
+    {
+        return Instant.ofEpochMilli(currentTimeMillis());
     }
 
     /** Guarded by this. */
     private void acceptReads()
     {
-        readsDisabled = false;
+        readsDisabled = null;
         RunningQueries.node().accept(table.metadata().id);
     }
 
@@ -1194,6 +1233,9 @@ public final class IndexLifecycle
     private LiveShards takeShards()
     {
         NodeShutdown.closed(this);
+        // also when none is open: the refusal is that of the table, which another index can serve
+        if (readsDisabled != null)
+            acceptReads();
         LiveShards open = shards;
         if (open == null)
             return null;
@@ -1202,7 +1244,6 @@ public final class IndexLifecycle
         voids++;
         shards = null;
         covered = false;
-        acceptReads();
         reportStatus();
         return open;
     }
@@ -1381,9 +1422,9 @@ public final class IndexLifecycle
     }
 
     /**
-     * Reports failed with the reason, else built when the shards of the document index cover the table, else
-     * building. A path index is built when the shards of the document index have it. Nothing is reported once the node
-     * has closed the shards to stop. Guarded by this.
+     * Reports failed with the reason, else that the reads are disabled when they are, else built when the shards of the
+     * document index cover the table, else building. A path index is built when the shards of the document index have
+     * it. Nothing is reported once the node has closed the shards to stop. Guarded by this.
      */
     private void reportStatus()
     {
@@ -1398,10 +1439,10 @@ public final class IndexLifecycle
         LiveShards open = shards;
         if (failure == null && open != null)
             failure = open.journalFailure();
-        if (failure == null && readsDisabled)
-            failure = READS_DISABLED;
         if (failure != null)
             status.failed(failure);
+        else if (readsDisabled != null)
+            status.readsDisabled(readsDisabled);
         else if (covered && current.handlesDocuments() && shards != null)
             status.built();
         else if (current.addsSortPath() && isPathIndexBuilt(current.nonce()))

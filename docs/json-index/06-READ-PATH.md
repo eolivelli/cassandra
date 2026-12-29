@@ -1096,6 +1096,7 @@ for a JSON index, and after a restart the index reports *building* again, then i
 | State of the index on the node | Code | Reason a client sees |
 | :--- | :--- | :--- |
 | starting, first build, more than `max_unindexed_percent` waiting for a first build or after a bootstrap | `FULL_REBUILD_STARTED` | `INDEX_BUILD_IN_PROGRESS` |
+| its reads disabled by an operator (`disable_reads`, [section 8.2](04-WRITE-PATH.md)), and none of the failures below: it takes the writes, so the admission of writes must not count it as failed | `FULL_REBUILD_STARTED` | `INDEX_BUILD_IN_PROGRESS` |
 | serving | `BUILD_SUCCEEDED` | |
 | disabled, failed, journal not writable, format not readable, lost a definition conflict ([section 5.1](03-CQL.md)), on a table that breaks a rule ([section 2](01-ARCHITECTURE.md)) | `BUILD_FAILED` | `INDEX_NOT_AVAILABLE` |
 | dropped | `DROPPED`: the entry is removed | |

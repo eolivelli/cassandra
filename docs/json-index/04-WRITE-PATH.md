@@ -353,7 +353,8 @@ never creates a hint.
     overloaded, but only once another replica is over the mark. Alone it never closes admission, or the writes would be
     refused until its index is rebuilt or the node is back. What it reported before counts for nothing.
   - **An index that is being built** does not count for that. Its replica counts by its pressure, as any other: what it
-    drops makes the build fail.
+    drops makes the build fail. The same holds for one whose reads an operator has disabled (`disable_reads`, section
+    8.2), which reports the same: it takes every write and serves again later, so the switch changes no admission.
   - With RF 3, and the replicas in the order that suits:
 
     | Failed or down | Over the mark | Under it | Writes |
@@ -1493,7 +1494,7 @@ What happens in the base table without telling the index:
 | :--- | :--- |
 | `status [<table>]` | per table and shard: state, size, queue delay, pressure, gaps, suspended purge, paused builds; what is pending, by report level, with the oldest age. **Built so far**: for each index what `json_index_status` has for this node, the token ranges that are not indexed or incomplete, 100 of each at most, and the causes with the time of the oldest |
 | `disable [<table>] [--drop-data]`, `enable [<table>]` | the **kill switch**, below; not built yet. `json_index.disabled_on_startup` does the same for the whole node |
-| `disable_reads [<table>]`, `enable_reads [<table>]` | keeps indexing, stops serving: refuses new searches on this node, then ends the running ones. The node reports its index as `failed`, with this reason, so the coordinators ask other replicas, and one that is over the pressure mark counts with it when they refuse writes ([section 6.3](04-WRITE-PATH.md)). Recorded in the journal, so a restart keeps it. A truncate and a rebuild keep it too; an index that is created again serves. `enable_reads` fails, and changes nothing, when the journal cannot record it |
+| `disable_reads [<table>]`, `enable_reads [<table>]` | keeps indexing, stops serving: refuses new searches on this node, then ends the running ones. The node reports its index as `building` to the others ([section 10.6](06-READ-PATH.md)), so the coordinators ask other replicas, and go on counting this one by its pressure when they admit writes ([section 6.3](04-WRITE-PATH.md)); `json_index_status` and `status` show `reads disabled` there and since when, or that it was before the index opened. Recorded in the journal, so a restart keeps it; when the journal cannot record it at once, the command says so. Given while the index opens, it is recorded once the shards are open. A truncate and a rebuild keep it too; an index that is created again serves. `enable_reads` fails, and changes nothing, when the journal cannot record it |
 | `rebuild <table> [<start token> <end token>]` | rebuilds the shards of the range, one after the other, each beside the one it replaces: the index keeps serving ([section 9.1](05-BUILDS-LIFECYCLE.md)) |
 | `pause [<table>]`, `resume [<table>]` | the builds, splits and relocations of this node. A pause is recorded in the journal of each table it covers and survives a restart; `status` shows it |
 | `builds [<table>]` | generation builds across the cluster ([section 9.4](05-BUILDS-LIFECYCLE.md)) |
