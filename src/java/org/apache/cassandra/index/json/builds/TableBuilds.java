@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.LongAdder;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.math.LongMath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -398,10 +399,11 @@ public final class TableBuilds implements AutoCloseable
         }
     }
 
-    private static long maxReferencedBytes()
+    @VisibleForTesting
+    static long maxReferencedBytes()
     {
         JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
-        return settings.build_threads * settings.build_window_bytes;
+        return LongMath.saturatedMultiply((long) settings.build_threads, settings.build_window_bytes);
     }
 
     /** Guarded by this. */
