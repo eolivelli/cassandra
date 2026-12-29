@@ -18,6 +18,7 @@
 package org.apache.cassandra.service;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.StringUtils;
@@ -33,10 +34,13 @@ import org.apache.cassandra.config.EncryptionOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.exceptions.ExceptionCode;
 import org.apache.cassandra.transport.Message;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.SimpleClient;
+import org.apache.cassandra.transport.messages.ErrorMessage;
 import org.apache.cassandra.transport.messages.QueryMessage;
 
 import static org.junit.Assert.assertEquals;
@@ -142,6 +146,30 @@ public class ClientWarningsTest extends CQLTester
                 Message.Response resp = client.execute(query);
                 assertEquals(1, resp.getWarnings().size());
             }
+        }
+    }
+
+    @Test
+    public void testFailedStatement() throws Exception
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
+
+        try (SimpleClient client = new SimpleClient(nativeAddr.getHostAddress(), nativePort, version, true, new EncryptionOptions()))
+        {
+            client.connect(false);
+
+            // the size of the batch is checked before its replicas
+            QueryOptions unavailable = QueryOptions.forInternalCalls(ConsistencyLevel.THREE, Collections.emptyList());
+            QueryMessage query = new QueryMessage(createBatchStatement2(DatabaseDescriptor.getBatchSizeWarnThreshold()), unavailable);
+            Message.Response resp = client.execute(query, false);
+            assertEquals(ExceptionCode.UNAVAILABLE, ((ErrorMessage) resp).error.code());
+            assertEquals(1, resp.getWarnings().size());
+
+            // the next response of the connection does not have it
+            query = new QueryMessage(createBatchStatement2(1), unavailable);
+            resp = client.execute(query, false);
+            assertEquals(ExceptionCode.UNAVAILABLE, ((ErrorMessage) resp).error.code());
+            assertNull(resp.getWarnings());
         }
     }
 
