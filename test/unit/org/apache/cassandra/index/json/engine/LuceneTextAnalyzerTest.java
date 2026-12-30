@@ -705,6 +705,50 @@ public class LuceneTextAnalyzerTest
         });
     }
 
+    /** Each filter that stems some word of 255 characters leaves the same one with a letter more. */
+    @Test
+    public void testLongWordsOfEachStemmer()
+    {
+        List<String> ends = List.of("ing", "ational", "s", "es", "ies", "mente", "en", "er", "ene", "a", "a\u0161",
+                                    "\u0438\u0439", "\u0430\u0442\u0430", "\u0627\u062a", "\u0648\u0646",
+                                    "\u0647\u0627", "\u0915\u094b", "\u0c32\u0c41", "\u09a6\u09c7\u09b0",
+                                    "\u03bf\u03c2", "\u03b1", "\u06d5\u06a9\u0627\u0646", "kan",
+                                    "nya", "acht", "anna", "\u0576\u0565\u0580", "\u0578\u0582\u0574",
+                                    "\u0bc1\u0b95\u0bcd", "\u0b95\u0bb3\u0bcd", "\u05e2\u05e8", "\u05e2\u05df",
+                                    "\u05d8");
+        List<String> units = List.of("b", "ba", "\u0431", "\u03b2", "\u03b2\u03b1", "\u0628", "\u0915", "\u0995",
+                                     "\u0c15", "\u0562\u0561", "\u0b95", "\u05d1\u05d0");
+        List<String> words = words(255, units, ends);
+        Set<String> chains = new TreeSet<>();
+        for (String name : AnalyzerParts.filters())
+        {
+            boolean isStemmer = name.contains("Stem") || name.equals("snowballPorter");
+            assertThat(AnalyzerParts.isStemmer(name)).as(name).isEqualTo(isStemmer);
+            if (isStemmer)
+                chains.add(filter("{'name':'keyword'}", name, ""));
+        }
+        for (String language : SNOWBALL)
+            chains.add(filter("{'name':'keyword'}", "snowballPorter", "'language':'" + language + '\''));
+        List<String> withoutStems = new ArrayList<>();
+        for (String chain : chains)
+        {
+            TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(chain);
+            int stemmed = 0;
+            for (String word : words)
+            {
+                if (tokens(analyzer, word).equals(List.of(word + "+1", "end+0")))
+                    continue;
+                stemmed++;
+                String longer = word.charAt(0) + word;
+                assertThat(tokens(analyzer, longer)).as(chain).containsExactly(longer + "+1", "end+0");
+            }
+            if (stemmed == 0)
+                withoutStems.add(chain);
+        }
+        // it stems no word of 50 characters or more
+        assertThat(withoutStems).containsExactly(filter("{'name':'keyword'}", "kStem", ""));
+    }
+
     /** A stemmer gets no word of more than 255 characters, and nothing else changes for the filters after it. */
     @Test
     public void testLongWordsAreNotStemmed()
