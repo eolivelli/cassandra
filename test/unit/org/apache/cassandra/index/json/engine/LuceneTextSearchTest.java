@@ -27,10 +27,12 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.assertj.core.data.Percentage;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import static org.apache.cassandra.index.json.engine.QueryDescription.and;
 import static org.apache.cassandra.index.json.engine.QueryDescription.andNot;
 import static org.apache.cassandra.index.json.engine.QueryDescription.everyDocument;
 import static org.apache.cassandra.index.json.engine.QueryDescription.noDocument;
@@ -293,6 +295,83 @@ public class LuceneTextSearchTest extends LuceneSearchTester
         assertThat(examined(engine, 10, word(1, "a"))).isLessThan(documents / 5);
         // two words: those after the five found
         assertThat(examined(engine, 5, word(1, "a"), word(1, "rare"))).isLessThan(documents / 2);
+    }
+
+    /**
+     * With many words every document with one of them is scored, with the same result.
+     */
+    @Test
+    public void testManyWords() throws Exception
+    {
+        engines.add(create(lucene, "shard"));
+        Random random = new Random(1);
+        List<RankedText.Word> words = new ArrayList<>();
+        for (int i = 0; i <= LuceneTextSearch.MAX_WORDS_TO_SKIP_BY; i++)
+            words.add(word(1, "w" + i));
+        int documents = 3_000;
+        for (int i = 0; i < documents; i++)
+        {
+            List<String> text = new ArrayList<>(List.of("w0"));
+            // the best ones come first
+            for (int j = i < 10 ? 35 : 2; j > 0; j--)
+                text.add("w" + (1 + random.nextInt(LuceneTextSearch.MAX_WORDS_TO_SKIP_BY)));
+            write(0, ShardEngineTester.key(i, "k" + i), new Written(text, "k"));
+        }
+        engines.get(0).refresh();
+        for (int count : new int[]{ LuceneTextSearch.MAX_WORDS_TO_SKIP_BY, LuceneTextSearch.MAX_WORDS_TO_SKIP_BY + 1 })
+        {
+            List<RankedText.Word> text = words.subList(0, count);
+            List<SortPosition> found = search(text, everyDocument(), TokenIntervals.ALL, 5);
+            List<SortPosition> expected = expected(text, Set.of("k"), TokenIntervals.ALL, 5);
+            assertThat(found).extracting(SortPosition::token).isEqualTo(tokens(expected));
+            for (int i = 0; i < 5; i++)
+                assertThat(found.get(i).score()).isCloseTo(expected.get(i).score(), Percentage.withPercentage(0.001));
+            long examined = examined(text);
+            if (count > LuceneTextSearch.MAX_WORDS_TO_SKIP_BY)
+                assertThat(examined).isEqualTo(documents);
+            else
+                assertThat(examined).isLessThan(documents / 2);
+        }
+    }
+
+    private static List<Long> tokens(List<SortPosition> entries)
+    {
+        List<Long> tokens = new ArrayList<>();
+        for (SortPosition entry : entries)
+            tokens.add(entry.token());
+        return tokens;
+    }
+
+    private long examined(List<RankedText.Word> words) throws IOException
+    {
+        try (ShardReader reader = engines.get(0).acquireReader())
+        {
+            TextStatistics statistics = new TextStatistics(new RankedText(TEXT, words));
+            reader.addStatistics(statistics, () -> false);
+            return reader.findBest(everyDocument(), statistics, TokenIntervals.ALL,
+                                   new BestEntries(SortOrder.byScore(), 5, Long.MAX_VALUE, null), () -> false);
+        }
+    }
+
+    /** What the words take counts against the bytes of the search, whose filter then gives its own back. */
+    @Test
+    public void testMemoryOfTheWords() throws Exception
+    {
+        engines.add(create(lucene, "shard"));
+        for (int i = 0; i < 200; i++)
+            write(0, ShardEngineTester.key(i, "k" + i), new Written(List.of("a", "b"), "k" + i % 3));
+        engines.get(0).refresh();
+        QueryDescription filter = or(List.of(and(List.of(term(STRING, bytes("k0")), term(TEXT, bytes("a")))),
+                                             and(List.of(term(STRING, bytes("k1")), term(TEXT, bytes("b"))))));
+        readBytes = 100 * LuceneTextSearch.TERM_BYTES;
+        readsInReducedMode.set(0);
+        assertThat(search(List.of(word(1, "a")), filter, TokenIntervals.ALL, 500)).hasSize(134);
+        assertThat(readsInReducedMode).hasValue(0);
+        List<RankedText.Word> words = new ArrayList<>(List.of(word(1, "a")));
+        for (int i = 0; i < 100; i++)
+            words.add(word(1, "missing" + i));
+        assertThat(search(words, filter, TokenIntervals.ALL, 500)).hasSize(134);
+        assertThat(readsInReducedMode).hasValue(1);
     }
 
     private static long examined(ShardEngine engine, int max, RankedText.Word... words) throws IOException

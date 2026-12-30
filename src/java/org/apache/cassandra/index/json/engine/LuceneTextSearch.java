@@ -61,10 +61,17 @@ final class LuceneTextSearch implements LuceneSearch.SegmentVisitor
     /** What Lucene holds to read the documents of a term with their scores. */
     static final long TERM_BYTES = 12 << 10;
 
+    /**
+     * With more different words every document that has one is scored: to find out those that cannot be among the best
+     * ones costs more than their scores. In natural text, whose words are not equally frequent, the two ways take the
+     * same time somewhat above it.
+     */
+    static final int MAX_WORDS_TO_SKIP_BY = 128;
+
     private final BestEntries best;
     private final TextStatistics statistics;
     @Nullable
-    private final Query words;
+    private final BooleanQuery words;
 
     LuceneTextSearch(BestEntries best, TextStatistics statistics)
     {
@@ -97,7 +104,7 @@ final class LuceneTextSearch implements LuceneSearch.SegmentVisitor
      * @return null when no document has a word of the text
      */
     @Nullable
-    private static Query query(TextStatistics statistics)
+    private static BooleanQuery query(TextStatistics statistics)
     {
         BooleanQuery.Builder words = new BooleanQuery.Builder();
         boolean isEmpty = true;
@@ -143,7 +150,7 @@ final class LuceneTextSearch implements LuceneSearch.SegmentVisitor
                                                        .build();
             IndexSearcher searcher = new Searcher(segment.stoppable, statistics);
             // nothing to rewrite: each of these queries has a weight of its own
-            Weight weight = searcher.createWeight(matching, ScoreMode.TOP_SCORES, 1);
+            Weight weight = searcher.createWeight(matching, scoreMode(), 1);
             ScorerSupplier scorer = weight.scorerSupplier(searcher.getIndexReader().leaves().get(0));
             if (scorer != null)
             {
@@ -157,6 +164,11 @@ final class LuceneTextSearch implements LuceneSearch.SegmentVisitor
             filter.release();
             segment.memory.charged(-bytes);
         }
+    }
+
+    private ScoreMode scoreMode()
+    {
+        return words.clauses().size() > MAX_WORDS_TO_SKIP_BY ? ScoreMode.COMPLETE : ScoreMode.TOP_SCORES;
     }
 
     private void collect(LuceneSearch.SegmentRead segment, Scorer scorer) throws IOException

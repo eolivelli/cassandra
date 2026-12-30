@@ -56,11 +56,21 @@ document. This document holds section 14; section numbers are shared by all the 
   in the order of their tokens, so once there are K entries a document needs a higher score than the last one, or the
   same score when it is before it or shares its token. Lucene is told of this score and skips the blocks of documents
   that cannot reach it; all the shards of a request share the K entries.
-- **Cost.** Measured on one shard of 1,000,000 documents of 50 words, in 4 segments, on one thread: the best 25 take
-  4 ms for the most frequent word, which most documents have, 60 ms for the three most frequent ones together, where
-  little can be skipped, and 0.3 ms for rare words. The best 10,000 take 38, 98 and 0.3 ms. The longest query, of 512
-  words that are all frequent, takes 3 to 5 s: the statement timeout is what bounds it. A search holds about 12 KiB
-  for each token of the query, 6 MiB at most, beside its entries; they are counted in the memory of the search.
+- **Cost.** Measured on one shard, one thread, with documents of 20 to 100 words of technical English text and passages
+  of the same text as queries. The best 25 of 1,000,000 documents:
+
+  | Different words of the query | 1 | 8 | 27 | 44 | 80 | 139 | 229 |
+  | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | skipping, ms | 0.8 | 6 | 44 | 81 | 188 | 423 | 863 |
+  | every document scored, ms | 1.6 | 51 | 170 | 258 | 406 | 586 | 791 |
+
+  Above 128 different words the search scores every document that has one: to look for those to skip costs more by then.
+  Words that are all equally frequent are the worst case, since hardly a block of documents can be skipped: 512 of them
+  take 0.9 s on 200,000 documents of 60 words in one segment, and more with many segments. The time grows with the
+  documents that have a word, so the statement timeout is what bounds a long query on a large shard.
+- **Memory.** A search holds about 12 KiB for each token of the query, 6 MiB at most, beside its entries. They count
+  against `filter_read_space` ([section 20](09-OPERATIONS.md)): with less room the filter of the query gives up its own
+  part first, but the words are never refused, so a long text alone can pass that setting.
 - **BM25 statistics are those of one node.** Before it scores, the replica sums the document frequency of each query
   term, the number of documents and the field length over **all its shards of the serving generation**, and scores
   every shard with the sums (`IndexSearcher.termStatistics` and `collectionStatistics` are overridden). It opens every

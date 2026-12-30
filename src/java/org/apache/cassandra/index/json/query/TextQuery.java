@@ -38,6 +38,9 @@ public final class TextQuery
     /** The tokens of an operand, those of all its positions together. */
     public static final int MAX_TOKENS = 512;
 
+    /** As {@link #MAX_TOKENS}, for the text of a sort: its time grows with them, up to seconds on a large shard. */
+    static final int MAX_SORT_TOKENS = MAX_TOKENS;
+
     /** Of what the analysis of an operand takes, see {@link TextAnalyzer.Visitor#progress}. */
     private static final int MAX_CHARACTERS = 1 << 20;
 
@@ -59,12 +62,13 @@ public final class TextQuery
     }
 
     /**
+     * @param maxTokens the most tokens of the text, at least 1
      * @throws IllegalArgumentException if the text has too many tokens or gives a graph of them; the message is that
      * of the error
      */
-    static TextQuery of(TextIndexes.Target target, String text)
+    static TextQuery of(TextIndexes.Target target, String text, int maxTokens)
     {
-        Words words = new Words();
+        Words words = new Words(maxTokens);
         try
         {
             target.index.queryAnalyzer().analyze(text, words);
@@ -79,8 +83,8 @@ public final class TextQuery
                                                target.index.quotedPaths() + " gives '" + words.graph + "' for " +
                                                "several words of the text, which is not supported: set " +
                                                "query_analyzer to a chain without the filter wordDelimiterGraph");
-        if (words.tokens > MAX_TOKENS)
-            throw new IllegalArgumentException("Text of more than " + MAX_TOKENS + " tokens");
+        if (words.tokens > maxTokens)
+            throw new IllegalArgumentException("Text of more than " + maxTokens + " tokens");
         if (words.characters > MAX_CHARACTERS)
             throw new IllegalArgumentException("Text that is too long to analyze");
         return new TextQuery(target.index, target.path, words.positions);
@@ -119,12 +123,18 @@ public final class TextQuery
 
     private static final class Words implements TextAnalyzer.Visitor
     {
+        private final int maxTokens;
         private final List<Set<Bytes>> positions = new ArrayList<>();
         private int tokens;
         private int characters;
         /** A token that stands for several words, null for none. */
         @Nullable
         private String graph;
+
+        private Words(int maxTokens)
+        {
+            this.maxTokens = maxTokens;
+        }
 
         @Override
         public boolean token(Bytes term, int positionIncrement, int positionLength)
@@ -135,7 +145,7 @@ public final class TextQuery
             if (positionIncrement > 0)
                 positions.add(new LinkedHashSet<>());
             positions.get(positions.size() - 1).add(term);
-            return graph == null && tokens <= MAX_TOKENS;
+            return graph == null && tokens <= maxTokens;
         }
 
         @Override

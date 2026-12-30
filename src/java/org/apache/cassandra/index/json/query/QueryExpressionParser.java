@@ -286,7 +286,7 @@ public final class QueryExpressionParser
             if (target.path != TextIndex.EVERY_PATH)
                 throw new IllegalArgumentException("The score is that of a whole path index, " +
                                                    target.index.quotedPaths() + ", not of one of its paths");
-            query = TextQuery.of(target, text);
+            query = TextQuery.of(target, text, TextQuery.MAX_SORT_TOKENS);
         }
         catch (IllegalArgumentException e)
         {
@@ -629,7 +629,7 @@ public final class QueryExpressionParser
         TextQuery text;
         try
         {
-            text = TextQuery.of(textIndexes.find(paths), ((TextValue) value).text());
+            text = TextQuery.of(textIndexes.find(paths), ((TextValue) value).text(), TextQuery.MAX_TOKENS);
         }
         catch (IllegalArgumentException e)
         {
