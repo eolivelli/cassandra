@@ -50,7 +50,7 @@ public final class QueryExpression
      * @param maxNumberLength the characters above which a number is unrepresentable, with which it was parsed
      * @param indexedPaths those with which it was parsed
      * @param textIndexes the nonces of the path indexes that analyze the text of a condition, also of one that is not
-     * in the filter
+     * in the filter, or that of the sort
      * @param sort {@code null} when the rows are not sorted
      * @param maxCount {@code null} when a count has no maximum
      */

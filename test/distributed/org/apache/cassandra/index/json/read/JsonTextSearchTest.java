@@ -30,6 +30,7 @@ import java.util.stream.Collectors;
 import org.awaitility.Awaitility;
 import org.junit.Test;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
@@ -142,8 +143,7 @@ public class JsonTextSearchTest extends TestBaseImpl
     }
 
     /**
-     * Asks these coordinators for the rows with any of the words, by score. The scores of
-     * two replicas can differ.
+     * Asks these coordinators for the rows with any of the words, by score.
      */
     private void assertRanked(Cluster cluster, String filter, String text, Predicate<Item> accepts, int... coordinators)
     {
@@ -185,6 +185,49 @@ public class JsonTextSearchTest extends TestBaseImpl
             assertThatThrownBy(() -> find(cluster, coordinator, "json_index_score(doc)", "{}",
                                           ", \"sort\": {\"price\": 1}}') LIMIT 5"))
             .hasMessageContaining("json_index_score needs an expression of an index");
+    }
+
+    /**
+     * Two nodes have documents that the others lack, so the replicas of a row give it different scores. The answer is
+     * in the order of the scores that it has, also when it is made of the entries of two replicas of each row.
+     */
+    private void assertRankedWithOtherStatistics(Cluster cluster)
+    {
+        for (int node = 1; node <= 2; node++)
+        {
+            for (int key = 1000; key < 1000 + 100 * node; key++)
+                cluster.get(node).executeInternal("INSERT INTO " + TABLE + " (k, doc) VALUES (?, ?)", key,
+                                                  "{\"title\": \"a long text without a word of any of the queries\"}");
+        }
+        String sort = ", \"sort\": {\"title, comments.*.text\": \"nice hats blue\"}}') LIMIT 1000";
+        for (boolean searchesQuorum : new boolean[]{ false, true })
+        {
+            cluster.forEach(node -> node.runOnInstance(
+                () -> DatabaseDescriptor.getRawConfig().json_index.sort_searches_quorum = searchesQuorum));
+            if (!searchesQuorum)
+                Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
+                          .until(() -> scoresOfOneRow(cluster, sort).size() > 1);
+            assertRanked(cluster, 1, 2, 3);
+        }
+    }
+
+    /**
+     * @return those that the coordinators give, each of which searches its own index first
+     */
+    private Set<Float> scoresOfOneRow(Cluster cluster, String sort)
+    {
+        Integer key = null;
+        Set<Float> scores = new TreeSet<>();
+        for (int coordinator = 1; coordinator <= cluster.size(); coordinator++)
+        {
+            for (Object[] row : find(cluster, coordinator, "k, json_index_score(doc)", "{}", sort))
+            {
+                key = key == null ? (Integer) row[0] : key;
+                if (key.equals(row[0]))
+                    scores.add((Float) row[1]);
+            }
+        }
+        return scores;
     }
 
     private void assertEveryFilter(Cluster cluster)
@@ -271,6 +314,8 @@ public class JsonTextSearchTest extends TestBaseImpl
                 awaitQueryable(cluster, "docs_index", "words", "lexical");
             }
             awaitEveryFilter(cluster);
+
+            assertRankedWithOtherStatistics(cluster);
 
             // each row still has two replicas
             cluster.get(3).shutdown().get();

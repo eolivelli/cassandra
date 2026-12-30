@@ -270,7 +270,8 @@ public final class QueryExpressionParser
             throw unsupported("vector search", position);
         Number direction = value.kind() == Kind.NUMBER ? ((NumberValue) value).canonical() : null;
         if (!Long.valueOf(1).equals(direction) && !Long.valueOf(-1).equals(direction))
-            throw InvalidExpressionException.at(position, "The order of a sort path is 1 or -1");
+            throw InvalidExpressionException.at(position, "The order of a sort path is 1 or -1, or a text for a path " +
+                                                          "index with an analyzer");
         return new Sort.Key(field.path, field.isId, (Long) direction < 0, position);
     }
 

@@ -251,7 +251,8 @@ final class JsonExpression extends RowFilter.CustomExpression
      *
      * @param lacksReceived whether a replica searched had received rows that its index lacks
      * @param lacksHinted whether only a replica that was down and waits for its hints was left for some rows
-     * @param unplaced how many documents a sort left out at most, since its index cannot sort them
+     * @param unplaced how many documents a sort left out at most, since its index cannot sort them, or since they have
+     * no indexed text for a sort by score
      */
     void warnIncomplete(boolean lacksReceived, boolean lacksHinted, long unplaced)
     {
@@ -264,7 +265,9 @@ final class JsonExpression extends RowFilter.CustomExpression
         if (lacksHinted)
             warn("hints", start + "rows written while a replica was down, until its hints are delivered");
         if (unplaced > 0)
-            warn("unplaced", start + "up to " + unplaced + " rows whose documents the sort cannot place");
+            warn("unplaced", start + "up to " + unplaced + (sort != null && sort.text() != null
+                                                            ? " rows: their documents have no indexed text"
+                                                            : " rows whose documents the sort cannot place"));
     }
 
     /**

@@ -147,7 +147,8 @@ public class QueryExpressionParserTest
         assertInvalid("{\"sort\": [{\"a\": 1}, {\"a\": -1}]}", "The sort has this path twice, at path 'sort.1.a'");
         for (String order : List.of("0", "2", "1.5", "true", "null", "{}", "1e400"))
             assertInvalid("{\"sort\": {\"a\": " + order + "}}",
-                          "The order of a sort path is 1 or -1, at path 'sort.a'");
+                          "The order of a sort path is 1 or -1, or a text for a path index with an analyzer, " +
+                          "at path 'sort.a'");
         assertInvalid("{\"sort\": {\"\": 1}}", "Empty path, at path 'sort.'");
         assertInvalid("{\"sort\": {\"_id.a\": 1}}", "Path below _id, at path 'sort._id&.a'");
         assertInvalid("{\"sort\": {\"$x\": 1}}",

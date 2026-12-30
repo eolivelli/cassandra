@@ -93,7 +93,13 @@ public class SortReplicasTest
     private SortReplicas replicas(List<SortReplicas.RingRange> ranges,
                                   Function<SortReplicas.Request, SortReplicas.Answer> answers)
     {
-        return new SortReplicas(ranges, ORDER, ConsistencyLevel.QUORUM, A, endpoint -> true, (requests, slow) -> {
+        return replicas(ranges, ORDER, answers);
+    }
+
+    private SortReplicas replicas(List<SortReplicas.RingRange> ranges, SortOrder order,
+                                  Function<SortReplicas.Request, SortReplicas.Answer> answers)
+    {
+        return new SortReplicas(ranges, order, ConsistencyLevel.QUORUM, A, endpoint -> true, (requests, slow) -> {
             sent.add(requests);
             replacements = slow;
             List<SortReplicas.Answer> result = new ArrayList<>();
@@ -136,9 +142,14 @@ public class SortReplicasTest
 
     private static void run(SortReplicas replicas)
     {
+        run(replicas, ORDER);
+    }
+
+    private static void run(SortReplicas replicas, SortOrder order)
+    {
         try (SortMemory memory = memory())
         {
-            new SortMerge<>(ORDER, replicas, new Database(), replicas.start(), null, 0, 10, 128, 1000, 1000,
+            new SortMerge<>(order, replicas, new Database(), replicas.start(), null, 0, 10, 128, 1000, 1000,
                             memory).run();
         }
     }
@@ -537,6 +548,23 @@ public class SortReplicasTest
             return request.endpoint.equals(A) ? new SortReplicas.Answer(answer, null) : null;
         }));
         assertThat(sent.stream().map(requests -> requests.get(0).endpoint)).containsExactly(A, A, B);
+    }
+
+    /** By score each request starts again, and the last entry of its answer can be anywhere. */
+    @Test
+    public void searchByScoreStartsAgain()
+    {
+        for (float second : new float[]{ 5, 7 })
+        {
+            sent.clear();
+            SortReplicas replicas = replicas(List.of(range(0, 9, 1, A, B)), SortOrder.byScore(), request -> {
+                SortPosition bound = SortPosition.ofScore(sent.size() == 1 ? 5 : second, 5, Bytes.wrap((byte) 1));
+                return new SortReplicas.Answer(answer(List.of(), sent.size() == 3 ? null : bound, List.of(),
+                                                      List.of()), null);
+            });
+            run(replicas, SortOrder.byScore());
+            assertThat(sent.stream().map(requests -> requests.get(0).endpoint)).containsExactly(A, A, A);
+        }
     }
 
     /** A replica that has them complete is better; without one, one that left them out searches them. */

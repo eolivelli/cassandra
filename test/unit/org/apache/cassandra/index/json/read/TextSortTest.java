@@ -33,6 +33,7 @@ import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
+import com.codahale.metrics.Meter;
 import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.SimpleStatement;
@@ -46,6 +47,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.Config;
+import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
@@ -424,8 +426,11 @@ public class TextSortTest extends CQLTester
         settings().max_recheck_rows = 0;
         for (int k : before.subList(0, 45))
             executeNet("DELETE FROM %s WHERE k = ?", k);
+        Meter incomplete = index.reads().metrics().incompleteAnswers;
+        long answers = incomplete.getCount();
         ResultSet result = search(sort("red"), 5);
         assertThat(warnings(result)).isEmpty();
+        assertThat(incomplete.getCount()).isEqualTo(answers);
         assertThat(read(result).keySet()).containsExactlyElementsOf(before.subList(45, 50));
 
         settings().search_max_limit = 48;
@@ -434,6 +439,7 @@ public class TextSortTest extends CQLTester
         assertThat(warnings(result))
         .containsExactly("The answer of the JSON index " + name("docs") + " can miss rows with a lower score: a " +
                          "replica gives 48 of them at most, search_max_limit, and too few match");
+        assertThat(incomplete.getCount()).isEqualTo(answers + 1);
     }
 
     /**
@@ -534,6 +540,80 @@ public class TextSortTest extends CQLTester
         return TokenIntervals.of(intervals);
     }
 
+    /** The tokens of a shard with too many placeholders are left to another replica, and only these. */
+    @Test
+    public void testShardWithTooManyPlaceholders() throws Exception
+    {
+        for (int k = 0; k < 60; k++)
+            write(k, 0, "red");
+        refresh();
+        IndexShard left = index.lifecycle().shards().shards().get(0);
+        TokenIntervals tokens = tokensOf(left);
+        List<Integer> ofShard = new ArrayList<>();
+        for (int k = 0; k < 60; k++)
+        {
+            if (tokens.contains(token(k)))
+                ofShard.add(k);
+        }
+        assertThat(ofShard).hasSizeBetween(5, 55);
+        replaceByPlaceholders(ofShard.get(0), ofShard.get(1), ofShard.get(2));
+        settings().max_recheck_rows = 2;
+        SortAnswer answer = outcome(request(sort("red"), TokenIntervals.ALL, FBUtilities.nowInSeconds()),
+                                    SearchSpace.node()).answer;
+        assertThat(answer.excluded).hasSize(1);
+        assertThat(answer.excluded.get(0).tokens).isEqualTo(tokens);
+        assertThat(answer.excluded.get(0).reason).isEqualTo(SortAnswer.Reason.NOT_INDEXED);
+        assertThat(answer.entries).hasSize(60 - ofShard.size())
+                                  .noneMatch(entry -> tokens.contains(entry.position.token()));
+        assertThat(answer.notes).isEmpty();
+    }
+
+    /** Only a request that continues another one says how many documents only their rows can decide on. */
+    @Test
+    public void testUndecidedDocuments() throws Exception
+    {
+        String start = "s".repeat(1100);
+        for (int k = 0; k < 5; k++)
+            writeDocument(k, "{\"title\": \"red\", \"s\": \"" + start + k + "\"}");
+        writeDocument(5, "{\"title\": \"red\"}");
+        refresh();
+        String expression = sort("{\"s\": \"" + start + "0\"}", "red");
+        SortAnswer first = outcome(request(expression, null, 1, 1 << 20), SearchSpace.node()).answer;
+        assertThat(first.entries).hasSize(1);
+        assertThat(first.notes).isEmpty();
+        SortAnswer second = outcome(request(expression, first.bound, 10, 1 << 20), SearchSpace.node()).answer;
+        assertThat(second.entries).hasSize(5);
+        assertThat(second.notes).isEqualTo(Map.of(SortAnswer.Note.UNDECIDED_DOCUMENTS, 5L));
+        assertThat(keys(expression, 10)).containsExactly(0);
+    }
+
+    /** The replica reads rows up to a number of bytes too. */
+    @Test
+    public void testBytesOfTheRowsReadAgain() throws Exception
+    {
+        for (int k = 0; k < 10; k++)
+            write(k, 0, "red");
+        refresh();
+        for (int k = 0; k < 10; k++)
+            writeDocument(k, "{\"title\": \"blue\"}");
+        DataStorageSpec.LongBytesBound bytes = settings().max_recheck_bytes;
+        try
+        {
+            for (int rows : new int[]{ 1, 3, 10 })
+            {
+                settings().max_recheck_bytes =
+                    new DataStorageSpec.LongBytesBound((rows - 1) * "{\"title\": \"blue\"}".length() + 1);
+                assertThat(answer(request(sort("red"), TokenIntervals.ALL, FBUtilities.nowInSeconds())))
+                .hasSize(10 - rows);
+            }
+        }
+        finally
+        {
+            settings().max_recheck_bytes = bytes;
+        }
+        assertThat(keys(sort("red"), 10)).isEmpty();
+    }
+
     @Test
     public void testDocumentsWithACutText() throws Exception
     {
@@ -568,10 +648,10 @@ public class TextSortTest extends CQLTester
         ResultSet result = search(sort("red"), 100);
         assertThat(read(result)).hasSize(18).doesNotContainKeys(3, 4, 20);
         String start = "The answer of the JSON index " + name("docs") + " can miss up to ";
-        assertThat(warnings(result)).containsExactly(start + "3 rows whose documents the sort cannot place");
+        assertThat(warnings(result)).containsExactly(start + "3 rows: their documents have no indexed text");
         // without the document that the filter does not match
         assertThat(warnings(search(sort("{\"_id\": 5}", "red"), 10)))
-        .containsExactly(start + "2 rows whose documents the sort cannot place");
+        .containsExactly(start + "2 rows: their documents have no indexed text");
 
         // another replica can have them
         settings().max_recheck_rows = 1;

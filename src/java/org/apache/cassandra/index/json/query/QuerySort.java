@@ -121,13 +121,12 @@ public final class QuerySort
     }
 
     /**
-     * @return the nonces of the indexes that declare the paths or analyze the text, in ascending order
+     * @return the nonces of the indexes that declare the paths, in ascending order. That of the index of a
+     * {@link #text} is one of {@link QueryExpression#textIndexes}
      */
     public Set<String> nonces()
     {
         Set<String> nonces = new TreeSet<>();
-        if (text != null)
-            nonces.add(text.index().nonce());
         for (Key key : keys)
         {
             if (key.nonce != null)
