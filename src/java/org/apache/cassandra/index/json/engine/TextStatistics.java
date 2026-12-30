@@ -53,6 +53,15 @@ public final class TextStatistics
     }
 
     /**
+     * Adds those of a shard, for the same text. They are complete: no other thread adds to them.
+     */
+    public synchronized void add(TextStatistics shard)
+    {
+        addDocuments(shard.documents, shard.documentsWithText, shard.tokensOfDocuments, shard.tokens);
+        shard.frequencies.forEach((token, frequency) -> addToken(token, frequency.documents, frequency.occurrences));
+    }
+
+    /**
      * Adds those of a segment.
      *
      * @param documentsWithText those that have a token in the field

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BooleanSupplier;
@@ -31,11 +32,14 @@ import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 import com.google.common.collect.Lists;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.document.QueryBuilder;
@@ -57,6 +61,7 @@ import org.apache.cassandra.index.json.read.SortAnswer.Scope;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.utils.NoSpamLogger;
 
 /**
  * The search of a sort by the score of a text on this replica.
@@ -72,6 +77,8 @@ import org.apache.cassandra.io.util.FileUtils;
  */
 final class ScoreSearch extends ReplicaSearch
 {
+    private static final Logger logger = LoggerFactory.getLogger(ScoreSearch.class);
+
     /** The kind of query in the registry. */
     static final String KIND = "bm25";
 
@@ -197,13 +204,41 @@ final class ScoreSearch extends ReplicaSearch
     {
         isStarting();
         reserveSpace();
+        if (part.tokens.intervals().isEmpty())
+        {
+            addStatisticsOfOthers(part.shard);
+            return;
+        }
         ShardReader reader = acquireReader(part.shard);
         readers.put(part, reader);
-        reader.addStatistics(statistics, stopped);
-        if (part.tokens.intervals().isEmpty())
-            close(part);
-        else
-            countWithoutText(part, reader);
+        addStatistics(reader);
+        countWithoutText(part, reader);
+    }
+
+    /** All those of the shard or none. */
+    private void addStatistics(ShardReader reader) throws IOException
+    {
+        TextStatistics ofShard = new TextStatistics(statistics.text());
+        reader.addStatistics(ofShard, stopped);
+        statistics.add(ofShard);
+    }
+
+    /**
+     * Adds those of a shard without a token of the request. One that cannot be read is left out, since the shards with
+     * these tokens can answer: the scores are a little different, as they are on another node.
+     */
+    private void addStatisticsOfOthers(IndexShard shard)
+    {
+        try (ShardReader reader = acquireReader(shard))
+        {
+            addStatistics(reader);
+        }
+        catch (IOException | IndexExpressionUnavailableException e)
+        {
+            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
+                             "The scores of a sort by the JSON index of {} are without the statistics of the shard " +
+                             "{}, which cannot be read: {}", table, shard, e.toString());
+        }
     }
 
     /**

@@ -496,6 +496,44 @@ public class TextSortTest extends CQLTester
         }
     }
 
+    /** The statistics lack those of a shard that cannot be read, when the request has none of its tokens. */
+    @Test
+    public void testShardOfOtherTokensThatCannotBeRead() throws Exception
+    {
+        writeRandomRows(new Random(5), 0, 200);
+        refresh();
+        long now = FBUtilities.nowInSeconds();
+        IndexShard closed = index.lifecycle().shards().shards().get(0);
+        Map<Integer, Float> all = answer(request(sort("red hat"), TokenIntervals.ALL, now));
+        Map<Integer, Float> found = new LinkedHashMap<>();
+        for (IndexShard shard : index.lifecycle().shards().shards())
+        {
+            if (shard != closed)
+                found.putAll(answer(request(sort("red hat"), tokensOf(shard), now)));
+        }
+        assertThat(found).isNotEmpty().hasSizeLessThan(all.size());
+        assertThat(all).containsAllEntriesOf(found);
+
+        closed.engineBehindTheQueue().close();
+        Map<Integer, Float> without = new LinkedHashMap<>();
+        for (IndexShard shard : index.lifecycle().shards().shards())
+        {
+            if (shard != closed)
+                without.putAll(answer(request(sort("red hat"), tokensOf(shard), now)));
+        }
+        assertThat(without).containsOnlyKeys(found.keySet()).isNotEqualTo(found);
+        assertThat(outcome(request(sort("red hat"), tokensOf(closed), now), SearchSpace.node()).failure)
+        .isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+    }
+
+    private static TokenIntervals tokensOf(IndexShard shard)
+    {
+        List<TokenIntervals.Interval> intervals = new ArrayList<>();
+        for (TokenIntervals part : ReadRanges.sliceParts(shard.lastCommit().slice()))
+            intervals.addAll(part.intervals());
+        return TokenIntervals.of(intervals);
+    }
+
     @Test
     public void testDocumentsWithACutText() throws Exception
     {

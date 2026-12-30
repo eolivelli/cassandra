@@ -77,7 +77,9 @@ document. This document holds section 14; section numbers are shared by all the 
   every shard with the sums (`IndexSearcher.termStatistics` and `collectionStatistics` are overridden). It opens every
   shard for it, also those without a token of the request, so a document has the same score whatever the request asks
   for; the cost is one lookup per token, shard and segment. Shards of one node are therefore comparable, whatever their
-  size. There is no step that collects statistics across nodes (OpenSearch's `dfs_query_then_fetch`). So:
+  size. A shard without a token of the request that cannot be read is left out of the sums and logged, in place of
+  failing the request: the scores then lack its part of the statistics, and differ more from those of the other replicas,
+  until the shard is back. There is no step that collects statistics across nodes (OpenSearch's `dfs_query_then_fetch`). So:
   - the same document can score differently on two nodes, and the replica chosen for a range can change between two
     runs of a query. Nodes hold random slices of the ring of similar size, so their statistics converge; the effect
     matters on small tables and rare terms;
