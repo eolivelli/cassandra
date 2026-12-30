@@ -374,7 +374,8 @@ no result, and the coordinator does not hand the plan the result of an answer th
 - For each hit the replica reads the row with the JSON column, applies the matcher and returns the row as stored.
   A row on which the matcher, or the making of its sort key, fails unexpectedly matches no filter, as one whose JSON is
   not valid, instead of failing every query that reads it: `MatchFailures` counts it and a line at most once a minute
-  names its key.
+  names its key. A row whose text an analyzer cannot split fails the read instead: its document is valid. A line at
+  most once a minute names that key too.
   A rejected candidate does not count against the tombstone thresholds of the read.
 - One searcher per request, released when the iterator closes; never kept across pages. A query takes its reader
   first and reads the shard's set of dedicated paths afterwards, so the set covers every document it sees

@@ -571,9 +571,21 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   | description, with a sort path | 88%: 250,000 numbers | 87%: the same |
   | description of a tiny document, key of 64 KB, 64 sort paths | 88% | 85% |
 
-  Vectors and analyzed text are not in the bound: each gets its term with its phase. The space is **`parse_space`
-  bytes of heap**. A document whose bound is above the whole space is parsed alone. Documents without a sort path that
-  fit at once, however many threads there are, with references of 4 bytes and the default `parse_space`:
+  **Analyzed text** adds, once for the document when the table has indexes with an analyzer, the largest of their
+  buffers: 10 × `b`, for a string that is one token, computed from how they grow, and what the filters of the chain hold
+  for the longest token, at most 64 MiB. A filter holds 8 bytes for each character of a token, more when it makes the
+  token longer, and 608 for each one of several tokens, as many times as the filters before it multiply them (measured
+  with each part of the list of [section 5.5](03-CQL.md)). Each index then adds `n` × 75 + min(`e` × `b`, `n` × 8,192),
+  or `n` × 110 with references of 8 bytes in place of `n` × 75, where `n` = min(`max_analyzed_tokens`, `e` × `b`) is the
+  number of tokens, and twice that when it lists several paths. `e` bounds the tokens, and their bytes, that the
+  analyzer makes of a byte of text: 2 for `standard`, and for a chain the product of the bounds of its parts, such as
+  that of the lengths of the grams of `nGram`. Measured on words from 1 byte to 100 KB, the tokens reach 82% of their
+  bound, 81% with references of 8 bytes, with 20,000 words of one byte. The warning of `CREATE INDEX` for a bound over
+  256 MB counts the analyzers of the table, also when an index with an analyzer is created.
+
+  Vectors are not in the bound: they get their term with their phase. The space is **`parse_space` bytes of heap**. A
+  document whose bound is above the whole space is parsed alone. Documents without a sort path that fit at once, however
+  many threads there are, with references of 4 bytes and the default `parse_space`, for a table without an analyzer:
 
   | Text | Bound, default limits | 4 GB heap (120 MiB of space) | 31 GB heap (930 MiB) | Bound, maximum limits | 4 GB | 31 GB |
   | :--- | :--- | :--- | :--- | :--- | :--- | :--- |

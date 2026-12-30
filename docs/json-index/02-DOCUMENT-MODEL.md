@@ -69,6 +69,7 @@ joined by `.`.
 | `_reindex` | placeholder: a document to index again from the base row, version ties included ([sections 6.2, 6.5](04-WRITE-PATH.md)) |
 | `_late` | document admitted over a missing or purgeable version, with an old timestamp or one not above that of the version it replaced, or over a document that is itself `_late`, with an old timestamp ([section 7](04-WRITE-PATH.md)) |
 | `_trunc` | what was not indexed, by path (section 4.5) |
+| `_analyzed` | the nonce of each index with an analyzer that looked for text in the document, with or without a token. A document of valid JSON that lacks that of an index was written before it, and the build of the index makes it again |
 | `_exists`, `_null` | paths present, paths holding `null` |
 | `_any`, `_anyn` | catch-all terms, catch-all numbers and dates (section 4.5) |
 | `s:_id`, `d:_id`, `l:_id`, `b:_id`, `t:_id`, `o:_id` | partition key column, single-column keys only ([section 5.4](03-CQL.md)). With the option `id_format`, the typed field is that of the value in the key, which changes from document to document. No JSON path can have these names: a top-level `_id` is not indexed |
@@ -78,7 +79,7 @@ Which fields a document has:
 
 | Document | Fields |
 | :--- | :--- |
-| valid JSON, live or expiring | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_doc`, the fields of the JSON (section 4.3), the `_id` fields, `_vord` per vector index, with `_vvh` when there is a vector; `_trunc`, `_recheck`, `_late` when they apply |
+| valid JSON, live or expiring | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_doc`, the fields of the JSON (section 4.3), the `_id` fields, `_vord` per vector index, with `_vvh` when there is a vector; `_analyzed`, `_trunc`, `_recheck`, `_late` when they apply |
 | text over `max_document_bytes` or `max_parsed_values`, valid or not | the same without the fields of the JSON, `_vord` −1: `_trunc` says "cut at the root", and each sort path has the "missing" key (section 4.5). The matcher rejects the row when its JSON is not valid |
 | not valid (section 4.3) | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_vord` −1; `_late` when it applies. It matches no filter, so it has no `_recheck`, a legacy cell included |
 | tombstone | `_pk`, `_token`, `_ver`, `_ldt`, `_pb`, `_epoch`, `_dead`, `_vord` −1; `_late` when it applies |
@@ -385,6 +386,12 @@ the index options at creation, with the Data API's definitions and defaults wher
   document in one path index. It is **not validated**: the document is accepted and its first tokens are indexed
   ([section 5.5](03-CQL.md)). Validating it would run every analyzer on the coordinator for each write, and creating an
   analyzer would make existing rows impossible to update.
+- **The tokens depend on the JVM.** Its version of Unicode says which characters are letters, and their cases: the
+  tokenizer `letter`, the analyzers `simple` and `stop`, `wordDelimiter` and every filter that changes the case follow
+  it, for characters newer than that version. Java 11 has Unicode 10, Java 17 has 13, Java 21 has 15. Nodes with
+  different major versions of Java can then give different tokens to such characters, and an index must be built again
+  after a change of version for them to be found ([section 19](09-OPERATIONS.md)). The golden file of the tokens has
+  letters of versions 11 to 17, and is that of Java 21.
 
 **Documents over a limit.** Some reach the indexer: rows that existed before the index, hints and streams from before
 it, and rows written with validation switched off (`skip_validation`, [section 8.2](04-WRITE-PATH.md)). They are never
@@ -405,7 +412,7 @@ a failed write; what is not indexed is recorded in `_trunc`.
 | :--- | :--- |
 | **cut at** `q` | the value at `q` and everything below it may be missing from the index. With the root as `q`: the whole document |
 | **cut below** `q` | the container at `q` is indexed (existence, hash, length), but some of its members or elements, or something below them, are not. Element terms, or member terms, are missing |
-| **analysis cut** `<n>` | the tokens of the path index with nonce `n` were cut short |
+| **analysis cut** `<n>` | the tokens of the path index with nonce `n` were cut short, by a limit or by a failure of its analyzer |
 
 **The walk.** A value is *visited* when its own fields are emitted, with its element term if its parent is an array, or
 its member term if its parent is an object at a **value path** ([section 5.1](03-CQL.md)). A value already visited is
@@ -464,6 +471,7 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
 | `_doc`, `_recheck`, `_reindex`, `_late` | terms: the single term `01` | 0–1 | all filters; negations |
 | `_exists`, `_null` | terms | 0–many | `$exists`; `null` operands |
 | `_trunc` | terms | 0–100, plus one per path index | positive operators, `$match` |
+| `_analyzed` | terms | one per path index with an analyzer | the builds of path indexes |
 | `_any` | terms | 0–many | every operator but number and date ranges, catch-all paths; `$hasValue`, value paths |
 | `_anyn` | `BinaryPoint`, 1 dimension of 16 bytes | 0–many | number and date ranges, catch-all paths |
 | `s:p` | `KeywordField`: terms + `SORTED_SET` doc values | 0–1 | equality and ranges on strings |
@@ -587,6 +595,7 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | `_dead` | 1 |
 | `_exists`, `_null` | `PT(p)` |
 | `_trunc` | `01` ‖ `PT(q)` cut at; `02` ‖ `PT(q)` cut below; `03` ‖ the 16 bytes of the nonce, analysis cut |
+| `_analyzed` | the 16 bytes of the nonce |
 | `_any` | `H16(P(p))` ‖ kind ‖ payload; below an array `H16(PA(p))` ‖ kind ‖ payload ‖ `Pos(p)`, below. Kind `01`, value: `TV(v)`. Kind `02`, element: `TV(e)`. Kind `03`, array length: `I4`. Kind `04`, member, with the path of the object, which is never below an array: `TV(v)` of the value of the member when it has at most 17 bytes, else `51` ‖ `H16`(all the UTF-8 bytes of the string, not capped). As for the hashes of containers, two values with the same 128 bits would be taken for equal, in a count too, which has no matcher; none is expected by chance, and to make one on purpose takes about 2^64 attempts |
 | `_anyn` | `H8(P(p))` with its last bit set to 0 for a number and to 1 for a date ‖ `SD` of the number, or `SL` of the date |
 | `s:p` | `cap(s)` |

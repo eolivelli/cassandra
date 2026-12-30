@@ -1136,8 +1136,9 @@ the next one, which finds the files as they were.
 ### 9.4 Path indexes and generations
 
 A Lucene document cannot gain an indexed field in place: it has to be written again. A path index with `sortable` has
-that done in the shards that serve (below). **Adding** a path index with an analyzer, `wildcard` or `values` builds a
-new generation; **the current one keeps serving every query that does not use the new index**, and every `$wildcard`
+that done in the shards that serve (below). **Built first**: so has one with an analyzer, until there are generations
+(row 8.4 of the [plan](IMPLEMENTATION-PLAN.md)). **Adding** a path index with an analyzer, `wildcard` or `values` builds
+a new generation; **the current one keeps serving every query that does not use the new index**, and every `$wildcard`
 and `$hasValue`, which work without their index; a `$hasValue` without a matcher waits for it: its replica fails with
 `INDEX_NOT_AVAILABLE` until the generation serves. A vector index is built and dropped without a new generation
 ([section 14.2](07-SEARCH.md)). A codec change is not a generation either ([section 19](09-OPERATIONS.md)).
