@@ -390,6 +390,81 @@ public class SortMergeTest
         return SortPosition.ofScore((float) score, key, Bytes.wrap((byte) key));
     }
 
+    /**
+     * A replica whose entries do not fit is asked again for them with all the bytes that are free. When they do not
+     * fit either the page is refused: more of the entries can match, and no other request would give them.
+     */
+    @Test
+    public void testEntriesByScoreThatDoNotFit()
+    {
+        SortPosition[] index = IntStream.rangeClosed(1, 60).mapToObj(k -> scored(100 - k, k))
+                                        .toArray(SortPosition[]::new);
+        for (int maxRequest : new int[]{ 20, 1000 })
+        {
+            assertThat(pageOfEntriesThatFit(20, maxRequest, index, 5, 60).rows).hasSize(20);
+            assertThat(requests).extracting(request -> request.takesAllBytes).containsExactly(false, true);
+            assertThatThrownBy(() -> pageOfEntriesThatFit(20, maxRequest, index, 5, 19))
+            .isInstanceOf(IndexResultTooLargeException.class)
+            .hasMessageContaining("a page of its sort needs more than json_index.search_merge_space");
+            assertThat(requests).hasSize(2);
+            // they are enough for the page
+            assertThat(pageOfEntriesThatFit(5, maxRequest, index, 5, 5).rows).hasSize(5);
+            assertThat(requests).hasSize(1);
+        }
+    }
+
+    /**
+     * @param first how many entries fit in what the first request may take
+     * @param all how many fit in all the bytes
+     */
+    private SortMerge.Page<Integer> pageOfEntriesThatFit(int wanted, int maxRequest, SortPosition[] index, int first,
+                                                         int all)
+    {
+        SortMerge.Rows<Integer> rows = new SortMerge.Rows<>()
+        {
+            @Override
+            public Map<SortPosition, Integer> read(List<SortPosition> entries)
+            {
+                Map<SortPosition, Integer> found = new HashMap<>();
+                entries.forEach(entry -> found.put(entry, (int) entry.key().array()[0]));
+                return found;
+            }
+
+            @Override
+            public long size(Integer row)
+            {
+                return rowBytes;
+            }
+
+            @Override
+            public long largest()
+            {
+                return rowBytes;
+            }
+        };
+        SortMerge.Replicas replicas = asked -> {
+            SortMerge.Request request = asked.get(0);
+            requests.add(request);
+            int fitting = request.takesAllBytes ? all : first;
+            SortAnswer answer = scoredAnswer(Math.min(request.maxEntries, fitting), index);
+            if (fitting < Math.min(request.maxEntries, index.length))
+                answer = new SortAnswer(answer.entries, answer.bound, List.of(), List.of(),
+                                        Map.of(SortAnswer.Note.ENTRIES_THAT_FIT, (long) fitting),
+                                        SortAnswer.Counters.NONE);
+            return new SortMerge.Answers(List.of(answer), List.of());
+        };
+        requests.clear();
+        try (SortMemory memory = new SortMemory(space))
+        {
+            return new SortMerge<>(SortOrder.byScore(), replicas, rows, List.of(1.0), null, 0, wanted, 128, maxRequest,
+                                   maxUndecidedReads, memory).run();
+        }
+        finally
+        {
+            assertThat(space.reserved).isZero();
+        }
+    }
+
     private static SortAnswer scoredAnswer(int maxEntries, SortPosition... index)
     {
         List<SortAnswer.Entry> entries = new ArrayList<>();

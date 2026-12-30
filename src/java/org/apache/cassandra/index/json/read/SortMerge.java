@@ -138,12 +138,18 @@ final class SortMerge<R>
         @Nullable
         final SortPosition continueAfter;
         final int maxEntries;
+        /**
+         * Whether its entries take all the bytes that are free, in place of those that so many are expected to need:
+         * they did not fit in these.
+         */
+        final boolean takesAllBytes;
 
-        private Request(int replica, @Nullable SortPosition continueAfter, int maxEntries)
+        private Request(int replica, @Nullable SortPosition continueAfter, int maxEntries, boolean takesAllBytes)
         {
             this.replica = replica;
             this.continueAfter = continueAfter;
             this.maxEntries = maxEntries;
+            this.takesAllBytes = takesAllBytes;
         }
 
         /**
@@ -151,7 +157,7 @@ final class SortMerge<R>
          */
         static Request whole(int replica)
         {
-            return new Request(replica, null, 0);
+            return new Request(replica, null, 0, false);
         }
     }
 
@@ -195,6 +201,10 @@ final class SortMerge<R>
         @Nullable
         SortPosition bound;
         boolean isExhausted;
+        /** Whether its last answer, by score, had no room for all the entries asked for. */
+        boolean isCutByBytes;
+        /** Whether they did not fit in all the bytes that it could take either. */
+        boolean lacksRoom;
         /** The documents that only their rows can decide on, as its last answer that counted them says. */
         long undecided;
         final Deque<SortPosition> entries = new ArrayDeque<>();
@@ -522,7 +532,9 @@ final class SortMerge<R>
                 || verified.size() == wanted && !isBoundBefore(replica, verified.lastKey())
                 || next != null && !isBoundBefore(replica, next))
                 continue;
-            if (order.isByScore() && replica.bound != null && replica.asked == maxRequest)
+            if (replica.lacksRoom)
+                throw memory.tooLarge();
+            if (order.isByScore() && replica.bound != null && replica.asked == maxRequest && !replica.isCutByBytes)
             {
                 isLimited = true;
                 continue;
@@ -544,7 +556,7 @@ final class SortMerge<R>
     {
         List<Request> requests = new ArrayList<>(asked.size());
         for (Replica replica : asked)
-            requests.add(new Request(replica.number, replica.bound, replica.asked));
+            requests.add(new Request(replica.number, replica.bound, replica.asked, replica.isCutByBytes));
         Answers result = replicas.search(requests);
         for (int i = 0; i < asked.size(); i++)
         {
@@ -556,6 +568,10 @@ final class SortMerge<R>
                 replica.isExhausted = true;
                 continue;
             }
+            boolean isCutByBytes = answer.notes.containsKey(SortAnswer.Note.ENTRIES_THAT_FIT);
+            // then another request finds no more room, and gives the same entries
+            replica.lacksRoom = isCutByBytes && replica.isCutByBytes;
+            replica.isCutByBytes = isCutByBytes;
             Long undecided = answer.notes.get(SortAnswer.Note.UNDECIDED_DOCUMENTS);
             if (undecided != null)
                 replica.undecided = undecided;

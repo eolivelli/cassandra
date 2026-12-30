@@ -38,6 +38,7 @@ import com.datastax.driver.core.Row;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.ReadFailureException;
+import com.google.common.primitives.Ints;
 import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.Before;
@@ -56,6 +57,7 @@ import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
 import org.apache.cassandra.index.json.engine.RankedText;
 import org.apache.cassandra.index.json.engine.ReferenceScores;
+import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.space.SearchSpace;
@@ -434,6 +436,66 @@ public class TextSortTest extends CQLTester
                          "replica gives 48 of them at most, search_max_limit, and too few match");
     }
 
+    /**
+     * With long keys few entries fit in what so many are expected to take: they are asked for again with all the bytes
+     * that a statement may take, and a page that needs more is refused, as in a sort by path.
+     */
+    @Test
+    public void testLongKeys() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k text PRIMARY KEY, doc text)");
+        createJsonIndex("docs", "'sort_paths': 'age'");
+        createJsonIndex("words", "'path': '" + LIST + "', 'index_analyzer': 'standard'");
+        index = (JsonIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(name("docs"));
+        String pad = "k".repeat(8000);
+        int count = Ints.checkedCast(SearchSpace.node().maxPerStatement() / pad.length());
+        for (int i = 0; i < count; i++)
+            executeNet("INSERT INTO %s (k, doc) VALUES (?, '{\"title\": \"red\", \"age\": 1}')", pad + i);
+        refresh();
+        int some = count / 8;
+        ResultSet result = search(sort("red"), some);
+        assertThat(result.all()).hasSize(some);
+        assertThat(warnings(result)).noneMatch(warning -> warning.contains("JSON index"));
+        for (String expression : List.of(sort("red"), "{\"sort\": {\"age\": 1}}"))
+        {
+            SimpleStatement statement = new SimpleStatement(formatQuery(select("k", expression, " LIMIT " + count)));
+            statement.setFetchSize(count);
+            assertThatThrownBy(() -> sessionNet().execute(statement))
+            .as(expression).isInstanceOf(InvalidQueryException.class)
+            .hasMessageContaining("is too expensive: a page of its sort needs more than json_index.search_merge_space");
+        }
+    }
+
+    /** Then another replica can have the room. */
+    @Test
+    public void testNodeWithoutRoomForTheEntries() throws Exception
+    {
+        for (int k = 0; k < 1000; k++)
+            write(k, 0, "red");
+        refresh();
+        SearchSpace space = SearchSpace.node();
+        long held = space.reserveUpTo(1, 1L << 40);
+        try
+        {
+            space.release(100_000);
+            held -= 100_000;
+            SortRequest first = request(sort("red"), null, 1000, 1 << 20);
+            SortAnswer answer = outcome(first, space).answer;
+            assertThat(answer.entries).hasSizeBetween(100, 999);
+            assertThat(answer.notes).isEqualTo(Map.of(SortAnswer.Note.ENTRIES_THAT_FIT, (long) answer.entries.size()));
+            Outcome refused = outcome(request(sort("red"), answer.bound, 1000, 1 << 20), space);
+            assertThat(refused.answer).isNull();
+            assertThat(refused.failure).isEqualTo(RequestFailureReason.INDEX_OVERLOADED);
+            // the node has all the bytes that this request allows
+            answer = outcome(request(sort("red"), answer.bound, 1000, 80_000), space).answer;
+            assertThat(answer.notes).containsOnlyKeys(SortAnswer.Note.ENTRIES_THAT_FIT);
+        }
+        finally
+        {
+            space.release(held);
+        }
+    }
+
     @Test
     public void testDocumentsWithACutText() throws Exception
     {
@@ -679,13 +741,28 @@ public class TextSortTest extends CQLTester
                                1000, 1 << 20, false, nowInSec, 0);
     }
 
-    private Map<Integer, Float> answer(SortRequest request)
+    private SortRequest request(String expression, SortPosition continueAfter, int maxEntries, long maxBytes)
+    {
+        ByteBuffer value = index.reads()
+                                .customExpressionFor(currentTableMetadata(), ByteBufferUtil.bytes(expression))
+                                .getValue();
+        return new SortRequest(TimeUUID.Generator.nextTimeUUID(), currentTableMetadata().id, value, TokenIntervals.ALL,
+                               null, continueAfter, maxEntries, maxBytes, false, FBUtilities.nowInSeconds(), 0);
+    }
+
+    private Outcome outcome(SortRequest request, SearchSpace space)
     {
         Deque<Runnable> started = new ArrayDeque<>();
         Outcome outcome = new Outcome();
-        searches(started).search(request, Long.MAX_VALUE, outcome);
+        searches(started, space).search(request, Long.MAX_VALUE, outcome);
         while (!started.isEmpty())
             started.poll().run();
+        return outcome;
+    }
+
+    private Map<Integer, Float> answer(SortRequest request)
+    {
+        Outcome outcome = outcome(request, SearchSpace.node());
         assertThat(outcome.failure).isNull();
         assertThat(outcome.answer.bound).isNull();
         Map<Integer, Float> found = new LinkedHashMap<>();
@@ -697,9 +774,14 @@ public class TextSortTest extends CQLTester
 
     private NodeSearches searches(Deque<Runnable> started)
     {
+        return searches(started, SearchSpace.node());
+    }
+
+    private NodeSearches searches(Deque<Runnable> started, SearchSpace space)
+    {
         return new NodeSearches(new SearchExecutor(started::add, 4, 8),
                                 table -> table == getCurrentColumnFamilyStore() ? index.reads() : null,
-                                SearchSpace.node(), keyspace -> false, approxTime::now);
+                                space, keyspace -> false, approxTime::now);
     }
 
     /** A document has the same score whichever tokens a request asks for, also those of one shard only. */

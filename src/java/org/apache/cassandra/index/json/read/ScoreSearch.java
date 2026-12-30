@@ -88,6 +88,8 @@ final class ScoreSearch extends ReplicaSearch
     private final Map<Part, ShardReader> readers = new ConcurrentHashMap<>();
     /** Of {@link #space}. Guarded by this. */
     private long reserved;
+    /** Whether the node had less than the request allows. Written before {@link #best}. */
+    private boolean lacksSpace;
     /** Set by the first task, before it is used. */
     private volatile BestEntries best;
 
@@ -104,6 +106,8 @@ final class ScoreSearch extends ReplicaSearch
     @Nullable
     private SortPosition bound;
     private int superseded;
+    /** Whether more entries were found and asked for than their bytes allow. */
+    private boolean isCutByBytes;
 
     ScoreSearch(ColumnFamilyStore store,
                 SortRequest request,
@@ -209,7 +213,9 @@ final class ScoreSearch extends ReplicaSearch
     {
         if (best != null)
             return;
-        reserved = SortSearch.reserve(space, request, 1);
+        long wanted = Math.min(SortSearch.maxBytes(request), space.maxPerStatement());
+        reserved = SortSearch.reserve(space, wanted, 1);
+        lacksSpace = reserved < wanted;
         best = new BestEntries(SortOrder.byScore(), request.maxEntries, reserved, null);
     }
 
@@ -258,6 +264,10 @@ final class ScoreSearch extends ReplicaSearch
     {
         List<SortPosition> found = best.entries();
         bound = best.isExhausted() ? null : found.get(found.size() - 1);
+        isCutByBytes = bound != null && found.size() < request.maxEntries;
+        // only a continuation: what it gives beside the entries of the first request can be nothing
+        if (isCutByBytes && lacksSpace && request.continueAfter != null)
+            throw SortSearch.noSpace(space);
         Set<Bytes> cut = keysWithCutText(found);
         registered.phase(RunningQueries.Phase.READING);
         entries = new ArrayList<>(found.size());
@@ -319,6 +329,8 @@ final class ScoreSearch extends ReplicaSearch
             notes.put(SortAnswer.Note.UNSORTED_DOCUMENTS_LEFT_OUT, withoutText.sum());
         if (undecided.sum() > 0)
             notes.put(SortAnswer.Note.UNDECIDED_DOCUMENTS, undecided.sum());
+        if (isCutByBytes)
+            notes.put(SortAnswer.Note.ENTRIES_THAT_FIT, (long) best.entries().size());
         reportLackingRows();
         return new SortAnswer(entries, bound, excluded, incomplete, notes, counters(submittedNanos, superseded));
     }

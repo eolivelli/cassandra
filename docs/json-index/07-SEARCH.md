@@ -39,7 +39,8 @@ document. This document holds section 14; section numbers are shared by all the 
   - there is no stable cursor: `after` and `skip` are rejected. The bound of an answer is the position (score, token,
     key) of its last entry, and a continuation is a new search from the start with a larger K, as
     [section 10.4](06-READ-PATH.md) defines. When a replica has given `search_max_limit` entries and too few of their
-    rows still match, the answer has the rows found and a client warning;
+    rows still match, the answer has the rows found and a client warning. Entries that do not fit in the memory that a
+    statement may take, with long keys and a high LIMIT, refuse the query as in a sort by path;
   - a row **written since the last refresh** has the score of its indexed version. The replica reads the rows of such
     entries, `max_recheck_rows` of them at most, and leaves out those that do not match any more; the coordinator tests
     all of them;

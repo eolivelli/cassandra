@@ -228,6 +228,9 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     {
         // half of what is left, for the rows of the entries
         long maxBytes = Math.max(1, memory.free() / 2 / parts);
+        // a search by paths takes what it expects by itself, and goes on after what did not fit
+        if (sort == null && !request.takesAllBytes)
+            maxBytes = Math.min(maxBytes, SortSearch.expectedBytes(request.maxEntries));
         long elapsedNanos = Math.max(0, preciseTime.now() - requestTime.startedAtNanos());
         return new SortRequest(TimeUUID.Generator.nextTimeUUID(), table.id, expression.getValue().duplicate(),
                                request.tokens, pageStart, request.continueAfter, request.maxEntries, maxBytes,

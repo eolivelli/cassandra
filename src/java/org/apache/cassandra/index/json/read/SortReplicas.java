@@ -142,6 +142,8 @@ final class SortReplicas implements SortMerge.Replicas
         @Nullable
         final SortPosition continueAfter;
         final int maxEntries;
+        /** See {@link SortMerge.Request#takesAllBytes}. */
+        final boolean takesAllBytes;
         /** Whether the tokens whose index may lack a few rows are searched, as no other replica has them complete. */
         final boolean acceptIncomplete;
         /** Whether it takes the place of another one that a {@link Transport} waited for. */
@@ -151,12 +153,13 @@ final class SortReplicas implements SortMerge.Replicas
         /** Whether it took the place of a replica that had no room for it. */
         final boolean isAfterOverload;
 
-        private Request(Attempt attempt, @Nullable SortPosition continueAfter, int maxEntries)
+        private Request(Attempt attempt, @Nullable SortPosition continueAfter, int maxEntries, boolean takesAllBytes)
         {
             this.endpoint = attempt.endpoint;
             this.tokens = attempt.tokens;
             this.continueAfter = continueAfter;
             this.maxEntries = maxEntries;
+            this.takesAllBytes = takesAllBytes;
             this.acceptIncomplete = attempt.acceptIncomplete;
             this.isSubstitute = false;
             this.isCopy = false;
@@ -171,6 +174,7 @@ final class SortReplicas implements SortMerge.Replicas
             this.tokens = tokens;
             this.continueAfter = null;
             this.maxEntries = maxEntries;
+            this.takesAllBytes = false;
             this.acceptIncomplete = acceptIncomplete;
             this.isSubstitute = true;
             this.isCopy = isCopy;
@@ -507,7 +511,7 @@ final class SortReplicas implements SortMerge.Replicas
         for (SortMerge.Request request : asked)
         {
             Attempt attempt = attempts.get(request.replica);
-            requests.add(new Request(attempt, request.continueAfter, request.maxEntries));
+            requests.add(new Request(attempt, request.continueAfter, request.maxEntries, request.takesAllBytes));
         }
         List<Answer> received = send(asked, requests);
         if (received == null)

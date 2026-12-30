@@ -155,7 +155,7 @@ final class SortSearch extends ReplicaSearch
     /**
      * @return the limit that the coordinator asked for, unless this node cannot hold or send as much
      */
-    private static long maxBytes(SortRequest request)
+    static long maxBytes(SortRequest request)
     {
         long node = Math.min(DatabaseDescriptor.getRawConfig().json_index.search_merge_space.toBytes(),
                              DatabaseDescriptor.getInternodeMaxMessageSizeInBytes() / 2);
@@ -163,21 +163,34 @@ final class SortSearch extends ReplicaSearch
     }
 
     /**
+     * @return the bytes that so many entries are expected to need at most
+     */
+    static long expectedBytes(int entries)
+    {
+        return (long) entries * ENTRY_BYTES;
+    }
+
+    /**
      * Reserves the memory of the entries of an answer, less than for all of them when little is free.
      *
+     * @param wanted the bytes for all of them
      * @param shares how many times the search holds these entries
      * @return the bytes, to be released
      * @throws IndexOverloadedException when too little is free
      */
-    static long reserve(SearchSpace space, SortRequest request, int shares)
+    static long reserve(SearchSpace space, long wanted, int shares)
     {
-        long wanted = Math.min(maxBytes(request), (long) request.maxEntries * ENTRY_BYTES);
         long min = shares * Math.min(wanted, MIN_BYTES);
         long reserved = space.reserveUpTo(min, Math.max(min, Math.min(shares * wanted, space.maxPerStatement())));
         if (reserved == 0)
-            throw new IndexOverloadedException("A sorted query found no room in " + space.name() + " for the entries " +
-                                               "of its search");
+            throw noSpace(space);
         return reserved;
+    }
+
+    static IndexOverloadedException noSpace(SearchSpace space)
+    {
+        return new IndexOverloadedException("A sorted query found no room in " + space.name() + " for the entries of " +
+                                            "its search");
     }
 
     /**
@@ -348,7 +361,7 @@ final class SortSearch extends ReplicaSearch
             return;
         // the engine holds as much as the best entries for each shard that it searches
         int shares = 1 + Math.min(parts.size(), maxTasks);
-        reserved = reserve(space, request, shares);
+        reserved = reserve(space, Math.min(maxBytes(request), expectedBytes(request.maxEntries)), shares);
         best = new BestEntries(sort.order(), request.maxEntries, reserved / shares, start);
     }
 

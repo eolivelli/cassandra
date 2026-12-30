@@ -147,7 +147,12 @@ final class SortAnswer
          */
         UNDECIDED_DOCUMENTS,
         /** How many of them the count takes for matches, when any. */
-        ESTIMATED_MATCHES
+        ESTIMATED_MATCHES,
+        /**
+         * The entries of a sort by score were found, but no more of them than this fit in the bytes of the request or
+         * of the node.
+         */
+        ENTRIES_THAT_FIT
     }
 
     /** The work of the search, for tracing and metrics. */
