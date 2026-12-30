@@ -46,7 +46,6 @@ public final class JsonIndexSettings
                                                      "disabled_on_startup",
                                                      "enable_rebuild_percent",
                                                      "filter_max_concurrent",
-                                                     "gap_flush_min_interval",
                                                      "index_gc_grace",
                                                      "max_shards_per_node",
                                                      "max_unindexed_percent",
