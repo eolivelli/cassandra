@@ -1,0 +1,867 @@
+#
+# Copyright IBM Corp.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+#
+# The tokens that the analyzers of format 1.0 give, by analyzer and text. A token has its position increment after it;
+# the last number is the increment that is left at the end of the text. Characters that are not ASCII are written
+# \uXXXX.
+== standard
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== simple
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren"+1 "t"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog"+1 "s"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "ghz"+1 "e"+1 "mail"+1 "a"+1 "b"+1 "example"+1 "com"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under"+1 "score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s"+1 "\u00e9merveillent"+1 "e"+1 "tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul"+1 "un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628"+1 "\u0647\u0627"+1 end+0
+devanagari: "\u0915"+1 "\u0924"+1 "\u092c"+1 "\u0932\u0921"+1 "\u0915"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== whitespace
+empty: end+0
+only punctuation: ".,;!?"+1 end+0
+english: "The"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels;"+1 "they"+1 "RAN."+1 end+0
+numbers and marks: "Wi-Fi"+1 "2.5GHz,"+1 "e-mail:"+1 "a.b@example.com"+1 "#42"+1 "1,000.50"+1 "C++"+1 "<b>bold</b>"+1 "under_score"+1 end+0
+accents: "Les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent;"+1 "e\u0301tude,"+1 "na\u00efve,"+1 "\u0152uvre"+1 end+0
+german: "Die"+1 "Stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "H\u00e4user,"+1 "\u00dcberm\u00fctig"+1 end+0
+spanish: "Los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "\u0130stanbul'un"+1 "I\u015f\u0131klar\u0131"+1 "KITAPLAR"+1 end+0
+greek: "\u039f\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0411\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff34\uff25\uff33\uff34"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
+a value twice: "fox,"+1 "fox;"+1 "fox"+1 end+0
+== stop
+empty: end+0
+only punctuation: end+0
+english: "quick"+2 "brown"+1 "foxes"+1 "weren"+1 "t"+1 "jumping"+1 "over"+1 "lazy"+2 "dog"+1 "s"+1 "kennels"+1 "ran"+2 end+0
+numbers and marks: "wi"+1 "fi"+1 "ghz"+1 "e"+1 "mail"+1 "b"+2 "example"+1 "com"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under"+1 "score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s"+1 "\u00e9merveillent"+1 "e"+1 "tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul"+1 "un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628"+1 "\u0647\u0627"+1 end+0
+devanagari: "\u0915"+1 "\u0924"+1 "\u092c"+1 "\u0932\u0921"+1 "\u0915"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== lowercase
+empty: ""+1 end+0
+only punctuation: " \u0009.,;!? "+1 end+0
+english: "the quick brown foxes weren't jumping over the lazy dog's kennels; they ran."+1 end+0
+numbers and marks: "wi-fi 2.5ghz, e-mail: a.b@example.com #42 1,000.50 c++ <b>bold</b> under_score"+1 end+0
+accents: "les \u00e9l\u00e8ves fran\u00e7ais s'\u00e9merveillent; e\u0301tude, na\u00efve, \u0153uvre"+1 end+0
+german: "die stra\u00dfen der gro\u00dfen h\u00e4user, \u00fcberm\u00fctig"+1 end+0
+spanish: "los ni\u00f1os corr\u00edan r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un i\u015f\u0131klar\u0131 kitaplar"+1 end+0
+greek: "\u03bf\u03b9 \u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9 \u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435 \u043b\u0438\u0441\u0438\u0446\u044b \u0438 \u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628 \u0627\u0644\u062c\u062f\u064a\u062f\u0629 \u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902 \u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd \u30c6\u30b9\u30c8 \uff54\uff45\uff53\uff54 \ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox \ud83e\udd8a\ud83e\udd8a \ud801\udc28\ud801\udc29 dog"+1 end+0
+a value twice: "fox, fox; fox"+1 end+0
+== keyword
+empty: ""+1 end+0
+only punctuation: " \u0009.,;!? "+1 end+0
+english: "The quick brown foxes weren't jumping over the lazy dog's kennels; they RAN."+1 end+0
+numbers and marks: "Wi-Fi 2.5GHz, e-mail: a.b@example.com #42 1,000.50 C++ <b>bold</b> under_score"+1 end+0
+accents: "Les \u00e9l\u00e8ves fran\u00e7ais s'\u00e9merveillent; e\u0301tude, na\u00efve, \u0152uvre"+1 end+0
+german: "Die Stra\u00dfen der gro\u00dfen H\u00e4user, \u00dcberm\u00fctig"+1 end+0
+spanish: "Los ni\u00f1os corr\u00edan r\u00e1pidamente"+1 end+0
+turkish: "\u0130stanbul'un I\u015f\u0131klar\u0131 KITAPLAR"+1 end+0
+greek: "\u039f\u03b9 \u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9 \u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0411\u044b\u0441\u0442\u0440\u044b\u0435 \u043b\u0438\u0441\u0438\u0446\u044b \u0438 \u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628 \u0627\u0644\u062c\u062f\u064a\u062f\u0629 \u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902 \u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd \u30c6\u30b9\u30c8 \uff34\uff25\uff33\uff34 \ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 dog"+1 end+0
+a value twice: "fox, fox; fox"+1 end+0
+== arabic
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0643\u062a\u0628"+1 "\u062c\u062f\u064a\u062f"+1 "\u06a9\u062a\u0627\u0628\u200c"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== armenian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== basque
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00df"+1 "der"+1 "gro\u00df"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1"+1 "corr\u00ed"+1 "r\u00e1pidam"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitapl"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== bengali
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u095c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== brazilian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "mail"+2 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "el\u00e8ves"+1 "franc"+1 "s'emerveillent"+1 "e\u0301tude"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4us"+1 "ubermutig"+1 end+0
+spanish: "los"+1 "nin"+1 "corrian"+1 "rapid"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitapl"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== bulgarian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0441\u043e\u0431\u0430\u043a"+2 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== catalan
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren"+1 "jumping"+1 "ov"+1 "the"+1 "lazy"+1 "dog"+1 "kenn"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "mail"+2 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_sc"+1 end+0
+accents: "elev"+2 "fran\u00e7a"+1 "emerveill"+1 "e\u0301tud"+1 "naiv"+1 "\u0153uv"+1 end+0
+german: "die"+1 "stra\u00df"+1 "der"+1 "gro\u00df"+1 "h\u00e4us"+1 "ubermutig"+1 end+0
+spanish: "los"+1 "ni\u00f1"+1 "corr"+1 "rapidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitapl"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== cjk
+empty: end+0
+only punctuation: end+0
+english: "quick"+2 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "lazy"+2 "dog's"+1 "kennels"+1 "ran"+2 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587"+1 "\u6587\u5206"+1 "\u5206\u8bcd"+1 "\u30c6\u30b9"+1 "\u30b9\u30c8"+1 "test"+1 "\ud55c\uad6d"+1 "\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== czech
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren't"+1 "jumping"+1 "ovr"+1 "the"+1 "lah"+1 "dog's"+1 "kennels"+1 "the"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghh"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "k"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "ls"+1 "\u00e9l\u00e8v"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfn"+1 "dr"+1 "gro\u00dfn"+1 "h\u00e4usr"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1"+1 "corr\u00edan"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== danish
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren't"+1 "jumping"+1 "the"+2 "lazy"+1 "dog's"+1 "kennel"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00df"+1 "gro\u00df"+2 "h\u00e4us"+1 "\u00fcberm\u00fct"+1 end+0
+spanish: "los"+1 "ni\u00f1o"+1 "corr\u00edan"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 end+1
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== dutch
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "the"+2 "lazy"+1 "dog'"+1 "kennel"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "el\u00e8ves"+1 "fran\u00e7ais"+1 "s'emerveillent"+1 "e\u0301tud"+1 "naiv"+1 "\u0153uvr"+1 end+0
+german: "stra\u00df"+2 "gro\u00df"+2 "hauser"+1 "ubermut"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corrian"+1 "rapidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== english
+empty: end+0
+only punctuation: end+0
+english: "quick"+2 "brown"+1 "fox"+1 "weren't"+1 "jump"+1 "over"+1 "lazi"+2 "dog"+1 "kennel"+1 "ran"+2 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "le"+1 "\u00e9l\u00e8ve"+1 "fran\u00e7ai"+1 "s'\u00e9merveil"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "lo"+1 "ni\u00f1o"+1 "corr\u00edan"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== estonian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxe"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "mail"+2 "a.b"+1 "example.co"+1 "42"+1 "1,000.50"+1 "bold"+3 "under_score"+2 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7a"+1 "s'\u00e9merveillent"+1 "e\u0301"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfe"+1 "der"+1 "gro\u00dfe"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1o"+1 "corr\u00eda"+1 "r\u00e1pidamen"+1 end+0
+turkish: "istanbul'u"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== finnish
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brow"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfe"+1 "der"+1 "gro\u00dfe"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00eda"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'u"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== french
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxe"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog'"+1 "kenel"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "b"+2 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "elev"+2 "francai"+1 "emerveilent"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4us"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1o"+1 "cor\u00edan"+1 "rapidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitapla"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== galician
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren't"+1 "jumping"+1 "ov"+1 "the"+1 "lazy"+1 "dog'"+1 "kennel"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "w"+1 "f"+1 "2.5ghz"+1 "mail"+2 "a.b"+1 "example.c"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "le"+1 "el\u00e8v"+1 "fran\u00e7"+1 "s'emerveillent"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00df"+1 "d"+1 "gro\u00df"+1 "h\u00e4us"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "ni\u00f1"+2 "corri"+1 "rap"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitapl"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== german
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennel"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8v"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tud"+1 "naiv"+1 "\u0153uvr"+1 end+0
+german: "strass"+2 "gross"+2 "haus"+1 "ubermutig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corrian"+1 "rapidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== greek
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03b1\u03bd\u03b8\u03c1\u03c9\u03c0"+2 "\u03c3\u03b9\u03c3\u03c5\u03c6"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== hindi
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c"+1 "\u0932\u0921\u0915"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== hungarian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quic"+1 "brow"+1 "foxes"+1 "weren'"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "mail"+2 "a.b"+1 "example.c"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bol"+1 "b"+1 "under_sc"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillen"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uv"+1 end+0
+german: "di"+1 "stra\u00df"+1 "der"+1 "gro\u00df"+1 "h\u00e4user"+1 "\u00fcberm\u00fct"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00ed"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'u"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== indonesian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== irish
+empty: end+0
+only punctuation: end+0
+english: "te"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "te"+1 "lazy"+1 "dog's"+1 "kennels"+1 "tey"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== italian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "mail"+2 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "b"+2 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "eleves"+1 "fran\u00e7ais"+1 "emerveillent"+1 "e\u0301tud"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "hauser"+1 "ubermutig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corrian"+1 "rapidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== latvian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog'"+1 "kennel"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ve"+1 "fran\u00e7"+1 "s'\u00e9merveillent"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1"+1 "corr\u00edan"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== lithuanian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quic"+1 "brown"+1 "fox"+1 "weren't"+1 "jump"+1 "over"+1 "the"+1 "laz"+1 "dog'"+1 "kennel"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.c"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7"+1 "s'\u00e9merveillent"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1"+1 "corr\u00ed"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== norwegian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren't"+1 "jumping"+1 "the"+2 "lazy"+1 "dog's"+1 "kennel"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00df"+1 "gro\u00df"+2 "h\u00e4us"+1 "\u00fcberm\u00fct"+1 end+0
+spanish: "los"+1 "ni\u00f1o"+1 "corr\u00edan"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitapl"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== persian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0647"+1 "\u0643\u062a\u0627\u0628"+1 end+1
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== portuguese
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxe"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog'"+1 "kennel"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "mail"+2 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "elev"+1 "francal"+1 "s'emerveillent"+1 "e\u0301tud"+1 "naiv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "hauser"+1 "ubermutig"+1 end+0
+spanish: "los"+1 "ni\u00f1o"+1 "corrian"+1 "rapid"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== romanian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "2.5ghz"+2 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== russian
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440"+1 "\u043b\u0438\u0441\u0438\u0446"+1 "\u0441\u043e\u0431\u0430\u043a"+2 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== sorani
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u06a9\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u06cc\u062f"+1 "\u06a9\u062a\u0627\u0628\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== spanish
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "mail"+2 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "elev"+2 "fran\u00e7ais"+1 "s'emerveillent"+1 "e\u0301tud"+1 "naiv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "hauser"+1 "ubermutig"+1 end+0
+spanish: "ni\u00f1"+2 "corrian"+1 "rapidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== swedish
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennel"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00df"+1 "der"+1 "gro\u00df"+1 "h\u00e4us"+1 "\u00fcberm\u00fct"+1 end+0
+spanish: "los"+1 "ni\u00f1o"+1 "corr\u00edan"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitapl"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== turkish
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "were"+1 "jumpingi"+1 "over"+1 "the"+1 "lazy"+1 "dog"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.co"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s"+1 "e\u0301tu"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfe"+1 "der"+1 "gro\u00dfe"+1 "h\u00e4user"+1 "\u00fcberm\u00fctigi"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00eda"+1 "r\u00e1pidame"+1 end+0
+turkish: "istanbul"+1 "\u0131\u015f\u0131k"+1 "k\u0131tap"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== thai
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
+numbers and marks: "wi-fi"+1 "2.5ghz"+1 "e-mail"+1 "a.b"+1 "example.com"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under"+1 "score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== {"tokenizer":{"name":"standard"},"filters":[{"name":"lowercase"},{"name":"porterstem"}]}
+empty: end+0
+only punctuation: end+0
+english: "the"+1 "quick"+1 "brown"+1 "fox"+1 "weren't"+1 "jump"+1 "over"+1 "the"+1 "lazi"+1 "dog'"+1 "kennel"+1 "thei"+1 "ran"+1 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_scor"+1 end+0
+accents: "le"+1 "\u00e9l\u00e8ve"+1 "fran\u00e7ai"+1 "s'\u00e9merveil"+1 "e\u0301tud"+1 "na\u00efv"+1 "\u0153uvr"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "lo"+1 "ni\u00f1o"+1 "corr\u00edan"+1 "r\u00e1pidament"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== {"tokenizer":{"name":"whitespace"},"filters":[{"name":"lowercase"},{"name":"asciifolding"}]}
+empty: end+0
+only punctuation: ".,;!?"+1 end+0
+english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels;"+1 "they"+1 "ran."+1 end+0
+numbers and marks: "wi-fi"+1 "2.5ghz,"+1 "e-mail:"+1 "a.b@example.com"+1 "#42"+1 "1,000.50"+1 "c++"+1 "<b>bold</b>"+1 "under_score"+1 end+0
+accents: "les"+1 "eleves"+1 "francais"+1 "s'emerveillent;"+1 "e\u0301tude,"+1 "naive,"+1 "oeuvre"+1 end+0
+german: "die"+1 "strassen"+1 "der"+1 "grossen"+1 "hauser,"+1 "ubermutig"+1 end+0
+spanish: "los"+1 "ninos"+1 "corrian"+1 "rapidamente"+1 end+0
+turkish: "istanbul'un"+1 "isiklari"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "test"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox,"+1 "fox;"+1 "fox"+1 end+0
+== {"tokenizer":{"name":"standard"},"filters":[{"name":"lowercase"},{"name":"stop"}]}
+empty: end+0
+only punctuation: end+0
+english: "quick"+2 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "lazy"+2 "dog's"+1 "kennels"+1 "ran"+2 end+0
+numbers and marks: "wi"+1 "fi"+1 "2.5ghz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
+german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
+spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+== {"filters":[{"name":"lowercase"},{"name":"trim"}]}
+empty: ""+1 end+0
+only punctuation: ".,;!?"+1 end+0
+english: "the quick brown foxes weren't jumping over the lazy dog's kennels; they ran."+1 end+0
+numbers and marks: "wi-fi 2.5ghz, e-mail: a.b@example.com #42 1,000.50 c++ <b>bold</b> under_score"+1 end+0
+accents: "les \u00e9l\u00e8ves fran\u00e7ais s'\u00e9merveillent; e\u0301tude, na\u00efve, \u0153uvre"+1 end+0
+german: "die stra\u00dfen der gro\u00dfen h\u00e4user, \u00fcberm\u00fctig"+1 end+0
+spanish: "los ni\u00f1os corr\u00edan r\u00e1pidamente"+1 end+0
+turkish: "istanbul'un i\u015f\u0131klar\u0131 kitaplar"+1 end+0
+greek: "\u03bf\u03b9 \u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9 \u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435 \u043b\u0438\u0441\u0438\u0446\u044b \u0438 \u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628 \u0627\u0644\u062c\u062f\u064a\u062f\u0629 \u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902 \u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd \u30c6\u30b9\u30c8 \uff54\uff45\uff53\uff54 \ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox \ud83e\udd8a\ud83e\udd8a \ud801\udc28\ud801\udc29 dog"+1 end+0
+a value twice: "fox, fox; fox"+1 end+0
+== {"tokenizer":{"name":"ngram"}}
+empty: end+0
+only punctuation: " \u0009."+1 " \u0009.,"+1 " \u0009.,;"+1 " \u0009.,;!"+1 " \u0009.,;!?"+1 "\u0009.,"+1 "\u0009.,;"+1 "\u0009.,;!"+1 "\u0009.,;!?"+1 "\u0009.,;!? "+1 ".,;"+1 ".,;!"+1 ".,;!?"+1 ".,;!? "+1 ",;!"+1 ",;!?"+1 ",;!? "+1 ";!?"+1 ";!? "+1 "!? "+1 end+0
+english: "The"+1 "The "+1 "The q"+1 "The qu"+1 "The qui"+1 "he "+1 "he q"+1 "he qu"+1 "he qui"+1 "he quic"+1 "e q"+1 "e qu"+1 "e qui"+1 "e quic"+1 "e quick"+1 " qu"+1 " qui"+1 " quic"+1 " quick"+1 " quick "+1 "qui"+1 "quic"+1 "quick"+1 "quick "+1 "quick b"+1 "uic"+1 "uick"+1 "uick "+1 "uick b"+1 "uick br"+1 "ick"+1 "ick "+1 "ick b"+1 "ick br"+1 "ick bro"+1 "ck "+1 "ck b"+1 "ck br"+1 "ck bro"+1 "ck brow"+1 "k b"+1 "k br"+1 "k bro"+1 "k brow"+1 "k brown"+1 " br"+1 " bro"+1 " brow"+1 " brown"+1 " brown "+1 "bro"+1 "brow"+1 "brown"+1 "brown "+1 "brown f"+1 "row"+1 "rown"+1 "rown "+1 "rown f"+1 "rown fo"+1 "own"+1 "own "+1 "own f"+1 "own fo"+1 "own fox"+1 "wn "+1 "wn f"+1 "wn fo"+1 "wn fox"+1 "wn foxe"+1 "n f"+1 "n fo"+1 "n fox"+1 "n foxe"+1 "n foxes"+1 " fo"+1 " fox"+1 " foxe"+1 " foxes"+1 " foxes "+1 "fox"+1 "foxe"+1 "foxes"+1 "foxes "+1 "foxes w"+1 "oxe"+1 "oxes"+1 "oxes "+1 "oxes w"+1 "oxes we"+1 "xes"+1 "xes "+1 "xes w"+1 "xes we"+1 "xes wer"+1 "es "+1 "es w"+1 "es we"+1 "es wer"+1 "es were"+1 "s w"+1 "s we"+1 "s wer"+1 "s were"+1 "s weren"+1 " we"+1 " wer"+1 " were"+1 " weren"+1 " weren'"+1 "wer"+1 "were"+1 "weren"+1 "weren'"+1 "weren't"+1 "ere"+1 "eren"+1 "eren'"+1 "eren't"+1 "eren't "+1 "ren"+1 "ren'"+1 "ren't"+1 "ren't "+1 "ren't j"+1 "en'"+1 "en't"+1 "en't "+1 "en't j"+1 "en't ju"+1 "n't"+1 "n't "+1 "n't j"+1 "n't ju"+1 "n't jum"+1 "'t "+1 "'t j"+1 "'t ju"+1 "'t jum"+1 "'t jump"+1 "t j"+1 "t ju"+1 "t jum"+1 "t jump"+1 "t jumpi"+1 " ju"+1 " jum"+1 " jump"+1 " jumpi"+1 " jumpin"+1 "jum"+1 "jump"+1 "jumpi"+1 "jumpin"+1 "jumping"+1 "ump"+1 "umpi"+1 "umpin"+1 "umping"+1 "umping "+1 "mpi"+1 "mpin"+1 "mping"+1 "mping "+1 "mping o"+1 "pin"+1 "ping"+1 "ping "+1 "ping o"+1 "ping ov"+1 "ing"+1 "ing "+1 "ing o"+1 "ing ov"+1 "ing ove"+1 "ng "+1 "ng o"+1 "ng ov"+1 "ng ove"+1 "ng over"+1 "g o"+1 "g ov"+1 "g ove"+1 "g over"+1 "g over "+1 " ov"+1 " ove"+1 " over"+1 " over "+1 " over t"+1 "ove"+1 "over"+1 "over "+1 "over t"+1 "over th"+1 "ver"+1 "ver "+1 "ver t"+1 "ver th"+1 "ver the"+1 "er "+1 "er t"+1 "er th"+1 "er the"+1 "er the "+1 "r t"+1 "r th"+1 "r the"+1 "r the "+1 "r the l"+1 " th"+1 " the"+1 " the "+1 " the l"+1 " the la"+1 "the"+1 "the "+1 "the l"+1 "the la"+1 "the laz"+1 "he "+1 "he l"+1 "he la"+1 "he laz"+1 "he lazy"+1 "e l"+1 "e la"+1 "e laz"+1 "e lazy"+1 "e lazy "+1 " la"+1 " laz"+1 " lazy"+1 " lazy "+1 " lazy d"+1 "laz"+1 "lazy"+1 "lazy "+1 "lazy d"+1 "lazy do"+1 "azy"+1 "azy "+1 "azy d"+1 "azy do"+1 "azy dog"+1 "zy "+1 "zy d"+1 "zy do"+1 "zy dog"+1 "zy dog'"+1 "y d"+1 "y do"+1 "y dog"+1 "y dog'"+1 "y dog's"+1 " do"+1 " dog"+1 " dog'"+1 " dog's"+1 " dog's "+1 "dog"+1 "dog'"+1 "dog's"+1 "dog's "+1 "dog's k"+1 "og'"+1 "og's"+1 "og's "+1 "og's k"+1 "og's ke"+1 "g's"+1 "g's "+1 "g's k"+1 "g's ke"+1 "g's ken"+1 "'s "+1 "'s k"+1 "'s ke"+1 "'s ken"+1 "'s kenn"+1 "s k"+1 "s ke"+1 "s ken"+1 "s kenn"+1 "s kenne"+1 " ke"+1 " ken"+1 " kenn"+1 " kenne"+1 " kennel"+1 "ken"+1 "kenn"+1 "kenne"+1 "kennel"+1 "kennels"+1 "enn"+1 "enne"+1 "ennel"+1 "ennels"+1 "ennels;"+1 "nne"+1 "nnel"+1 "nnels"+1 "nnels;"+1 "nnels; "+1 "nel"+1 "nels"+1 "nels;"+1 "nels; "+1 "nels; t"+1 "els"+1 "els;"+1 "els; "+1 "els; t"+1 "els; th"+1 "ls;"+1 "ls; "+1 "ls; t"+1 "ls; th"+1 "ls; the"+1 "s; "+1 "s; t"+1 "s; th"+1 "s; the"+1 "s; they"+1 "; t"+1 "; th"+1 "; the"+1 "; they"+1 "; they "+1 " th"+1 " the"+1 " they"+1 " they "+1 " they R"+1 "the"+1 "they"+1 "they "+1 "they R"+1 "they RA"+1 "hey"+1 "hey "+1 "hey R"+1 "hey RA"+1 "hey RAN"+1 "ey "+1 "ey R"+1 "ey RA"+1 "ey RAN"+1 "ey RAN."+1 "y R"+1 "y RA"+1 "y RAN"+1 "y RAN."+1 " RA"+1 " RAN"+1 " RAN."+1 "RAN"+1 "RAN."+1 "AN."+1 end+0
+numbers and marks: "Wi-"+1 "Wi-F"+1 "Wi-Fi"+1 "Wi-Fi "+1 "Wi-Fi 2"+1 "i-F"+1 "i-Fi"+1 "i-Fi "+1 "i-Fi 2"+1 "i-Fi 2."+1 "-Fi"+1 "-Fi "+1 "-Fi 2"+1 "-Fi 2."+1 "-Fi 2.5"+1 "Fi "+1 "Fi 2"+1 "Fi 2."+1 "Fi 2.5"+1 "Fi 2.5G"+1 "i 2"+1 "i 2."+1 "i 2.5"+1 "i 2.5G"+1 "i 2.5GH"+1 " 2."+1 " 2.5"+1 " 2.5G"+1 " 2.5GH"+1 " 2.5GHz"+1 "2.5"+1 "2.5G"+1 "2.5GH"+1 "2.5GHz"+1 "2.5GHz,"+1 ".5G"+1 ".5GH"+1 ".5GHz"+1 ".5GHz,"+1 ".5GHz, "+1 "5GH"+1 "5GHz"+1 "5GHz,"+1 "5GHz, "+1 "5GHz, e"+1 "GHz"+1 "GHz,"+1 "GHz, "+1 "GHz, e"+1 "GHz, e-"+1 "Hz,"+1 "Hz, "+1 "Hz, e"+1 "Hz, e-"+1 "Hz, e-m"+1 "z, "+1 "z, e"+1 "z, e-"+1 "z, e-m"+1 "z, e-ma"+1 ", e"+1 ", e-"+1 ", e-m"+1 ", e-ma"+1 ", e-mai"+1 " e-"+1 " e-m"+1 " e-ma"+1 " e-mai"+1 " e-mail"+1 "e-m"+1 "e-ma"+1 "e-mai"+1 "e-mail"+1 "e-mail:"+1 "-ma"+1 "-mai"+1 "-mail"+1 "-mail:"+1 "-mail: "+1 "mai"+1 "mail"+1 "mail:"+1 "mail: "+1 "mail: a"+1 "ail"+1 "ail:"+1 "ail: "+1 "ail: a"+1 "ail: a."+1 "il:"+1 "il: "+1 "il: a"+1 "il: a."+1 "il: a.b"+1 "l: "+1 "l: a"+1 "l: a."+1 "l: a.b"+1 "l: a.b@"+1 ": a"+1 ": a."+1 ": a.b"+1 ": a.b@"+1 ": a.b@e"+1 " a."+1 " a.b"+1 " a.b@"+1 " a.b@e"+1 " a.b@ex"+1 "a.b"+1 "a.b@"+1 "a.b@e"+1 "a.b@ex"+1 "a.b@exa"+1 ".b@"+1 ".b@e"+1 ".b@ex"+1 ".b@exa"+1 ".b@exam"+1 "b@e"+1 "b@ex"+1 "b@exa"+1 "b@exam"+1 "b@examp"+1 "@ex"+1 "@exa"+1 "@exam"+1 "@examp"+1 "@exampl"+1 "exa"+1 "exam"+1 "examp"+1 "exampl"+1 "example"+1 "xam"+1 "xamp"+1 "xampl"+1 "xample"+1 "xample."+1 "amp"+1 "ampl"+1 "ample"+1 "ample."+1 "ample.c"+1 "mpl"+1 "mple"+1 "mple."+1 "mple.c"+1 "mple.co"+1 "ple"+1 "ple."+1 "ple.c"+1 "ple.co"+1 "ple.com"+1 "le."+1 "le.c"+1 "le.co"+1 "le.com"+1 "le.com "+1 "e.c"+1 "e.co"+1 "e.com"+1 "e.com "+1 "e.com #"+1 ".co"+1 ".com"+1 ".com "+1 ".com #"+1 ".com #4"+1 "com"+1 "com "+1 "com #"+1 "com #4"+1 "com #42"+1 "om "+1 "om #"+1 "om #4"+1 "om #42"+1 "om #42 "+1 "m #"+1 "m #4"+1 "m #42"+1 "m #42 "+1 "m #42 1"+1 " #4"+1 " #42"+1 " #42 "+1 " #42 1"+1 " #42 1,"+1 "#42"+1 "#42 "+1 "#42 1"+1 "#42 1,"+1 "#42 1,0"+1 "42 "+1 "42 1"+1 "42 1,"+1 "42 1,0"+1 "42 1,00"+1 "2 1"+1 "2 1,"+1 "2 1,0"+1 "2 1,00"+1 "2 1,000"+1 " 1,"+1 " 1,0"+1 " 1,00"+1 " 1,000"+1 " 1,000."+1 "1,0"+1 "1,00"+1 "1,000"+1 "1,000."+1 "1,000.5"+1 ",00"+1 ",000"+1 ",000."+1 ",000.5"+1 ",000.50"+1 "000"+1 "000."+1 "000.5"+1 "000.50"+1 "000.50 "+1 "00."+1 "00.5"+1 "00.50"+1 "00.50 "+1 "00.50 C"+1 "0.5"+1 "0.50"+1 "0.50 "+1 "0.50 C"+1 "0.50 C+"+1 ".50"+1 ".50 "+1 ".50 C"+1 ".50 C+"+1 ".50 C++"+1 "50 "+1 "50 C"+1 "50 C+"+1 "50 C++"+1 "50 C++ "+1 "0 C"+1 "0 C+"+1 "0 C++"+1 "0 C++ "+1 "0 C++ <"+1 " C+"+1 " C++"+1 " C++ "+1 " C++ <"+1 " C++ <b"+1 "C++"+1 "C++ "+1 "C++ <"+1 "C++ <b"+1 "C++ <b>"+1 "++ "+1 "++ <"+1 "++ <b"+1 "++ <b>"+1 "++ <b>b"+1 "+ <"+1 "+ <b"+1 "+ <b>"+1 "+ <b>b"+1 "+ <b>bo"+1 " <b"+1 " <b>"+1 " <b>b"+1 " <b>bo"+1 " <b>bol"+1 "<b>"+1 "<b>b"+1 "<b>bo"+1 "<b>bol"+1 "<b>bold"+1 "b>b"+1 "b>bo"+1 "b>bol"+1 "b>bold"+1 "b>bold<"+1 ">bo"+1 ">bol"+1 ">bold"+1 ">bold<"+1 ">bold</"+1 "bol"+1 "bold"+1 "bold<"+1 "bold</"+1 "bold</b"+1 "old"+1 "old<"+1 "old</"+1 "old</b"+1 "old</b>"+1 "ld<"+1 "ld</"+1 "ld</b"+1 "ld</b>"+1 "ld</b> "+1 "d</"+1 "d</b"+1 "d</b>"+1 "d</b> "+1 "d</b> u"+1 "</b"+1 "</b>"+1 "</b> "+1 "</b> u"+1 "</b> un"+1 "/b>"+1 "/b> "+1 "/b> u"+1 "/b> un"+1 "/b> und"+1 "b> "+1 "b> u"+1 "b> un"+1 "b> und"+1 "b> unde"+1 "> u"+1 "> un"+1 "> und"+1 "> unde"+1 "> under"+1 " un"+1 " und"+1 " unde"+1 " under"+1 " under_"+1 "und"+1 "unde"+1 "under"+1 "under_"+1 "under_s"+1 "nde"+1 "nder"+1 "nder_"+1 "nder_s"+1 "nder_sc"+1 "der"+1 "der_"+1 "der_s"+1 "der_sc"+1 "der_sco"+1 "er_"+1 "er_s"+1 "er_sc"+1 "er_sco"+1 "er_scor"+1 "r_s"+1 "r_sc"+1 "r_sco"+1 "r_scor"+1 "r_score"+1 "_sc"+1 "_sco"+1 "_scor"+1 "_score"+1 "sco"+1 "scor"+1 "score"+1 "cor"+1 "core"+1 "ore"+1 end+0
+accents: "Les"+1 "Les "+1 "Les \u00e9"+1 "Les \u00e9l"+1 "Les \u00e9l\u00e8"+1 "es "+1 "es \u00e9"+1 "es \u00e9l"+1 "es \u00e9l\u00e8"+1 "es \u00e9l\u00e8v"+1 "s \u00e9"+1 "s \u00e9l"+1 "s \u00e9l\u00e8"+1 "s \u00e9l\u00e8v"+1 "s \u00e9l\u00e8ve"+1 " \u00e9l"+1 " \u00e9l\u00e8"+1 " \u00e9l\u00e8v"+1 " \u00e9l\u00e8ve"+1 " \u00e9l\u00e8ves"+1 "\u00e9l\u00e8"+1 "\u00e9l\u00e8v"+1 "\u00e9l\u00e8ve"+1 "\u00e9l\u00e8ves"+1 "\u00e9l\u00e8ves "+1 "l\u00e8v"+1 "l\u00e8ve"+1 "l\u00e8ves"+1 "l\u00e8ves "+1 "l\u00e8ves f"+1 "\u00e8ve"+1 "\u00e8ves"+1 "\u00e8ves "+1 "\u00e8ves f"+1 "\u00e8ves fr"+1 "ves"+1 "ves "+1 "ves f"+1 "ves fr"+1 "ves fra"+1 "es "+1 "es f"+1 "es fr"+1 "es fra"+1 "es fran"+1 "s f"+1 "s fr"+1 "s fra"+1 "s fran"+1 "s fran\u00e7"+1 " fr"+1 " fra"+1 " fran"+1 " fran\u00e7"+1 " fran\u00e7a"+1 "fra"+1 "fran"+1 "fran\u00e7"+1 "fran\u00e7a"+1 "fran\u00e7ai"+1 "ran"+1 "ran\u00e7"+1 "ran\u00e7a"+1 "ran\u00e7ai"+1 "ran\u00e7ais"+1 "an\u00e7"+1 "an\u00e7a"+1 "an\u00e7ai"+1 "an\u00e7ais"+1 "an\u00e7ais "+1 "n\u00e7a"+1 "n\u00e7ai"+1 "n\u00e7ais"+1 "n\u00e7ais "+1 "n\u00e7ais s"+1 "\u00e7ai"+1 "\u00e7ais"+1 "\u00e7ais "+1 "\u00e7ais s"+1 "\u00e7ais s'"+1 "ais"+1 "ais "+1 "ais s"+1 "ais s'"+1 "ais s'\u00e9"+1 "is "+1 "is s"+1 "is s'"+1 "is s'\u00e9"+1 "is s'\u00e9m"+1 "s s"+1 "s s'"+1 "s s'\u00e9"+1 "s s'\u00e9m"+1 "s s'\u00e9me"+1 " s'"+1 " s'\u00e9"+1 " s'\u00e9m"+1 " s'\u00e9me"+1 " s'\u00e9mer"+1 "s'\u00e9"+1 "s'\u00e9m"+1 "s'\u00e9me"+1 "s'\u00e9mer"+1 "s'\u00e9merv"+1 "'\u00e9m"+1 "'\u00e9me"+1 "'\u00e9mer"+1 "'\u00e9merv"+1 "'\u00e9merve"+1 "\u00e9me"+1 "\u00e9mer"+1 "\u00e9merv"+1 "\u00e9merve"+1 "\u00e9mervei"+1 "mer"+1 "merv"+1 "merve"+1 "mervei"+1 "merveil"+1 "erv"+1 "erve"+1 "ervei"+1 "erveil"+1 "erveill"+1 "rve"+1 "rvei"+1 "rveil"+1 "rveill"+1 "rveille"+1 "vei"+1 "veil"+1 "veill"+1 "veille"+1 "veillen"+1 "eil"+1 "eill"+1 "eille"+1 "eillen"+1 "eillent"+1 "ill"+1 "ille"+1 "illen"+1 "illent"+1 "illent;"+1 "lle"+1 "llen"+1 "llent"+1 "llent;"+1 "llent; "+1 "len"+1 "lent"+1 "lent;"+1 "lent; "+1 "lent; e"+1 "ent"+1 "ent;"+1 "ent; "+1 "ent; e"+1 "ent; e\u0301"+1 "nt;"+1 "nt; "+1 "nt; e"+1 "nt; e\u0301"+1 "nt; e\u0301t"+1 "t; "+1 "t; e"+1 "t; e\u0301"+1 "t; e\u0301t"+1 "t; e\u0301tu"+1 "; e"+1 "; e\u0301"+1 "; e\u0301t"+1 "; e\u0301tu"+1 "; e\u0301tud"+1 " e\u0301"+1 " e\u0301t"+1 " e\u0301tu"+1 " e\u0301tud"+1 " e\u0301tude"+1 "e\u0301t"+1 "e\u0301tu"+1 "e\u0301tud"+1 "e\u0301tude"+1 "e\u0301tude,"+1 "\u0301tu"+1 "\u0301tud"+1 "\u0301tude"+1 "\u0301tude,"+1 "\u0301tude, "+1 "tud"+1 "tude"+1 "tude,"+1 "tude, "+1 "tude, n"+1 "ude"+1 "ude,"+1 "ude, "+1 "ude, n"+1 "ude, na"+1 "de,"+1 "de, "+1 "de, n"+1 "de, na"+1 "de, na\u00ef"+1 "e, "+1 "e, n"+1 "e, na"+1 "e, na\u00ef"+1 "e, na\u00efv"+1 ", n"+1 ", na"+1 ", na\u00ef"+1 ", na\u00efv"+1 ", na\u00efve"+1 " na"+1 " na\u00ef"+1 " na\u00efv"+1 " na\u00efve"+1 " na\u00efve,"+1 "na\u00ef"+1 "na\u00efv"+1 "na\u00efve"+1 "na\u00efve,"+1 "na\u00efve, "+1 "a\u00efv"+1 "a\u00efve"+1 "a\u00efve,"+1 "a\u00efve, "+1 "a\u00efve, \u0152"+1 "\u00efve"+1 "\u00efve,"+1 "\u00efve, "+1 "\u00efve, \u0152"+1 "\u00efve, \u0152u"+1 "ve,"+1 "ve, "+1 "ve, \u0152"+1 "ve, \u0152u"+1 "ve, \u0152uv"+1 "e, "+1 "e, \u0152"+1 "e, \u0152u"+1 "e, \u0152uv"+1 "e, \u0152uvr"+1 ", \u0152"+1 ", \u0152u"+1 ", \u0152uv"+1 ", \u0152uvr"+1 ", \u0152uvre"+1 " \u0152u"+1 " \u0152uv"+1 " \u0152uvr"+1 " \u0152uvre"+1 "\u0152uv"+1 "\u0152uvr"+1 "\u0152uvre"+1 "uvr"+1 "uvre"+1 "vre"+1 end+0
+german: "Die"+1 "Die "+1 "Die S"+1 "Die St"+1 "Die Str"+1 "ie "+1 "ie S"+1 "ie St"+1 "ie Str"+1 "ie Stra"+1 "e S"+1 "e St"+1 "e Str"+1 "e Stra"+1 "e Stra\u00df"+1 " St"+1 " Str"+1 " Stra"+1 " Stra\u00df"+1 " Stra\u00dfe"+1 "Str"+1 "Stra"+1 "Stra\u00df"+1 "Stra\u00dfe"+1 "Stra\u00dfen"+1 "tra"+1 "tra\u00df"+1 "tra\u00dfe"+1 "tra\u00dfen"+1 "tra\u00dfen "+1 "ra\u00df"+1 "ra\u00dfe"+1 "ra\u00dfen"+1 "ra\u00dfen "+1 "ra\u00dfen d"+1 "a\u00dfe"+1 "a\u00dfen"+1 "a\u00dfen "+1 "a\u00dfen d"+1 "a\u00dfen de"+1 "\u00dfen"+1 "\u00dfen "+1 "\u00dfen d"+1 "\u00dfen de"+1 "\u00dfen der"+1 "en "+1 "en d"+1 "en de"+1 "en der"+1 "en der "+1 "n d"+1 "n de"+1 "n der"+1 "n der "+1 "n der g"+1 " de"+1 " der"+1 " der "+1 " der g"+1 " der gr"+1 "der"+1 "der "+1 "der g"+1 "der gr"+1 "der gro"+1 "er "+1 "er g"+1 "er gr"+1 "er gro"+1 "er gro\u00df"+1 "r g"+1 "r gr"+1 "r gro"+1 "r gro\u00df"+1 "r gro\u00dfe"+1 " gr"+1 " gro"+1 " gro\u00df"+1 " gro\u00dfe"+1 " gro\u00dfen"+1 "gro"+1 "gro\u00df"+1 "gro\u00dfe"+1 "gro\u00dfen"+1 "gro\u00dfen "+1 "ro\u00df"+1 "ro\u00dfe"+1 "ro\u00dfen"+1 "ro\u00dfen "+1 "ro\u00dfen H"+1 "o\u00dfe"+1 "o\u00dfen"+1 "o\u00dfen "+1 "o\u00dfen H"+1 "o\u00dfen H\u00e4"+1 "\u00dfen"+1 "\u00dfen "+1 "\u00dfen H"+1 "\u00dfen H\u00e4"+1 "\u00dfen H\u00e4u"+1 "en "+1 "en H"+1 "en H\u00e4"+1 "en H\u00e4u"+1 "en H\u00e4us"+1 "n H"+1 "n H\u00e4"+1 "n H\u00e4u"+1 "n H\u00e4us"+1 "n H\u00e4use"+1 " H\u00e4"+1 " H\u00e4u"+1 " H\u00e4us"+1 " H\u00e4use"+1 " H\u00e4user"+1 "H\u00e4u"+1 "H\u00e4us"+1 "H\u00e4use"+1 "H\u00e4user"+1 "H\u00e4user,"+1 "\u00e4us"+1 "\u00e4use"+1 "\u00e4user"+1 "\u00e4user,"+1 "\u00e4user, "+1 "use"+1 "user"+1 "user,"+1 "user, "+1 "user, \u00dc"+1 "ser"+1 "ser,"+1 "ser, "+1 "ser, \u00dc"+1 "ser, \u00dcb"+1 "er,"+1 "er, "+1 "er, \u00dc"+1 "er, \u00dcb"+1 "er, \u00dcbe"+1 "r, "+1 "r, \u00dc"+1 "r, \u00dcb"+1 "r, \u00dcbe"+1 "r, \u00dcber"+1 ", \u00dc"+1 ", \u00dcb"+1 ", \u00dcbe"+1 ", \u00dcber"+1 ", \u00dcberm"+1 " \u00dcb"+1 " \u00dcbe"+1 " \u00dcber"+1 " \u00dcberm"+1 " \u00dcberm\u00fc"+1 "\u00dcbe"+1 "\u00dcber"+1 "\u00dcberm"+1 "\u00dcberm\u00fc"+1 "\u00dcberm\u00fct"+1 "ber"+1 "berm"+1 "berm\u00fc"+1 "berm\u00fct"+1 "berm\u00fcti"+1 "erm"+1 "erm\u00fc"+1 "erm\u00fct"+1 "erm\u00fcti"+1 "erm\u00fctig"+1 "rm\u00fc"+1 "rm\u00fct"+1 "rm\u00fcti"+1 "rm\u00fctig"+1 "m\u00fct"+1 "m\u00fcti"+1 "m\u00fctig"+1 "\u00fcti"+1 "\u00fctig"+1 "tig"+1 end+0
+spanish: "Los"+1 "Los "+1 "Los n"+1 "Los ni"+1 "Los ni\u00f1"+1 "os "+1 "os n"+1 "os ni"+1 "os ni\u00f1"+1 "os ni\u00f1o"+1 "s n"+1 "s ni"+1 "s ni\u00f1"+1 "s ni\u00f1o"+1 "s ni\u00f1os"+1 " ni"+1 " ni\u00f1"+1 " ni\u00f1o"+1 " ni\u00f1os"+1 " ni\u00f1os "+1 "ni\u00f1"+1 "ni\u00f1o"+1 "ni\u00f1os"+1 "ni\u00f1os "+1 "ni\u00f1os c"+1 "i\u00f1o"+1 "i\u00f1os"+1 "i\u00f1os "+1 "i\u00f1os c"+1 "i\u00f1os co"+1 "\u00f1os"+1 "\u00f1os "+1 "\u00f1os c"+1 "\u00f1os co"+1 "\u00f1os cor"+1 "os "+1 "os c"+1 "os co"+1 "os cor"+1 "os corr"+1 "s c"+1 "s co"+1 "s cor"+1 "s corr"+1 "s corr\u00ed"+1 " co"+1 " cor"+1 " corr"+1 " corr\u00ed"+1 " corr\u00eda"+1 "cor"+1 "corr"+1 "corr\u00ed"+1 "corr\u00eda"+1 "corr\u00edan"+1 "orr"+1 "orr\u00ed"+1 "orr\u00eda"+1 "orr\u00edan"+1 "orr\u00edan "+1 "rr\u00ed"+1 "rr\u00eda"+1 "rr\u00edan"+1 "rr\u00edan "+1 "rr\u00edan r"+1 "r\u00eda"+1 "r\u00edan"+1 "r\u00edan "+1 "r\u00edan r"+1 "r\u00edan r\u00e1"+1 "\u00edan"+1 "\u00edan "+1 "\u00edan r"+1 "\u00edan r\u00e1"+1 "\u00edan r\u00e1p"+1 "an "+1 "an r"+1 "an r\u00e1"+1 "an r\u00e1p"+1 "an r\u00e1pi"+1 "n r"+1 "n r\u00e1"+1 "n r\u00e1p"+1 "n r\u00e1pi"+1 "n r\u00e1pid"+1 " r\u00e1"+1 " r\u00e1p"+1 " r\u00e1pi"+1 " r\u00e1pid"+1 " r\u00e1pida"+1 "r\u00e1p"+1 "r\u00e1pi"+1 "r\u00e1pid"+1 "r\u00e1pida"+1 "r\u00e1pidam"+1 "\u00e1pi"+1 "\u00e1pid"+1 "\u00e1pida"+1 "\u00e1pidam"+1 "\u00e1pidame"+1 "pid"+1 "pida"+1 "pidam"+1 "pidame"+1 "pidamen"+1 "ida"+1 "idam"+1 "idame"+1 "idamen"+1 "idament"+1 "dam"+1 "dame"+1 "damen"+1 "dament"+1 "damente"+1 "ame"+1 "amen"+1 "ament"+1 "amente"+1 "men"+1 "ment"+1 "mente"+1 "ent"+1 "ente"+1 "nte"+1 end+0
+turkish: "\u0130st"+1 "\u0130sta"+1 "\u0130stan"+1 "\u0130stanb"+1 "\u0130stanbu"+1 "sta"+1 "stan"+1 "stanb"+1 "stanbu"+1 "stanbul"+1 "tan"+1 "tanb"+1 "tanbu"+1 "tanbul"+1 "tanbul'"+1 "anb"+1 "anbu"+1 "anbul"+1 "anbul'"+1 "anbul'u"+1 "nbu"+1 "nbul"+1 "nbul'"+1 "nbul'u"+1 "nbul'un"+1 "bul"+1 "bul'"+1 "bul'u"+1 "bul'un"+1 "bul'un "+1 "ul'"+1 "ul'u"+1 "ul'un"+1 "ul'un "+1 "ul'un I"+1 "l'u"+1 "l'un"+1 "l'un "+1 "l'un I"+1 "l'un I\u015f"+1 "'un"+1 "'un "+1 "'un I"+1 "'un I\u015f"+1 "'un I\u015f\u0131"+1 "un "+1 "un I"+1 "un I\u015f"+1 "un I\u015f\u0131"+1 "un I\u015f\u0131k"+1 "n I"+1 "n I\u015f"+1 "n I\u015f\u0131"+1 "n I\u015f\u0131k"+1 "n I\u015f\u0131kl"+1 " I\u015f"+1 " I\u015f\u0131"+1 " I\u015f\u0131k"+1 " I\u015f\u0131kl"+1 " I\u015f\u0131kla"+1 "I\u015f\u0131"+1 "I\u015f\u0131k"+1 "I\u015f\u0131kl"+1 "I\u015f\u0131kla"+1 "I\u015f\u0131klar"+1 "\u015f\u0131k"+1 "\u015f\u0131kl"+1 "\u015f\u0131kla"+1 "\u015f\u0131klar"+1 "\u015f\u0131klar\u0131"+1 "\u0131kl"+1 "\u0131kla"+1 "\u0131klar"+1 "\u0131klar\u0131"+1 "\u0131klar\u0131 "+1 "kla"+1 "klar"+1 "klar\u0131"+1 "klar\u0131 "+1 "klar\u0131 K"+1 "lar"+1 "lar\u0131"+1 "lar\u0131 "+1 "lar\u0131 K"+1 "lar\u0131 KI"+1 "ar\u0131"+1 "ar\u0131 "+1 "ar\u0131 K"+1 "ar\u0131 KI"+1 "ar\u0131 KIT"+1 "r\u0131 "+1 "r\u0131 K"+1 "r\u0131 KI"+1 "r\u0131 KIT"+1 "r\u0131 KITA"+1 "\u0131 K"+1 "\u0131 KI"+1 "\u0131 KIT"+1 "\u0131 KITA"+1 "\u0131 KITAP"+1 " KI"+1 " KIT"+1 " KITA"+1 " KITAP"+1 " KITAPL"+1 "KIT"+1 "KITA"+1 "KITAP"+1 "KITAPL"+1 "KITAPLA"+1 "ITA"+1 "ITAP"+1 "ITAPL"+1 "ITAPLA"+1 "ITAPLAR"+1 "TAP"+1 "TAPL"+1 "TAPLA"+1 "TAPLAR"+1 "APL"+1 "APLA"+1 "APLAR"+1 "PLA"+1 "PLAR"+1 "LAR"+1 end+0
+greek: "\u039f\u03b9 "+1 "\u039f\u03b9 \u03ac"+1 "\u039f\u03b9 \u03ac\u03bd"+1 "\u039f\u03b9 \u03ac\u03bd\u03b8"+1 "\u039f\u03b9 \u03ac\u03bd\u03b8\u03c1"+1 "\u03b9 \u03ac"+1 "\u03b9 \u03ac\u03bd"+1 "\u03b9 \u03ac\u03bd\u03b8"+1 "\u03b9 \u03ac\u03bd\u03b8\u03c1"+1 "\u03b9 \u03ac\u03bd\u03b8\u03c1\u03c9"+1 " \u03ac\u03bd"+1 " \u03ac\u03bd\u03b8"+1 " \u03ac\u03bd\u03b8\u03c1"+1 " \u03ac\u03bd\u03b8\u03c1\u03c9"+1 " \u03ac\u03bd\u03b8\u03c1\u03c9\u03c0"+1 "\u03ac\u03bd\u03b8"+1 "\u03ac\u03bd\u03b8\u03c1"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf"+1 "\u03bd\u03b8\u03c1"+1 "\u03bd\u03b8\u03c1\u03c9"+1 "\u03bd\u03b8\u03c1\u03c9\u03c0"+1 "\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf"+1 "\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03b8\u03c1\u03c9"+1 "\u03b8\u03c1\u03c9\u03c0"+1 "\u03b8\u03c1\u03c9\u03c0\u03bf"+1 "\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9 "+1 "\u03c1\u03c9\u03c0"+1 "\u03c1\u03c9\u03c0\u03bf"+1 "\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c1\u03c9\u03c0\u03bf\u03b9 "+1 "\u03c1\u03c9\u03c0\u03bf\u03b9 \u03a3"+1 "\u03c9\u03c0\u03bf"+1 "\u03c9\u03c0\u03bf\u03b9"+1 "\u03c9\u03c0\u03bf\u03b9 "+1 "\u03c9\u03c0\u03bf\u03b9 \u03a3"+1 "\u03c9\u03c0\u03bf\u03b9 \u03a3\u03af"+1 "\u03c0\u03bf\u03b9"+1 "\u03c0\u03bf\u03b9 "+1 "\u03c0\u03bf\u03b9 \u03a3"+1 "\u03c0\u03bf\u03b9 \u03a3\u03af"+1 "\u03c0\u03bf\u03b9 \u03a3\u03af\u03c3"+1 "\u03bf\u03b9 "+1 "\u03bf\u03b9 \u03a3"+1 "\u03bf\u03b9 \u03a3\u03af"+1 "\u03bf\u03b9 \u03a3\u03af\u03c3"+1 "\u03bf\u03b9 \u03a3\u03af\u03c3\u03c5"+1 "\u03b9 \u03a3"+1 "\u03b9 \u03a3\u03af"+1 "\u03b9 \u03a3\u03af\u03c3"+1 "\u03b9 \u03a3\u03af\u03c3\u03c5"+1 "\u03b9 \u03a3\u03af\u03c3\u03c5\u03c6"+1 " \u03a3\u03af"+1 " \u03a3\u03af\u03c3"+1 " \u03a3\u03af\u03c3\u03c5"+1 " \u03a3\u03af\u03c3\u03c5\u03c6"+1 " \u03a3\u03af\u03c3\u03c5\u03c6\u03bf"+1 "\u03a3\u03af\u03c3"+1 "\u03a3\u03af\u03c3\u03c5"+1 "\u03a3\u03af\u03c3\u03c5\u03c6"+1 "\u03a3\u03af\u03c3\u03c5\u03c6\u03bf"+1 "\u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 "\u03af\u03c3\u03c5"+1 "\u03af\u03c3\u03c5\u03c6"+1 "\u03af\u03c3\u03c5\u03c6\u03bf"+1 "\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 "\u03c3\u03c5\u03c6"+1 "\u03c3\u03c5\u03c6\u03bf"+1 "\u03c3\u03c5\u03c6\u03bf\u03c2"+1 "\u03c5\u03c6\u03bf"+1 "\u03c5\u03c6\u03bf\u03c2"+1 "\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0411\u044b\u0441"+1 "\u0411\u044b\u0441\u0442"+1 "\u0411\u044b\u0441\u0442\u0440"+1 "\u0411\u044b\u0441\u0442\u0440\u044b"+1 "\u0411\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u044b\u0441\u0442"+1 "\u044b\u0441\u0442\u0440"+1 "\u044b\u0441\u0442\u0440\u044b"+1 "\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u044b\u0441\u0442\u0440\u044b\u0435 "+1 "\u0441\u0442\u0440"+1 "\u0441\u0442\u0440\u044b"+1 "\u0441\u0442\u0440\u044b\u0435"+1 "\u0441\u0442\u0440\u044b\u0435 "+1 "\u0441\u0442\u0440\u044b\u0435 \u043b"+1 "\u0442\u0440\u044b"+1 "\u0442\u0440\u044b\u0435"+1 "\u0442\u0440\u044b\u0435 "+1 "\u0442\u0440\u044b\u0435 \u043b"+1 "\u0442\u0440\u044b\u0435 \u043b\u0438"+1 "\u0440\u044b\u0435"+1 "\u0440\u044b\u0435 "+1 "\u0440\u044b\u0435 \u043b"+1 "\u0440\u044b\u0435 \u043b\u0438"+1 "\u0440\u044b\u0435 \u043b\u0438\u0441"+1 "\u044b\u0435 "+1 "\u044b\u0435 \u043b"+1 "\u044b\u0435 \u043b\u0438"+1 "\u044b\u0435 \u043b\u0438\u0441"+1 "\u044b\u0435 \u043b\u0438\u0441\u0438"+1 "\u0435 \u043b"+1 "\u0435 \u043b\u0438"+1 "\u0435 \u043b\u0438\u0441"+1 "\u0435 \u043b\u0438\u0441\u0438"+1 "\u0435 \u043b\u0438\u0441\u0438\u0446"+1 " \u043b\u0438"+1 " \u043b\u0438\u0441"+1 " \u043b\u0438\u0441\u0438"+1 " \u043b\u0438\u0441\u0438\u0446"+1 " \u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u043b\u0438\u0441"+1 "\u043b\u0438\u0441\u0438"+1 "\u043b\u0438\u0441\u0438\u0446"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u043b\u0438\u0441\u0438\u0446\u044b "+1 "\u0438\u0441\u0438"+1 "\u0438\u0441\u0438\u0446"+1 "\u0438\u0441\u0438\u0446\u044b"+1 "\u0438\u0441\u0438\u0446\u044b "+1 "\u0438\u0441\u0438\u0446\u044b \u0438"+1 "\u0441\u0438\u0446"+1 "\u0441\u0438\u0446\u044b"+1 "\u0441\u0438\u0446\u044b "+1 "\u0441\u0438\u0446\u044b \u0438"+1 "\u0441\u0438\u0446\u044b \u0438 "+1 "\u0438\u0446\u044b"+1 "\u0438\u0446\u044b "+1 "\u0438\u0446\u044b \u0438"+1 "\u0438\u0446\u044b \u0438 "+1 "\u0438\u0446\u044b \u0438 \u0441"+1 "\u0446\u044b "+1 "\u0446\u044b \u0438"+1 "\u0446\u044b \u0438 "+1 "\u0446\u044b \u0438 \u0441"+1 "\u0446\u044b \u0438 \u0441\u043e"+1 "\u044b \u0438"+1 "\u044b \u0438 "+1 "\u044b \u0438 \u0441"+1 "\u044b \u0438 \u0441\u043e"+1 "\u044b \u0438 \u0441\u043e\u0431"+1 " \u0438 "+1 " \u0438 \u0441"+1 " \u0438 \u0441\u043e"+1 " \u0438 \u0441\u043e\u0431"+1 " \u0438 \u0441\u043e\u0431\u0430"+1 "\u0438 \u0441"+1 "\u0438 \u0441\u043e"+1 "\u0438 \u0441\u043e\u0431"+1 "\u0438 \u0441\u043e\u0431\u0430"+1 "\u0438 \u0441\u043e\u0431\u0430\u043a"+1 " \u0441\u043e"+1 " \u0441\u043e\u0431"+1 " \u0441\u043e\u0431\u0430"+1 " \u0441\u043e\u0431\u0430\u043a"+1 " \u0441\u043e\u0431\u0430\u043a\u0438"+1 "\u0441\u043e\u0431"+1 "\u0441\u043e\u0431\u0430"+1 "\u0441\u043e\u0431\u0430\u043a"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 "\u043e\u0431\u0430"+1 "\u043e\u0431\u0430\u043a"+1 "\u043e\u0431\u0430\u043a\u0438"+1 "\u0431\u0430\u043a"+1 "\u0431\u0430\u043a\u0438"+1 "\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643"+1 "\u0627\u0644\u0643\u062a"+1 "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u0643\u062a\u0628 "+1 "\u0627\u0644\u0643\u062a\u0628 \u0627"+1 "\u0644\u0643\u062a"+1 "\u0644\u0643\u062a\u0628"+1 "\u0644\u0643\u062a\u0628 "+1 "\u0644\u0643\u062a\u0628 \u0627"+1 "\u0644\u0643\u062a\u0628 \u0627\u0644"+1 "\u0643\u062a\u0628"+1 "\u0643\u062a\u0628 "+1 "\u0643\u062a\u0628 \u0627"+1 "\u0643\u062a\u0628 \u0627\u0644"+1 "\u0643\u062a\u0628 \u0627\u0644\u062c"+1 "\u062a\u0628 "+1 "\u062a\u0628 \u0627"+1 "\u062a\u0628 \u0627\u0644"+1 "\u062a\u0628 \u0627\u0644\u062c"+1 "\u062a\u0628 \u0627\u0644\u062c\u062f"+1 "\u0628 \u0627"+1 "\u0628 \u0627\u0644"+1 "\u0628 \u0627\u0644\u062c"+1 "\u0628 \u0627\u0644\u062c\u062f"+1 "\u0628 \u0627\u0644\u062c\u062f\u064a"+1 " \u0627\u0644"+1 " \u0627\u0644\u062c"+1 " \u0627\u0644\u062c\u062f"+1 " \u0627\u0644\u062c\u062f\u064a"+1 " \u0627\u0644\u062c\u062f\u064a\u062f"+1 "\u0627\u0644\u062c"+1 "\u0627\u0644\u062c\u062f"+1 "\u0627\u0644\u062c\u062f\u064a"+1 "\u0627\u0644\u062c\u062f\u064a\u062f"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u0644\u062c\u062f"+1 "\u0644\u062c\u062f\u064a"+1 "\u0644\u062c\u062f\u064a\u062f"+1 "\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u0644\u062c\u062f\u064a\u062f\u0629 "+1 "\u062c\u062f\u064a"+1 "\u062c\u062f\u064a\u062f"+1 "\u062c\u062f\u064a\u062f\u0629"+1 "\u062c\u062f\u064a\u062f\u0629 "+1 "\u062c\u062f\u064a\u062f\u0629 \u06a9"+1 "\u062f\u064a\u062f"+1 "\u062f\u064a\u062f\u0629"+1 "\u062f\u064a\u062f\u0629 "+1 "\u062f\u064a\u062f\u0629 \u06a9"+1 "\u062f\u064a\u062f\u0629 \u06a9\u062a"+1 "\u064a\u062f\u0629"+1 "\u064a\u062f\u0629 "+1 "\u064a\u062f\u0629 \u06a9"+1 "\u064a\u062f\u0629 \u06a9\u062a"+1 "\u064a\u062f\u0629 \u06a9\u062a\u0627"+1 "\u062f\u0629 "+1 "\u062f\u0629 \u06a9"+1 "\u062f\u0629 \u06a9\u062a"+1 "\u062f\u0629 \u06a9\u062a\u0627"+1 "\u062f\u0629 \u06a9\u062a\u0627\u0628"+1 "\u0629 \u06a9"+1 "\u0629 \u06a9\u062a"+1 "\u0629 \u06a9\u062a\u0627"+1 "\u0629 \u06a9\u062a\u0627\u0628"+1 "\u0629 \u06a9\u062a\u0627\u0628\u200c"+1 " \u06a9\u062a"+1 " \u06a9\u062a\u0627"+1 " \u06a9\u062a\u0627\u0628"+1 " \u06a9\u062a\u0627\u0628\u200c"+1 " \u06a9\u062a\u0627\u0628\u200c\u0647"+1 "\u06a9\u062a\u0627"+1 "\u06a9\u062a\u0627\u0628"+1 "\u06a9\u062a\u0627\u0628\u200c"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 "\u062a\u0627\u0628"+1 "\u062a\u0627\u0628\u200c"+1 "\u062a\u0627\u0628\u200c\u0647"+1 "\u062a\u0627\u0628\u200c\u0647\u0627"+1 "\u0627\u0628\u200c"+1 "\u0627\u0628\u200c\u0647"+1 "\u0627\u0628\u200c\u0647\u0627"+1 "\u0628\u200c\u0647"+1 "\u0628\u200c\u0647\u0627"+1 "\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924"+1 "\u0915\u093f\u0924\u093e"+1 "\u0915\u093f\u0924\u093e\u092c"+1 "\u0915\u093f\u0924\u093e\u092c\u0947"+1 "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u093f\u0924\u093e"+1 "\u093f\u0924\u093e\u092c"+1 "\u093f\u0924\u093e\u092c\u0947"+1 "\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u093f\u0924\u093e\u092c\u0947\u0902 "+1 "\u0924\u093e\u092c"+1 "\u0924\u093e\u092c\u0947"+1 "\u0924\u093e\u092c\u0947\u0902"+1 "\u0924\u093e\u092c\u0947\u0902 "+1 "\u0924\u093e\u092c\u0947\u0902 \u0932"+1 "\u093e\u092c\u0947"+1 "\u093e\u092c\u0947\u0902"+1 "\u093e\u092c\u0947\u0902 "+1 "\u093e\u092c\u0947\u0902 \u0932"+1 "\u093e\u092c\u0947\u0902 \u0932\u0921"+1 "\u092c\u0947\u0902"+1 "\u092c\u0947\u0902 "+1 "\u092c\u0947\u0902 \u0932"+1 "\u092c\u0947\u0902 \u0932\u0921"+1 "\u092c\u0947\u0902 \u0932\u0921\u093c"+1 "\u0947\u0902 "+1 "\u0947\u0902 \u0932"+1 "\u0947\u0902 \u0932\u0921"+1 "\u0947\u0902 \u0932\u0921\u093c"+1 "\u0947\u0902 \u0932\u0921\u093c\u0915"+1 "\u0902 \u0932"+1 "\u0902 \u0932\u0921"+1 "\u0902 \u0932\u0921\u093c"+1 "\u0902 \u0932\u0921\u093c\u0915"+1 "\u0902 \u0932\u0921\u093c\u0915\u094b"+1 " \u0932\u0921"+1 " \u0932\u0921\u093c"+1 " \u0932\u0921\u093c\u0915"+1 " \u0932\u0921\u093c\u0915\u094b"+1 " \u0932\u0921\u093c\u0915\u094b\u0902"+1 "\u0932\u0921\u093c"+1 "\u0932\u0921\u093c\u0915"+1 "\u0932\u0921\u093c\u0915\u094b"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 "\u0921\u093c\u0915"+1 "\u0921\u093c\u0915\u094b"+1 "\u0921\u093c\u0915\u094b\u0902"+1 "\u093c\u0915\u094b"+1 "\u093c\u0915\u094b\u0902"+1 "\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587\u5206"+1 "\u4e2d\u6587\u5206\u8bcd"+1 "\u4e2d\u6587\u5206\u8bcd "+1 "\u4e2d\u6587\u5206\u8bcd \u30c6"+1 "\u4e2d\u6587\u5206\u8bcd \u30c6\u30b9"+1 "\u6587\u5206\u8bcd"+1 "\u6587\u5206\u8bcd "+1 "\u6587\u5206\u8bcd \u30c6"+1 "\u6587\u5206\u8bcd \u30c6\u30b9"+1 "\u6587\u5206\u8bcd \u30c6\u30b9\u30c8"+1 "\u5206\u8bcd "+1 "\u5206\u8bcd \u30c6"+1 "\u5206\u8bcd \u30c6\u30b9"+1 "\u5206\u8bcd \u30c6\u30b9\u30c8"+1 "\u5206\u8bcd \u30c6\u30b9\u30c8 "+1 "\u8bcd \u30c6"+1 "\u8bcd \u30c6\u30b9"+1 "\u8bcd \u30c6\u30b9\u30c8"+1 "\u8bcd \u30c6\u30b9\u30c8 "+1 "\u8bcd \u30c6\u30b9\u30c8 \uff34"+1 " \u30c6\u30b9"+1 " \u30c6\u30b9\u30c8"+1 " \u30c6\u30b9\u30c8 "+1 " \u30c6\u30b9\u30c8 \uff34"+1 " \u30c6\u30b9\u30c8 \uff34\uff25"+1 "\u30c6\u30b9\u30c8"+1 "\u30c6\u30b9\u30c8 "+1 "\u30c6\u30b9\u30c8 \uff34"+1 "\u30c6\u30b9\u30c8 \uff34\uff25"+1 "\u30c6\u30b9\u30c8 \uff34\uff25\uff33"+1 "\u30b9\u30c8 "+1 "\u30b9\u30c8 \uff34"+1 "\u30b9\u30c8 \uff34\uff25"+1 "\u30b9\u30c8 \uff34\uff25\uff33"+1 "\u30b9\u30c8 \uff34\uff25\uff33\uff34"+1 "\u30c8 \uff34"+1 "\u30c8 \uff34\uff25"+1 "\u30c8 \uff34\uff25\uff33"+1 "\u30c8 \uff34\uff25\uff33\uff34"+1 "\u30c8 \uff34\uff25\uff33\uff34 "+1 " \uff34\uff25"+1 " \uff34\uff25\uff33"+1 " \uff34\uff25\uff33\uff34"+1 " \uff34\uff25\uff33\uff34 "+1 " \uff34\uff25\uff33\uff34 \ud55c"+1 "\uff34\uff25\uff33"+1 "\uff34\uff25\uff33\uff34"+1 "\uff34\uff25\uff33\uff34 "+1 "\uff34\uff25\uff33\uff34 \ud55c"+1 "\uff34\uff25\uff33\uff34 \ud55c\uad6d"+1 "\uff25\uff33\uff34"+1 "\uff25\uff33\uff34 "+1 "\uff25\uff33\uff34 \ud55c"+1 "\uff25\uff33\uff34 \ud55c\uad6d"+1 "\uff25\uff33\uff34 \ud55c\uad6d\uc5b4"+1 "\uff33\uff34 "+1 "\uff33\uff34 \ud55c"+1 "\uff33\uff34 \ud55c\uad6d"+1 "\uff33\uff34 \ud55c\uad6d\uc5b4"+1 "\uff34 \ud55c"+1 "\uff34 \ud55c\uad6d"+1 "\uff34 \ud55c\uad6d\uc5b4"+1 " \ud55c\uad6d"+1 " \ud55c\uad6d\uc5b4"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "fox "+1 "fox \ud83e\udd8a"+1 "fox \ud83e\udd8a\ud83e\udd8a"+1 "fox \ud83e\udd8a\ud83e\udd8a "+1 "ox "+1 "ox \ud83e\udd8a"+1 "ox \ud83e\udd8a\ud83e\udd8a"+1 "ox \ud83e\udd8a\ud83e\udd8a "+1 "ox \ud83e\udd8a\ud83e\udd8a \ud801\udc00"+1 "x \ud83e\udd8a"+1 "x \ud83e\udd8a\ud83e\udd8a"+1 "x \ud83e\udd8a\ud83e\udd8a "+1 "x \ud83e\udd8a\ud83e\udd8a \ud801\udc00"+1 "x \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01"+1 " \ud83e\udd8a\ud83e\udd8a"+1 " \ud83e\udd8a\ud83e\udd8a "+1 " \ud83e\udd8a\ud83e\udd8a \ud801\udc00"+1 " \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01"+1 " \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 "+1 "\ud83e\udd8a\ud83e\udd8a "+1 "\ud83e\udd8a\ud83e\udd8a \ud801\udc00"+1 "\ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01"+1 "\ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 "+1 "\ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 d"+1 "\ud83e\udd8a \ud801\udc00"+1 "\ud83e\udd8a \ud801\udc00\ud801\udc01"+1 "\ud83e\udd8a \ud801\udc00\ud801\udc01 "+1 "\ud83e\udd8a \ud801\udc00\ud801\udc01 d"+1 "\ud83e\udd8a \ud801\udc00\ud801\udc01 do"+1 " \ud801\udc00\ud801\udc01"+1 " \ud801\udc00\ud801\udc01 "+1 " \ud801\udc00\ud801\udc01 d"+1 " \ud801\udc00\ud801\udc01 do"+1 " \ud801\udc00\ud801\udc01 dog"+1 "\ud801\udc00\ud801\udc01 "+1 "\ud801\udc00\ud801\udc01 d"+1 "\ud801\udc00\ud801\udc01 do"+1 "\ud801\udc00\ud801\udc01 dog"+1 "\ud801\udc01 d"+1 "\ud801\udc01 do"+1 "\ud801\udc01 dog"+1 " do"+1 " dog"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox,"+1 "fox, "+1 "fox, f"+1 "fox, fo"+1 "ox,"+1 "ox, "+1 "ox, f"+1 "ox, fo"+1 "ox, fox"+1 "x, "+1 "x, f"+1 "x, fo"+1 "x, fox"+1 "x, fox;"+1 ", f"+1 ", fo"+1 ", fox"+1 ", fox;"+1 ", fox; "+1 " fo"+1 " fox"+1 " fox;"+1 " fox; "+1 " fox; f"+1 "fox"+1 "fox;"+1 "fox; "+1 "fox; f"+1 "fox; fo"+1 "ox;"+1 "ox; "+1 "ox; f"+1 "ox; fo"+1 "ox; fox"+1 "x; "+1 "x; f"+1 "x; fo"+1 "x; fox"+1 "; f"+1 "; fo"+1 "; fox"+1 " fo"+1 " fox"+1 "fox"+1 end+0
+== {"tokenizer":{"name":"ngram","args":{"minGramSize":"2","maxGramSize":"3"}},"filters":[{"name":"lowercase"}]}
+empty: end+0
+only punctuation: " \u0009"+1 " \u0009."+1 "\u0009."+1 "\u0009.,"+1 ".,"+1 ".,;"+1 ",;"+1 ",;!"+1 ";!"+1 ";!?"+1 "!?"+1 "!? "+1 "? "+1 end+0
+english: "th"+1 "the"+1 "he"+1 "he "+1 "e "+1 "e q"+1 " q"+1 " qu"+1 "qu"+1 "qui"+1 "ui"+1 "uic"+1 "ic"+1 "ick"+1 "ck"+1 "ck "+1 "k "+1 "k b"+1 " b"+1 " br"+1 "br"+1 "bro"+1 "ro"+1 "row"+1 "ow"+1 "own"+1 "wn"+1 "wn "+1 "n "+1 "n f"+1 " f"+1 " fo"+1 "fo"+1 "fox"+1 "ox"+1 "oxe"+1 "xe"+1 "xes"+1 "es"+1 "es "+1 "s "+1 "s w"+1 " w"+1 " we"+1 "we"+1 "wer"+1 "er"+1 "ere"+1 "re"+1 "ren"+1 "en"+1 "en'"+1 "n'"+1 "n't"+1 "'t"+1 "'t "+1 "t "+1 "t j"+1 " j"+1 " ju"+1 "ju"+1 "jum"+1 "um"+1 "ump"+1 "mp"+1 "mpi"+1 "pi"+1 "pin"+1 "in"+1 "ing"+1 "ng"+1 "ng "+1 "g "+1 "g o"+1 " o"+1 " ov"+1 "ov"+1 "ove"+1 "ve"+1 "ver"+1 "er"+1 "er "+1 "r "+1 "r t"+1 " t"+1 " th"+1 "th"+1 "the"+1 "he"+1 "he "+1 "e "+1 "e l"+1 " l"+1 " la"+1 "la"+1 "laz"+1 "az"+1 "azy"+1 "zy"+1 "zy "+1 "y "+1 "y d"+1 " d"+1 " do"+1 "do"+1 "dog"+1 "og"+1 "og'"+1 "g'"+1 "g's"+1 "'s"+1 "'s "+1 "s "+1 "s k"+1 " k"+1 " ke"+1 "ke"+1 "ken"+1 "en"+1 "enn"+1 "nn"+1 "nne"+1 "ne"+1 "nel"+1 "el"+1 "els"+1 "ls"+1 "ls;"+1 "s;"+1 "s; "+1 "; "+1 "; t"+1 " t"+1 " th"+1 "th"+1 "the"+1 "he"+1 "hey"+1 "ey"+1 "ey "+1 "y "+1 "y r"+1 " r"+1 " ra"+1 "ra"+1 "ran"+1 "an"+1 "an."+1 "n."+1 end+0
+numbers and marks: "wi"+1 "wi-"+1 "i-"+1 "i-f"+1 "-f"+1 "-fi"+1 "fi"+1 "fi "+1 "i "+1 "i 2"+1 " 2"+1 " 2."+1 "2."+1 "2.5"+1 ".5"+1 ".5g"+1 "5g"+1 "5gh"+1 "gh"+1 "ghz"+1 "hz"+1 "hz,"+1 "z,"+1 "z, "+1 ", "+1 ", e"+1 " e"+1 " e-"+1 "e-"+1 "e-m"+1 "-m"+1 "-ma"+1 "ma"+1 "mai"+1 "ai"+1 "ail"+1 "il"+1 "il:"+1 "l:"+1 "l: "+1 ": "+1 ": a"+1 " a"+1 " a."+1 "a."+1 "a.b"+1 ".b"+1 ".b@"+1 "b@"+1 "b@e"+1 "@e"+1 "@ex"+1 "ex"+1 "exa"+1 "xa"+1 "xam"+1 "am"+1 "amp"+1 "mp"+1 "mpl"+1 "pl"+1 "ple"+1 "le"+1 "le."+1 "e."+1 "e.c"+1 ".c"+1 ".co"+1 "co"+1 "com"+1 "om"+1 "om "+1 "m "+1 "m #"+1 " #"+1 " #4"+1 "#4"+1 "#42"+1 "42"+1 "42 "+1 "2 "+1 "2 1"+1 " 1"+1 " 1,"+1 "1,"+1 "1,0"+1 ",0"+1 ",00"+1 "00"+1 "000"+1 "00"+1 "00."+1 "0."+1 "0.5"+1 ".5"+1 ".50"+1 "50"+1 "50 "+1 "0 "+1 "0 c"+1 " c"+1 " c+"+1 "c+"+1 "c++"+1 "++"+1 "++ "+1 "+ "+1 "+ <"+1 " <"+1 " <b"+1 "<b"+1 "<b>"+1 "b>"+1 "b>b"+1 ">b"+1 ">bo"+1 "bo"+1 "bol"+1 "ol"+1 "old"+1 "ld"+1 "ld<"+1 "d<"+1 "d</"+1 "</"+1 "</b"+1 "/b"+1 "/b>"+1 "b>"+1 "b> "+1 "> "+1 "> u"+1 " u"+1 " un"+1 "un"+1 "und"+1 "nd"+1 "nde"+1 "de"+1 "der"+1 "er"+1 "er_"+1 "r_"+1 "r_s"+1 "_s"+1 "_sc"+1 "sc"+1 "sco"+1 "co"+1 "cor"+1 "or"+1 "ore"+1 "re"+1 end+0
+accents: "le"+1 "les"+1 "es"+1 "es "+1 "s "+1 "s \u00e9"+1 " \u00e9"+1 " \u00e9l"+1 "\u00e9l"+1 "\u00e9l\u00e8"+1 "l\u00e8"+1 "l\u00e8v"+1 "\u00e8v"+1 "\u00e8ve"+1 "ve"+1 "ves"+1 "es"+1 "es "+1 "s "+1 "s f"+1 " f"+1 " fr"+1 "fr"+1 "fra"+1 "ra"+1 "ran"+1 "an"+1 "an\u00e7"+1 "n\u00e7"+1 "n\u00e7a"+1 "\u00e7a"+1 "\u00e7ai"+1 "ai"+1 "ais"+1 "is"+1 "is "+1 "s "+1 "s s"+1 " s"+1 " s'"+1 "s'"+1 "s'\u00e9"+1 "'\u00e9"+1 "'\u00e9m"+1 "\u00e9m"+1 "\u00e9me"+1 "me"+1 "mer"+1 "er"+1 "erv"+1 "rv"+1 "rve"+1 "ve"+1 "vei"+1 "ei"+1 "eil"+1 "il"+1 "ill"+1 "ll"+1 "lle"+1 "le"+1 "len"+1 "en"+1 "ent"+1 "nt"+1 "nt;"+1 "t;"+1 "t; "+1 "; "+1 "; e"+1 " e"+1 " e\u0301"+1 "e\u0301"+1 "e\u0301t"+1 "\u0301t"+1 "\u0301tu"+1 "tu"+1 "tud"+1 "ud"+1 "ude"+1 "de"+1 "de,"+1 "e,"+1 "e, "+1 ", "+1 ", n"+1 " n"+1 " na"+1 "na"+1 "na\u00ef"+1 "a\u00ef"+1 "a\u00efv"+1 "\u00efv"+1 "\u00efve"+1 "ve"+1 "ve,"+1 "e,"+1 "e, "+1 ", "+1 ", \u0153"+1 " \u0153"+1 " \u0153u"+1 "\u0153u"+1 "\u0153uv"+1 "uv"+1 "uvr"+1 "vr"+1 "vre"+1 "re"+1 end+0
+german: "di"+1 "die"+1 "ie"+1 "ie "+1 "e "+1 "e s"+1 " s"+1 " st"+1 "st"+1 "str"+1 "tr"+1 "tra"+1 "ra"+1 "ra\u00df"+1 "a\u00df"+1 "a\u00dfe"+1 "\u00dfe"+1 "\u00dfen"+1 "en"+1 "en "+1 "n "+1 "n d"+1 " d"+1 " de"+1 "de"+1 "der"+1 "er"+1 "er "+1 "r "+1 "r g"+1 " g"+1 " gr"+1 "gr"+1 "gro"+1 "ro"+1 "ro\u00df"+1 "o\u00df"+1 "o\u00dfe"+1 "\u00dfe"+1 "\u00dfen"+1 "en"+1 "en "+1 "n "+1 "n h"+1 " h"+1 " h\u00e4"+1 "h\u00e4"+1 "h\u00e4u"+1 "\u00e4u"+1 "\u00e4us"+1 "us"+1 "use"+1 "se"+1 "ser"+1 "er"+1 "er,"+1 "r,"+1 "r, "+1 ", "+1 ", \u00fc"+1 " \u00fc"+1 " \u00fcb"+1 "\u00fcb"+1 "\u00fcbe"+1 "be"+1 "ber"+1 "er"+1 "erm"+1 "rm"+1 "rm\u00fc"+1 "m\u00fc"+1 "m\u00fct"+1 "\u00fct"+1 "\u00fcti"+1 "ti"+1 "tig"+1 "ig"+1 end+0
+spanish: "lo"+1 "los"+1 "os"+1 "os "+1 "s "+1 "s n"+1 " n"+1 " ni"+1 "ni"+1 "ni\u00f1"+1 "i\u00f1"+1 "i\u00f1o"+1 "\u00f1o"+1 "\u00f1os"+1 "os"+1 "os "+1 "s "+1 "s c"+1 " c"+1 " co"+1 "co"+1 "cor"+1 "or"+1 "orr"+1 "rr"+1 "rr\u00ed"+1 "r\u00ed"+1 "r\u00eda"+1 "\u00eda"+1 "\u00edan"+1 "an"+1 "an "+1 "n "+1 "n r"+1 " r"+1 " r\u00e1"+1 "r\u00e1"+1 "r\u00e1p"+1 "\u00e1p"+1 "\u00e1pi"+1 "pi"+1 "pid"+1 "id"+1 "ida"+1 "da"+1 "dam"+1 "am"+1 "ame"+1 "me"+1 "men"+1 "en"+1 "ent"+1 "nt"+1 "nte"+1 "te"+1 end+0
+turkish: "is"+1 "ist"+1 "st"+1 "sta"+1 "ta"+1 "tan"+1 "an"+1 "anb"+1 "nb"+1 "nbu"+1 "bu"+1 "bul"+1 "ul"+1 "ul'"+1 "l'"+1 "l'u"+1 "'u"+1 "'un"+1 "un"+1 "un "+1 "n "+1 "n i"+1 " i"+1 " i\u015f"+1 "i\u015f"+1 "i\u015f\u0131"+1 "\u015f\u0131"+1 "\u015f\u0131k"+1 "\u0131k"+1 "\u0131kl"+1 "kl"+1 "kla"+1 "la"+1 "lar"+1 "ar"+1 "ar\u0131"+1 "r\u0131"+1 "r\u0131 "+1 "\u0131 "+1 "\u0131 k"+1 " k"+1 " ki"+1 "ki"+1 "kit"+1 "it"+1 "ita"+1 "ta"+1 "tap"+1 "ap"+1 "apl"+1 "pl"+1 "pla"+1 "la"+1 "lar"+1 "ar"+1 end+0
+greek: "\u03bf\u03b9"+1 "\u03bf\u03b9 "+1 "\u03b9 "+1 "\u03b9 \u03ac"+1 " \u03ac"+1 " \u03ac\u03bd"+1 "\u03ac\u03bd"+1 "\u03ac\u03bd\u03b8"+1 "\u03bd\u03b8"+1 "\u03bd\u03b8\u03c1"+1 "\u03b8\u03c1"+1 "\u03b8\u03c1\u03c9"+1 "\u03c1\u03c9"+1 "\u03c1\u03c9\u03c0"+1 "\u03c9\u03c0"+1 "\u03c9\u03c0\u03bf"+1 "\u03c0\u03bf"+1 "\u03c0\u03bf\u03b9"+1 "\u03bf\u03b9"+1 "\u03bf\u03b9 "+1 "\u03b9 "+1 "\u03b9 \u03c3"+1 " \u03c3"+1 " \u03c3\u03af"+1 "\u03c3\u03af"+1 "\u03c3\u03af\u03c3"+1 "\u03af\u03c3"+1 "\u03af\u03c3\u03c5"+1 "\u03c3\u03c5"+1 "\u03c3\u03c5\u03c6"+1 "\u03c5\u03c6"+1 "\u03c5\u03c6\u03bf"+1 "\u03c6\u03bf"+1 "\u03c6\u03bf\u03c2"+1 "\u03bf\u03c2"+1 end+0
+cyrillic: "\u0431\u044b"+1 "\u0431\u044b\u0441"+1 "\u044b\u0441"+1 "\u044b\u0441\u0442"+1 "\u0441\u0442"+1 "\u0441\u0442\u0440"+1 "\u0442\u0440"+1 "\u0442\u0440\u044b"+1 "\u0440\u044b"+1 "\u0440\u044b\u0435"+1 "\u044b\u0435"+1 "\u044b\u0435 "+1 "\u0435 "+1 "\u0435 \u043b"+1 " \u043b"+1 " \u043b\u0438"+1 "\u043b\u0438"+1 "\u043b\u0438\u0441"+1 "\u0438\u0441"+1 "\u0438\u0441\u0438"+1 "\u0441\u0438"+1 "\u0441\u0438\u0446"+1 "\u0438\u0446"+1 "\u0438\u0446\u044b"+1 "\u0446\u044b"+1 "\u0446\u044b "+1 "\u044b "+1 "\u044b \u0438"+1 " \u0438"+1 " \u0438 "+1 "\u0438 "+1 "\u0438 \u0441"+1 " \u0441"+1 " \u0441\u043e"+1 "\u0441\u043e"+1 "\u0441\u043e\u0431"+1 "\u043e\u0431"+1 "\u043e\u0431\u0430"+1 "\u0431\u0430"+1 "\u0431\u0430\u043a"+1 "\u0430\u043a"+1 "\u0430\u043a\u0438"+1 "\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644"+1 "\u0627\u0644\u0643"+1 "\u0644\u0643"+1 "\u0644\u0643\u062a"+1 "\u0643\u062a"+1 "\u0643\u062a\u0628"+1 "\u062a\u0628"+1 "\u062a\u0628 "+1 "\u0628 "+1 "\u0628 \u0627"+1 " \u0627"+1 " \u0627\u0644"+1 "\u0627\u0644"+1 "\u0627\u0644\u062c"+1 "\u0644\u062c"+1 "\u0644\u062c\u062f"+1 "\u062c\u062f"+1 "\u062c\u062f\u064a"+1 "\u062f\u064a"+1 "\u062f\u064a\u062f"+1 "\u064a\u062f"+1 "\u064a\u062f\u0629"+1 "\u062f\u0629"+1 "\u062f\u0629 "+1 "\u0629 "+1 "\u0629 \u06a9"+1 " \u06a9"+1 " \u06a9\u062a"+1 "\u06a9\u062a"+1 "\u06a9\u062a\u0627"+1 "\u062a\u0627"+1 "\u062a\u0627\u0628"+1 "\u0627\u0628"+1 "\u0627\u0628\u200c"+1 "\u0628\u200c"+1 "\u0628\u200c\u0647"+1 "\u200c\u0647"+1 "\u200c\u0647\u0627"+1 "\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f"+1 "\u0915\u093f\u0924"+1 "\u093f\u0924"+1 "\u093f\u0924\u093e"+1 "\u0924\u093e"+1 "\u0924\u093e\u092c"+1 "\u093e\u092c"+1 "\u093e\u092c\u0947"+1 "\u092c\u0947"+1 "\u092c\u0947\u0902"+1 "\u0947\u0902"+1 "\u0947\u0902 "+1 "\u0902 "+1 "\u0902 \u0932"+1 " \u0932"+1 " \u0932\u0921"+1 "\u0932\u0921"+1 "\u0932\u0921\u093c"+1 "\u0921\u093c"+1 "\u0921\u093c\u0915"+1 "\u093c\u0915"+1 "\u093c\u0915\u094b"+1 "\u0915\u094b"+1 "\u0915\u094b\u0902"+1 "\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587"+1 "\u4e2d\u6587\u5206"+1 "\u6587\u5206"+1 "\u6587\u5206\u8bcd"+1 "\u5206\u8bcd"+1 "\u5206\u8bcd "+1 "\u8bcd "+1 "\u8bcd \u30c6"+1 " \u30c6"+1 " \u30c6\u30b9"+1 "\u30c6\u30b9"+1 "\u30c6\u30b9\u30c8"+1 "\u30b9\u30c8"+1 "\u30b9\u30c8 "+1 "\u30c8 "+1 "\u30c8 \uff54"+1 " \uff54"+1 " \uff54\uff45"+1 "\uff54\uff45"+1 "\uff54\uff45\uff53"+1 "\uff45\uff53"+1 "\uff45\uff53\uff54"+1 "\uff53\uff54"+1 "\uff53\uff54 "+1 "\uff54 "+1 "\uff54 \ud55c"+1 " \ud55c"+1 " \ud55c\uad6d"+1 "\ud55c\uad6d"+1 "\ud55c\uad6d\uc5b4"+1 "\uad6d\uc5b4"+1 end+0
+above the basic plane: "fo"+1 "fox"+1 "ox"+1 "ox "+1 "x "+1 "x \ud83e\udd8a"+1 " \ud83e\udd8a"+1 " \ud83e\udd8a\ud83e\udd8a"+1 "\ud83e\udd8a\ud83e\udd8a"+1 "\ud83e\udd8a\ud83e\udd8a "+1 "\ud83e\udd8a "+1 "\ud83e\udd8a \ud801\udc28"+1 " \ud801\udc28"+1 " \ud801\udc28\ud801\udc29"+1 "\ud801\udc28\ud801\udc29"+1 "\ud801\udc28\ud801\udc29 "+1 "\ud801\udc29 "+1 "\ud801\udc29 d"+1 " d"+1 " do"+1 "do"+1 "dog"+1 "og"+1 end+0
+a value twice: "fo"+1 "fox"+1 "ox"+1 "ox,"+1 "x,"+1 "x, "+1 ", "+1 ", f"+1 " f"+1 " fo"+1 "fo"+1 "fox"+1 "ox"+1 "ox;"+1 "x;"+1 "x; "+1 "; "+1 "; f"+1 " f"+1 " fo"+1 "fo"+1 "fox"+1 "ox"+1 end+0
+== {"tokenizer":{"name":"whitespace"},"filters":[{"name":"edgengram","args":{"minGramSize":"1","maxGramSize":"4"}}]}
+empty: end+0
+only punctuation: "."+1 ".,"+0 ".,;"+0 ".,;!"+0 end+0
+english: "T"+1 "Th"+0 "The"+0 "q"+1 "qu"+0 "qui"+0 "quic"+0 "b"+1 "br"+0 "bro"+0 "brow"+0 "f"+1 "fo"+0 "fox"+0 "foxe"+0 "w"+1 "we"+0 "wer"+0 "were"+0 "j"+1 "ju"+0 "jum"+0 "jump"+0 "o"+1 "ov"+0 "ove"+0 "over"+0 "t"+1 "th"+0 "the"+0 "l"+1 "la"+0 "laz"+0 "lazy"+0 "d"+1 "do"+0 "dog"+0 "dog'"+0 "k"+1 "ke"+0 "ken"+0 "kenn"+0 "t"+1 "th"+0 "the"+0 "they"+0 "R"+1 "RA"+0 "RAN"+0 "RAN."+0 end+0
+numbers and marks: "W"+1 "Wi"+0 "Wi-"+0 "Wi-F"+0 "2"+1 "2."+0 "2.5"+0 "2.5G"+0 "e"+1 "e-"+0 "e-m"+0 "e-ma"+0 "a"+1 "a."+0 "a.b"+0 "a.b@"+0 "#"+1 "#4"+0 "#42"+0 "1"+1 "1,"+0 "1,0"+0 "1,00"+0 "C"+1 "C+"+0 "C++"+0 "<"+1 "<b"+0 "<b>"+0 "<b>b"+0 "u"+1 "un"+0 "und"+0 "unde"+0 end+0
+accents: "L"+1 "Le"+0 "Les"+0 "\u00e9"+1 "\u00e9l"+0 "\u00e9l\u00e8"+0 "\u00e9l\u00e8v"+0 "f"+1 "fr"+0 "fra"+0 "fran"+0 "s"+1 "s'"+0 "s'\u00e9"+0 "s'\u00e9m"+0 "e"+1 "e\u0301"+0 "e\u0301t"+0 "e\u0301tu"+0 "n"+1 "na"+0 "na\u00ef"+0 "na\u00efv"+0 "\u0152"+1 "\u0152u"+0 "\u0152uv"+0 "\u0152uvr"+0 end+0
+german: "D"+1 "Di"+0 "Die"+0 "S"+1 "St"+0 "Str"+0 "Stra"+0 "d"+1 "de"+0 "der"+0 "g"+1 "gr"+0 "gro"+0 "gro\u00df"+0 "H"+1 "H\u00e4"+0 "H\u00e4u"+0 "H\u00e4us"+0 "\u00dc"+1 "\u00dcb"+0 "\u00dcbe"+0 "\u00dcber"+0 end+0
+spanish: "L"+1 "Lo"+0 "Los"+0 "n"+1 "ni"+0 "ni\u00f1"+0 "ni\u00f1o"+0 "c"+1 "co"+0 "cor"+0 "corr"+0 "r"+1 "r\u00e1"+0 "r\u00e1p"+0 "r\u00e1pi"+0 end+0
+turkish: "\u0130"+1 "\u0130s"+0 "\u0130st"+0 "\u0130sta"+0 "I"+1 "I\u015f"+0 "I\u015f\u0131"+0 "I\u015f\u0131k"+0 "K"+1 "KI"+0 "KIT"+0 "KITA"+0 end+0
+greek: "\u039f"+1 "\u039f\u03b9"+0 "\u03ac"+1 "\u03ac\u03bd"+0 "\u03ac\u03bd\u03b8"+0 "\u03ac\u03bd\u03b8\u03c1"+0 "\u03a3"+1 "\u03a3\u03af"+0 "\u03a3\u03af\u03c3"+0 "\u03a3\u03af\u03c3\u03c5"+0 end+0
+cyrillic: "\u0411"+1 "\u0411\u044b"+0 "\u0411\u044b\u0441"+0 "\u0411\u044b\u0441\u0442"+0 "\u043b"+1 "\u043b\u0438"+0 "\u043b\u0438\u0441"+0 "\u043b\u0438\u0441\u0438"+0 "\u0438"+1 "\u0441"+1 "\u0441\u043e"+0 "\u0441\u043e\u0431"+0 "\u0441\u043e\u0431\u0430"+0 end+0
+arabic: "\u0627"+1 "\u0627\u0644"+0 "\u0627\u0644\u0643"+0 "\u0627\u0644\u0643\u062a"+0 "\u0627"+1 "\u0627\u0644"+0 "\u0627\u0644\u062c"+0 "\u0627\u0644\u062c\u062f"+0 "\u06a9"+1 "\u06a9\u062a"+0 "\u06a9\u062a\u0627"+0 "\u06a9\u062a\u0627\u0628"+0 end+0
+devanagari: "\u0915"+1 "\u0915\u093f"+0 "\u0915\u093f\u0924"+0 "\u0915\u093f\u0924\u093e"+0 "\u0932"+1 "\u0932\u0921"+0 "\u0932\u0921\u093c"+0 "\u0932\u0921\u093c\u0915"+0 end+0
+cjk: "\u4e2d"+1 "\u4e2d\u6587"+0 "\u4e2d\u6587\u5206"+0 "\u4e2d\u6587\u5206\u8bcd"+0 "\u30c6"+1 "\u30c6\u30b9"+0 "\u30c6\u30b9\u30c8"+0 "\uff34"+1 "\uff34\uff25"+0 "\uff34\uff25\uff33"+0 "\uff34\uff25\uff33\uff34"+0 "\ud55c"+1 "\ud55c\uad6d"+0 "\ud55c\uad6d\uc5b4"+0 end+0
+above the basic plane: "f"+1 "fo"+0 "fox"+0 "\ud83e\udd8a"+1 "\ud83e\udd8a\ud83e\udd8a"+0 "\ud801\udc00"+1 "\ud801\udc00\ud801\udc01"+0 "d"+1 "do"+0 "dog"+0 end+0
+a value twice: "f"+1 "fo"+0 "fox"+0 "fox,"+0 "f"+1 "fo"+0 "fox"+0 "fox;"+0 "f"+1 "fo"+0 "fox"+0 end+0
+== {"tokenizer":{"name":"standard"},"filters":[{"name":"shingle"}]}
+empty: end+0
+only punctuation: end+0
+english: "The"+1 "The quick"+0 "quick"+1 "quick brown"+0 "brown"+1 "brown foxes"+0 "foxes"+1 "foxes weren't"+0 "weren't"+1 "weren't jumping"+0 "jumping"+1 "jumping over"+0 "over"+1 "over the"+0 "the"+1 "the lazy"+0 "lazy"+1 "lazy dog's"+0 "dog's"+1 "dog's kennels"+0 "kennels"+1 "kennels they"+0 "they"+1 "they RAN"+0 "RAN"+1 end+0
+numbers and marks: "Wi"+1 "Wi Fi"+0 "Fi"+1 "Fi 2.5GHz"+0 "2.5GHz"+1 "2.5GHz e"+0 "e"+1 "e mail"+0 "mail"+1 "mail a.b"+0 "a.b"+1 "a.b example.com"+0 "example.com"+1 "example.com 42"+0 "42"+1 "42 1,000.50"+0 "1,000.50"+1 "1,000.50 C"+0 "C"+1 "C b"+0 "b"+1 "b bold"+0 "bold"+1 "bold b"+0 "b"+1 "b under_score"+0 "under_score"+1 end+0
+accents: "Les"+1 "Les \u00e9l\u00e8ves"+0 "\u00e9l\u00e8ves"+1 "\u00e9l\u00e8ves fran\u00e7ais"+0 "fran\u00e7ais"+1 "fran\u00e7ais s'\u00e9merveillent"+0 "s'\u00e9merveillent"+1 "s'\u00e9merveillent e\u0301tude"+0 "e\u0301tude"+1 "e\u0301tude na\u00efve"+0 "na\u00efve"+1 "na\u00efve \u0152uvre"+0 "\u0152uvre"+1 end+0
+german: "Die"+1 "Die Stra\u00dfen"+0 "Stra\u00dfen"+1 "Stra\u00dfen der"+0 "der"+1 "der gro\u00dfen"+0 "gro\u00dfen"+1 "gro\u00dfen H\u00e4user"+0 "H\u00e4user"+1 "H\u00e4user \u00dcberm\u00fctig"+0 "\u00dcberm\u00fctig"+1 end+0
+spanish: "Los"+1 "Los ni\u00f1os"+0 "ni\u00f1os"+1 "ni\u00f1os corr\u00edan"+0 "corr\u00edan"+1 "corr\u00edan r\u00e1pidamente"+0 "r\u00e1pidamente"+1 end+0
+turkish: "\u0130stanbul'un"+1 "\u0130stanbul'un I\u015f\u0131klar\u0131"+0 "I\u015f\u0131klar\u0131"+1 "I\u015f\u0131klar\u0131 KITAPLAR"+0 "KITAPLAR"+1 end+0
+greek: "\u039f\u03b9"+1 "\u039f\u03b9 \u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+0 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9 \u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+0 "\u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0411\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u0411\u044b\u0441\u0442\u0440\u044b\u0435 \u043b\u0438\u0441\u0438\u0446\u044b"+0 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u043b\u0438\u0441\u0438\u0446\u044b \u0438"+0 "\u0438"+1 "\u0438 \u0441\u043e\u0431\u0430\u043a\u0438"+0 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u0643\u062a\u0628 \u0627\u0644\u062c\u062f\u064a\u062f\u0629"+0 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629 \u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+0 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0915\u093f\u0924\u093e\u092c\u0947\u0902 \u0932\u0921\u093c\u0915\u094b\u0902"+0 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u4e2d \u6587"+0 "\u6587"+1 "\u6587 \u5206"+0 "\u5206"+1 "\u5206 \u8bcd"+0 "\u8bcd"+1 "\u8bcd \u30c6\u30b9\u30c8"+0 "\u30c6\u30b9\u30c8"+1 "\u30c6\u30b9\u30c8 \uff34\uff25\uff33\uff34"+0 "\uff34\uff25\uff33\uff34"+1 "\uff34\uff25\uff33\uff34 \ud55c\uad6d\uc5b4"+0 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "fox \ud83e\udd8a"+0 "\ud83e\udd8a"+1 "\ud83e\udd8a \ud83e\udd8a"+0 "\ud83e\udd8a"+1 "\ud83e\udd8a \ud801\udc00\ud801\udc01"+0 "\ud801\udc00\ud801\udc01"+1 "\ud801\udc00\ud801\udc01 dog"+0 "dog"+1 end+0
+a value twice: "fox"+1 "fox fox"+0 "fox"+1 "fox fox"+0 "fox"+1 end+0
+== {"tokenizer":{"name":"pattern","args":{"pattern":"[,;]"}}}
+empty: end+0
+only punctuation: " \u0009."+1 "!? "+1 end+0
+english: "The quick brown foxes weren't jumping over the lazy dog's kennels"+1 " they RAN."+1 end+0
+numbers and marks: "Wi-Fi 2.5GHz"+1 " e-mail: a.b@example.com #42 1"+1 "000.50 C++ <b>bold</b> under_score"+1 end+0
+accents: "Les \u00e9l\u00e8ves fran\u00e7ais s'\u00e9merveillent"+1 " e\u0301tude"+1 " na\u00efve"+1 " \u0152uvre"+1 end+0
+german: "Die Stra\u00dfen der gro\u00dfen H\u00e4user"+1 " \u00dcberm\u00fctig"+1 end+0
+spanish: "Los ni\u00f1os corr\u00edan r\u00e1pidamente"+1 end+0
+turkish: "\u0130stanbul'un I\u015f\u0131klar\u0131 KITAPLAR"+1 end+0
+greek: "\u039f\u03b9 \u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9 \u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0411\u044b\u0441\u0442\u0440\u044b\u0435 \u043b\u0438\u0441\u0438\u0446\u044b \u0438 \u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628 \u0627\u0644\u062c\u062f\u064a\u062f\u0629 \u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902 \u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd \u30c6\u30b9\u30c8 \uff34\uff25\uff33\uff34 \ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 dog"+1 end+0
+a value twice: "fox"+1 " fox"+1 " fox"+1 end+0
+== {"tokenizer":{"name":"whitespace"},"filters":[{"name":"synonymgraph","args":{"synonyms":"fox\\,brown => reynard"}},{"name":"flattengraph"}]}
+empty: end+0
+only punctuation: ".,;!?"+1 end+0
+english: "The"+1 "quick"+1 "reynard"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels;"+1 "they"+1 "RAN."+1 end+0
+numbers and marks: "Wi-Fi"+1 "2.5GHz,"+1 "e-mail:"+1 "a.b@example.com"+1 "#42"+1 "1,000.50"+1 "C++"+1 "<b>bold</b>"+1 "under_score"+1 end+0
+accents: "Les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent;"+1 "e\u0301tude,"+1 "na\u00efve,"+1 "\u0152uvre"+1 end+0
+german: "Die"+1 "Stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "H\u00e4user,"+1 "\u00dcberm\u00fctig"+1 end+0
+spanish: "Los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "\u0130stanbul'un"+1 "I\u015f\u0131klar\u0131"+1 "KITAPLAR"+1 end+0
+greek: "\u039f\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0411\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff34\uff25\uff33\uff34"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "reynard"+1 "\ud83e\udd8a\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
+a value twice: "fox,"+1 "fox;"+1 "reynard"+1 end+0
+== {"tokenizer":{"name":"whitespace"},"filters":[{"name":"worddelimitergraph","args":{"catenateAll":"1","preserveOriginal":"1"}},{"name":"flattengraph"}]}
+empty: end+0
+only punctuation: ".,;!?"+1 end+0
+english: "The"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "werent"+0 "weren"+0 "t"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "dog"+0 "kennels;"+1 "kennels"+0 "they"+1 "RAN."+1 "RAN"+0 end+0
+numbers and marks: "Wi-Fi"+1 "WiFi"+0 "Wi"+0 "Fi"+1 "2.5GHz,"+1 "25GHz"+0 "2"+0 "5"+1 "GHz"+1 "e-mail:"+1 "email"+0 "e"+0 "mail"+1 "a.b@example.com"+1 "abexamplecom"+0 "a"+0 "b"+1 "example"+1 "com"+1 "#42"+1 "42"+0 "1,000.50"+1 "100050"+0 "1"+0 "000"+1 "50"+1 "C++"+1 "C"+0 "<b>bold</b>"+1 "bboldb"+0 "b"+0 "bold"+1 "b"+1 "under_score"+1 "underscore"+0 "under"+0 "score"+1 end+0
+accents: "Les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent;"+1 "s\u00e9merveillent"+0 "s"+0 "\u00e9merveillent"+1 "e\u0301tude,"+1 "e\u0301tude"+0 "na\u00efve,"+1 "na\u00efve"+0 "\u0152uvre"+1 end+0
+german: "Die"+1 "Stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "H\u00e4user,"+1 "H\u00e4user"+0 "\u00dcberm\u00fctig"+1 end+0
+spanish: "Los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "\u0130stanbul'un"+1 "\u0130stanbulun"+0 "\u0130stanbul"+0 "un"+1 "I\u015f\u0131klar\u0131"+1 "KITAPLAR"+1 end+0
+greek: "\u039f\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0411\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 "\u06a9\u062a\u0627\u0628\u0647\u0627"+0 "\u06a9\u062a\u0627\u0628"+0 "\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff34\uff25\uff33\uff34"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
+a value twice: "fox,"+1 "fox"+0 "fox;"+1 "fox"+0 "fox"+1 end+0
+== {"tokenizer":{"name":"standard"},"charFilters":[{"name":"htmlstrip"}]}
+empty: end+0
+only punctuation: end+0
+english: "The"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "RAN"+1 end+0
+numbers and marks: "Wi"+1 "Fi"+1 "2.5GHz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "C"+1 "bold"+1 "under_score"+1 end+0
+accents: "Les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0152uvre"+1 end+0
+german: "Die"+1 "Stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "H\u00e4user"+1 "\u00dcberm\u00fctig"+1 end+0
+spanish: "Los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
+turkish: "\u0130stanbul'un"+1 "I\u015f\u0131klar\u0131"+1 "KITAPLAR"+1 end+0
+greek: "\u039f\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
+cyrillic: "\u0411\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
+devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff34\uff25\uff33\uff34"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
