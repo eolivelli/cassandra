@@ -2317,6 +2317,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                        "SELECT DISTINCT with WHERE clause only supports restriction by partition key and/or static columns.");
 
             Collection<ColumnMetadata> requestedColumns = selection.getColumns();
+            checkFalse(scoredColumn(selection, metadata) != null,
+                       "json_index_score is not supported with SELECT DISTINCT");
             for (ColumnMetadata def : requestedColumns)
                 checkFalse(!def.isPartitionKey() && !def.isStatic(),
                            "SELECT DISTINCT queries must only request partition key columns and/or static columns (not %s)",

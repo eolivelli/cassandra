@@ -23,8 +23,10 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.PartitionRangeReadQuery;
@@ -42,9 +44,14 @@ import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.transport.Dispatcher.RequestTime;
+import org.apache.cassandra.utils.FBUtilities;
 import org.mockito.Mockito;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -130,6 +137,29 @@ public class IndexScoreTest extends CQLTester
         assertRefused("SELECT json_index_score(k)" + where("1#desc"), "k");
         assertRefused("SELECT max(json_index_score(c))" + where("1#desc"), "Aggregates and GROUP BY are not supported");
         assertRefused("SELECT k FROM %s WHERE k = 1 AND d = json_index_score('x') ALLOW FILTERING", "");
+    }
+
+    @Test
+    public void testDistinct()
+    {
+        for (String columns : List.of("k, json_index_score(c)", "k, CAST(json_index_score(c) AS text)"))
+            assertRefused("SELECT DISTINCT " + columns + where("1#desc"),
+                          "json_index_score is not supported with SELECT DISTINCT");
+    }
+
+    /** The rows of a query that a caller supplies have no score. */
+    @Test
+    public void testRowsOfAnotherQuery()
+    {
+        String text = formatQuery("SELECT k, json_index_score(c)" + where("1#desc") + " LIMIT 1");
+        SelectStatement select = (SelectStatement) QueryProcessor.getStatement(text, ClientState.forInternalCalls());
+        QueryOptions options = QueryOptions.forInternalCalls(ConsistencyLevel.ONE, List.of());
+        QueryState state = QueryState.forInternalCalls();
+        ReadQuery other = select.getQuery(options, FBUtilities.nowInSeconds());
+        assertThatThrownBy(() -> select.executeWithReadQuery(state, options, other,
+                                                             RequestTime.forImmediateExecution()))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage("json_index_score has no value for the rows of another query");
     }
 
     @Test
