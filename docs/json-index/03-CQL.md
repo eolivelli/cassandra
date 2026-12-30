@@ -111,9 +111,9 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
 - Two `CREATE INDEX` statements racing on two coordinators can both pass a check that depends on the other (same path,
   two analyzers or two wildcard indexes). Every node resolves the conflict the same way: the index with the lowest id
   wins; the other is not built, reports `BUILD_FAILED`, and its reason is in `system_views.json_index_status` of every
-  node. When the winner is dropped, a loser with `sortable` is built, as if it were created then; a loser of the other
-  kinds stays failed: the operator drops and recreates it. Two document indexes: the
-  lowest id wins too, and the loser owns no directory and handles no write, but it is built when the winner is dropped
+  node. When the winner is dropped, a loser with `sortable` or with an analyzer is built, as if it were created then; a
+  loser of the other kinds stays failed: the operator drops and recreates it. A new index with an analyzer that overlaps
+  a loser is refused, as one that overlaps the winner. Two document indexes: the lowest id wins too, and the loser owns no directory and handles no write, but it is built when the winner is dropped
   ([section 2](01-ARCHITECTURE.md)). Two statements with the same index **name** leave one index: the options of the
   later statement win as a whole, nonce included, on every node ([section 9.3](05-BUILDS-LIFECYCLE.md)).
   A sort path and a vector index accepted at once on the same path follow the rule of the lowest id too, and the builder
@@ -861,10 +861,35 @@ CREATE CUSTOM INDEX doc_text_idx ON ks.t (doc) USING 'JsonIndex'
   WITH OPTIONS = { 'path': 'comments.*.text, labels.*', 'index_analyzer': 'english' };
 ```
 
-**Options.** `index_analyzer` and `query_analyzer` take the values SAI accepts, read by the same parser
-(`JSONAnalyzerParser`): a built-in name in any case (`standard`, `simple`, `whitespace`, `stop`, `lowercase`, `keyword`,
-a language such as `english`) or a JSON object with `tokenizer`, `filters`, `charFilters`. `query_analyzer` defaults to
-the index analyzer and is an error without `index_analyzer`.
+**Options.** `index_analyzer` and `query_analyzer` have the form that SAI accepts: a built-in name in any case
+(`standard`, `simple`, `whitespace`, `stop`, `lowercase`, `keyword`, a language such as `english`; not `thai`) or a JSON
+object with `tokenizer`, `filters`, `charFilters`, whose names are those of the factories of Lucene, in any case.
+`query_analyzer` defaults to the index analyzer and is an error without `index_analyzer`.
+
+**The parts of a chain** are those of a closed list. Each one is on it because the number and the bytes of its tokens,
+the heap that it holds and its time are bounded by the text and its arguments, and because it reads no file: `CREATE
+INDEX` refuses every other part, and every argument that is not listed, with an error that names it, before anything of
+it is created. An argument that Lucene takes for the name of a file, as `words` of `stop`, is the text itself.
+
+| Kind | Parts |
+| :--- | :--- |
+| `tokenizer` | `standard`, `uax29UrlEmail` (`maxTokenLength` up to 255), `whitespace` (`rule`, `maxTokenLen` up to 8,192), `letter` (the same `maxTokenLen`), `keyword` (no argument), `nGram` (3 to 7 by default), `edgeNGram` |
+| `charFilters` | `cjkWidth`, `persian` |
+| `filters`, one token for one or none | `apostrophe`, `capitalization`, `cjkWidth`, `decimalDigit`, `elision`, `englishPossessive`, `keepWord`, `keywordMarker` (without `pattern`), `length`, `limitTokenCount`, `limitTokenPosition`, `lowercase`, `greekLowercase`, `irishLowercase`, `turkishLowercase`, `uppercase`, `removeDuplicates`, `reverseString`, `stop`, `trim`, `truncate`; `arabicNormalization`, and the same of `bengali`, `german`, `hindi`, `indic`, `norwegian`, `persian`, `scandinavian`, `serbian`, `sorani` and `telugu`; `scandinavianFolding` |
+| `filters`, stemmers | `porterStem`, `kStem`, `snowballPorter`, `englishMinimalStem`, `arabicStem`, `bengaliStem`, `bulgarianStem`, `czechStem`, `finnishLightStem`, `frenchLightStem`, `frenchMinimalStem`, `galicianMinimalStem`, `galicianStem`, `germanLightStem`, `germanMinimalStem`, `greekStem`, `hindiStem`, `hungarianLightStem`, `indonesianStem`, `italianLightStem`, `latvianStem`, `norwegianLightStem`, `norwegianMinimalStem`, `persianStem`, `portugueseLightStem`, `portugueseMinimalStem`, `portugueseStem`, `russianLightStem`, `soraniStem`, `spanishLightStem`, `spanishMinimalStem`, `spanishPluralStem`, `swedishLightStem`, `swedishMinimalStem`, `teluguStem` |
+| `filters`, several tokens for one | `asciiFolding`, `cjkBigram`, `commonGrams`, `commonGramsQuery`, `keywordRepeat`, `nGram` and `edgeNGram` (grams up to 256), `shingle` (up to 16 words), `wordDelimiter`, `wordDelimiterGraph`, `flattenGraph` |
+
+- **Limits**: 16 `filters` and `charFilters` in a chain, and 64 MiB of heap that its filters may hold for the longest
+  tokens, which only filters that multiply tokens before one that holds them reach.
+- **Refused among others**, and why: the parts with a regular expression (`pattern`, `patternReplace`,
+  `patternCaptureGroup`, …), whose matcher can recurse for each character until the stack ends, or try for ever;
+  `classic`, `htmlStrip`, `simplePattern` and `simplePatternSplit`, which can read the rest of the text again at each
+  character, and `germanStem` and `brazilianStem`, which can do so inside a token (measured: 46 µs for each of 64,000
+  characters with `classic`, 113 µs for each of 8,000 with `brazilianStem`); `synonym` and `synonymGraph`, whose tokens at
+  one place only the list bounds (plan row 8.2a); `mapping`, `stemmerOverride`, `limitTokenOffset`, without a bound yet;
+  `thai`, whose words come from the locale data of the JVM; `hyphenationCompoundWord`, `dictionaryCompoundWord` and
+  `hunspellStem`, which read dictionaries; the filters that write payloads, types or frequencies, which are not indexed.
+- **The behaviour** is that of version 9.8.0 of Lucene, given to each part, so that a later one gives the same tokens.
 
 **What is analyzed.** `path` is a list of paths (section 5.1). A segment may be `*`, which matches exactly one
 segment: a member name or an array position. It does not match the top-level `_id`, nor a name that starts with `$`.
@@ -885,11 +910,20 @@ measured).
 
 - **Order**: the entries as listed, the values of an entry in document order, with a position gap of 100 between values.
 - **Positions** are read by `$phrase` (section 5.7). The gap keeps a phrase from crossing two values.
-- **Tokens longer than 8,192 bytes are dropped** by a filter at the end of the chain, in the index, in the query and in
-  the matcher.
+- **Tokens longer than 8,192 bytes are dropped** in the index, in the query and in the matcher: those of more
+  characters after the part that gives them, so that no filter works on them, and those of more bytes at the end of the
+  chain.
 - **`max_analyzed_tokens`**: after that many tokens of a document, the index stops adding tokens, writes the analysis
   cut in `_trunc` ([section 4.5](02-DOCUMENT-MODEL.md)) and counts the document in a metric. **The matcher analyzes the
   whole text.**
+- **An analysis always ends**, also when no token comes out of it. The characters read, and those that the parts of the
+  chain give to each other, are counted: the index ends as with too many tokens after 1,024 for each of
+  `max_analyzed_tokens`, a query text is an error after 1,048,576, and the matcher asks for its deadline every 4,096.
+- **A text on which an analyzer fails**, which none on the list is known to do, costs only itself. The index writes the
+  document with the analysis cut, so every other condition finds the row; a `$match` that reads the row fails instead of
+  leaving it out, and a query text is an error.
+- **A pattern of which the document index has nothing** ([section 5.1](03-CQL.md), `indexed_paths` and
+  `excluded_paths`) is refused as a path is; when it has a part, the client gets a warning.
 
 **Queries.** `$match` on `q` is answered by the one path index that covers `q`; there is no `$match` without one. `q`
 is read with the syntax of the `path` option, `*` included, and compared after normalization. This is why `$match`,
@@ -907,9 +941,9 @@ conditions expresses it.
   `∨ CutX(n)`. Negated: `U −` the same without `CutX(n)`, which is certain, since a token that is present is true.
 - **Matcher**: the values that `q` covers are analyzed with the index analyzer, and each position of the query finds one
   of its tokens.
-- The query string is analyzed with the **query analyzer**. Tokens at the same position (query-time synonyms) are
-  alternatives. Multi-word synonyms at query time are not supported in the first version: when a synonym or word
-  splitting filter gives a graph of tokens the query is an error (section 5.7).
+- The query string is analyzed with the **query analyzer**. Tokens at the same position (grams, parts of words) are
+  alternatives. Multi-word synonyms at query time are not supported in the first version: when a word splitting filter
+  gives a graph of tokens the query is an error (section 5.7).
 - A query that analyzes to no token matches nothing, and its negation every valid document. More than 512 tokens are an
   error.
 - A concrete path under a pattern, by member name or by position, is not a `$match` target: `labels.color` under
@@ -968,7 +1002,8 @@ index, not on one of several entries; it scores a document over `max_analyzed_to
 **Analyzer version.** Tokenizers and stemmers can change with the Lucene version, so the analyzer implementation
 is part of a generation ([section 19](09-OPERATIONS.md)): the index and the queries of a generation use the same one.
 The first release has one version; once there is a second, the coordinator's matcher uses the one the cluster agreed on
-([section 19.4](09-OPERATIONS.md)).
+([section 19.4](09-OPERATIONS.md)). The tokens also depend on the version of Unicode of the JVM ([section
+4.5](02-DOCUMENT-MODEL.md)).
 
 ### 5.6 Wildcard patterns
 
@@ -1381,13 +1416,18 @@ analyzed path are indexed with their positions, and the strings of every path as
 - **Graphs of tokens are errors**, for `$match` too. A synonym of several words (`usa` for `united states of america`)
   or a filter that splits words can give a token longer than one position: read as single places, `usa today` would ask
   for `states` after `usa`.
-  - A query text is an error when its query analyzer has the filter `synonym`, `synonymGraph` or `wordDelimiterGraph`
-    and gives a token longer than one position. The error names the text, the path index and the cause.
+  - A query text is an error when its query analyzer has the filter `wordDelimiterGraph` and gives a token longer than
+    one position. The error names the token and the path index, and says to set `query_analyzer` to a chain without the
+    filter.
+  - `CREATE INDEX` refuses a query analyzer with the older filter `wordDelimiter` when it keeps or joins words
+    (`preserveOriginal`, `catenateWords`, `catenateNumbers`, `catenateAll`): it gives them the length of one position,
+    so nothing would tell that the answer is wrong. An index analyzer may have it.
   - The length that other filters give (`shingle`, `commonGrams`, `cjkBigram`) is not a choice between paths and is
     ignored: their tokens are alternatives at the position where they start. So shingles work: `red trail` and `red` are
     both words at the place of `red`.
-  - `CREATE INDEX` refuses an index analyzer with a graph filter (`synonymGraph`, `wordDelimiterGraph`) and no
-    `flattenGraph` after it.
+  - `CREATE INDEX` refuses an index analyzer with `wordDelimiterGraph` and no `flattenGraph` after it.
+  - The filters of synonyms are not accepted in this release (section 5.5); when they are, `synonymGraph` follows
+    `wordDelimiterGraph`, and `synonym`, which gives no length to a synonym of several words, stays out of the queries.
   - An answer by one query per path of the graph can come later, without a change of format.
 
 **Fuzzy matches.** The operand is a string, or an object:
@@ -1574,7 +1614,7 @@ what the index matches is certain:
 - It keeps, for each distinct word of a `$phrase`, its positions, and calls the function; for a `$word` it runs the test
   on each token and stops at the first match. Nothing else is held.
 - **Cost**: 0.1 to 0.5 µs per token (estimated), so up to 5 ms for a text of 10,000 words and a few tenths of a second
-  for one of 4 MB; it asks for the deadline every 1,024 tokens. A `$regexp` or `$fuzzy` on an exact string is one step
+  for one of 4 MB; it asks for the deadline every 4,096 characters of the text and of the tokens. A `$regexp` or `$fuzzy` on an exact string is one step
   per byte, 4 MB in about 10 ms (estimated), and asks every 65,536 bytes.
 - **A long text counts more than a short one.** In `max_rejected_candidates` a rejected candidate counts 1, plus 1 for
   each 500 tokens analyzed for it, for `$match` and `$phrase` on a document of `CutX(n)` too; otherwise 10,000

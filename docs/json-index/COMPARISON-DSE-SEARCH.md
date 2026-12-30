@@ -132,12 +132,12 @@ fuzzy match on `running` does not find it. For patterns use `standard`, or a cha
 | Equality that ignores case | `LowerCaseStrField` | `$match` on a path whose analyzer is the `keyword` tokenizer with a `lowercase` filter ([5.5](03-CQL.md)) | designed, phase 3 |
 | Wildcards that ignore case | a pattern on a `LowerCaseStrField` | through an analyzer: `{"c": {"$word": {"$wildcard": "*ris*"}}}` on a path with the `keyword` tokenizer and a `lowercase` filter, whose one word is the whole string, up to 8,192 bytes. `$wildcard` has no option for it ([5.7](03-CQL.md)) | designed, phase 3 |
 | Sort and facets that ignore case | the same type | needed: a sort key and a bucket made from the normalized string | to be designed |
-| Tokenizers | `<tokenizer class="solr.StandardTokenizerFactory"/>` | `index_analyzer` with a `tokenizer`: standard, whitespace, keyword, letter, pattern, path hierarchy, e-mail and URL, n-grams, classic, Wikipedia, Thai ([5.5](03-CQL.md)) | designed, phase 3 |
-| Normalization of characters | `LowerCase`, `ASCIIFolding`, `HTMLStrip`, `Mapping`, … | `filters` and `charFilters` of the analyzer ([5.5](03-CQL.md)) | designed, phase 3 |
-| Stop words | `StopFilter`, `CommonGrams` | a filter of the analyzer, its words as an argument; a query of stop words only matches nothing ([5.5](03-CQL.md)) | designed, phase 3 |
-| Synonyms of one word | `SynonymFilter` | a filter of the analyzer; words at one position are alternatives ([5.5](03-CQL.md)) | designed, phase 3 |
+| Tokenizers | `<tokenizer class="solr.StandardTokenizerFactory"/>` | `index_analyzer` with a `tokenizer`: standard, whitespace, keyword, letter, e-mail and URL, n-grams. Not pattern, path hierarchy, classic, Wikipedia and Thai ([5.5](03-CQL.md)) | built |
+| Normalization of characters | `LowerCase`, `ASCIIFolding`, `HTMLStrip`, `Mapping`, … | `filters` and `charFilters` of the analyzer; not `htmlStrip`, `mapping` and `patternReplace` ([5.5](03-CQL.md)) | built |
+| Stop words | `StopFilter`, `CommonGrams` | a filter of the analyzer, its words as an argument; a query of stop words only matches nothing ([5.5](03-CQL.md)) | built |
+| Synonyms of one word | `SynonymFilter` | refused in the first version ([5.5](03-CQL.md)). Needed: a bound on the list | to be designed |
 | Synonyms of several words, at query time | `SynonymFilter`, in quotes | an error in the first version ([5.7](03-CQL.md)). Needed: a graph of words in a query | to be designed |
-| Stemming | `Porter`, `KStem`, `Snowball`, light stemmers | a built-in language analyzer such as `english`, or a filter ([5.5](03-CQL.md)) | designed, phase 3 |
+| Stemming | `Porter`, `KStem`, `Snowball`, light stemmers | a built-in language analyzer such as `english`, or a filter ([5.5](03-CQL.md)) | built |
 | N-grams and shingles, autocomplete | `EdgeNGram`, `Shingle`, `CJKBigram` | the same filters, with a `query_analyzer` of its own ([5.5](03-CQL.md)). That of a shingle index must give the shingles without the single words, else a single word is enough for a match ([5.7](03-CQL.md)) | designed, phase 3 |
 | Splitting of compound words | `WordDelimiter`, `DictionaryCompoundWord`, `PatternCaptureGroup` | the same filters; `$match` asks for every position, not for any ([5.5](03-CQL.md)) | designed, phase 3 |
 | Analysis that needs another Lucene module | ICU, Japanese, Chinese, `Stempel`, `Morfologik`, phonetic | the analyzers of Lucene's common analysis module are the supported set ([5.5](03-CQL.md)) | out of scope |
