@@ -76,6 +76,9 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         /** @return the documents that wait for their row to be read again, at the last look at each shard */
         long placeholders();
 
+        /** @return the documents whose text was cut for a path index, at the last look at each shard */
+        long analysisCutDocuments();
+
         long readsInReducedMode();
 
         /** @return the terms read for patterns */
@@ -119,6 +122,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         gauge("RowsReadByBuilds", open, Shards::rowsReadByBuilds);
         gauge("StartupRebuilds", open, Shards::startupRebuilds);
         gauge("Placeholders", open, Shards::placeholders);
+        gauge("AnalysisCutDocuments", open, Shards::analysisCutDocuments);
         gauge("ReadsInReducedMode", open, Shards::readsInReducedMode);
         gauge("PatternTermsRead", open, Shards::patternTermsRead);
         gauge("UnindexedRanges", open, Shards::unindexedRanges);

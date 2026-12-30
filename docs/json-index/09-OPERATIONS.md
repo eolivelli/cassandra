@@ -540,7 +540,8 @@ then `keyspace` and `table` for a table metric, then `name`.
 | `ValidationSkipped` | gauge, 0 or 1 | node | `skip_validation` is true | 1 for 1 hour |
 | `RejectedDocuments` | gauge, total | table | documents that could not be made or that Lucene rejected: every query reads their rows | growing |
 | `MatchFailures` | meter | table | rows left out of an answer because their test against the filter, or the making of their sort key, failed unexpectedly: the log names the key | any |
-| `TruncatedDocuments`, `LateDocuments`, `AnalysisCutDocuments` | gauge | table | documents cut at a limit; applied after the purge of their tombstone; with a text cut by the analysis | no alert |
+| `TruncatedDocuments`, `LateDocuments` | gauge | table | documents cut at a limit; applied after the purge of their tombstone | no alert |
+| `AnalysisCutDocuments` | gauge, documents | table | documents whose text was cut for a path index with an analyzer, at `max_analyzed_tokens` or because the analyzer failed: every `$match` on that index reads and analyzes their rows. It is as of the last look at the placeholders | growing: raise `max_analyzed_tokens` |
 | `EntriesDropped` | gauge, total | table | entries dropped without being indexed: the queries of the slices of their shards are refused until the node has built them (`SlicesBeingHealed`) | growing |
 | `SlicesBeingHealed` | gauge, slices | table | shards that dropped writes and whose token slices are refused until their rows are built, which the node does by itself ([section 6.5](04-WRITE-PATH.md)) | over 0 for 15 minutes with `Pressure` under 50% (*A slice that stays refused*) |
 | `EntriesDroppedOverCeiling` | gauge, total | table | those of `EntriesDropped` whose shard held a live write that had waited as long as a flush waits, 25 seconds by default | growing |

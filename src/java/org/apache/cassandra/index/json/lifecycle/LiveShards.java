@@ -577,7 +577,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     /** @return as {@link PlaceholderRefresh#refresh} */
-    Future<?> refreshPlaceholders()
+    public Future<?> refreshPlaceholders()
     {
         return placeholders.refresh();
     }
@@ -586,6 +586,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     public long placeholders()
     {
         return placeholders.placeholders(TokenIntervals.ALL);
+    }
+
+    @Override
+    public long analysisCutDocuments()
+    {
+        return placeholders.analysisCuts();
     }
 
     @Override

@@ -103,6 +103,18 @@ public final class DocumentSettings
     }
 
     /**
+     * @return the documents whose text at the paths of an index was cut, null when there is no index with an analyzer
+     */
+    @Nullable
+    public QueryDescription documentsWithAnalysisCuts()
+    {
+        List<Bytes> cuts = new ArrayList<>(textIndexes.all().size());
+        for (TextIndex index : textIndexes.all())
+            cuts.add(analysisCut(index.nonce()));
+        return cuts.isEmpty() ? null : QueryDescription.terms(Fields.CUTS, cuts);
+    }
+
+    /**
      * @param earlier other settings of the same index
      * @return the documents that may lack what a path index that both settings have adds to them, which were made
      * before the index was added; those without the sort key of a path or, for an index with an analyzer, those without

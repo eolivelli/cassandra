@@ -205,6 +205,17 @@ public final class PlaceholderRefresh implements AutoCloseable
         return placeholders;
     }
 
+    /**
+     * @return how many documents the shards had, at the last look of their rounds, whose text was cut for a path index
+     */
+    public long analysisCuts()
+    {
+        long documents = 0;
+        for (ShardRounds shard : shards)
+            documents += shard.analysisCuts;
+        return documents;
+    }
+
     @VisibleForTesting
     static int sliceOf(long token)
     {
@@ -288,6 +299,8 @@ public final class PlaceholderRefresh implements AutoCloseable
         private final ShardQueue queue;
         /** The placeholders found by the last look, by slice. Never changed once here. */
         private volatile long[] counts = new long[SLICES];
+        /** The documents with a cut text found by the last look. */
+        private volatile long analysisCuts;
         /** Before the next round. Read and written by the rounds. */
         private long waitMillis = FIRST_WAIT_MILLIS;
         /** The first token of the next round that nobody asks for. Read and written by the rounds. */
@@ -403,6 +416,8 @@ public final class PlaceholderRefresh implements AutoCloseable
                     found[sliceOf(placeholders.token())]++;
                     total++;
                 }
+                QueryDescription cuts = queue.settings().documentsWithAnalysisCuts();
+                analysisCuts = cuts == null ? 0 : reader.count(cuts, TokenIntervals.ALL, this::ends);
             }
             counts = found;
             return total;

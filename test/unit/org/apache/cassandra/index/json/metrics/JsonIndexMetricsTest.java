@@ -79,6 +79,7 @@ public class JsonIndexMetricsTest extends CQLTester
      * operations document, with its type and its unit, and leaves {@link #NOT_IN_THIS_RELEASE}.
      */
     private static final Set<String> TABLE_METRICS = Set.of("AdmissionClosedForSpace",
+                                                            "AnalysisCutDocuments",
                                                             "BuildFailures",
                                                             "EntriesDropped",
                                                             "EntriesDroppedOverCeiling",
@@ -114,7 +115,7 @@ public class JsonIndexMetricsTest extends CQLTester
 
     /** The metrics of the operations document that no node has yet. */
     private static final Pattern NOT_IN_THIS_RELEASE =
-        Pattern.compile("(Truncated|Late|AnalysisCut|Recheck)Documents|GapAge|GapsNeedRestart|MergeRateUsedPercent|" +
+        Pattern.compile("(Truncated|Late|Recheck)Documents|GapAge|GapsNeedRestart|MergeRateUsedPercent|" +
                         "BarrierWait|PendingSSTables(Age)?|UnindexedPercent|ShardsNeedOperator|PausedShards|" +
                         "ShardLimitReached|NotOwnedBytes|Journal(WriteFailures|Copies)|" +
                         "OrphanedDirectories|PurgeSuspended|GenerationBuildPaused|Build(Progress|Stalled)|" +
@@ -425,6 +426,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("RowsReadByBuilds", 13L),
                                                      Map.entry("StartupRebuilds", 14L),
                                                      Map.entry("Placeholders", 15L),
+                                                     Map.entry("AnalysisCutDocuments", 21L),
                                                      Map.entry("EntriesDroppedOverCeiling", 17L),
                                                      Map.entry("AdmissionClosedForSpace", 18L),
                                                      Map.entry("SlicesBeingHealed", 19L),
@@ -609,6 +611,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public long placeholders()
         {
             return 15;
+        }
+
+        @Override
+        public long analysisCutDocuments()
+        {
+            return 21;
         }
 
         @Override
