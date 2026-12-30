@@ -901,7 +901,10 @@ created. An argument that Lucene takes for the name of a file, as `words` of `st
 - **A word of more than 255 characters is not stemmed**: each stemmer leaves it as it is, in the index, in the query and
   in the matcher. The tokenizers `keyword`, `whitespace` and `letter` can give words of up to 8,192 characters, and the
   time of `porterStem` for a character grows with the length of its word (7 µs at 6,000), as does the stack that it
-  needs. A word that `standard` or a built-in analyzer gives is never longer. No other filter takes more for a character
+  needs. A word that `standard` or a built-in analyzer gives is never longer.
+- **`nGram` and `wordDelimiterGraph` copy the whole word for each token that they give**, so a sixteenth of its length
+  counts with each one as characters of the analysis, whose limits are below. This changes no token, only where the
+  text of a document is cut if a later filter leaves most of the tokens out. No other filter takes more for a character
   of a long word than for one of a short word.
 - **`CREATE INDEX` from a saved schema**, as the output of `DESCRIBE` or the `schema.cql` of a snapshot, is a new index:
   the lists of its coordinator must have the names.
@@ -946,7 +949,8 @@ measured).
   The values of a document count together, each as one character more.
 - **A text on which an analyzer fails**, which none on the list is known to do, costs only itself. The index writes the
   document with the analysis cut, so every other condition finds the row; a `$match` that reads the row fails instead of
-  leaving it out, and a query text is an error. The log names the row, on the write and on the read.
+  leaving it out, and a query text is an error. The log names the row and the path index, on the write and on the read,
+  and the error of the read names the path index.
 - **A pattern of which the document index has nothing** ([section 5.1](03-CQL.md), `indexed_paths` and
   `excluded_paths`) is refused as a path is; when it has a part, the client gets a warning.
 
