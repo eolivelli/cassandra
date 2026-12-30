@@ -22,10 +22,12 @@ import java.util.List;
 
 import com.google.common.base.Charsets;
 
+import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.ListType;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.sai.analyzer.JSONAnalyzerParser;
 import org.apache.cassandra.index.sai.analyzer.LuceneAnalyzer;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -37,6 +39,7 @@ public abstract class IndexFcts
     {
         functions.add(new SAIAnalyzeFunction());
         functions.add(new IndexCountFunction());
+        functions.add(new IndexScoreFunction());
     }
 
     /**
@@ -54,6 +57,25 @@ public abstract class IndexFcts
         public ByteBuffer execute(Arguments arguments) throws InvalidRequestException
         {
             throw new InvalidRequestException(name().name + " can only be the whole selection of a SELECT");
+        }
+    }
+
+    /**
+     * The score that the index of the custom expression of a statement gives each row, for the expression on the column
+     * given as argument. A selection reads it from the row, see {@link Index#scoresRows}: the function is never executed
+     * there, and has no value elsewhere.
+     */
+    public static final class IndexScoreFunction extends NativeScalarFunction
+    {
+        private IndexScoreFunction()
+        {
+            super("json_index_score", FloatType.instance, UTF8Type.instance);
+        }
+
+        @Override
+        public ByteBuffer execute(Arguments arguments) throws InvalidRequestException
+        {
+            throw new InvalidRequestException(name().name + " can only be in the selection of a SELECT");
         }
     }
 

@@ -200,6 +200,7 @@ public class IndexDefaultMethodsTest
     public void orderedQuery()
     {
         assertThat(index.ordersRows(expression)).isFalse();
+        assertThat(index.scoresRows(expression)).isFalse();
         assertThatThrownBy(() -> index.orderedQuery(expression, null)).isInstanceOf(UnsupportedOperationException.class);
     }
 

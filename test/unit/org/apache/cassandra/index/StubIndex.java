@@ -368,6 +368,13 @@ public class StubIndex implements Index
     }
 
     @Override
+    public boolean scoresRows(RowFilter.CustomExpression expression)
+    {
+        calls.record("scoresRows", expression);
+        return Index.super.scoresRows(expression);
+    }
+
+    @Override
     public AggregateBound aggregateBound()
     {
         calls.record("aggregateBound");

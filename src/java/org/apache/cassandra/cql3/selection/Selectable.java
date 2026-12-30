@@ -46,6 +46,7 @@ import org.apache.cassandra.cql3.functions.CastFcts;
 import org.apache.cassandra.cql3.functions.Function;
 import org.apache.cassandra.cql3.functions.FunctionName;
 import org.apache.cassandra.cql3.functions.FunctionResolver;
+import org.apache.cassandra.cql3.functions.IndexFcts;
 import org.apache.cassandra.cql3.functions.OperationFcts;
 import org.apache.cassandra.cql3.selection.Selector.Factory;
 import org.apache.cassandra.db.marshal.AbstractType;
@@ -472,8 +473,76 @@ public interface Selectable extends AssignmentTestable
                 if (fun.returnType() == null)
                     throw new InvalidRequestException(String.format("Unknown function %s called in selection clause", functionName));
 
+                if (fun instanceof IndexFcts.IndexScoreFunction)
+                    return new WithIndexScore(fun, preparedArgs);
+
                 return new WithFunction(fun, preparedArgs);
             }
+        }
+    }
+
+    /**
+     * Represents the selection of the score that an index gives the rows for its expression on a column. It is not
+     * computed from the argument: it is the value of the synthetic column that the coordinator adds to the rows, see
+     * {@link org.apache.cassandra.index.Index#scoresRows}.
+     */
+    class WithIndexScore extends WithFunction
+    {
+        private WithIndexScore(Function function, List<Selectable> args)
+        {
+            super(function, args);
+            if (!(args.get(0) instanceof ColumnMetadata))
+                throw invalidRequest("The argument of %s must be a column", function.name().name);
+        }
+
+        @Override
+        public Selector.Factory newSelectorFactory(TableMetadata table, AbstractType<?> expectedType, List<ColumnMetadata> defs, VariableSpecifications boundNames)
+        {
+            ColumnMetadata scored = (ColumnMetadata) args.get(0);
+            ColumnMetadata score = ColumnMetadata.syntheticScoreColumn(scored, function.returnType());
+            int index = addAndGetIndex(score, defs);
+            // the scores of two columns are equal as columns
+            if (!scored.name.equals(defs.get(index).sythenticSourceColumn))
+                throw invalidRequest("%s can select the score of one column only", function.name().name);
+            Selector.Factory factory = SimpleSelector.newFactoryForAddedColumn(score, index);
+            return new ForwardingFactory()
+            {
+                @Override
+                protected Selector.Factory delegate()
+                {
+                    return factory;
+                }
+
+                @Override
+                protected String getColumnName()
+                {
+                    return function.columnName(Collections.singletonList(scored.name.toString()));
+                }
+
+                @Override
+                protected void addColumnMapping(SelectionColumnMapping mapping, ColumnSpecification resultsColumn)
+                {
+                    mapping.addMapping(resultsColumn, scored);
+                }
+
+                @Override
+                public void addFunctionsTo(List<Function> functions)
+                {
+                    functions.add(function);
+                }
+
+                @Override
+                public boolean isSimpleSelectorFactory()
+                {
+                    return false;
+                }
+
+                @Override
+                public boolean isSimpleSelectorFactoryFor(int index)
+                {
+                    return false;
+                }
+            };
         }
     }
 

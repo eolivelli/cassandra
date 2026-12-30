@@ -129,7 +129,7 @@ public class IndexOrderedQueryTest extends CQLTester
     /**
      * The index of the test, which reads the rows by their keys.
      */
-    public static final class DescendingKeysIndex extends IndexPartitionKeysTest.KeysIndex
+    public static class DescendingKeysIndex extends IndexPartitionKeysTest.KeysIndex
     {
         public DescendingKeysIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
         {

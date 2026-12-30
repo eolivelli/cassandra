@@ -220,6 +220,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     @Nullable
     private final IndexFcts.IndexCountFunction indexCount;
 
+    /** The column whose expression gives the scores that the statement selects, else {@code null}. */
+    @Nullable
+    private final ColumnMetadata scoredColumn;
+
     // Used by forSelection below
     private static final Parameters defaultParameters = new Parameters(Collections.emptyList(),
                                                                        Collections.emptyList(),
@@ -255,6 +259,18 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         this.offset = offset;
         this.selectOptions = selectOptions;
         this.indexCount = indexCountIn(selection);
+        this.scoredColumn = scoredColumn(selection, table);
+    }
+
+    @Nullable
+    private static ColumnMetadata scoredColumn(Selection selection, TableMetadata table)
+    {
+        List<Function> functions = new ArrayList<>();
+        selection.addFunctionsTo(functions);
+        if (!Iterables.any(functions, function -> function instanceof IndexFcts.IndexScoreFunction))
+            return null;
+        ColumnMetadata score = Iterables.find(selection.getColumns(), ColumnMetadata::isSynthetic);
+        return table.getColumn(score.sythenticSourceColumn);
     }
 
     @Nullable
@@ -507,6 +523,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             return executeIndexCount((PartitionRangeReadQuery) query, options, state.getClientState(), requestTime);
         }
 
+        checkFalse(scoredColumn != null && externalQuery != null,
+                   "json_index_score has no value for the rows of another query");
+
         if (options.isReadThresholdsEnabled())
             query.trackWarnings();
         ResultMessage.Rows rows;
@@ -680,6 +699,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             validateIndexCount(rowFilter, indexRegistry, options.getConsistency(), ordering, indexedKeys);
         if (ordering != null)
             validateOrderingExpression(ordering, rowFilter, options.getConsistency(), userOffset, aggregationSpec);
+        if (scoredColumn != null)
+            validateIndexScore(ordering, indexRegistry);
 
         ReadQuery query;
 
@@ -1203,6 +1224,18 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                    "OFFSET is not supported with an expression of the index %s that sorts the rows", index);
         checkFalse(consistency.isSerialConsistency(),
                    "%s is not supported with an expression of the index %s that sorts the rows", consistency, index);
+    }
+
+    /**
+     * Refuses the selection of a score that no index gives.
+     *
+     * @param ordering the expression by which an index orders the rows, or {@code null}
+     */
+    private void validateIndexScore(@Nullable RowFilter.CustomExpression ordering, IndexRegistry indexRegistry)
+    {
+        Index index = ordering == null ? null : indexRegistry.getIndex(ordering.getTargetIndex());
+        checkTrue(index != null && index.dependsOn(scoredColumn) && index.scoresRows(ordering),
+                  "json_index_score needs an expression of an index on its column that sorts the rows by their score");
     }
 
     /**

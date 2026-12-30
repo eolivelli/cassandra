@@ -47,7 +47,7 @@ public final class SimpleSelector extends Selector
             ByteBuffer columnName = ByteBufferUtil.readWithVIntLength(in);
             ColumnMetadata column = metadata.getColumn(columnName);
             int idx = in.readInt();
-            return new SimpleSelector(column, idx, false, ProtocolVersion.CURRENT);
+            return new SimpleSelector(column, idx, false, true, ProtocolVersion.CURRENT);
         }
     };
 
@@ -59,12 +59,14 @@ public final class SimpleSelector extends Selector
         private final int idx;
         private final ColumnMetadata column;
         private final boolean useForPostOrdering;
+        private final boolean isFetched;
 
-        private SimpleSelectorFactory(int idx, ColumnMetadata def, boolean useForPostOrdering)
+        private SimpleSelectorFactory(int idx, ColumnMetadata def, boolean useForPostOrdering, boolean isFetched)
         {
             this.idx = idx;
             this.column = def;
             this.useForPostOrdering = useForPostOrdering;
+            this.isFetched = isFetched;
         }
 
         @Override
@@ -87,7 +89,7 @@ public final class SimpleSelector extends Selector
         @Override
         public Selector newInstance(QueryOptions options)
         {
-            return new SimpleSelector(column, idx, useForPostOrdering, options.getProtocolVersion());
+            return new SimpleSelector(column, idx, useForPostOrdering, isFetched, options.getProtocolVersion());
         }
 
         @Override
@@ -109,7 +111,8 @@ public final class SimpleSelector extends Selector
 
         public void addFetchedColumns(ColumnFilter.Builder builder)
         {
-            builder.add(column);
+            if (isFetched)
+                builder.add(column);
         }
 
         public ColumnMetadata getColumn()
@@ -120,6 +123,7 @@ public final class SimpleSelector extends Selector
 
     public final ColumnMetadata column;
     private final int idx;
+    private final boolean isFetched;
     private final ColumnMask.Masker masker;
     private ByteBuffer current;
     private ColumnTimestamps writetimes;
@@ -128,13 +132,22 @@ public final class SimpleSelector extends Selector
 
     public static Factory newFactory(final ColumnMetadata def, final int idx, boolean useForPostOrdering)
     {
-        return new SimpleSelectorFactory(idx, def, useForPostOrdering);
+        return new SimpleSelectorFactory(idx, def, useForPostOrdering, true);
+    }
+
+    /**
+     * Creates a factory for a column that the coordinator adds to the rows, and that is not read from the replicas.
+     */
+    static Factory newFactoryForAddedColumn(ColumnMetadata def, int idx)
+    {
+        return new SimpleSelectorFactory(idx, def, false, false);
     }
 
     @Override
     public void addFetchedColumns(Builder builder)
     {
-        builder.add(column);
+        if (isFetched)
+            builder.add(column);
     }
 
     @Override
@@ -197,9 +210,11 @@ public final class SimpleSelector extends Selector
         return column.name.toString();
     }
 
-    private SimpleSelector(ColumnMetadata column, int idx, boolean useForPostOrdering, ProtocolVersion version)
+    private SimpleSelector(ColumnMetadata column, int idx, boolean useForPostOrdering, boolean isFetched,
+                           ProtocolVersion version)
     {
         super(Kind.SIMPLE_SELECTOR);
+        this.isFetched = isFetched;
         this.column = column;
         this.idx = idx;
         /*

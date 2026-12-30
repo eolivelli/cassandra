@@ -825,6 +825,19 @@ public interface Index
     }
 
     /**
+     * Whether an expression that {@link #ordersRows} gives each row a score, which the function
+     * {@code json_index_score} of the indexed column selects. Each row of {@link #orderedQuery} then has a live cell with
+     * it, a {@code float}, in the {@link ColumnMetadata#syntheticScoreColumn synthetic column} of the indexed column.
+     * The column filter of the statement never has this column: it is not read from the replicas.
+     *
+     * @param expression a custom expression of this index, made by {@link #customExpressionFor}
+     */
+    default boolean scoresRows(RowFilter.CustomExpression expression)
+    {
+        return false;
+    }
+
+    /**
      * Counts the rows that match a custom expression without reading them, for a statement that selects only the
      * function {@code json_index_count} of the indexed column. Called by the thread that executes the statement, only
      * if the index evaluates its expressions on rows ({@link #evaluatesCustomExpressions()}).
