@@ -21,9 +21,7 @@ import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.EnumMap;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -90,6 +88,8 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
     /** Both kinds of filters together. */
     private static final int MAX_FILTERS = 16;
     private static final int CHARACTERS_BETWEEN_CHECKS = 4_096;
+    /** The characters of a word that take as long to copy as one to analyze, or less. */
+    private static final int COPIED_CHARACTERS = 16;
     /** For each byte of the text, of the token that is as long as the text and of the copy that it grows into. */
     private static final long BUFFERS_PER_BYTE = 10;
     /** After a text whose buffers can take more, a thread drops them. */
@@ -104,9 +104,7 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
     private final List<CharFilterFactory> charFilters = new ArrayList<>();
     @Nullable
     private final TokenizerFactory tokenizer;
-    private final List<TokenFilterFactory> filters = new ArrayList<>();
-    /** Those of {@link #filters} that stem. */
-    private final Set<TokenFilterFactory> stemmers = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final List<Filter> filters = new ArrayList<>();
     private final AnalyzerParts.Chain bounds = new AnalyzerParts.Chain();
     private final boolean givesGraphs;
     private final long expansion;
@@ -144,9 +142,7 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
             String name = name(part, "filter");
             Map<String, String> args = AnalyzerParts.filter(name, part.getArgs(), bounds);
             TokenFilterFactory filter = make(name, args, TokenFilterFactory::forName);
-            filters.add(filter);
-            if (AnalyzerParts.isStemmer(name))
-                stemmers.add(filter);
+            filters.add(new Filter(name, filter));
             hasGraphFilter |= filter instanceof WordDelimiterGraphFilterFactory;
         }
         givesGraphs = hasGraphFilter;
@@ -184,11 +180,11 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
     {
         LuceneTextAnalyzer analyzer = of(definition);
         TokenFilterFactory unflattened = null;
-        for (TokenFilterFactory filter : analyzer.filters)
+        for (Filter filter : analyzer.filters)
         {
-            if (filter instanceof WordDelimiterGraphFilterFactory)
-                unflattened = filter;
-            else if (filter instanceof FlattenGraphFilterFactory)
+            if (filter.factory instanceof WordDelimiterGraphFilterFactory)
+                unflattened = filter.factory;
+            else if (filter.factory instanceof FlattenGraphFilterFactory)
                 unflattened = null;
         }
         if (unflattened != null)
@@ -205,11 +201,12 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
     public static LuceneTextAnalyzer forQueries(String definition)
     {
         LuceneTextAnalyzer analyzer = of(definition);
-        for (TokenFilterFactory filter : analyzer.filters)
+        for (Filter filter : analyzer.filters)
         {
             // a word joined from its parts, or kept beside them, is at the place of one of them: a text with it alone
             // would lack the others
-            if (filter instanceof WordDelimiterFilterFactory && keepsWordsWithTheirParts(filter.getOriginalArgs()))
+            if (filter.factory instanceof WordDelimiterFilterFactory
+                && keepsWordsWithTheirParts(filter.factory.getOriginalArgs()))
                 throw new InvalidRequestException("The filter " + WordDelimiterFilterFactory.NAME + " of a query " +
                                                   "analyzer cannot have preserveOriginal, catenateWords, " +
                                                   "catenateNumbers or catenateAll: set query_analyzer to a chain " +
@@ -461,6 +458,20 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         return analysis == null ? null : analysis.stream;
     }
 
+    private static final class Filter
+    {
+        private final TokenFilterFactory factory;
+        private final boolean isStemmer;
+        private final boolean copiesWords;
+
+        private Filter(String name, TokenFilterFactory factory)
+        {
+            this.factory = factory;
+            isStemmer = AnalyzerParts.isStemmer(name);
+            copiesWords = AnalyzerParts.copiesWords(name);
+        }
+    }
+
     /**
      * The parts that a thread uses again for each text.
      */
@@ -495,10 +506,12 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         protected TokenStreamComponents createComponents(String fieldName)
         {
             Tokenizer first = tokenizer.create();
-            TokenStream stream = new MeteredTokens(first, meter);
-            for (TokenFilterFactory filter : filters)
-                stream = new MeteredTokens(stemmers.contains(filter) ? stemmer(filter, stream) : filter.create(stream),
-                                           meter);
+            MeteredTokens stream = new MeteredTokens(first, meter, null);
+            for (Filter filter : filters)
+            {
+                TokenStream made = filter.isStemmer ? stemmer(filter.factory, stream) : filter.factory.create(stream);
+                stream = new MeteredTokens(made, meter, filter.copiesWords ? stream : null);
+            }
             return new TokenStreamComponents(first, stream);
         }
 
@@ -623,24 +636,31 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
     private static final class MeteredTokens extends FilteringTokenFilter
     {
         private final Meter meter;
+        /** Those that the part copies for each token that it gives, null when it does not. */
+        @Nullable
+        private final MeteredTokens words;
         private final CharTermAttribute term = addAttribute(CharTermAttribute.class);
         private final OffsetAttribute offsets = addAttribute(OffsetAttribute.class);
         private int lastStart;
+        private int lastLength;
 
-        private MeteredTokens(TokenStream tokens, Meter meter)
+        private MeteredTokens(TokenStream tokens, Meter meter, @Nullable MeteredTokens words)
         {
             super(tokens);
             this.meter = meter;
+            this.words = words;
         }
 
         @Override
         protected boolean accept()
         {
-            meter.count(1 + term.length());
+            // the next part can change the token before it is asked for another
+            lastLength = term.length();
+            meter.count(1 + lastLength + (words == null ? 0 : words.lastLength / COPIED_CHARACTERS));
             if (offsets.startOffset() < lastStart)
                 offsets.setOffset(lastStart, Math.max(lastStart, offsets.endOffset()));
             lastStart = offsets.startOffset();
-            return term.length() <= MAX_TOKEN_BYTES;
+            return lastLength <= MAX_TOKEN_BYTES;
         }
 
         @Override

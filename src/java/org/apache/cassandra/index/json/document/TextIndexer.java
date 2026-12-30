@@ -45,7 +45,8 @@ final class TextIndexer implements PathIndexer
 
     /**
      * The characters, for each of the tokens that a document can have, after which its analysis ends. A text whose
-     * tokens are indexed takes some tens; this ends the analysis of one whose tokens are all left out.
+     * tokens are indexed takes some tens, or some hundreds for the grams of a long word; this ends the analysis of one
+     * whose tokens are all left out.
      */
     private static final long CHARACTERS_PER_TOKEN = 1_024;
 

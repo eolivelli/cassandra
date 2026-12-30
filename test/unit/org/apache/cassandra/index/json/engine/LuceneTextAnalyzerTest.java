@@ -364,6 +364,24 @@ public class LuceneTextAnalyzerTest
         assertThat(characters[0]).isGreaterThan(1_000_000);
     }
 
+    /** What a filter copies for a token counts, also when the token is short or left out. */
+    @Test
+    public void testProgressOfCopiedWords() throws Exception
+    {
+        String word = Strings.repeat("a-", 4_000);
+        String tokenizer = "{'name':'whitespace','args':{'maxTokenLen':'8192'}}";
+        String none = ",{'name':'length','args':{'min':'300','max':'400'}}";
+        for (String filter : List.of("{'name':'nGram','args':{'minGramSize':'1','maxGramSize':'1'}}",
+                                     "{'name':'wordDelimiterGraph'},{'name':'flattenGraph'}"))
+        {
+            for (String after : List.of("", none))
+            {
+                String chain = chain("'tokenizer':" + tokenizer + ",'filters':[" + filter + after + ']');
+                assertThat(cost(LuceneTextAnalyzer.forIndex(chain), word)[1]).as(chain).isGreaterThan(4_000 * 500);
+            }
+        }
+    }
+
     @Test
     public void testGraphs()
     {
@@ -548,10 +566,13 @@ public class LuceneTextAnalyzerTest
                 TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(chain);
                 for (String text : texts)
                 {
+                    // less than a hundred nanoseconds for each character is what the slowest take
                     long[] cost = cost(analyzer, text);
-                    // some hundred nanoseconds for each character is what the slowest take
+                    // another process can disturb some of the measurements; most need only one
+                    for (int tries = 1; tries < 20 && cost[0] > 100_000_000 + 100 * cost[1]; tries++)
+                        cost = cost(analyzer, text);
                     assertThat(cost[0]).as("%s on %s", chain, text.substring(0, 2))
-                                       .isLessThan(2_000_000_000L + 2_000 * cost[1]);
+                                       .isLessThanOrEqualTo(100_000_000 + 100 * cost[1]);
                 }
             }
         });
@@ -622,13 +643,13 @@ public class LuceneTextAnalyzerTest
                     double longest = Double.MAX_VALUE;
                     double shorter = 0;
                     // another process can disturb some of the measurements; most need only one
-                    for (int tries = 0; tries < 20 && longest > Math.max(1_000, 4 * shorter); tries++)
+                    for (int tries = 0; tries < 20 && longest > Math.max(200, 4 * shorter); tries++)
                     {
                         longest = Math.min(longest, nanosForACharacter(analyzer, longWords.get(i)));
                         shorter = nanosForACharacter(analyzer, words.get(i));
                     }
                     assertThat(longest).as("%s on %s", chain, longWords.get(i).substring(7_990))
-                                       .isLessThanOrEqualTo(Math.max(1_000, 4 * shorter));
+                                       .isLessThanOrEqualTo(Math.max(200, 4 * shorter));
                 }
             }
         });

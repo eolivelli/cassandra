@@ -32,9 +32,10 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
  * is given, and reads no file. Every other part is refused, and every argument that would break one of these rules.
  * <p>
  * The time for a character does not grow with the length of its token either, which can be
- * {@link TextAnalyzer#MAX_TOKEN_BYTES}: each filter goes through a token once, but for the grams, which count by the
- * characters that they give, and the stemmers. Some of these look at a word again for each letter, or call themselves
- * for it, so they do not get those of more than {@link #MAX_STEMMED_LENGTH}, see {@link #isStemmer}.
+ * {@link TextAnalyzer#MAX_TOKEN_BYTES}: each filter goes through a token a bounded number of times, but for two kinds.
+ * Some stemmers look at a word again for each letter, or call themselves for it, so none gets those of more than
+ * {@link #MAX_STEMMED_LENGTH}, see {@link #isStemmer}. {@code nGram} and {@code wordDelimiterGraph} copy the whole word
+ * for each token that they give, so a part of its length counts with each one, see {@link #copiesWords}.
  * <p>
  * Refused among others: the parts with a regular expression, whose matcher can recurse for each character or try for
  * ever; {@code classic}, {@code htmlStrip} and the {@code simplePattern} tokenizers, which can read the rest of the
@@ -121,7 +122,8 @@ final class AnalyzerParts
         // a word, the two pairs it is in, and their separators
         FILTERS.add("commonGrams", (chain, args) -> chain.multiply(4, 3), "words", "format", "ignoreCase");
         FILTERS.add("commonGramsQuery", (chain, args) -> chain.multiply(4, 3), "words", "format", "ignoreCase");
-        FILTERS.add("nGram", AnalyzerParts::filterGrams, "minGramSize", "maxGramSize", "preserveOriginal");
+        FILTERS.addCopying("nGram", AnalyzerParts::filterGrams, "minGramSize", "maxGramSize", "preserveOriginal");
+        // copies the word too, but at most once for each length of a gram
         FILTERS.add("edgeNGram", AnalyzerParts::filterGrams, "minGramSize", "maxGramSize", "preserveOriginal");
         FILTERS.add("shingle", AnalyzerParts::shingles, "minShingleSize", "maxShingleSize", "outputUnigrams",
                     "outputUnigramsIfNoShingles", "tokenSeparator", "fillerToken");
@@ -129,7 +131,7 @@ final class AnalyzerParts
                                    "catenateAll", "splitOnCaseChange", "splitOnNumerics", "preserveOriginal",
                                    "protected", "stemEnglishPossessive", "types" };
         FILTERS.add("wordDelimiter", AnalyzerParts::wordParts, delimiterArgs);
-        FILTERS.add("wordDelimiterGraph", AnalyzerParts::wordParts, delimiterArgs);
+        FILTERS.addCopying("wordDelimiterGraph", AnalyzerParts::wordParts, delimiterArgs);
         // both hold the tokens at the places of one of the tokenizer
         FILTERS.add("removeDuplicates", (chain, args) -> chain.holdTokens(1));
         FILTERS.add("flattenGraph", (chain, args) -> chain.holdTokens(2));
@@ -169,6 +171,16 @@ final class AnalyzerParts
     static boolean isStemmer(String filter)
     {
         return FILTERS.part(filter).isStemmer;
+    }
+
+    /**
+     * @param filter one that {@link #filter} accepts
+     * @return whether each token that it gives takes a time in proportion to the word that it is made from, whose
+     * parts can be as many as its characters
+     */
+    static boolean copiesWords(String filter)
+    {
+        return FILTERS.part(filter).copiesWords;
     }
 
     /** @return the names of the filters, for the tests to have all of them */
@@ -339,12 +351,14 @@ final class AnalyzerParts
     {
         private final Rule rule;
         private final boolean isStemmer;
+        private final boolean copiesWords;
         private final Set<String> args;
 
-        private Part(Rule rule, boolean isStemmer, String... args)
+        private Part(Rule rule, boolean isStemmer, boolean copiesWords, String... args)
         {
             this.rule = rule;
             this.isStemmer = isStemmer;
+            this.copiesWords = copiesWords;
             this.args = Set.of(args);
         }
     }
@@ -363,12 +377,17 @@ final class AnalyzerParts
 
         private void add(String name, Rule rule, String... args)
         {
-            add(name, new Part(rule, false, args));
+            add(name, new Part(rule, false, false, args));
         }
 
         private void addStemmer(String name, String... args)
         {
-            add(name, new Part(AnalyzerParts::oneForOne, true, args));
+            add(name, new Part(AnalyzerParts::oneForOne, true, false, args));
+        }
+
+        private void addCopying(String name, Rule rule, String... args)
+        {
+            add(name, new Part(rule, false, true, args));
         }
 
         private void add(String name, Part part)
