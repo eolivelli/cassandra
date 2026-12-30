@@ -67,7 +67,8 @@ public interface TextAnalyzer
 
         /**
          * Called at least once for every few thousand characters that are read or that the parts of the analyzer give
-         * to each other, whether tokens come out or not: the work of an analysis is in proportion to their number.
+         * to each other, whether tokens come out or not, and with the rest at the end of a text that {@link #token} did
+         * not stop: the work of an analysis is in proportion to their number.
          *
          * @param characters since the last call for this text
          * @return whether to go on

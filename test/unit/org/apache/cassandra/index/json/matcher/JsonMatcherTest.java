@@ -523,19 +523,21 @@ public class JsonMatcherTest
     public void testStoppedInAnAnalysis() throws Exception
     {
         TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex("standard");
-        TextIndexes indexes = new TextIndexes(List.of(new TextIndex("00".repeat(16), List.of(PathPattern.parse("a")),
-                                                                    analyzer, analyzer)));
+        TextIndex index = new TextIndex("00".repeat(16), List.of(PathPattern.parse("a")), analyzer, analyzer);
+        TextIndexes indexes = new TextIndexes(List.of(index));
         QueryExpression expression =
             QueryExpressionParser.parseStatement(Matchers.utf8("{\"filter\":{\"a\":{\"$match\":\"x\"}}}"),
                                                  Matchers.MAX_NUMBER_LENGTH, PathTree.EMPTY, IndexedPaths.EVERYTHING,
                                                  indexes, FilterLimits.builder().build());
         JsonMatcher matcher = new JsonMatcher(new IdConditions(expression, null));
-        for (String text : List.of("word ".repeat(100_000), "? ".repeat(250_000)))
+        // the last two are the same in many short values
+        for (String text : List.of("word ".repeat(100_000), "? ".repeat(250_000), "word\",\"".repeat(100_000),
+                                   "\",\"".repeat(200_000)))
         {
-            ByteBuffer document = Matchers.utf8("{\"a\":\"" + text + "\"}");
+            ByteBuffer document = Matchers.utf8("{\"a\":[\"" + text + "\"]}");
             AtomicInteger asked = new AtomicInteger();
             assertThat(matcher.matches(KEY, document, () -> asked.incrementAndGet() < 0)).isFalse();
-            assertThat(asked.get()).isGreaterThan(text.length() / 10_000);
+            assertThat(asked.get()).isGreaterThan(text.length() / 20_000);
             asked.set(0);
             assertThatThrownBy(() -> matcher.matches(KEY, document, () -> asked.incrementAndGet() == 20))
             .isInstanceOf(OperationStoppedException.class);

@@ -54,7 +54,7 @@ final class WantedTokens
     }
 
     /**
-     * @param stopped asked for every few thousand characters that the analyzer goes through
+     * @param stopped asked for every few thousand characters that the analyzer goes through, over all the values
      * @throws OperationStoppedException as soon as {@code stopped} says so
      * @throws org.apache.cassandra.index.json.engine.AnalysisFailedException if the analyzer fails on a value
      */

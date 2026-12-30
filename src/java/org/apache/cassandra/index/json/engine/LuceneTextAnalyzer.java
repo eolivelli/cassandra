@@ -379,6 +379,7 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         {
             int left = analyze(analysis, text);
             isReusable = bufferBytes(text.length()) <= MAX_KEPT_BYTES;
+            analysis.meter.tellRest();
             return left;
         }
         catch (StoppedException e)
@@ -441,7 +442,11 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
             isFirst = false;
             byte[] term = Arrays.copyOf(bytes.bytes(), bytes.length());
             if (!meter.token(Bytes.wrap(term), increment, givesGraphs ? lengths.getPositionLength() : 1))
+            {
+                // the visitor does not want to know more
+                meter.characters = 0;
                 return 0;
+            }
         }
         stream.end();
         return increments.getPositionIncrement() + skipped;
@@ -547,8 +552,19 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         private void count(int more)
         {
             characters += more;
-            if (characters < CHARACTERS_BETWEEN_CHECKS)
-                return;
+            if (characters >= CHARACTERS_BETWEEN_CHECKS)
+                tell();
+        }
+
+        /** At the end of a text, so that many short ones count as a long one. */
+        private void tellRest()
+        {
+            if (characters > 0)
+                tell();
+        }
+
+        private void tell()
+        {
             isVisiting = true;
             boolean goesOn = visitor.progress(characters);
             isVisiting = false;

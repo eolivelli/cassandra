@@ -37,6 +37,7 @@ public final class TextIndex
 
     /** The positions between the end of a value and the next one, over those of its removed tokens. */
     private static final int POSITION_GAP = 100;
+    private static final int CHARACTERS_BETWEEN_CHECKS = 4_096;
 
     private final String nonce;
     private final List<PathPattern> paths;
@@ -105,7 +106,11 @@ public final class TextIndex
         boolean token(Bytes term, int positionIncrement, int path);
 
         /**
-         * @see TextAnalyzer.Visitor#progress
+         * Called for every few thousand characters that the analyzer goes through, as
+         * {@link TextAnalyzer.Visitor#progress} counts them, over all the values: many short ones count as a long one.
+         *
+         * @param characters since the last call for this document
+         * @return whether to go on
          */
         boolean progress(int characters);
     }
@@ -139,6 +144,8 @@ public final class TextIndex
         private int path;
         /** The positions since the last token, before the value that is analyzed. */
         private int skipped;
+        /** Those that the visitor was not told. */
+        private int characters;
         private boolean isStopped;
 
         private Values(TokenVisitor visitor)
@@ -155,6 +162,9 @@ public final class TextIndex
         @Override
         public boolean string(String text)
         {
+            // an empty value takes a time too
+            if (!progress(1))
+                return false;
             // the tokens change the positions skipped before
             int left = indexAnalyzer.analyze(text, this);
             skipped += left + POSITION_GAP;
@@ -173,7 +183,11 @@ public final class TextIndex
         @Override
         public boolean progress(int characters)
         {
-            isStopped = !visitor.progress(characters);
+            this.characters += characters;
+            if (this.characters < CHARACTERS_BETWEEN_CHECKS)
+                return true;
+            isStopped = !visitor.progress(this.characters);
+            this.characters = 0;
             return !isStopped;
         }
     }
