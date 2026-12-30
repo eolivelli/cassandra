@@ -57,6 +57,8 @@ public class SortMergeTest
     private final Map<Bytes, SortPosition> moved = new HashMap<>();
 
     private final List<SortMerge.Request> requests = new ArrayList<>();
+    /** The least key of a row by score that matches. */
+    private int firstMatch;
     private final List<Integer> readSizes = new ArrayList<>();
     private final Set<Bytes> read = new HashSet<>();
     @Nullable
@@ -413,6 +415,18 @@ public class SortMergeTest
         }
     }
 
+    /** Once the entries need more bytes than expected, each later request may take them. */
+    @Test
+    public void testLaterRequestsForEntriesThatDidNotFit()
+    {
+        SortPosition[] index = IntStream.rangeClosed(1, 120).mapToObj(k -> scored(200 - k, k))
+                                        .toArray(SortPosition[]::new);
+        firstMatch = 119;
+        assertThat(pageOfEntriesThatFit(2, 1000, index, 5, 120).rows).hasSize(2);
+        assertThat(requests).extracting(request -> request.maxEntries).containsExactly(12, 48, 192);
+        assertThat(requests).extracting(request -> request.takesAllBytes).containsExactly(false, true, true);
+    }
+
     /**
      * @param first how many entries fit in what the first request may take
      * @param all how many fit in all the bytes
@@ -426,7 +440,12 @@ public class SortMergeTest
             public Map<SortPosition, Integer> read(List<SortPosition> entries)
             {
                 Map<SortPosition, Integer> found = new HashMap<>();
-                entries.forEach(entry -> found.put(entry, (int) entry.key().array()[0]));
+                for (SortPosition entry : entries)
+                {
+                    int key = entry.key().array()[0];
+                    if (key >= firstMatch)
+                        found.put(entry, key);
+                }
                 return found;
             }
 

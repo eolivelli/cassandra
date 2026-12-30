@@ -39,6 +39,7 @@ import com.datastax.driver.core.Row;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.ReadFailureException;
+import com.google.common.collect.Iterators;
 import com.google.common.primitives.Ints;
 import org.awaitility.Awaitility;
 import org.junit.After;
@@ -51,7 +52,14 @@ import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.ConsistencyLevel;
+import org.apache.cassandra.db.DataRange;
+import org.apache.cassandra.db.PartitionRangeReadCommand;
+import org.apache.cassandra.db.filter.ColumnFilter;
+import org.apache.cassandra.db.filter.DataLimits;
+import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
@@ -65,6 +73,9 @@ import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -470,6 +481,48 @@ public class TextSortTest extends CQLTester
             .as(expression).isInstanceOf(InvalidQueryException.class)
             .hasMessageContaining("is too expensive: a page of its sort needs more than json_index.search_merge_space");
         }
+    }
+
+    /** The first request of a small page takes little of the memory of a replica, whatever is free. */
+    @Test
+    public void testBytesOfARequest() throws Exception
+    {
+        for (int k = 0; k < 20; k++)
+            write(k, 0, "red");
+        refresh();
+        List<SortRequest> requests = new ArrayList<>();
+        ReplicaRequests.Searches searches = new ReplicaRequests.Searches()
+        {
+            @Override
+            public void search(SortRequest request, long deadline, NodeSearches.Reply reply)
+            {
+                requests.add(request);
+                NodeSearches.node().search(request, deadline, reply);
+            }
+
+            @Override
+            public void cancel(TimeUUID id)
+            {
+                NodeSearches.node().cancel(id);
+            }
+        };
+        TableMetadata table = currentTableMetadata();
+        JsonExpression expression =
+            (JsonExpression) index.reads().customExpressionFor(table, ByteBufferUtil.bytes(sort("red")));
+        PartitionRangeReadCommand range =
+            PartitionRangeReadCommand.create(table, FBUtilities.nowInSeconds(), ColumnFilter.all(table),
+                                             RowFilter.builder(false).add(expression).build(),
+                                             DataLimits.cqlLimits(5), DataRange.allData(table.partitioner));
+        SortedQuery query = new SortedQuery(range, expression, () -> index.lifecycle().view().documentSettings(table),
+                                            () -> searches);
+        try (PartitionIterator rows = query.execute(ConsistencyLevel.ONE, ClientState.forInternalCalls(),
+                                                    Dispatcher.RequestTime.forImmediateExecution()))
+        {
+            assertThat(Iterators.size(rows)).isEqualTo(5);
+        }
+        assertThat(requests).hasSize(1);
+        assertThat(requests.get(0).maxBytes).isEqualTo(requests.get(0).maxEntries * 1024L);
+        assertThat(requests.get(0).maxBytes).isLessThan(SearchSpace.node().maxPerStatement() / 10);
     }
 
     /** Then another replica can have the room. */

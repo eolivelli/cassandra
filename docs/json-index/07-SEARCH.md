@@ -39,8 +39,12 @@ document. This document holds section 14; section numbers are shared by all the 
   - there is no stable cursor: `after` and `skip` are rejected. The bound of an answer is the position (score, token,
     key) of its last entry, and a continuation is a new search from the start with a larger K, as
     [section 10.4](06-READ-PATH.md) defines. When a replica has given `search_max_limit` entries and too few of their
-    rows still match, the answer has the rows found and a client warning. Entries that do not fit in the memory that a
-    statement may take, with long keys and a high LIMIT, refuse the query as in a sort by path;
+    rows still match, the answer has the rows found and a client warning. All the entries from the best one on, those of
+    rows that no longer match included, must fit in half of the memory that the statement has left, for all the replicas
+    of a round together. Otherwise the query is refused with the error of `search_merge_space`, also where a sort by
+    path answers, since that one goes on after the entries that did not fit. With 4,000-byte keys and 64 MiB this is
+    about 8,000 entries. Many of the best rows deleted or changed since the last refresh can thus refuse even a low
+    LIMIT, until the refresh;
   - a row **written since the last refresh** has the score of its indexed version. The replica reads the rows of such
     entries, `max_recheck_rows` of them at most, and leaves out those that do not match any more; the coordinator tests
     all of them;

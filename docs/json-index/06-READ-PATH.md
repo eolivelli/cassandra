@@ -562,8 +562,10 @@ such entry, and a count reads only the rows of the documents that the index cann
   `vector_max_limit` plus its margin: when that is not enough the rows verified are returned, with a warning. A BM25 row
   is verified at the score of its entry, a vector row at its recomputed similarity ([section 14](07-SEARCH.md)). A
   BM25 request may take 1 KiB for each entry; a replica whose entries need more, because of long keys, says so
-  (`ENTRIES_THAT_FIT`), and is asked again, when the page needs more of them, with all the bytes that the statement has
-  left. If they do not fit either the statement is refused as one that needs more than `search_merge_space`.
+  (`ENTRIES_THAT_FIT`), and is asked again, when the page needs more of them, with half of the bytes that the statement
+  has left, divided among the replicas asked together; the other half is for the rows of the entries. If they do not
+  fit either the statement is refused as one that needs more than `search_merge_space`, since a new search from the
+  start would give the same entries.
 - **There is no limit on the number of rounds, but one on the rows read**: `search_max_limit` and ten for each row
   wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there. The rows of documents
   that the index cannot decide on, such as those with a string longer than `max_exact_bytes`, are read beside them, up

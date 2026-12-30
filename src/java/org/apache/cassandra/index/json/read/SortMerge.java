@@ -139,8 +139,8 @@ final class SortMerge<R>
         final SortPosition continueAfter;
         final int maxEntries;
         /**
-         * Whether its entries take all the bytes that are free, in place of those that so many are expected to need:
-         * they did not fit in these.
+         * Whether its entries take all the bytes that a request may, in place of those that so many are expected to
+         * need: they did not fit in these.
          */
         final boolean takesAllBytes;
 
@@ -203,6 +203,8 @@ final class SortMerge<R>
         boolean isExhausted;
         /** Whether its last answer, by score, had no room for all the entries asked for. */
         boolean isCutByBytes;
+        /** Set by the first of these answers, for all the requests after it. */
+        boolean takesAllBytes;
         /** Whether they did not fit in all the bytes that it could take either. */
         boolean lacksRoom;
         /** The documents that only their rows can decide on, as its last answer that counted them says. */
@@ -556,7 +558,7 @@ final class SortMerge<R>
     {
         List<Request> requests = new ArrayList<>(asked.size());
         for (Replica replica : asked)
-            requests.add(new Request(replica.number, replica.bound, replica.asked, replica.isCutByBytes));
+            requests.add(new Request(replica.number, replica.bound, replica.asked, replica.takesAllBytes));
         Answers result = replicas.search(requests);
         for (int i = 0; i < asked.size(); i++)
         {
@@ -570,8 +572,9 @@ final class SortMerge<R>
             }
             boolean isCutByBytes = answer.notes.containsKey(SortAnswer.Note.ENTRIES_THAT_FIT);
             // then another request finds no more room, and gives the same entries
-            replica.lacksRoom = isCutByBytes && replica.isCutByBytes;
+            replica.lacksRoom = isCutByBytes && replica.takesAllBytes;
             replica.isCutByBytes = isCutByBytes;
+            replica.takesAllBytes |= isCutByBytes;
             Long undecided = answer.notes.get(SortAnswer.Note.UNDECIDED_DOCUMENTS);
             if (undecided != null)
                 replica.undecided = undecided;
