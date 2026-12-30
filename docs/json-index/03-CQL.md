@@ -862,14 +862,30 @@ CREATE CUSTOM INDEX doc_text_idx ON ks.t (doc) USING 'JsonIndex'
 ```
 
 **Options.** `index_analyzer` and `query_analyzer` have the form that SAI accepts: a built-in name in any case
-(`standard`, `simple`, `whitespace`, `stop`, `lowercase`, `keyword`, a language such as `english`; not `thai`) or a JSON
-object with `tokenizer`, `filters`, `charFilters`, whose names are those of the factories of Lucene, in any case.
+(`standard`, `simple`, `whitespace`, `stop`, `lowercase`, `keyword`, or a language such as `english`) or a JSON object
+with `tokenizer`, `filters`, `charFilters`, whose names are those of the factories of Lucene, in any case.
 `query_analyzer` defaults to the index analyzer and is an error without `index_analyzer`.
 
-**The parts of a chain** are those of a closed list. Each one is on it because the number and the bytes of its tokens,
-the heap that it holds and its time are bounded by the text and its arguments, and because it reads no file: `CREATE
-INDEX` refuses every other part, and every argument that is not listed, with an error that names it, before anything of
-it is created. An argument that Lucene takes for the name of a file, as `words` of `stop`, is the text itself.
+**The names that a new index can use** are in four settings of the node, each a list with commas, compared in any case.
+The defaults are the names of the documentation of the Data API for `lexical.analyzer`, and its examples:
+
+| Setting | Default |
+| :--- | :--- |
+| `allowed_analyzers` | `standard`, `simple`, `whitespace`, `stop`, `lowercase`, `keyword`, `english` |
+| `allowed_tokenizers` | `standard`, `whitespace`, `keyword` |
+| `allowed_token_filters` | `lowercase`, `stop`, `porterstem`, `asciifolding` |
+| `allowed_char_filters` | none |
+
+The coordinator of `CREATE INDEX` reads its own; the error of a name that is not there names it and the setting. A chain
+without a tokenizer has `keyword`. Nothing else reads them: an index whose analyzer leaves the lists keeps working, and
+a replica with shorter lists builds and serves the index.
+
+**The names that can be enabled** are the built-in analyzers, `thai` excepted, and the parts below. A setting can only
+choose among them: with another name the node does not start, and `nodetool json_index set` refuses the change. More can
+be added in later releases (plan row 8.2a). Each part is here because the number and the bytes of its tokens, the heap
+that it holds and its time are bounded by the text and its arguments, and because it reads no file: `CREATE INDEX`
+refuses every other one, and every argument that is not listed, with an error that names it, before anything of it is
+created. An argument that Lucene takes for the name of a file, as `words` of `stop`, is the text itself.
 
 | Kind | Parts |
 | :--- | :--- |
