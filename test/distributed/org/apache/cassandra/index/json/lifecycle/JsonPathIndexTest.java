@@ -109,7 +109,8 @@ public class JsonPathIndexTest extends TestBaseImpl
     private static void write(Cluster cluster, int key)
     {
         cluster.coordinator(1).execute("INSERT INTO " + TABLE + " (k, doc) VALUES (?, ?)", QUORUM, key,
-                                       "{\"a\": " + key % 7 + ", \"b\": " + -key + '}');
+                                       "{\"a\": " + key % 7 + ", \"b\": " + -key +
+                                       ", \"t\": \"Every word" + key % 7 + "\"}");
     }
 
     private static List<Integer> expected(int rows)
@@ -175,14 +176,22 @@ public class JsonPathIndexTest extends TestBaseImpl
                                           .name();
     }
 
-    /** The builds of a node wait while its shards are under pressure. */
+    /** The builds of a node wait while its shards are under pressure, too little of it to refuse writes. */
     private static void holdBuilds(IInvokableInstance node, boolean hold)
+    {
+        holdBuilds(node, 0, hold);
+    }
+
+    /** @param others how many shards of the node are left as they are */
+    private static void holdBuilds(IInvokableInstance node, int others, boolean hold)
     {
         node.runOnInstance(() -> {
             JsonIndex index = (JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager
                                                   .getIndexByName("docs_index");
-            for (ShardQueue queue : index.lifecycle().shards().queues().queues())
-                queue.setPressureFloor(hold ? 100 : 0);
+            List<ShardQueue> queues = index.lifecycle().shards().queues().queues();
+            assertThat(queues.size()).isGreaterThan(others);
+            for (ShardQueue queue : queues.subList(others, queues.size()))
+                queue.setPressureFloor(hold ? 55 : 0);
         });
     }
 
@@ -326,6 +335,72 @@ public class JsonPathIndexTest extends TestBaseImpl
         {
             if (!areHeld)
                 receive.call();
+        }
+    }
+
+    /** @return how much the node has done of the build of its path indexes, in percent; 0 when none runs */
+    private static int progress(IInvokableInstance node)
+    {
+        return node.callOnInstance(() -> {
+            JsonIndex index = (JsonIndex) Keyspace.open(KEYSPACE).getColumnFamilyStore("docs").indexManager
+                                                  .getIndexByName("docs_index");
+            Integer percent = index.lifecycle().shards().pathBuilds().percent();
+            return percent == null ? 0 : percent;
+        });
+    }
+
+    private static void assertWordsFound(Cluster cluster, int coordinator, int rows)
+    {
+        for (int value = 0; value < 7; value++)
+        {
+            String query = "SELECT k FROM " + TABLE + " WHERE expr(docs_index, '{\"filter\": {\"t\": {\"$match\": " +
+                           "\"every WORD" + value + "\"}}}')";
+            List<Integer> expected = new ArrayList<>();
+            for (int key = value; key < rows; key += 7)
+                expected.add(key);
+            assertThat(keys(cluster, coordinator, query, ALL)).containsExactlyInAnyOrderElementsOf(expected);
+        }
+    }
+
+    /**
+     * Nodes that restart when they have indexed the words of a part of their rows, one of them after a crash, find
+     * every row by its words once they have started, those written meanwhile too.
+     */
+    @Test
+    public void testRestartInTheMiddleOfTheBuildOfAnAnalyzer() throws Throwable
+    {
+        try (WithProperties properties = new WithProperties().set(SUPERUSER_SETUP_DELAY_MS, 0);
+             Cluster cluster = cluster())
+        {
+            for (IInvokableInstance node : cluster)
+                holdBuilds(node, 1, true);
+            cluster.schemaChange("CREATE CUSTOM INDEX words ON " + TABLE + " (doc) USING 'JsonIndex' " +
+                                 "WITH OPTIONS = {'path': 't', 'index_analyzer': 'standard'}");
+            for (IInvokableInstance node : cluster)
+            {
+                Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> progress(node) > 0);
+                assertThat(isQueryable(node, "words")).isFalse();
+            }
+            for (int key = ROWS; key < ROWS + 20; key++)
+                write(cluster, key);
+            for (int id = 1; id <= 3; id++)
+            {
+                IInvokableInstance node = cluster.get(id);
+                // the stop of the instance waits for the operations that run
+                node.nodetoolResult("stop", "INDEX_MAINTENANCE").asserts().success();
+                if (id == 2)
+                    ClusterUtils.stopAbrupt(cluster, node);
+                else
+                    ClusterUtils.stopUnchecked(node);
+                node.startup();
+                awaitQueryable(node, "words");
+            }
+            for (int coordinator = 1; coordinator <= 3; coordinator++)
+            {
+                int from = coordinator;
+                Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
+                          .untilAsserted(() -> assertWordsFound(cluster, from, ROWS + 20));
+            }
         }
     }
 

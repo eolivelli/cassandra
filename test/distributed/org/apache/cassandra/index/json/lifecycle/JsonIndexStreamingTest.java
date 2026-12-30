@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.lifecycle;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -50,8 +51,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class JsonIndexStreamingTest extends TestBaseImpl
 {
     private static final String TABLE = KEYSPACE + ".docs";
-    private static final String QUERY = "SELECT k FROM " + TABLE +
-                                        " WHERE expr(docs_index, '{\"filter\": {\"a\": 1}}')";
+    /** By a value and by a word of the same rows. */
+    private static final List<String> QUERIES =
+        List.of("SELECT k FROM " + TABLE + " WHERE expr(docs_index, '{\"filter\": {\"a\": 1}}')",
+                "SELECT k FROM " + TABLE + " WHERE expr(docs_index, '{\"filter\": {\"t\": {\"$match\": \"WORD1\"}}}')");
     private static final int ROWS = 400;
 
     private static Cluster cluster(int nodes, int tokens) throws Exception
@@ -73,9 +76,11 @@ public class JsonIndexStreamingTest extends TestBaseImpl
         cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, doc text, a int) " +
                              "WITH read_repair = 'NONE'");
         cluster.schemaChange("CREATE CUSTOM INDEX docs_index ON " + TABLE + " (doc) USING 'JsonIndex'");
+        cluster.schemaChange("CREATE CUSTOM INDEX words ON " + TABLE + " (doc) USING 'JsonIndex' " +
+                             "WITH OPTIONS = {'path': 't', 'index_analyzer': 'standard'}");
         // so that the next writes are not left to the build of the index
         for (IInvokableInstance node : cluster)
-            awaitRows(node, 0);
+            awaitIndexedRows(node, Set.of());
     }
 
     @Test
@@ -163,8 +168,8 @@ public class JsonIndexStreamingTest extends TestBaseImpl
 
     private static String insert(int key, int value, long timestamp)
     {
-        return "INSERT INTO " + TABLE + " (k, doc, a) VALUES (" + key + ", '{\"a\": " + value + "}', " + value +
-               ") USING TIMESTAMP " + timestamp;
+        return "INSERT INTO " + TABLE + " (k, doc, a) VALUES (" + key + ", '{\"a\": " + value +
+               ", \"t\": \"every word" + value + "\"}', " + value + ") USING TIMESTAMP " + timestamp;
     }
 
     /** @return the keys of the rows that the node holds with the value 1, without the index */
@@ -179,18 +184,11 @@ public class JsonIndexStreamingTest extends TestBaseImpl
         return keys;
     }
 
-    private static void awaitRows(IInvokableInstance node, int count)
-    {
-        Awaitility.await().atMost(3, TimeUnit.MINUTES).until(() -> {
-            Set<Integer> found = indexedRows(node);
-            return found != null && found.size() == count;
-        });
-    }
-
     private static void awaitIndexedRows(IInvokableInstance node, Set<Integer> expected)
     {
-        Awaitility.await().atMost(3, TimeUnit.MINUTES)
-                  .untilAsserted(() -> assertThat(indexedRows(node)).isEqualTo(expected));
+        for (String query : QUERIES)
+            Awaitility.await().atMost(3, TimeUnit.MINUTES)
+                      .untilAsserted(() -> assertThat(indexedRows(node, query)).as(query).isEqualTo(expected));
     }
 
     /** Waits until the journal of the index knows the sstables of the table, and no others. */
@@ -211,12 +209,12 @@ public class JsonIndexStreamingTest extends TestBaseImpl
     }
 
     /** @return the keys that the index of the node finds in its own data, null while the index is not built */
-    private static Set<Integer> indexedRows(IInvokableInstance node)
+    private static Set<Integer> indexedRows(IInvokableInstance node, String query)
     {
         Object[][] rows;
         try
         {
-            rows = node.executeInternal(QUERY);
+            rows = node.executeInternal(query);
         }
         catch (Throwable t)
         {
