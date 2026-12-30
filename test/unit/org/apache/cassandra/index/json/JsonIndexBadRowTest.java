@@ -315,14 +315,16 @@ public class JsonIndexBadRowTest extends CQLTester
                 errors.add(event.getFormattedMessage());
         }
         // once each, with the row and the index to look at
+        String path = currentTableMetadata() + ".words";
         assertThat(errors)
-        .filteredOn(error -> error.contains("The path index " + currentTableMetadata() + ".words lacks words of the " +
-                                            "document of 00000002@")).hasSize(1);
+        .filteredOn(error -> error.contains("The path index " + path + " lacks words of the document of " +
+                                            "00000002@")).hasSize(1);
         assertThat(errors)
-        .filteredOn(error -> error.contains("read the row of " + key + " fail until")).hasSize(1);
+        .filteredOn(error -> error.contains("Every $match on the path index " + path + " that reads the row of " +
+                                            key + " fails until")).hasSize(1);
         // for the reads too, as a failure that is expected and not as a defect of the node
         assertThat(errors).anyMatch(error -> error.startsWith("TextNotAnalyzedException: ") &&
-                                             error.contains("the JSON index i failed on the text of a row"));
+                                             error.contains("the path index " + path + " failed on the text of a row"));
         assertThatThrownBy(() -> assertKeys("{\"t\": {\"$match\": \"bad\"}}"))
         .isInstanceOf(InvalidQueryException.class)
         .hasMessageContaining("The query analyzer of the path index on 't' fails on the text");

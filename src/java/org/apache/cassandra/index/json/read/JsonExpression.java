@@ -187,7 +187,7 @@ final class JsonExpression extends RowFilter.CustomExpression
     /**
      * A row on which the matcher fails matches no filter, as one whose document is not valid: it is counted and logged,
      * and the other rows are answered. One whose text an analyzer cannot split fails the read: its document is valid,
-     * and nothing tells whether it matches. The log has its key.
+     * and nothing tells whether it matches. The log has the path index and its key.
      *
      * @param document the text of the row, null when it has none
      * @param stopped as {@link JsonMatcher#matches}
@@ -206,9 +206,9 @@ final class JsonExpression extends RowFilter.CustomExpression
         }
         catch (AnalysisFailedException e)
         {
-            noSpamLogger.error("The queries of the JSON index {} that read the row of {} fail until its document " +
-                               "changes: an analyzer failed on it", getTargetIndex().name, partitionKey, e);
-            throw new TextNotAnalyzedException(getTargetIndex().name);
+            noSpamLogger.error("Every $match on the path index {} that reads the row of {} fails until its document " +
+                               "changes: an analyzer failed on it", e.index(), partitionKey, e);
+            throw new TextNotAnalyzedException(e.index());
         }
         catch (RuntimeException e)
         {
@@ -332,7 +332,7 @@ final class JsonExpression extends RowFilter.CustomExpression
 
         private TextNotAnalyzedException(String index)
         {
-            super("An analyzer of the JSON index " + index + " failed on the text of a row", ConsistencyLevel.ONE, 0, 1,
+            super("An analyzer of the path index " + index + " failed on the text of a row", ConsistencyLevel.ONE, 0, 1,
                   false, Map.of(FBUtilities.getBroadcastAddressAndPort(), RequestFailureReason.UNKNOWN));
             this.index = index;
         }

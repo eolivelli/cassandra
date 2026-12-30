@@ -20,6 +20,7 @@ import java.util.List;
 
 import com.google.common.base.Preconditions;
 
+import org.apache.cassandra.index.json.engine.AnalysisFailedException;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.TextAnalyzer;
 import org.apache.cassandra.index.json.model.EscapedPaths;
@@ -132,7 +133,7 @@ public final class TextIndex
      *
      * @param path the position of the only path to look at, or {@link #EVERY_PATH}
      * @return false when the visitor stopped
-     * @throws org.apache.cassandra.index.json.engine.AnalysisFailedException if the analyzer fails on a value
+     * @throws AnalysisFailedException with the name of this index if the analyzer fails on a value
      */
     public boolean analyze(ObjectValue document, int path, TokenVisitor visitor)
     {
@@ -178,7 +179,15 @@ public final class TextIndex
             if (!progress(1))
                 return false;
             // the tokens change the positions skipped before
-            int left = indexAnalyzer.analyze(text, this);
+            int left;
+            try
+            {
+                left = indexAnalyzer.analyze(text, this);
+            }
+            catch (AnalysisFailedException e)
+            {
+                throw new AnalysisFailedException(name, e.getCause());
+            }
             skipped += left + POSITION_GAP;
             return !isStopped;
         }

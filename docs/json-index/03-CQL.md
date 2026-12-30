@@ -949,7 +949,8 @@ measured).
   The values of a document count together, each as one character more.
 - **A text on which an analyzer fails**, which none on the list is known to do, costs only itself. The index writes the
   document with the analysis cut, so every other condition finds the row; a `$match` that reads the row fails instead of
-  leaving it out, and a query text is an error. The log names the row, on the write and on the read.
+  leaving it out, and a query text is an error. The log names the row and the path index, on the write and on the read,
+  and the error of the read names the path index.
 - **A pattern of which the document index has nothing** ([section 5.1](03-CQL.md), `indexed_paths` and
   `excluded_paths`) is refused as a path is; when it has a part, the client gets a warning.
 
