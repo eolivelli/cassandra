@@ -577,6 +577,67 @@ public class RefreshEntryTest
         assertThat(fixture.rows.reads()).isEqualTo(2);
     }
 
+    /** A read refused for a thread that applies a batch in its directory starts once that thread leaves. */
+    @Test
+    public void testReadOfADirectoryWhereABatchIsApplied() throws Exception
+    {
+        openTwoDirectories();
+        QueueFixture.Shard first = fixture.shards.get(0);
+        QueueFixture.Shard second = fixture.shards.get(1);
+        DecoratedKey waiting = decorated(second.key(0));
+        fixture.rows.directories(waiting, Set.of(first.dataDirectory));
+        CountDownLatch applying = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch apply = CountDownLatch.newCountDownLatch(1);
+        gates.add(apply);
+        first.hook = updates -> {
+            applying.decrement();
+            apply.awaitUninterruptibly();
+        };
+        fixture.pool.start();
+
+        fixture.write(first.key(0), "{}");
+        assertThat(applying.await(1, TimeUnit.MINUTES)).isTrue();
+        fixture.table.enqueueRefresh(waiting, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.waitingReads() == 1);
+        ShardQueue.Barrier barrier = second.queue.barrier();
+        apply.decrement();
+        assertThat(barrier.await(1, TimeUnit.MINUTES)).isTrue();
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+    }
+
+    /** Two shards whose base rows are each in the directory of the other one do not wait for each other for ever. */
+    @Test
+    public void testReadsInTheDirectoriesOfEachOther() throws Exception
+    {
+        openTwoDirectories();
+        int count = 0;
+        for (QueueFixture.Shard one : fixture.shards)
+        {
+            QueueFixture.Shard other = fixture.shards.get(one == fixture.shards.get(0) ? 1 : 0);
+            for (int k = 0; k < 2000; k++)
+            {
+                if (!one.queue.slice().contains(QueueFixture.token(k)))
+                    continue;
+                fixture.rows.directories(decorated(k), Set.of(other.dataDirectory));
+                fixture.table.enqueueRefresh(decorated(k), 0);
+                count++;
+            }
+        }
+        fixture.pool.start();
+        await().atMost(1, TimeUnit.MINUTES)
+               .until(() -> fixture.shards.stream().allMatch(one -> one.queue.pending() == 0));
+        assertThat(fixture.rows.reads()).isEqualTo(count);
+    }
+
+    /** With two indexer threads, so that one in a directory is all that it may have. */
+    private void openTwoDirectories() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 2, 1L << 30, NO_TARGET, 2);
+        fixture.addShard("data1", ShardRole.SERVING, 10);
+        fixture.addShard("data2", ShardRole.SERVING, 10);
+        fixture.open();
+    }
+
     /**
      * A stalled directory takes one read at a time, a probe; a read that fails there does not end the stall, and the
      * directory is not forgotten for it, although it has no shard: the next read is the next probe, from the next tick

@@ -606,7 +606,11 @@ public final class IndexerPool implements IoListener
             if (directory.stalled ? others > 0 || directory.probeFailed
                                   : !path.equals(ownDirectory) && known > 1 && threads > 1
                                     && directory.threads >= threads - 1)
+            {
+                // after a probe that failed the next tick resumes the reads, not the thread that leaves
+                directory.hasRefusedRead |= !directory.probeFailed;
                 return false;
+            }
         }
         for (Path path : dataDirectories)
         {
@@ -680,8 +684,8 @@ public final class IndexerPool implements IoListener
     }
 
     /**
-     * @return a counter that changes when a base read refused before may start: a stall has ended, or a read has
-     * left a stalled directory or one at the limit of its threads
+     * @return a counter that changes when a base read refused before may start: a stall has ended, or a thread has
+     * left a stalled directory or one at the limit of its threads, whether it read there or applied a batch
      */
     long readResumes()
     {
@@ -1303,6 +1307,12 @@ public final class IndexerPool implements IoListener
         busy--;
         Directory directory = claim.directory;
         directory.threads--;
+        if (directory.hasRefusedRead)
+        {
+            directory.hasRefusedRead = false;
+            readResumes.incrementAndGet();
+            notifyAll();
+        }
         // a batch applied there ends the stall at once; a call that failed does not
         if (directory.sawProgress() && unstalled(directory))
             notifyAll();
@@ -1363,6 +1373,8 @@ public final class IndexerPool implements IoListener
         boolean stalled;
         /** Whether a base read that probed it while it was stalled failed: the next one waits for the next tick. */
         boolean probeFailed;
+        /** Whether a base read was refused for the threads in it since one of them left after a batch. */
+        boolean hasRefusedRead;
         /** The open shards in it. */
         int shards;
         /** The threads that took a part of one of its shards. */
