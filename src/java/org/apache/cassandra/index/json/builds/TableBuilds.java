@@ -42,6 +42,7 @@ import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Directories;
+import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.db.filter.ColumnFilter;
@@ -52,6 +53,8 @@ import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.dht.AbstractBounds;
+import org.apache.cassandra.dht.Bounds;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.document.DocumentSettings;
@@ -96,7 +99,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * such an sstable has once it left the table is read from the table instead, see {@link ScannedSSTables}.
  * <p>
  * A scan whose shard is under pressure takes no row for as long as that lasts. When others wait meanwhile it ends, and
- * the next build reads its sstables again.
+ * the next build goes on from the row that the shard did not take.
  * <p>
  * A build ends when its rows, and the base rows read again for them, are visible to the readers of the shards and, when
  * it is recorded for the next start of the node, in a durable commit of each shard. One that fails is tried again
@@ -130,11 +133,72 @@ public final class TableBuilds implements AutoCloseable
         /** The shards that lack the rows, null for all. */
         @Nullable
         final Set<ShardQueue> shards;
+        final Part part;
 
-        Added(Refs<SSTableReader> references, @Nullable Set<ShardQueue> shards)
+        Added(Refs<SSTableReader> references, @Nullable Set<ShardQueue> shards, Part part)
         {
             this.references = references;
             this.shards = shards;
+            this.part = part;
+        }
+    }
+
+    /** What is left to read of the sstables. */
+    private static final class Part
+    {
+        /** The first key to read, null for all. */
+        @Nullable
+        final DecoratedKey from;
+        /** The beginning of the build that read the rows before that key, null when there is none. */
+        @Nullable
+        final BuildRecords.Begin begun;
+        /** Whether the sstables count for the bytes that are referenced at most, whichever shards still lack them. */
+        final boolean isLimited;
+
+        Part(@Nullable DecoratedKey from, @Nullable BuildRecords.Begin begun, boolean isLimited)
+        {
+            this.from = from;
+            this.begun = begun;
+            this.isLimited = isLimited;
+        }
+
+        static Part all(boolean isLimited)
+        {
+            return new Part(null, null, isLimited);
+        }
+
+        /** @return what holds this and the other, for one sstable asked for twice */
+        Part and(Part other)
+        {
+            boolean isAnyLimited = isLimited || other.isLimited;
+            if (from == null || other.from == null)
+                return all(isAnyLimited);
+            return new Part(from.compareTo(other.from) <= 0 ? from : other.from,
+                            begun.sequence <= other.begun.sequence ? begun : other.begun,
+                            isAnyLimited);
+        }
+
+        /** @return what is left once the rows before the key are read by a build that began then */
+        Part after(DecoratedKey key, BuildRecords.Begin begin)
+        {
+            return new Part(from == null || from.compareTo(key) < 0 ? key : from, from == null ? begin : begun,
+                            isLimited);
+        }
+
+        /** @return the scanner of the rows of the sstable that are left in the slice */
+        ISSTableScanner scanner(SSTableReader sstable, Range<Token> slice)
+        {
+            if (from == null)
+                return sstable.getScanner(slice);
+            List<AbstractBounds<PartitionPosition>> left = new ArrayList<>();
+            for (Range<Token> range : Range.normalize(List.of(slice)))
+            {
+                Range<PartitionPosition> rows = Range.makeRowRange(range);
+                if (!rows.right.isMinimum() && rows.right.compareTo(from) < 0)
+                    continue;
+                left.add(rows.left.compareTo(from) < 0 ? new Bounds<>(from, rows.right) : rows);
+            }
+            return sstable.getScanner(left.iterator());
         }
     }
 
@@ -156,8 +220,8 @@ public final class TableBuilds implements AutoCloseable
     private static final long STOP_POLL_MILLIS = 100;
 
     /**
-     * How long a scan of some sstables waits for its shard to take one row while other builds wait for it: it ends
-     * then, and the next build of the table reads them again.
+     * How long a scan of some sstables waits for its shard to take one row while others wait for it: it ends then, and
+     * the next build of the table goes on from that row.
      */
     private static final long MAX_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30);
 
@@ -407,7 +471,7 @@ public final class TableBuilds implements AutoCloseable
             return;
         Refs<SSTableReader> references = Refs.tryRef(sstables);
         if (references != null)
-            added.add(new Added(references, null));
+            added.add(new Added(references, null, Part.all(maxReferencedBytes != Long.MAX_VALUE)));
         if (references == null || referencedBytes() > maxReferencedBytes)
         {
             releaseAdded();
@@ -429,7 +493,7 @@ public final class TableBuilds implements AutoCloseable
             references.close();
             return;
         }
-        added.add(new Added(references, shards));
+        added.add(new Added(references, shards, Part.all(false)));
         startNext();
     }
 
@@ -439,26 +503,52 @@ public final class TableBuilds implements AutoCloseable
         maxWaitNanos = unit.toNanos(time);
     }
 
-    /** @return whether a build waits for the end of the one that runs, or for its threads */
-    private boolean doOthersWait()
+    /**
+     * @return whether another build, or a scan of this one whose shard would take its rows, waits for the end of a scan
+     */
+    private boolean doOthersWait(Build build)
     {
         synchronized (this)
         {
-            if (whole || !slices.isEmpty() || !added.isEmpty())
+            if (whole || !slices.isEmpty())
+                return true;
+            for (Added sstables : added)
+            {
+                if (sstables.shards == null || takeBuilds(sstables.shards))
+                    return true;
+            }
+        }
+        // before the tasks of the pool: a scan that starts in between makes them fewer, never more
+        Set<ShardQueue> own = build.notStarted();
+        return takeBuilds(own) || executor().getPendingTaskCount() > own.size();
+    }
+
+    private static boolean takeBuilds(Set<ShardQueue> shards)
+    {
+        for (ShardQueue shard : shards)
+        {
+            if (shard.takesBuild())
                 return true;
         }
-        return executor().getPendingTaskCount() > 0;
+        return false;
     }
 
     /**
-     * The next build reads the sstables again for the shard, unless this one was ended meanwhile.
+     * The next build goes on with the sstables for the shard, unless this one was ended meanwhile. When too much is
+     * referenced then, the whole table is built instead, as for the sstables that have just come.
      */
-    private synchronized void giveBack(Build build, ShardQueue shard, Collection<SSTableReader> sstables)
+    private synchronized void giveBack(Build build, ShardQueue shard, Map<SSTableReader, Part> left)
     {
         if (build.cancelled || build.stopped)
             return;
-        added.add(new Added(Refs.ref(sstables), Set.of(shard)));
         awaited |= build.awaited;
+        for (Map.Entry<SSTableReader, Part> sstable : left.entrySet())
+            added.add(new Added(Refs.ref(List.of(sstable.getKey())), Set.of(shard), sstable.getValue()));
+        if (referencedBytes() > maxReferencedBytes())
+        {
+            releaseAdded();
+            whole = true;
+        }
     }
 
     /** @return whether a build of the whole table runs, is asked for or waits to be tried again */
@@ -499,17 +589,21 @@ public final class TableBuilds implements AutoCloseable
     /**
      * Guarded by this.
      *
-     * @return the bytes of the sstables to build for every shard: the others are kept however large they are
+     * @return the bytes of the sstables received that wait to be built: the others are kept however large they are
      */
     private long referencedBytes()
     {
         long bytes = 0;
+        Set<SSTableReader> counted = new HashSet<>();
         for (Added sstables : added)
         {
-            if (sstables.shards != null)
+            if (sstables.shards != null && !sstables.part.isLimited)
                 continue;
             for (SSTableReader sstable : sstables.references)
-                bytes += sstable.onDiskLength();
+            {
+                if (counted.add(sstable))
+                    bytes += sstable.onDiskLength();
+            }
         }
         return bytes;
     }
@@ -650,8 +744,9 @@ public final class TableBuilds implements AutoCloseable
                 if (build.whole)
                     built = build.asked;
                 failuresInARow = 0;
-                logger.info("Built the JSON index of {}: {} rows of {} in {} ms", table.metadata(), build.rows,
-                            build.source, TimeUnit.NANOSECONDS.toMillis(nanoTime() - build.started));
+                if (!build.gaveWay)
+                    logger.info("Built the JSON index of {}: {} rows of {} in {} ms", table.metadata(), build.rows,
+                                build.source, TimeUnit.NANOSECONDS.toMillis(nanoTime() - build.started));
             }
             startNext();
         }
@@ -769,6 +864,10 @@ public final class TableBuilds implements AutoCloseable
         private final String source;
         /** Whether a scan was stopped, or its shard takes no entry any more. */
         private volatile boolean stopped;
+        /** Whether a scan ended for others before its last row. */
+        private volatile boolean gaveWay;
+        /** Those whose scan waits for a thread. Guarded by this. */
+        private final Set<ShardQueue> notStarted = new HashSet<>();
         /** Guarded by this. */
         @Nullable
         private Throwable failure;
@@ -831,11 +930,6 @@ public final class TableBuilds implements AutoCloseable
             for (ShardQueue shard : shards)
                 settings.add(shard.settings());
             logger.info("Building the JSON index of {}, {} shards, from {}", table.metadata(), shards.size(), source);
-            synchronized (this)
-            {
-                scans = shards.size();
-                allScans = scans;
-            }
             try
             {
                 for (Rebuild rebuild : rebuilds)
@@ -852,7 +946,17 @@ public final class TableBuilds implements AutoCloseable
                 ended(this);
                 return;
             }
-            if (cancelled)
+            synchronized (this)
+            {
+                for (ShardQueue shard : shards)
+                {
+                    if (reads(shard))
+                        notStarted.add(shard);
+                }
+                scans = notStarted.size();
+                allScans = scans;
+            }
+            if (cancelled || allScans == 0)
             {
                 // the threads may take no task any more
                 ended(this);
@@ -861,9 +965,16 @@ public final class TableBuilds implements AutoCloseable
             for (int i = 0; i < shards.size(); i++)
             {
                 ShardQueue shard = shards.get(i);
+                if (!reads(shard))
+                    continue;
                 DocumentSettings atStart = settings.get(i);
                 executor().execute(() -> scan(shard, atStart));
             }
+        }
+
+        private synchronized Set<ShardQueue> notStarted()
+        {
+            return new HashSet<>(notStarted);
         }
 
         private synchronized int percent()
@@ -895,6 +1006,10 @@ public final class TableBuilds implements AutoCloseable
 
         private void scan(ShardQueue shard, DocumentSettings settings)
         {
+            synchronized (this)
+            {
+                notStarted.remove(shard);
+            }
             try
             {
                 if (!cancelled && !stopped)
@@ -920,17 +1035,17 @@ public final class TableBuilds implements AutoCloseable
             long truncates = shard.startedTruncates();
             // before them too: a compaction that ends later is seen as one that ran
             Set<SSTableReader> compacting = table.getTracker().getCompacting();
-            Set<SSTableReader> sstables = new HashSet<>();
+            Map<SSTableReader, Part> sstables = new HashMap<>();
             for (Added some : added)
             {
-                if (some.shards == null || some.shards.contains(shard))
-                    sstables.addAll(some.references);
+                if (some.shards != null && !some.shards.contains(shard))
+                    continue;
+                for (SSTableReader sstable : some.references)
+                    sstables.merge(sstable, some.part, Part::and);
             }
             if (!isWhole(shard))
             {
-                // the build is of the slices of others
-                if (!sstables.isEmpty())
-                    scanShard(shard, settings, sstables, Set.of(), compacting, truncates);
+                scanShard(shard, settings, sstables, Set.of(), compacting, truncates);
                 return;
             }
             // an sstable that is compacted meanwhile stays on disk until the end of the scan
@@ -939,9 +1054,28 @@ public final class TableBuilds implements AutoCloseable
                      table.selectAndReference(View.select(SSTableSet.CANONICAL,
                                                           sstable -> slice.intersects(sstable.getBounds()))))
             {
-                sstables.addAll(live.sstables);
-                scanShard(shard, settings, sstables, new HashSet<>(live.sstables), compacting, truncates);
+                // and after them: one that started in between may not have seen what a flush brought since
+                Set<SSTableReader> compactingSince = new HashSet<>(compacting);
+                compactingSince.addAll(table.getTracker().getCompacting());
+                for (SSTableReader sstable : live.sstables)
+                    sstables.put(sstable, Part.all(false));
+                // the shard may have been emptied since a scan of some of the others gave way
+                sstables.replaceAll((sstable, part) -> Part.all(false));
+                scanShard(shard, settings, sstables, new HashSet<>(live.sstables), compactingSince, truncates);
             }
+        }
+
+        /** @return whether the build reads something for the shard */
+        private boolean reads(ShardQueue shard)
+        {
+            if (isWhole(shard))
+                return true;
+            for (Added sstables : added)
+            {
+                if (sstables.shards == null || sstables.shards.contains(shard))
+                    return true;
+            }
+            return false;
         }
 
         /** @return whether every row of the slice of the shard is read */
@@ -980,7 +1114,7 @@ public final class TableBuilds implements AutoCloseable
                     for (SSTableReader sstable : sstables.references)
                         pending.releaseIfHolds(sstable);
                 }
-                added.add(new Added(pending, null));
+                added.add(new Added(pending, null, Part.all(false)));
             }
         }
 
@@ -997,7 +1131,7 @@ public final class TableBuilds implements AutoCloseable
 
         private void scanShard(ShardQueue shard,
                                DocumentSettings settings,
-                               Collection<SSTableReader> sstables,
+                               Map<SSTableReader, Part> sstables,
                                Set<SSTableReader> settled,
                                Set<SSTableReader> compacting,
                                long truncates)
@@ -1007,14 +1141,14 @@ public final class TableBuilds implements AutoCloseable
             try (ScannerList opened = new ScannerList(scanners))
             {
                 long bytes = 0;
-                for (SSTableReader sstable : sstables)
+                for (Map.Entry<SSTableReader, Part> sstable : sstables.entrySet())
                 {
-                    ISSTableScanner scanner = sstable.getScanner(shard.slice());
+                    ISSTableScanner scanner = sstable.getValue().scanner(sstable.getKey(), shard.slice());
                     scanners.add(scanner);
                     bytes += scanner.getLengthInBytes();
                 }
-                ScannedSSTables scanned = new ScannedSSTables(table, queues, new ArrayList<>(sstables), settled,
-                                                              compacting);
+                ScannedSSTables scanned = new ScannedSSTables(table, queues, new ArrayList<>(sstables.keySet()),
+                                                              settled, compacting);
                 Scan scan = new Scan(shard, settings, sstables, scanned, scanners, bytes, truncates);
                 synchronized (this)
                 {
@@ -1024,10 +1158,12 @@ public final class TableBuilds implements AutoCloseable
                 {
                     if (!scan.run() && !cancelled)
                     {
-                        if (scan.hasGivenUp)
+                        if (scan.refused != null)
                         {
                             logger.info("The build of {} ends for now, as the shard is under pressure and others wait",
                                         shard);
+                            gaveWay = true;
+                            sstables.replaceAll((sstable, part) -> part.after(scan.refused, begun));
                             giveBack(this, shard, sstables);
                             return;
                         }
@@ -1045,7 +1181,7 @@ public final class TableBuilds implements AutoCloseable
             private final ShardQueue shard;
             /** Those of the documents of the shard before the build started. */
             private final DocumentSettings settings;
-            private final Collection<SSTableReader> sstables;
+            private final Map<SSTableReader, Part> sstables;
             private final ScannedSSTables scanned;
             /** Of the sstables, in their order. */
             private final List<ISSTableScanner> scanners;
@@ -1053,14 +1189,15 @@ public final class TableBuilds implements AutoCloseable
             private final long truncates;
             /** The bytes on disk of a byte read. */
             private final double compressionRatio;
-            /** Whether the scan ended for the builds that wait. */
-            private boolean hasGivenUp;
+            /** The key of the row that the shard did not take for so long that the scan ended for others, or null. */
+            @Nullable
+            private DecoratedKey refused;
             /** The bytes read that the rate limiter has counted. */
             private long throttledBytes;
 
             Scan(ShardQueue shard,
                  DocumentSettings settings,
-                 Collection<SSTableReader> sstables,
+                 Map<SSTableReader, Part> sstables,
                  ScannedSSTables scanned,
                  List<ISSTableScanner> scanners,
                  long totalBytes,
@@ -1092,7 +1229,8 @@ public final class TableBuilds implements AutoCloseable
              */
             private boolean stopsWaiting(long sinceNanos)
             {
-                return ends() || !isWhole(shard) && nanoTime() - sinceNanos > maxWaitNanos && doOthersWait();
+                return ends() || !isWhole(shard) && nanoTime() - sinceNanos > maxWaitNanos
+                       && doOthersWait(Build.this);
             }
 
             /**
@@ -1114,11 +1252,19 @@ public final class TableBuilds implements AutoCloseable
                     return true;
                 if (!flushes.commit(shard, this::ends) || shard.startedTruncates() != truncates)
                     return false;
-                Set<SSTableId> read = new HashSet<>();
-                for (SSTableReader sstable : sstables)
-                    read.add(sstable.descriptor.id);
+                // what the shard lost of an sstable once its first part was read stays recorded
+                Map<BuildRecords.Begin, Set<SSTableId>> read = new HashMap<>();
+                if (isWhole(shard))
+                    read.put(begun, new HashSet<>());
+                for (Map.Entry<SSTableReader, Part> sstable : sstables.entrySet())
+                {
+                    BuildRecords.Begin first = sstable.getValue().begun;
+                    read.computeIfAbsent(first == null ? begun : first, b -> new HashSet<>())
+                        .add(sstable.getKey().descriptor.id);
+                }
                 // after the commit: a crash in between only costs building the rows again
-                records.built(shard.slice(), isWhole(shard), read, begun);
+                for (Map.Entry<BuildRecords.Begin, Set<SSTableId>> ids : read.entrySet())
+                    records.built(shard.slice(), isWhole(shard), ids.getValue(), ids.getKey());
                 return true;
             }
 
@@ -1190,8 +1336,9 @@ public final class TableBuilds implements AutoCloseable
                         if (!queues.enqueueBuild(shard, entry, () -> scanned.mayDiffer(entry), truncates,
                                                  () -> stopsWaiting(since)))
                         {
-                            hasGivenUp = !ends() && !shard.hasFailed() && !shard.isClosed()
-                                         && shard.startedTruncates() == truncates;
+                            if (!ends() && !shard.hasFailed() && !shard.isClosed()
+                                && shard.startedTruncates() == truncates)
+                                refused = entry.key();
                             return false;
                         }
                         rows.increment();
