@@ -71,6 +71,12 @@ public final class DocumentBuilder
         this.encoder = new TypedValueEncoder(settings.maxExactBytes);
     }
 
+    /** @return what it makes the documents with */
+    public DocumentSettings settings()
+    {
+        return settings;
+    }
+
     /**
      * @param key the serialized key, which is copied; its position is not changed
      */
@@ -127,6 +133,7 @@ public final class DocumentBuilder
         if (mustRecheck)
             values.add(FieldValue.mark(Fields.RECHECK));
         addIdFields(key, values);
+        values.addAll(settings.analyzedMarks);
         if (collector.document == null)
         {
             for (SortPath path : settings.sortPaths)

@@ -32,7 +32,6 @@ import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.EscapedPaths;
 import org.apache.cassandra.index.json.model.IndexedPaths;
-import org.apache.cassandra.index.json.model.PathPattern;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.query.IdFormat;
 import org.apache.cassandra.index.json.query.IdType;
@@ -62,6 +61,8 @@ public final class DocumentSettings
     /** What the path indexes add to a document. */
     final PathIndexer pathIndexer;
     private final int maxAnalyzedTokens;
+    /** Of every document of a valid text: its place in {@link Fields#ANALYZED} for each of {@link #textIndexes}. */
+    final List<FieldValue> analyzedMarks;
     /** Of a document without a vector: a value for each of {@link #vectorIndexes}, in the same order. */
     final List<FieldValue> noVectors;
 
@@ -82,6 +83,10 @@ public final class DocumentSettings
         maxAnalyzedTokens = builder.maxAnalyzedTokens;
         pathIndexer = textIndexes.all().isEmpty() ? PathIndexer.NONE
                                                   : new TextIndexer(textIndexes.all(), maxAnalyzedTokens);
+        List<FieldValue> marks = new ArrayList<>(textIndexes.all().size());
+        for (TextIndex index : textIndexes.all())
+            marks.add(FieldValue.ofBytes(Fields.ANALYZED, analyzedMark(index.nonce())));
+        analyzedMarks = List.copyOf(marks);
         List<FieldValue> values = new ArrayList<>(vectorIndexes.size());
         for (String nonce : vectorIndexes)
             values.add(PathIndexValues.noVector(nonce));
@@ -117,8 +122,8 @@ public final class DocumentSettings
     /**
      * @param earlier other settings of the same index
      * @return the documents that may lack what a path index that both settings have adds to them, which were made
-     * before the index was added; those without the sort key of a path or, for an index with an analyzer, those without
-     * a token whose row can have a text. Null when the settings have no path index and no sort path in common
+     * before the index was added: those without the sort key of a path, or without the mark of an index with an
+     * analyzer. Null when the settings have no path index and no sort path in common
      */
     @Nullable
     public QueryDescription documentsWithoutPathFields(DocumentSettings earlier)
@@ -143,35 +148,16 @@ public final class DocumentSettings
         for (TextIndex index : textIndexes.all())
         {
             if (earlierIndexes.contains(index.nonce()))
-                lacking.add(documentsWithoutTokens(index));
+                lacking.add(QueryDescription.andNot(QueryDescription.marked(Fields.DOCUMENT),
+                                                    QueryDescription.term(Fields.ANALYZED,
+                                                                          analyzedMark(index.nonce()))));
         }
         return lacking.isEmpty() ? null : lacking.size() == 1 ? lacking.get(0) : QueryDescription.or(lacking);
     }
 
-    /**
-     * Most documents without a token have no value at the paths, which their fields tell. The others are few, as those
-     * with a number there, and nothing tells them from one made without the index.
-     */
-    private QueryDescription documentsWithoutTokens(TextIndex index)
+    private static Bytes analyzedMark(String nonce)
     {
-        QueryDescription analyzed =
-            QueryDescription.or(List.of(QueryDescription.termRange(Fields.text(index.nonce()),
-                                                                   null, false, null, false),
-                                        QueryDescription.term(Fields.CUTS, analysisCut(index.nonce()))));
-        List<Bytes> paths = new ArrayList<>(index.paths().size());
-        for (PathPattern path : index.paths())
-        {
-            List<String> names = path.segments().subList(0, path.namesBeforeWildcard());
-            // nothing of the document tells whether it has a value below a path that is not indexed itself
-            if (names.isEmpty() || indexedPaths.find(names).isEmpty())
-                return QueryDescription.andNot(QueryDescription.marked(Fields.DOCUMENT), analyzed);
-            paths.add(Bytes.wrap(Encodings.pathTerm(EscapedPaths.join(names))));
-        }
-        // a document that was cut may not have its paths
-        QueryDescription withValue =
-            QueryDescription.or(List.of(QueryDescription.terms(Fields.EXISTS, paths),
-                                        QueryDescription.termRange(Fields.CUTS, null, false, null, false)));
-        return QueryDescription.andNot(withValue, analyzed);
+        return Bytes.wrap(Encodings.nonceTerm(nonce));
     }
 
     /** @return the mark of a document of which the index with this nonce has not all the tokens */

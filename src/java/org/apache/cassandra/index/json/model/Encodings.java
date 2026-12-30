@@ -175,10 +175,16 @@ public final class Encodings
      */
     public static byte[] analysisCutTerm(String nonce)
     {
+        return withHash(ANALYSIS_CUT, nonceTerm(nonce));
+    }
+
+    /** The term of an index, given by its nonce. */
+    public static byte[] nonceTerm(String nonce)
+    {
         byte[] bytes = BaseEncoding.base16().lowerCase().decode(nonce);
         if (bytes.length != HASH_LENGTH)
             throw new IllegalArgumentException("A nonce has 32 hexadecimal digits, but this one has " + nonce.length());
-        return withHash(ANALYSIS_CUT, bytes);
+        return bytes;
     }
 
     /**

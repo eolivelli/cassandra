@@ -195,15 +195,6 @@ public final class PathPattern
         return wildcards.get(position);
     }
 
-    /**
-     * @return the segments before the first wildcard, all of them without one
-     */
-    public int namesBeforeWildcard()
-    {
-        int wildcard = wildcards.indexOf(Boolean.TRUE);
-        return wildcard < 0 ? size() : wildcard;
-    }
-
     public boolean hasWildcard()
     {
         return escaped == null;

@@ -54,6 +54,9 @@ public final class Fields
     /** What is not indexed. */
     public static final FieldDescription CUTS = terms("_trunc");
 
+    /** The indexes with an analyzer that looked for text in the document, whether they found any or not. */
+    public static final FieldDescription ANALYZED = terms("_analyzed");
+
     /** The paths that are present. */
     public static final FieldDescription EXISTS = terms("_exists");
 

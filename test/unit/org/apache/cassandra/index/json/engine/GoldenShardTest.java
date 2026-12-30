@@ -39,6 +39,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Stream;
 
+import com.google.common.io.BaseEncoding;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -179,6 +180,7 @@ public class GoldenShardTest
     private static final FieldDescription MANY = FieldDescription.of("d:many", FieldType.DOUBLE);
     private static final FieldDescription MANY_INTEGERS = FieldDescription.of("n:many", FieldType.INT);
     private static final FieldDescription CATCH_ALL_POINTS = FieldDescription.of("_anyn", FieldType.BYTES_POINT);
+    private static final FieldDescription ANALYZED = FieldDescription.of("_analyzed", FieldType.TERMS);
     private static final FieldDescription TEXT = FieldDescription.of("x:" + ANALYZER, FieldType.TEXT);
     private static final FieldDescription TEXT_BY_PATH = FieldDescription.of("xp:" + ANALYZER,
                                                                              FieldType.TEXT_WITHOUT_NORMS);
@@ -275,8 +277,8 @@ public class GoldenShardTest
         }
         assertThat(names).containsAll(List.of("_pk", "_token", "_ver", "_ldt", "_pb", "_epoch", "_vord:", "_vvh:",
                                               "_dead", "_doc", "_recheck", "_reindex", "_late", "_exists", "_null",
-                                              "_trunc", "_any", "_anyn", "s:", "d:", "l:", "t:", "b:", "c:", "h:",
-                                              "n:", "o:", "an:", "at:", "as:", "x:", "xp:"));
+                                              "_trunc", "_analyzed", "_any", "_anyn", "s:", "d:", "l:", "t:", "b:",
+                                              "c:", "h:", "n:", "o:", "an:", "at:", "as:", "x:", "xp:"));
     }
 
     private static void assertReadBack(StoredDocument stored, FieldValue value) throws IOException
@@ -735,8 +737,10 @@ public class GoldenShardTest
             System.arraycopy(token, 0, byPath, 2, token.length);
             tokensByPath.add(new TextToken(Bytes.wrap(byPath), 1));
         }
+        Bytes nonce = Bytes.wrap(BaseEncoding.base16().lowerCase().decode(ANALYZER));
         return DocumentDescription.document(key("long text", 5),
                                             List.of(FieldValue.mark(DOCUMENT),
+                                                    FieldValue.ofBytes(ANALYZED, nonce),
                                                     FieldValue.ofTokens(TEXT, tokens),
                                                     FieldValue.ofTokens(TEXT_BY_PATH, tokensByPath)));
     }

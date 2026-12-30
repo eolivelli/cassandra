@@ -91,13 +91,4 @@ public class PathPatternTest
         assertThat(PathPattern.parse(path).visitStrings(root, string -> false)).isEqualTo(strings.isEmpty());
         return strings;
     }
-
-    @Test
-    public void testNamesBeforeAWildcard()
-    {
-        assertThat(PathPattern.parse("a.b").namesBeforeWildcard()).isEqualTo(2);
-        assertThat(PathPattern.parse("a.*.b").namesBeforeWildcard()).isEqualTo(1);
-        assertThat(PathPattern.parse("*").namesBeforeWildcard()).isZero();
-        assertThat(PathPattern.parse("a.&*").namesBeforeWildcard()).isEqualTo(2);
-    }
 }

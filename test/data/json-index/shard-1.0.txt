@@ -5,7 +5,7 @@ deletes 18 soft 4 generations 2 -1 -1
 file _S0.fdm header Lucene90FieldsIndexMeta 1 suffix  bytes 142 sha256 05e53cdcf91954926e2b7ac87e776abd004622811b275add51eed3760bb7945e
 file _S0.fdt header Lucene90StoredFieldsFastData 1 suffix  bytes 65 sha256 376454255d8bba81af2e066a13012a321e0db486310940e7a8f769ea69972510
 file _S0.fdx header Lucene90FieldsIndexIdx 0 suffix  bytes 48 sha256 6e5fda9c4b486099a30b71921d6baad6e4e2f0b64113fdda2280291a88e0bf2d
-file _S0.fnm header Lucene94FieldInfos 0 suffix  bytes 23396 sha256 84df3c54b598b1e83fd86d89f675c2b9d138591fa24550ebc92f7881ab50aeee
+file _S0.fnm header Lucene94FieldInfos 0 suffix  bytes 23495 sha256 dd45f473acfe1110cd57c08ec258d49710ea3e29a3e973786f5e581a74b6a47b
 file _S0.kdd header Lucene90PointsFormatData 0 suffix  bytes 17776 sha256 f482293f5739994df6a99fc75f104bb39f5100f43a2124138536aab7510da2d7
 file _S0.kdi header Lucene90PointsFormatIndex 0 suffix  bytes 213 sha256 1b9f75e26ce738af177cd951bec69361858c758875571e0ee00bba5683dd010b
 file _S0.kdm header Lucene90PointsFormatMeta 0 suffix  bytes 3742 sha256 80ec74b6e5a4de324a61a84f5f3713773049a892b94961906f5c09d53a6540f7
@@ -23,9 +23,9 @@ file _S0_Lucene90_0.doc header Lucene90PostingsWriterDoc 0 suffix Lucene90_0 byt
 file _S0_Lucene90_0.dvd header Lucene90DocValuesData 0 suffix Lucene90_0 bytes 12268 sha256 5cfd33e5c85d85472bbcdec3fcc0171e45dd27f8c2cdda0d408714d48cffff27
 file _S0_Lucene90_0.dvm header Lucene90DocValuesMetadata 0 suffix Lucene90_0 bytes 24139 sha256 a645e13e100ada7ec977f03165ed1e0ca56649e92f9da422156c60af2effa9f9
 file _S0_Lucene90_0.pos header Lucene90PostingsWriterPos 0 suffix Lucene90_0 bytes 281 sha256 8dfc438c0c9ffcee82deeb9374a279c9b056850679571640f8b27aeb3a7adf47
-file _S0_Lucene90_0.tim header BlockTreeTermsDict 0 suffix Lucene90_0 bytes 9139 sha256 458f971fbf5c3e39a6bea023d2ca3b151dc2fcaadef291800a598c6fc1d45bcc
-file _S0_Lucene90_0.tip header BlockTreeTermsIndex 0 suffix Lucene90_0 bytes 216 sha256 85959a8b075655aedd2ac81d15bd5c5c18b38842a7908b32c55a54b3644cd50f
-file _S0_Lucene90_0.tmd header BlockTreeTermsMeta 0 suffix Lucene90_0 bytes 4311 sha256 329e71b53f506625406ab39fda0d7bb2fbef024a332190bba72a9c10347c8b77
+file _S0_Lucene90_0.tim header BlockTreeTermsDict 0 suffix Lucene90_0 bytes 9166 sha256 8e0eee0df46602aa2bffd310b9b62741dcd5dfa090c17dc600b9d7bc769035a3
+file _S0_Lucene90_0.tip header BlockTreeTermsIndex 0 suffix Lucene90_0 bytes 217 sha256 f0c43149342573b3eef42e0ca86284790bf1aa503d5b598f18c399c213f8a262
+file _S0_Lucene90_0.tmd header BlockTreeTermsMeta 0 suffix Lucene90_0 bytes 4374 sha256 6b3e586714f0b532ad69e425f2f175a450437d7d21b1e05cb961d03334a3feec
 file _S0_Lucene90_1.dvd header Lucene90DocValuesData 0 suffix Lucene90_1 bytes 9414 sha256 97cc49c69456bb70f8c488943351a88d62cbeeaf35e1c4e47192b9194b01b402
 file _S0_Lucene90_1.dvm header Lucene90DocValuesMetadata 0 suffix Lucene90_1 bytes 207 sha256 7bd007649d94742869fbefedae2386abebdf20181915a1b0f744ae27ab85739f
 field _token number 0 index NONE docvalues NUMERIC norms false omitnorms false termvectors false points 1/1/8 vectors 0 softdeletes false attributes {PerFieldDocValuesFormat.format=Lucene90, PerFieldDocValuesFormat.suffix=0}
@@ -206,6 +206,7 @@ field d:filler number 174 index NONE docvalues SORTED_NUMERIC norms false omitno
 field o:202122232425262728292a2b2c2d2e2f:filler number 175 index DOCS docvalues SORTED norms false omitnorms true termvectors false points 0/0/0 vectors 0 softdeletes false attributes {PerFieldDocValuesFormat.format=Lucene90, PerFieldDocValuesFormat.suffix=0, PerFieldPostingsFormat.format=Lucene90, PerFieldPostingsFormat.suffix=0}
 field d:many number 176 index NONE docvalues SORTED_NUMERIC norms false omitnorms false termvectors false points 1/1/8 vectors 0 softdeletes false attributes {PerFieldDocValuesFormat.format=Lucene90, PerFieldDocValuesFormat.suffix=0}
 field n:many number 177 index NONE docvalues SORTED_NUMERIC norms false omitnorms false termvectors false points 1/1/4 vectors 0 softdeletes false attributes {PerFieldDocValuesFormat.format=Lucene90, PerFieldDocValuesFormat.suffix=0}
+field _analyzed number 178 index DOCS docvalues NONE norms false omitnorms true termvectors false points 0/0/0 vectors 0 softdeletes false attributes {PerFieldPostingsFormat.format=Lucene90, PerFieldPostingsFormat.suffix=0}
 document 0 live true
 _token numeric -109999
 _token point 7ffffffffffe5251
@@ -6543,6 +6544,7 @@ x:000102030405060708090a0b0c0d0e0f term 646f67 freq 50 @3 @7 @11 @15 @19 @23 @27
 x:000102030405060708090a0b0c0d0e0f norm 67
 xp:000102030405060708090a0b0c0d0e0f term 0000636174 freq 150 @0 @1 @2 @4 @5 @6 @8 @9 @10 @12 @13 @14 @16 @17 @18 @20 @21 @22 @24 @25 @26 @28 @29 @30 @32 @33 @34 @36 @37 @38 @40 @41 @42 @44 @45 @46 @48 @49 @50 @52 @53 @54 @56 @57 @58 @60 @61 @62 @64 @65 @66 @68 @69 @70 @72 @73 @74 @76 @77 @78 @80 @81 @82 @84 @85 @86 @88 @89 @90 @92 @93 @94 @96 @97 @98 @100 @101 @102 @104 @105 @106 @108 @109 @110 @112 @113 @114 @116 @117 @118 @120 @121 @122 @124 @125 @126 @128 @129 @130 @132 @133 @134 @136 @137 @138 @140 @141 @142 @144 @145 @146 @148 @149 @150 @152 @153 @154 @156 @157 @158 @160 @161 @162 @164 @165 @166 @168 @169 @170 @172 @173 @174 @176 @177 @178 @180 @181 @182 @184 @185 @186 @188 @189 @190 @192 @193 @194 @196 @197 @198
 xp:000102030405060708090a0b0c0d0e0f term 0001646f67 freq 50 @3 @7 @11 @15 @19 @23 @27 @31 @35 @39 @43 @47 @51 @55 @59 @63 @67 @71 @75 @79 @83 @87 @91 @95 @99 @103 @107 @111 @115 @119 @123 @127 @131 @135 @139 @143 @147 @151 @155 @159 @163 @167 @171 @175 @179 @183 @187 @191 @195 @199
+_analyzed term 000102030405060708090a0b0c0d0e0f
 document 182 live true
 _token numeric 1001
 _token point 80000000000003e9
