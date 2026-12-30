@@ -1827,6 +1827,14 @@ transparent_data_encryption_options:
   ## Default: half of queue_space divided by 4MiB, at most 32.
   # max_indexed_tables: 32
   # max_path_indexes_per_table: 32
+  ## The names, in any case, that index_analyzer and query_analyzer can have in a CREATE INDEX that this node
+  ## coordinates: built-in analyzers, then the tokenizers, filters and charFilters of a definition in JSON. Indexes that
+  ## exist do not need them. More names can be added: with one that the index does not support the node does not start,
+  ## and the error lists all of them.
+  # allowed_analyzers: standard, simple, whitespace, stop, lowercase, keyword, english
+  # allowed_tokenizers: standard, whitespace, keyword
+  # allowed_token_filters: lowercase, stop, porterstem, asciifolding
+  # allowed_char_filters: ""
   ## Default: half of the cores, at least 2 and at most 32.
   # indexer_threads: 4
   ## Default: the larger of twice the data directories and a quarter of the cores, at most 16.

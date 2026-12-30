@@ -139,6 +139,10 @@ public class JsonIndexTest extends CQLTester
         saved.max_indexed_tables = settings.max_indexed_tables;
         saved.max_path_indexes_per_table = settings.max_path_indexes_per_table;
         saved.queue_space = settings.queue_space;
+        saved.allowed_analyzers = settings.allowed_analyzers;
+        saved.allowed_tokenizers = settings.allowed_tokenizers;
+        saved.allowed_token_filters = settings.allowed_token_filters;
+        saved.allowed_char_filters = settings.allowed_char_filters;
         saved.gossip_status_max_bytes = settings.gossip_status_max_bytes;
         settings.allow_create = true;
     }
@@ -153,6 +157,10 @@ public class JsonIndexTest extends CQLTester
         settings.max_indexed_tables = saved.max_indexed_tables;
         settings.max_path_indexes_per_table = saved.max_path_indexes_per_table;
         settings.queue_space = saved.queue_space;
+        settings.allowed_analyzers = saved.allowed_analyzers;
+        settings.allowed_tokenizers = saved.allowed_tokenizers;
+        settings.allowed_token_filters = saved.allowed_token_filters;
+        settings.allowed_char_filters = saved.allowed_char_filters;
         settings.gossip_status_max_bytes = saved.gossip_status_max_bytes;
         ClientWarn.instance.resetWarnings();
     }
@@ -1109,6 +1117,74 @@ public class JsonIndexTest extends CQLTester
         assertThat(warnings(String.format(CREATE, "j"))).isEmpty();
         assertThat(warnings(String.format(CREATE, "other_words") +
                             " WITH OPTIONS = {'path': 'a', 'index_analyzer': 'standard'}")).isEmpty();
+    }
+
+    /** The settings of the coordinator are asked for a new index only. */
+    @Test
+    public void testNamesOfAnalyzersThatAreNotAllowed() throws Throwable
+    {
+        createDocumentTable();
+        createDocumentIndex("i", "");
+        // of the documentation of the Data API
+        String chain = "{\"tokenizer\": {\"name\": \"standard\", \"args\": {}}, \"filters\": [" +
+                       "{\"name\": \"lowercase\"}, {\"name\": \"stop\"}, {\"name\": \"porterStem\"}, " +
+                       "{\"name\": \"asciiFolding\"}], \"charFilters\": []}";
+        String[] allowed = { "standard", "Simple", "WHITESPACE", "stop", "lowercase", "keyword", "english", chain,
+                             chain.replace("porterStem", "porterstem").replace("asciiFolding", "ASCIIFOLDING"),
+                             "{\"tokenizer\": {\"name\": \"Whitespace\"}}",
+                             "{\"tokenizer\": {\"name\": \"keyword\"}}" };
+        for (int i = 0; i < allowed.length; i++)
+            createDocumentIndex("allowed" + i, analyzers("p" + i, allowed[i], null));
+
+        String kStem = chain.replace("porterStem", "kStem");
+        String withCharFilter = chain.replace("[]", "[{\"name\": \"cjkWidth\"}]");
+        assertNotAllowed(analyzers("a", "French", null),
+                         "The analyzer 'French' of the option index_analyzer is not allowed: " +
+                         "json_index.allowed_analyzers on the coordinator of the statement has english, keyword, " +
+                         "lowercase, simple, standard, stop, whitespace");
+        assertNotAllowed(analyzers("a", chain.replace("standard", "nGram"), null),
+                         "The tokenizer 'nGram' of the option index_analyzer is not allowed: " +
+                         "json_index.allowed_tokenizers on the coordinator of the statement has keyword, standard, " +
+                         "whitespace");
+        assertNotAllowed(analyzers("a", "standard", kStem),
+                         "The token filter 'kStem' of the option query_analyzer is not allowed: " +
+                         "json_index.allowed_token_filters on the coordinator of the statement has asciifolding, " +
+                         "lowercase, porterstem, stop");
+        assertNotAllowed(analyzers("a", withCharFilter, null),
+                         "The char filter 'cjkWidth' of the option index_analyzer is not allowed: " +
+                         "json_index.allowed_char_filters on the coordinator of the statement has no name");
+
+        settings().allowed_analyzers = "french";
+        settings().allowed_tokenizers = "ngram";
+        settings().allowed_token_filters = "lowercase, stop, KSTEM, asciifolding";
+        settings().allowed_char_filters = "CJKWidth";
+        createDocumentIndex("french", analyzers("a", "French", withCharFilter.replace("standard", "nGram")
+                                                                             .replace("porterStem", "kStem")));
+        assertNotAllowed(analyzers("b", "standard", null), "The analyzer 'standard' of the option");
+        // a chain without a tokenizer has this one
+        assertNotAllowed(analyzers("b", "{\"filters\": [{\"name\": \"lowercase\"}]}", null),
+                         "The tokenizer 'keyword' of the option index_analyzer is not allowed");
+        // the same index as one that exists is searched before
+        execute(String.format(CREATE.replace("INDEX", "INDEX IF NOT EXISTS"), "allowed0") +
+                analyzers("p0", "standard", null));
+
+        execute("INSERT INTO %s (k, doc) VALUES (1, '{\"p7\": \"The Running shoes\"}')");
+        for (int i = 0; i < allowed.length; i++)
+            awaitStatus("allowed" + i, Index.Status.BUILD_SUCCEEDED);
+        assertRows(execute("SELECT k FROM %s WHERE expr(i, '{\"filter\": {\"p7\": {\"$match\": \"run SHOE\"}}, " +
+                           "\"refresh\": \"wait_for\"}')"), row(1));
+    }
+
+    private static String analyzers(String path, String index, String query)
+    {
+        return " WITH OPTIONS = {'path': '" + path + "', 'index_analyzer': '" + index + '\'' +
+               (query == null ? "" : ", 'query_analyzer': '" + query + '\'') + '}';
+    }
+
+    private void assertNotAllowed(String with, String message)
+    {
+        assertThatThrownBy(() -> execute(String.format(CREATE, "refused") + with))
+        .isInstanceOf(InvalidRequestException.class).hasMessageStartingWith(message);
     }
 
     @Test

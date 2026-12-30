@@ -153,6 +153,19 @@ public class JsonIndexSettingsTest
     }
 
     @Test
+    public void testNamesOfAnalyzers()
+    {
+        assertRefused("allowed_token_filters", "stop, hunspellStem",
+                      "json_index.allowed_token_filters has the name 'hunspellStem'");
+        settings.set("allowed_token_filters", "stop, nGram");
+        assertSetting("allowed_token_filters", "stop, nGram", Origin.RUNTIME);
+        settings.set("allowed_analyzers", "");
+        assertSetting("allowed_analyzers", "", Origin.RUNTIME);
+        settings.reset("allowed_analyzers");
+        assertThat(config.json_index.allowed_analyzers).startsWith("standard, ");
+    }
+
+    @Test
     public void testAChangeIsCheckedAgainstTheOtherSettings()
     {
         assertRefused("refresh_interval_ms", "6000",

@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.index.json.engine.AnalyzerKind;
 import org.yaml.snakeyaml.introspector.Property;
 
 /**
@@ -73,6 +74,16 @@ public class JsonIndexOptions
     @Nullable
     public volatile Integer max_indexed_tables;
     public volatile int max_path_indexes_per_table = 32;
+
+    /**
+     * The names that the analyzers of a new index can have, with commas between them, in any case: built-in analyzers,
+     * then the parts of a chain. Each is one of {@link AnalyzerKind#supported}, or the node does not start. Read by the
+     * coordinator of {@code CREATE INDEX} only: an index keeps an analyzer whose name leaves the list.
+     */
+    public volatile String allowed_analyzers = "standard, simple, whitespace, stop, lowercase, keyword, english";
+    public volatile String allowed_tokenizers = "standard, whitespace, keyword";
+    public volatile String allowed_token_filters = "lowercase, stop, porterstem, asciifolding";
+    public volatile String allowed_char_filters = "";
 
     /** Default: half of the cores, at least 2 and at most 32. */
     @Nullable
@@ -540,6 +551,10 @@ public class JsonIndexOptions
         checkRange("max_shards_per_node", max_shards_per_node, 0, Integer.MAX_VALUE);
         checkRange("max_indexed_tables", max_indexed_tables, 0, Integer.MAX_VALUE);
         checkRange("max_path_indexes_per_table", max_path_indexes_per_table, 0, Integer.MAX_VALUE);
+        checkNames(AnalyzerKind.ANALYZER, allowed_analyzers);
+        checkNames(AnalyzerKind.TOKENIZER, allowed_tokenizers);
+        checkNames(AnalyzerKind.TOKEN_FILTER, allowed_token_filters);
+        checkNames(AnalyzerKind.CHAR_FILTER, allowed_char_filters);
         checkRange("indexer_threads", indexer_threads, 1, Integer.MAX_VALUE);
         checkRange("commit_threads", commit_threads, 1, Integer.MAX_VALUE);
         checkPositive("queue_space", queue_space);
@@ -690,6 +705,17 @@ public class JsonIndexOptions
     private static DataStorageSpec.LongBytesBound bytes(long bytes)
     {
         return new DataStorageSpec.LongBytesBound(bytes);
+    }
+
+    private static void checkNames(AnalyzerKind kind, String list)
+    {
+        for (String name : AnalyzerKind.names(list))
+        {
+            if (!kind.supported().contains(name))
+                throw new ConfigurationException(String.format("json_index.%s has the name '%s', but a JSON index " +
+                                                               "supports only %s", kind.setting(), name,
+                                                               String.join(", ", kind.supported())), false);
+        }
     }
 
     private static void checkPercent(String name, int value)

@@ -398,6 +398,29 @@ public class LuceneTextAnalyzerTest
         assertRefused("Thai", "The analyzer 'Thai' is not one that a JSON index supports");
     }
 
+    /** What the settings of the node are compared with. */
+    @Test
+    public void testNamesOfADefinition()
+    {
+        assertThat(LuceneTextAnalyzer.names(" English ")).isEqualTo(Map.of(AnalyzerKind.ANALYZER, List.of("English")));
+        assertThat(LuceneTextAnalyzer.names(chain("'tokenizer':{'name':'Standard'}," +
+                                                  "'filters':[{'name':'porterstem'},{'name':'stop'}]," +
+                                                  "'charFilters':[{'name':'cjkWidth'}]")))
+        .isEqualTo(Map.of(AnalyzerKind.TOKENIZER, List.of("Standard"),
+                          AnalyzerKind.TOKEN_FILTER, List.of("porterstem", "stop"),
+                          AnalyzerKind.CHAR_FILTER, List.of("cjkWidth")));
+        assertThat(LuceneTextAnalyzer.names(chain("'filters':[{'name':'lowercase'}]")))
+        .containsEntry(AnalyzerKind.TOKENIZER, List.of("keyword"));
+
+        assertThat(AnalyzerKind.names(" a,, B ,")).containsExactly("a", "B");
+        assertThat(AnalyzerKind.names("a, B").contains("b")).isTrue();
+        assertThat(AnalyzerKind.names("")).isEmpty();
+        // every one that is supported makes an analyzer
+        for (String name : AnalyzerKind.ANALYZER.supported())
+            LuceneTextAnalyzer.forIndex(name);
+        assertThat(AnalyzerKind.ANALYZER.supported()).contains("standard", "cjk").doesNotContain("thai");
+    }
+
     private static void assertNotSupported(String kind, Set<String> available, Set<String> supported,
                                            Function<String, String> definition)
     {

@@ -21,9 +21,12 @@ import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import javax.annotation.Nullable;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -44,6 +47,7 @@ import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.Tokenizer;
 import org.apache.lucene.analysis.TokenizerFactory;
 import org.apache.lucene.analysis.core.FlattenGraphFilterFactory;
+import org.apache.lucene.analysis.core.KeywordTokenizerFactory;
 import org.apache.lucene.analysis.miscellaneous.WordDelimiterFilterFactory;
 import org.apache.lucene.analysis.miscellaneous.WordDelimiterGraphFilterFactory;
 import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
@@ -114,7 +118,7 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
             charFilters.add(make(name, args, CharFilterFactory::forName));
         }
         LuceneClassNameAndArgs first = definition.getTokenizer();
-        String tokenizerName = first == null ? "keyword" : name(first, "tokenizer");
+        String tokenizerName = tokenizerName(definition);
         Map<String, String> tokenizerArgs = AnalyzerParts.tokenizer(tokenizerName,
                                                                     first == null ? Map.of() : first.getArgs(), bounds);
         tokenizer = make(tokenizerName, tokenizerArgs, TokenizerFactory::forName);
@@ -206,19 +210,75 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         return false;
     }
 
+    /**
+     * @return the names of the built-in analyzers that an index can have
+     */
+    static Set<String> builtInNames()
+    {
+        Set<String> names = new TreeSet<>();
+        for (BuiltInAnalyzers analyzer : BuiltInAnalyzers.values())
+        {
+            if (analyzer != REFUSED)
+                names.add(analyzer.name().toLowerCase(Locale.ROOT));
+        }
+        return names;
+    }
+
+    /**
+     * @param definition one that {@link #forIndex} or {@link #forQueries} accepts
+     * @return the names in it, as it writes them, by kind. A chain without a tokenizer has {@code keyword}
+     */
+    public static Map<AnalyzerKind, List<String>> names(String definition)
+    {
+        if (builtIn(definition) != null)
+            return Map.of(AnalyzerKind.ANALYZER, List.of(definition.trim()));
+
+        LuceneCustomAnalyzerConfig chain = chain(definition);
+        List<String> filters = new ArrayList<>();
+        for (LuceneClassNameAndArgs filter : chain.getFilters())
+            filters.add(filter.getName());
+        List<String> charFilters = new ArrayList<>();
+        for (LuceneClassNameAndArgs charFilter : chain.getCharFilters())
+            charFilters.add(charFilter.getName());
+        Map<AnalyzerKind, List<String>> names = new EnumMap<>(AnalyzerKind.class);
+        names.put(AnalyzerKind.TOKENIZER, List.of(tokenizerName(chain)));
+        names.put(AnalyzerKind.TOKEN_FILTER, filters);
+        names.put(AnalyzerKind.CHAR_FILTER, charFilters);
+        return names;
+    }
+
+    private static String tokenizerName(LuceneCustomAnalyzerConfig chain)
+    {
+        LuceneClassNameAndArgs tokenizer = chain.getTokenizer();
+        return tokenizer == null ? KeywordTokenizerFactory.NAME : name(tokenizer, "tokenizer");
+    }
+
     private static LuceneTextAnalyzer of(String definition)
+    {
+        BuiltInAnalyzers analyzer = builtIn(definition);
+        if (analyzer == REFUSED)
+            throw new InvalidRequestException("The analyzer '" + definition + "' is not one that a JSON index " +
+                                              "supports: its tokens depend on the JVM");
+        return analyzer == null ? new LuceneTextAnalyzer(chain(definition)) : new LuceneTextAnalyzer(analyzer);
+    }
+
+    /**
+     * @return the built-in analyzer with this name, null for none
+     */
+    @Nullable
+    private static BuiltInAnalyzers builtIn(String definition)
     {
         String name = definition.trim().toUpperCase(Locale.ROOT);
         for (BuiltInAnalyzers analyzer : BuiltInAnalyzers.values())
         {
-            if (!analyzer.name().equals(name))
-                continue;
-            if (analyzer == REFUSED)
-                throw new InvalidRequestException("The analyzer '" + definition + "' is not one that a JSON index " +
-                                                  "supports: its tokens depend on the JVM");
-            return new LuceneTextAnalyzer(analyzer);
+            if (analyzer.name().equals(name))
+                return analyzer;
         }
+        return null;
+    }
 
+    private static LuceneCustomAnalyzerConfig chain(String definition)
+    {
         LuceneCustomAnalyzerConfig config;
         try
         {
@@ -232,7 +292,7 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         if (config == null || (config.getTokenizer() == null && config.getFilters().isEmpty()
                                && config.getCharFilters().isEmpty()))
             throw new InvalidRequestException("An analyzer needs a tokenizer, a filter or a charFilter");
-        return new LuceneTextAnalyzer(config);
+        return config;
     }
 
     private static String name(@Nullable LuceneClassNameAndArgs part, String kind)

@@ -39,6 +39,7 @@ import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Filters with {@code $match} on a cluster, from the build of the index of a table with rows on.
@@ -47,6 +48,8 @@ public class JsonTextSearchTest extends TestBaseImpl
 {
     private static final String TABLE = KEYSPACE + ".docs";
     private static final int ROWS = 240;
+    /** The node whose settings do not allow the analyzer of the indexes. */
+    private static final int NARROW = 3;
     private static final String[] COLORS = { "Red", "GREEN", "blue" };
     private static final String[] THINGS = { "shoes", "hats", "shirts", "boots" };
 
@@ -65,6 +68,12 @@ public class JsonTextSearchTest extends TestBaseImpl
             this.comments = comments;
             this.price = price;
         }
+    }
+
+    private static Map<String, Object> settings(int node)
+    {
+        return node == NARROW ? Map.of("allow_create", true, "allowed_analyzers", "keyword")
+                              : Map.of("allow_create", true);
     }
 
     private void write(Cluster cluster, int key, int seed)
@@ -168,7 +177,7 @@ public class JsonTextSearchTest extends TestBaseImpl
                  init(Cluster.build(3)
                              .withConfig(config -> config.with(NETWORK, GOSSIP)
                                                          .set("storage_compatibility_mode", "NONE")
-                                                         .set("json_index", Map.of("allow_create", true)))
+                                                         .set("json_index", settings(config.num())))
                              .start()))
         {
             cluster.schemaChange("CREATE TABLE " + TABLE + " (k int PRIMARY KEY, doc text)");
@@ -181,6 +190,13 @@ public class JsonTextSearchTest extends TestBaseImpl
             String create = "CREATE CUSTOM INDEX %s ON " + TABLE + " (doc) USING 'JsonIndex' WITH OPTIONS = {%s}";
             cluster.schemaChange(String.format(create, "docs_index", "'sort_paths': 'price'"));
             awaitQueryable(cluster, "docs_index");
+            assertThatThrownBy(() -> cluster.coordinator(NARROW)
+                                            .execute(String.format(create, "lexical", "'path': '$lexical', " +
+                                                                                      "'index_analyzer': 'standard'"),
+                                                     QUORUM))
+            .hasMessageContaining("The analyzer 'standard' of the option index_analyzer is not allowed: " +
+                                  "json_index.allowed_analyzers on the coordinator");
+            // the coordinator decides: that node builds the indexes too, and opens them when it restarts
             cluster.schemaChange(String.format(create, "words", "'path': 'title, comments.*.text', " +
                                                                 "'index_analyzer': 'standard'"));
             cluster.schemaChange(String.format(create, "lexical", "'path': '$lexical', 'index_analyzer': 'standard'"));

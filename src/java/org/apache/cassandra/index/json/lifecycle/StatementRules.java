@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.lifecycle;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
@@ -33,6 +34,8 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.index.json.document.DocumentSettings;
+import org.apache.cassandra.index.json.engine.AnalyzerKind;
+import org.apache.cassandra.index.json.engine.LuceneTextAnalyzer;
 import org.apache.cassandra.index.json.query.TextIndex;
 import org.apache.cassandra.index.json.space.ParseBounds;
 import org.apache.cassandra.locator.InetAddressAndPort;
@@ -94,6 +97,7 @@ public final class StatementRules
         String feature = options.laterFeature();
         if (feature != null)
             throw new InvalidRequestException("This release of the JSON index does not support " + feature);
+        checkAnalyzers(index, settings);
 
         if (keyspace.views.forTable(table.id).iterator().hasNext())
             throw new InvalidRequestException("A JSON index needs a table without materialized views");
@@ -192,6 +196,41 @@ public final class StatementRules
         if (CassandraRelevantProperties.CUSTOM_INDEX_BUILD_DECIDER.getString() != null)
             throw new InvalidRequestException("A JSON index cannot be created with a custom index build decider (" +
                                               CassandraRelevantProperties.CUSTOM_INDEX_BUILD_DECIDER.getKey() + ')');
+    }
+
+    /**
+     * Checks that the settings of this node allow the names in the analyzers of a new index. Nothing looks at them for
+     * an index that exists.
+     */
+    private static void checkAnalyzers(IndexMetadata index, JsonIndexOptions settings)
+    {
+        for (String option : new String[]{ IndexOptions.INDEX_ANALYZER, IndexOptions.QUERY_ANALYZER })
+        {
+            String definition = index.options.get(option);
+            if (definition == null)
+                continue;
+            Map<AnalyzerKind, List<String>> names = LuceneTextAnalyzer.names(definition);
+            checkAnalyzerNames(option, names, AnalyzerKind.ANALYZER, settings.allowed_analyzers);
+            checkAnalyzerNames(option, names, AnalyzerKind.TOKENIZER, settings.allowed_tokenizers);
+            checkAnalyzerNames(option, names, AnalyzerKind.TOKEN_FILTER, settings.allowed_token_filters);
+            checkAnalyzerNames(option, names, AnalyzerKind.CHAR_FILTER, settings.allowed_char_filters);
+        }
+    }
+
+    private static void checkAnalyzerNames(String option,
+                                           Map<AnalyzerKind, List<String>> names,
+                                           AnalyzerKind kind,
+                                           String setting)
+    {
+        Set<String> allowed = AnalyzerKind.names(setting);
+        for (String name : names.getOrDefault(kind, List.of()))
+        {
+            if (!allowed.contains(name))
+                throw new InvalidRequestException("The " + kind.description() + " '" + name + "' of the option " +
+                                                  option + " is not allowed: json_index." + kind.setting() +
+                                                  " on the coordinator of the statement has " +
+                                                  (allowed.isEmpty() ? "no name" : String.join(", ", allowed)));
+        }
     }
 
     /**

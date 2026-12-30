@@ -154,6 +154,8 @@ public class JsonIndexOptionsTest
                     assertThat(actual).as(name).isNull();
                 else if (text.equals("true") || text.equals("false"))
                     assertThat(actual).as(name).isEqualTo(Boolean.valueOf(text));
+                else if (actual instanceof String)
+                    assertThat(actual).as(name).isEqualTo(text.equals("no name") ? "" : text);
                 else
                     assertThat(toLong(actual)).as(name).isEqualTo(described == null ? parse(name, text) : described.values[i]);
             }
@@ -397,6 +399,38 @@ public class JsonIndexOptionsTest
         assertInvalid("max_filter_objects", 1001, "json_index.max_filter_objects must be between 1 and 1000, but was 1001");
         assertInvalid("gossip_status_max_bytes", 32768,
                       "json_index.gossip_status_max_bytes must be between 0 and 32767, but was 32768");
+    }
+
+    /** The settings only choose among the names that the index supports. */
+    @Test
+    public void namesOfAnalyzersThatAreNotSupportedAreRejected()
+    {
+        assertInvalidName("allowed_analyzers", "standard, thai", "thai", "english, estonian");
+        assertInvalidName("allowed_tokenizers", "classic", "classic",
+                          "edgeNGram, keyword, letter, nGram, standard, uax29UrlEmail, whitespace");
+        assertInvalidName("allowed_token_filters", "lowercase, stop words, stop", "stop words", "stop, ");
+        assertInvalidName("allowed_token_filters", "synonymGraph", "synonymGraph", "stop, ");
+        assertInvalidName("allowed_char_filters", "htmlStrip", "htmlStrip", "cjkWidth, persian");
+
+        started(Map.of("allowed_analyzers", "", "allowed_tokenizers", " EDGENGRAM ,, letter,",
+                       "allowed_token_filters", "PorterStem,shingle", "allowed_char_filters", "cjkwidth")).validate();
+    }
+
+    private static void assertInvalidName(String setting, String list, String name, String supported)
+    {
+        assertThatThrownBy(() -> started(Map.of(setting, list)).validate())
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessageStartingWith("json_index." + setting + " has the name '" + name + "', but a JSON index supports " +
+                                "only ")
+        .hasMessageContaining(supported);
+    }
+
+    private static JsonIndexOptions started(Map<String, Object> section)
+    {
+        Config config = YamlConfigurationLoader.fromMap(Map.of("json_index", section), Config.class);
+        config.data_file_directories = new String[1];
+        config.json_index.applyDefaults(config, 4 * GIB, 8);
+        return config.json_index;
     }
 
     @Test
