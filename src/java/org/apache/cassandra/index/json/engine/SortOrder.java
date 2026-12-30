@@ -69,21 +69,36 @@ public final class SortOrder implements Comparator<SortPosition>
         }
     }
 
+    private static final SortOrder BY_SCORE = new SortOrder(List.of());
+
     private final List<Field> fields;
 
     private SortOrder(List<Field> fields)
     {
-        Preconditions.checkArgument(!fields.isEmpty(), "A sort needs a field");
         this.fields = Collections.unmodifiableList(new ArrayList<>(fields));
     }
 
     public static SortOrder of(List<Field> fields)
     {
+        Preconditions.checkArgument(!fields.isEmpty(), "A sort needs a field");
         return new SortOrder(fields);
     }
 
     /**
-     * @return at least one, the first compared first
+     * @return the order of the positions with a {@link SortPosition#ofScore score}, the highest first
+     */
+    public static SortOrder byScore()
+    {
+        return BY_SCORE;
+    }
+
+    public boolean isByScore()
+    {
+        return fields.isEmpty();
+    }
+
+    /**
+     * @return the first compared first; none for the order by score, which no field has
      */
     public List<Field> fields()
     {
@@ -95,14 +110,21 @@ public final class SortOrder implements Comparator<SortPosition>
      */
     void check(SortPosition position)
     {
-        Preconditions.checkArgument(position.sortKeys().size() == fields.size(),
-                                    "A position with %s sort keys in an order by %s fields",
-                                    position.sortKeys().size(), fields.size());
+        int expected = isByScore() ? 1 : fields.size();
+        Preconditions.checkArgument(position.sortKeys().size() == expected,
+                                    "A position with %s sort keys in an order by %s",
+                                    position.sortKeys().size(), expected);
     }
 
     @Override
     public int compare(SortPosition one, SortPosition other)
     {
+        if (isByScore())
+        {
+            int order = other.sortKeys().get(0).compareTo(one.sortKeys().get(0));
+            if (order != 0)
+                return order;
+        }
         for (int i = 0; i < fields.size(); i++)
         {
             int order = one.sortKeys().get(i).compareTo(other.sortKeys().get(i));
@@ -116,6 +138,6 @@ public final class SortOrder implements Comparator<SortPosition>
     @Override
     public String toString()
     {
-        return fields.toString();
+        return isByScore() ? "score" : fields.toString();
     }
 }

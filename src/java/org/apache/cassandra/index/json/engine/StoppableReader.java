@@ -20,6 +20,8 @@ import java.io.IOException;
 import java.util.function.BooleanSupplier;
 
 import org.apache.lucene.index.FilterLeafReader;
+import org.apache.lucene.index.Impacts;
+import org.apache.lucene.index.ImpactsEnum;
 import org.apache.lucene.index.LeafReader;
 import org.apache.lucene.index.PointValues;
 import org.apache.lucene.index.PostingsEnum;
@@ -153,6 +155,100 @@ final class StoppableReader extends FilterLeafReader
         {
             PostingsEnum reused = reuse instanceof StoppablePostings ? ((StoppablePostings) reuse).wrapped() : reuse;
             return new StoppablePostings(in.postings(reused, flags), stopped);
+        }
+
+        @Override
+        public ImpactsEnum impacts(int flags) throws IOException
+        {
+            return new StoppableImpacts(in.impacts(flags), stopped);
+        }
+    }
+
+    private static final class StoppableImpacts extends ImpactsEnum
+    {
+        private final ImpactsEnum in;
+        private final BooleanSupplier stopped;
+        private int calls;
+
+        private StoppableImpacts(ImpactsEnum in, BooleanSupplier stopped)
+        {
+            this.in = in;
+            this.stopped = stopped;
+        }
+
+        private void count()
+        {
+            if ((++calls & DOCUMENTS_BETWEEN_CHECKS_MASK) == 0)
+                check(stopped);
+        }
+
+        @Override
+        public int docID()
+        {
+            return in.docID();
+        }
+
+        @Override
+        public int nextDoc() throws IOException
+        {
+            count();
+            return in.nextDoc();
+        }
+
+        @Override
+        public int advance(int target) throws IOException
+        {
+            count();
+            return in.advance(target);
+        }
+
+        @Override
+        public long cost()
+        {
+            return in.cost();
+        }
+
+        @Override
+        public void advanceShallow(int target) throws IOException
+        {
+            count();
+            in.advanceShallow(target);
+        }
+
+        @Override
+        public Impacts getImpacts() throws IOException
+        {
+            return in.getImpacts();
+        }
+
+        @Override
+        public int freq() throws IOException
+        {
+            return in.freq();
+        }
+
+        @Override
+        public int nextPosition() throws IOException
+        {
+            return in.nextPosition();
+        }
+
+        @Override
+        public int startOffset() throws IOException
+        {
+            return in.startOffset();
+        }
+
+        @Override
+        public int endOffset() throws IOException
+        {
+            return in.endOffset();
+        }
+
+        @Override
+        public BytesRef getPayload() throws IOException
+        {
+            return in.getPayload();
         }
     }
 

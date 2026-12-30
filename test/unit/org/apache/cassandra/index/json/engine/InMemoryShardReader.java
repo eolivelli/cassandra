@@ -105,6 +105,19 @@ class InMemoryShardReader implements ShardReader
     }
 
     @Override
+    public void addStatistics(TextStatistics statistics, BooleanSupplier stopped)
+    {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public long findBest(QueryDescription query, TextStatistics statistics, TokenIntervals intervals, BestEntries best,
+                         BooleanSupplier stopped)
+    {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
     public long documents()
     {
         checkOpen();

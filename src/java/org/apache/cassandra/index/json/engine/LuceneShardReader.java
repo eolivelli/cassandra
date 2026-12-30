@@ -238,6 +238,30 @@ final class LuceneShardReader implements ShardReader
                                                  new LuceneSort(best, sortable, memory)));
     }
 
+    @Override
+    public void addStatistics(TextStatistics statistics, BooleanSupplier stopped) throws IOException
+    {
+        checkOpen();
+        try
+        {
+            for (LeafReaderContext leaf : reader.leaves())
+                LuceneTextSearch.addStatistics(new StoppableReader(leaf.reader(), stopped), statistics);
+        }
+        catch (IOException e)
+        {
+            throw failure(e);
+        }
+    }
+
+    @Override
+    public long findBest(QueryDescription query, TextStatistics statistics, TokenIntervals intervals, BestEntries best,
+                         BooleanSupplier stopped) throws IOException
+    {
+        return read(query, stopped,
+                    memory -> LuceneSearch.visit(this, query, intervals, memory,
+                                                 new LuceneTextSearch(best, statistics)));
+    }
+
     private interface Read
     {
         long run(LuceneSearch.Memory memory) throws IOException;

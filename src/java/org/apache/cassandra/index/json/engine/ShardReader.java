@@ -97,6 +97,27 @@ public interface ShardReader extends AutoCloseable
                   BooleanSupplier stopped) throws IOException;
 
     /**
+     * Adds what the segments of the view say of the tokens of a text. The work is a look-up for each token and segment.
+     *
+     * @param stopped as {@link SearchRequest#stopped}
+     * @throws OperationStoppedException when {@code stopped} answers true
+     */
+    void addStatistics(TextStatistics statistics, BooleanSupplier stopped) throws IOException;
+
+    /**
+     * Finds the entries of a search by score: adds to {@code best} those of the documents that match, have a token of
+     * the text, and are among its best ones by the BM25 score of the text. The documents that cannot be among them are
+     * passed over without a score where the segment tells so. As
+     * {@link #findBest(QueryDescription, QueryDescription, TokenIntervals, BestEntries, BooleanSupplier)} otherwise,
+     * but it keeps no entry beside those of {@code best}, in the order {@link SortOrder#byScore}.
+     *
+     * @param statistics with the text, of all the shards whose scores are compared
+     * @return how many documents were examined
+     */
+    long findBest(QueryDescription query, TextStatistics statistics, TokenIntervals intervals, BestEntries best,
+                  BooleanSupplier stopped) throws IOException;
+
+    /**
      * Estimates the cost of a query: how many documents of the whole view its lead clause gives. It runs no search and
      * does not look at the token intervals or at the other clauses. The documents of the view are those of its
      * segments, removed ones that still take space included.

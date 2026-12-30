@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.engine;
 import java.util.List;
 
 import com.google.common.base.Preconditions;
+import com.google.common.primitives.Ints;
 
 /**
  * A place in a {@link SortOrder}: that of a document, or one from which a search continues, where there may be no
@@ -59,6 +60,25 @@ public final class SortPosition
     {
         // the key of a document is never empty
         return new SortPosition(sortKeys, token, BEFORE_EVERY_KEY);
+    }
+
+    /**
+     * @param score at least 0
+     * @return the position of a document in the order {@link SortOrder#byScore}
+     */
+    public static SortPosition ofScore(float score, long token, Bytes key)
+    {
+        Preconditions.checkArgument(score >= 0 && score < Float.POSITIVE_INFINITY, "The score %s", score);
+        // the bytes of two such numbers have their order
+        return new SortPosition(List.of(Bytes.wrap(Ints.toByteArray(Float.floatToIntBits(score)))), token, key);
+    }
+
+    /**
+     * @return the score of a position in the order {@link SortOrder#byScore}
+     */
+    public float score()
+    {
+        return Float.intBitsToFloat(Ints.fromByteArray(sortKeys.get(0).array()));
     }
 
     public List<Bytes> sortKeys()
