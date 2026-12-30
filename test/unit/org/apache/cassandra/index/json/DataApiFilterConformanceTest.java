@@ -119,6 +119,15 @@ public class DataApiFilterConformanceTest extends CQLTester
         /** The options of the index: every case is asked with each of them. */
         String[] options = { "", " WITH OPTIONS = {'max_paths': '0'}" };
 
+        /** Of a path index, or null. */
+        String lexicalIndex;
+
+        Cases lexical(String options)
+        {
+            lexicalIndex = options;
+            return this;
+        }
+
         Cases options(String... options)
         {
             this.options = options;
@@ -186,6 +195,9 @@ public class DataApiFilterConformanceTest extends CQLTester
             for (String options : this.options)
             {
                 createTableAndIndex("text", options);
+                if (lexicalIndex != null)
+                    awaitBuilt(createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex' WITH OPTIONS = " +
+                                                lexicalIndex));
                 for (String[] document : documents)
                     execute("INSERT INTO %s (k, doc) VALUES (?, ?)", document[0], document[1]);
                 refresh();
@@ -281,9 +293,14 @@ public class DataApiFilterConformanceTest extends CQLTester
     {
         createTable("CREATE TABLE %s (k " + keyType + " PRIMARY KEY, doc text)");
         indexName = createIndexAsync("CREATE CUSTOM INDEX ON %s (doc) USING 'JsonIndex'" + options);
+        awaitBuilt(indexName);
+    }
+
+    private static void awaitBuilt(String index)
+    {
         Awaitility.await().atMost(1, TimeUnit.MINUTES)
                   .until(() -> IndexStatusManager.instance.getIndexStatus(FBUtilities.getBroadcastAddressAndPort(),
-                                                                          KEYSPACE, indexName)
+                                                                          KEYSPACE, index)
                                == Index.Status.BUILD_SUCCEEDED);
     }
 
@@ -1120,9 +1137,38 @@ public class DataApiFilterConformanceTest extends CQLTester
                    .refused("{'$vectorize': 'red shoes'}", "Only $exists is accepted on this path")
                    .refused("{'$lexical': 'red shoes'}", "Only $exists is accepted on this path")
                    .different("only $match is accepted on $lexical", "{'$lexical': {'$exists': true}}", "lexical")
-                   .gap("text search is not implemented", "{'$lexical': {'$match': 'shoes'}}", "lexical")
-                   .gap("text search is not implemented", "{'$lexical': {'$match': 'shoes'}, 'a': 1}", "lexical")
+                   // a collection without lexical search
+                   .refused("{'$lexical': {'$match': 'shoes'}}", "No path index with an analyzer has this path")
                    .run();
+    }
+
+    /** With the analyzer that the Data API gives to a collection by default, and one of its definitions in JSON. */
+    @Test
+    public void testLexicalSearch() throws Throwable
+    {
+        String json = "{\"tokenizer\": {\"name\": \"standard\"}, \"filters\": [{\"name\": \"lowercase\"}, " +
+                      "{\"name\": \"stop\"}, {\"name\": \"porterstem\"}, {\"name\": \"asciifolding\"}]}";
+        for (String analyzer : new String[]{ "standard", json })
+        {
+            boolean isStemmed = analyzer.equals(json);
+            String[] shoe = isStemmed ? new String[]{ "red", "upper" } : new String[]{ "upper" };
+            new Cases().lexical("{'path': '$lexical', 'index_analyzer': '" + analyzer + "'}")
+                       .doc("red", "{'$lexical': 'red shoes', 'a': 1}")
+                       .doc("blue", "{'$lexical': 'Blue hats and boots', 'a': 1}")
+                       .doc("upper", "{'$lexical': 'RED, SHOE!', 'a': 2}")
+                       .doc("null", "{'$lexical': null, 'a': 1}")
+                       .doc("other", "{'text': 'red shoes', 'a': 1}")
+                       .same("{'$lexical': {'$match': 'shoe'}}", shoe)
+                       .same("{'$lexical': {'$match': 'Red'}}", "red", "upper")
+                       .same("{'$lexical': {'$match': 'shoes red'}, 'a': 1}", "red")
+                       .same("{'$or': [{'$lexical': {'$match': 'hats'}}, {'a': 2}]}", "blue", "upper")
+                       .same("{'$lexical': {'$match': 'red hats'}}")
+                       .same("{'$not': {'$lexical': {'$match': 'red'}}}", "blue", "null", "other")
+                       .refused("{'$lexical': 'red shoes'}", "Only $exists is accepted on this path")
+                       .refused("{'$lexical': {'$match': 5}}", "Not a string with the words to search")
+                       .refused("{'text': {'$match': 'red'}}", "No path index with an analyzer has this path")
+                       .run();
+        }
     }
 
     @Test
