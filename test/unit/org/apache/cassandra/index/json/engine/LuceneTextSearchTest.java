@@ -392,12 +392,45 @@ public class LuceneTextSearchTest extends LuceneSearchTester
     /**
      * A search ends soon after it is told to, whatever it reads.
      */
+    /** A shard that fails after some of its segments adds nothing. */
+    @Test
+    public void testStatisticsOfAWholeShard() throws Exception
+    {
+        engines.add(create(lucene, "shard"));
+        for (int i = 0; i < 3; i++)
+        {
+            write(0, ShardEngineTester.key(i, "k" + i), new Written(List.of("a", "b"), "k"));
+            engines.get(0).refresh();
+        }
+        try (ShardReader reader = engines.get(0).acquireReader())
+        {
+            RankedText text = new RankedText(TEXT, List.of(word(1, "a"), word(1, "b")));
+            AtomicInteger asked = new AtomicInteger();
+            reader.addStatistics(new TextStatistics(text), () -> asked.incrementAndGet() < 0);
+            int checks = asked.get();
+            assertThat(checks).isGreaterThanOrEqualTo(3);
+            for (int last = 1; last <= checks; last++)
+            {
+                TextStatistics statistics = new TextStatistics(text);
+                int stopAt = last;
+                asked.set(0);
+                assertThatThrownBy(() -> reader.addStatistics(statistics, () -> asked.incrementAndGet() == stopAt))
+                .isInstanceOf(OperationStoppedException.class);
+                assertThat(statistics).usingRecursiveComparison().isEqualTo(new TextStatistics(text));
+                reader.addStatistics(statistics, () -> false);
+                assertThat(statistics.documents()).isEqualTo(3);
+                assertThat(statistics.frequency(text.words().get(0).alternatives.iterator().next()).documents)
+                .isEqualTo(3);
+            }
+        }
+    }
+
     @Test
     public void testStoppedSearch() throws Exception
     {
         engines.add(create(lucene, "shard"));
         for (int i = 0; i < 2_000; i++)
-            write(0, ShardEngineTester.key(i, "k"), new Written(List.of("a"), "k"));
+            write(0, ShardEngineTester.key(i, "k" + i), new Written(List.of("a"), "k"));
         engines.get(0).refresh();
         try (ShardReader reader = engines.get(0).acquireReader())
         {

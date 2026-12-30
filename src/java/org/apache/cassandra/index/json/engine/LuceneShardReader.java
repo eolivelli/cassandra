@@ -242,15 +242,17 @@ final class LuceneShardReader implements ShardReader
     public void addStatistics(TextStatistics statistics, BooleanSupplier stopped) throws IOException
     {
         checkOpen();
+        TextStatistics ofShard = new TextStatistics(statistics.text());
         try
         {
             for (LeafReaderContext leaf : reader.leaves())
-                LuceneTextSearch.addStatistics(new StoppableReader(leaf.reader(), stopped), statistics);
+                LuceneTextSearch.addStatistics(new StoppableReader(leaf.reader(), stopped), ofShard);
         }
         catch (IOException e)
         {
             throw failure(e);
         }
+        statistics.add(ofShard);
     }
 
     @Override

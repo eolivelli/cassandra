@@ -98,6 +98,7 @@ public interface ShardReader extends AutoCloseable
 
     /**
      * Adds what the segments of the view say of the tokens of a text. The work is a look-up for each token and segment.
+     * When it fails nothing is added.
      *
      * @param stopped as {@link SearchRequest#stopped}
      * @throws OperationStoppedException when {@code stopped} answers true

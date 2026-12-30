@@ -211,16 +211,8 @@ final class ScoreSearch extends ReplicaSearch
         }
         ShardReader reader = acquireReader(part.shard);
         readers.put(part, reader);
-        addStatistics(reader);
+        reader.addStatistics(statistics, stopped);
         countWithoutText(part, reader);
-    }
-
-    /** All those of the shard or none. */
-    private void addStatistics(ShardReader reader) throws IOException
-    {
-        TextStatistics ofShard = new TextStatistics(statistics.text());
-        reader.addStatistics(ofShard, stopped);
-        statistics.add(ofShard);
     }
 
     /**
@@ -231,13 +223,13 @@ final class ScoreSearch extends ReplicaSearch
     {
         try (ShardReader reader = acquireReader(shard))
         {
-            addStatistics(reader);
+            reader.addStatistics(statistics, stopped);
         }
         catch (IOException | IndexExpressionUnavailableException e)
         {
             NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
-                             "The scores of a sort by the JSON index of {} are without the statistics of the shard " +
-                             "{}, which cannot be read: {}", table, shard, e.toString());
+                             "The scores of a sort by the JSON index of {} are without the statistics of {}, " +
+                             "which cannot be read: {}", table, shard, e.toString());
         }
     }
 
