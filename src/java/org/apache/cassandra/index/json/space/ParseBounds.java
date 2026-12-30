@@ -32,8 +32,6 @@ public final class ParseBounds
     /** The coefficients of the JVM that runs. */
     public static final ParseBounds NODE = MEMORY_LAYOUT.getReferenceSize() > 4 ? largeReferences() : smallReferences();
 
-    private static final long ANALYSIS_BUFFERS_PER_BYTE = 10;
-
     private final long treePerByte;
     private final long treeTextPerByte;
     private final long treePerParsedValue;
@@ -99,15 +97,6 @@ public final class ParseBounds
         long sortValues = Math.min(Math.min((long) sortPaths * maxIndexedValues, maxParsedValues), values);
         return 3 * textBytes + descriptionPerIndexedValue * indexed + descriptionPerSortValue * sortValues
                + descriptionFixed + descriptionPerSortPath * sortPaths;
-    }
-
-    /**
-     * @param textBytes the bytes of the text
-     * @return the bytes of the buffers of an analyzer, which can hold a whole string of the text as one token
-     */
-    public long analysisBuffers(long textBytes)
-    {
-        return ANALYSIS_BUFFERS_PER_BYTE * textBytes;
     }
 
     /**

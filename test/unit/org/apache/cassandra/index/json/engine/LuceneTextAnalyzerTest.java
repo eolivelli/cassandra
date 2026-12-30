@@ -17,19 +17,32 @@
 package org.apache.cassandra.index.json.engine;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import com.google.common.base.Strings;
 import org.junit.Test;
 
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.analyzer.filter.BuiltInAnalyzers;
+import org.apache.cassandra.utils.ObjectSizes;
+import org.apache.lucene.analysis.CharFilterFactory;
+import org.apache.lucene.analysis.TokenFilterFactory;
+import org.apache.lucene.analysis.TokenizerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -38,10 +51,97 @@ public class LuceneTextAnalyzerTest
 {
     private static final String WHITESPACE = "{\"tokenizer\":{\"name\":\"whitespace\"}";
 
+    /** The arguments that a filter needs, and those with which it gives most. */
+    private static final Map<String, List<String>> FILTER_ARGS = Map.ofEntries(
+        Map.entry("asciiFolding", List.of("", "'preserveOriginal':'true'")),
+        Map.entry("cjkBigram", List.of("", "'outputUnigrams':'true'")),
+        Map.entry("commonGrams", List.of("", "'words':'a\\\\,ab\\\\,x'")),
+        Map.entry("commonGramsQuery", List.of("", "'words':'a\\\\,ab\\\\,x'")),
+        Map.entry("edgeNGram", List.of("'minGramSize':'1','maxGramSize':'256','preserveOriginal':'true'",
+                                       "'minGramSize':'3','maxGramSize':'9'")),
+        Map.entry("keepWord", List.of("'words':'a\\\\,b\\\\,ab'")),
+        Map.entry("length", List.of("'min':'2','max':'300'")),
+        Map.entry("limitTokenCount", List.of("'maxTokenCount':'5'", "'maxTokenCount':'5','consumeAllTokens':'true'")),
+        Map.entry("limitTokenPosition", List.of("'maxTokenPosition':'5'")),
+        Map.entry("nGram", List.of("'minGramSize':'1','maxGramSize':'9'",
+                                   "'minGramSize':'3','maxGramSize':'3','preserveOriginal':'true'")),
+        Map.entry("shingle", List.of("", "'maxShingleSize':'5'",
+                                     "'maxShingleSize':'4','tokenSeparator':'<->','fillerToken':'\u20ac\u20ac'")),
+        Map.entry("snowballPorter", List.of("", "'language':'German2'", "'language':'Turkish'")),
+        Map.entry("truncate", List.of("", "'prefixLength':'2'")),
+        Map.entry("wordDelimiter", List.of("", "'catenateAll':'1','catenateWords':'1','catenateNumbers':'1'," +
+                                               "'preserveOriginal':'1'")),
+        Map.entry("wordDelimiterGraph", List.of("", "'catenateAll':'1','catenateWords':'1'," +
+                                                    "'catenateNumbers':'1','preserveOriginal':'1'")));
+
+    /** A visitor that never stops an analysis without tokens. */
+    interface Tokens extends TextAnalyzer.Visitor
+    {
+        @Override
+        default boolean progress(int characters)
+        {
+            return true;
+        }
+    }
+
+    static int analyze(TextAnalyzer analyzer, String text, Tokens visitor)
+    {
+        return analyzer.analyze(text, visitor);
+    }
+
+    /** @param parts with single quotes */
+    private static String chain(String parts)
+    {
+        return '{' + parts.replace('\'', '"') + '}';
+    }
+
+    private static String filter(String tokenizer, String name, String args)
+    {
+        String flattened = name.equals("wordDelimiterGraph") ? ",{'name':'flattenGraph'}" : "";
+        return chain("'tokenizer':" + tokenizer + ",'filters':[{'name':'" + name + "','args':{" + args + "}}" +
+                     flattened + ']');
+    }
+
+    /** @return chains with each of the parts of which one can be made */
+    private static List<String> chains()
+    {
+        List<String> tokenizers = new ArrayList<>();
+        for (String name : AnalyzerParts.tokenizers())
+            tokenizers.add("{'name':'" + name + "'}");
+        String longWords = "{'name':'whitespace','args':{'maxTokenLen':'8192'}}";
+        tokenizers.add(longWords);
+        tokenizers.add("{'name':'letter','args':{'maxTokenLen':'8192'}}");
+        tokenizers.add("{'name':'nGram','args':{'minGramSize':'1','maxGramSize':'1'}}");
+        tokenizers.add("{'name':'nGram','args':{'minGramSize':'1','maxGramSize':'9'}}");
+        tokenizers.add("{'name':'edgeNGram','args':{'minGramSize':'1','maxGramSize':'256'}}");
+        List<String> chains = new ArrayList<>();
+        for (String tokenizer : tokenizers)
+            chains.add(chain("'tokenizer':" + tokenizer));
+        for (String name : AnalyzerParts.charFilters())
+            chains.add(chain("'charFilters':[{'name':'" + name + "'}]"));
+        for (String name : AnalyzerParts.filters())
+        {
+            for (String args : FILTER_ARGS.getOrDefault(name, List.of("")))
+            {
+                chains.add(filter(longWords, name, args));
+                chains.add(filter("{'name':'standard'}", name, args));
+            }
+        }
+        String folding = "{'name':'asciiFolding','args':{'preserveOriginal':'true'}}";
+        chains.add(chain("'filters':[" + folding + ',' + folding + ',' + folding + ",{'name':'removeDuplicates'}]"));
+        chains.add(chain("'tokenizer':" + longWords + ",'filters':[{'name':'shingle'},{'name':'shingle'}]"));
+        for (BuiltInAnalyzers analyzer : BuiltInAnalyzers.values())
+        {
+            if (analyzer != BuiltInAnalyzers.THAI)
+                chains.add(analyzer.name());
+        }
+        return chains;
+    }
+
     private static List<String> tokens(TextAnalyzer analyzer, String text)
     {
         List<String> tokens = new ArrayList<>();
-        int end = analyzer.analyze(text, (term, increment, length) -> {
+        int end = analyze(analyzer, text, (term, increment, length) -> {
             tokens.add(string(term) + '+' + increment + (length == 1 ? "" : "x" + length));
             return true;
         });
@@ -72,12 +172,19 @@ public class LuceneTextAnalyzerTest
     @Test
     public void testLongTokensAreLeftOut()
     {
-        TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(
-        "{\"tokenizer\":{\"name\":\"pattern\",\"args\":{\"pattern\":\" \"}}}");
+        String words = "{'name':'whitespace','args':{'maxTokenLen':'8192'}}";
+        TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(filter(words, "asciiFolding", ""));
         String longest = Strings.repeat("x", TextAnalyzer.MAX_TOKEN_BYTES);
         assertThat(tokens(analyzer, longest)).containsExactly(longest + "+1", "end+0");
-        assertThat(tokens(analyzer, "a " + longest + "y b")).containsExactly("a+1", "b+2", "end+0");
-        assertThat(tokens(analyzer, longest + "y " + longest + "y")).containsExactly("end+2");
+        // two letters for each one
+        String tooLong = Strings.repeat("\u00c6", TextAnalyzer.MAX_TOKEN_BYTES / 2 + 1);
+        assertThat(tokens(analyzer, "a " + tooLong + " b")).containsExactly("a+1", "b+2", "end+0");
+        assertThat(tokens(analyzer, tooLong + ' ' + tooLong)).containsExactly("end+2");
+        // not given to the next filter either
+        analyzer = LuceneTextAnalyzer.forIndex(
+            chain("'filters':[{'name':'asciiFolding'},{'name':'truncate','args':{'prefixLength':'2'}}]"));
+        assertThat(tokens(analyzer, tooLong)).containsExactly("end+1");
+        analyzer = LuceneTextAnalyzer.forIndex(chain("'tokenizer':" + words));
         // the bytes count, not the characters
         assertThat(tokens(analyzer, Strings.repeat("\u00e9", TextAnalyzer.MAX_TOKEN_BYTES / 2 + 1)))
         .containsExactly("end+1");
@@ -88,7 +195,7 @@ public class LuceneTextAnalyzerTest
     {
         TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex("standard");
         List<String> seen = new ArrayList<>();
-        assertThat(analyzer.analyze("a b c", (term, increment, length) -> seen.add(string(term)) && seen.size() < 2))
+        assertThat(analyze(analyzer, "a b c", (term, increment, length) -> seen.add(string(term)) && seen.size() < 2))
         .isEqualTo(0);
         assertThat(seen).containsExactly("a", "b");
         // the next text does not see what is left of it
@@ -99,7 +206,7 @@ public class LuceneTextAnalyzerTest
     public void testFailedVisit()
     {
         TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex("standard");
-        assertThatThrownBy(() -> analyzer.analyze("a b", (term, increment, length) -> {
+        assertThatThrownBy(() -> analyze(analyzer, "a b", (term, increment, length) -> {
             throw new OperationStoppedException();
         })).isInstanceOf(OperationStoppedException.class);
         assertThat(tokens(analyzer, "d")).containsExactly("d+1", "end+0");
@@ -145,27 +252,340 @@ public class LuceneTextAnalyzerTest
         }
     }
 
+    /**
+     * What a thread keeps after an analysis that ended anywhere changes no other text.
+     */
+    @Test
+    public void testReuse()
+    {
+        Random random = new Random(0);
+        for (String chain : chains())
+        {
+            LuceneTextAnalyzer reused = LuceneTextAnalyzer.forIndex(chain);
+            for (int i = 0; i < 20; i++)
+            {
+                String text = randomText(random);
+                int[] left = { random.nextInt(4) };
+                analyze(reused, text, (term, increment, length) -> left[0]-- > 0);
+                assertThat(tokens(reused, text)).as("%s on %s", chain, text)
+                                                .isEqualTo(tokens(LuceneTextAnalyzer.forIndex(chain), text));
+            }
+        }
+    }
+
+    /** The parts and their buffers are dropped after a long text, and after an analysis that ends inside a part. */
+    @Test
+    public void testWhatAThreadKeeps()
+    {
+        LuceneTextAnalyzer analyzer = LuceneTextAnalyzer.forIndex("whitespace");
+        assertThat(analyzer.kept()).isNull();
+        tokens(analyzer, "a b");
+        Object kept = analyzer.kept();
+        assertThat(kept).isNotNull();
+        analyze(analyzer, "a b", (term, increment, length) -> false);
+        assertThat(analyzer.kept()).isSameAs(kept);
+        tokens(analyzer, Strings.repeat("fox ", 100_000));
+        assertThat(analyzer.kept()).isNull();
+
+        tokens(analyzer, "a b");
+        assertThatThrownBy(() -> analyze(analyzer, "a b", (term, increment, length) -> {
+            throw new OperationStoppedException();
+        })).isInstanceOf(OperationStoppedException.class);
+        assertThat(analyzer.kept()).isNull();
+    }
+
+    /** An analysis asks whether to go on also when it gives no token. */
+    @Test
+    public void testProgressWithoutTokens()
+    {
+        String text = Strings.repeat("fox ", 100_000);
+        String longOnly = filter("{'name':'whitespace'}", "length", "'min':'10','max':'20'");
+        String longGrams = chain("'tokenizer':{'name':'whitespace'},'filters':[" +
+                                 "{'name':'length','args':{'min':'10','max':'20'}},{'name':'nGram','args':{" +
+                                 "'minGramSize':'1','maxGramSize':'9'}}]");
+        for (String chain : List.of(longOnly, longGrams, "whitespace", "cjk"))
+        {
+            for (int max : new int[]{ 1, 10, Integer.MAX_VALUE })
+            {
+                long[] seen = new long[2];
+                LuceneTextAnalyzer.forIndex(chain).analyze(text, new TextAnalyzer.Visitor()
+                {
+                    @Override
+                    public boolean token(Bytes term, int positionIncrement, int positionLength)
+                    {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean progress(int characters)
+                    {
+                        seen[1] += characters;
+                        return ++seen[0] < max;
+                    }
+                });
+                if (max < Integer.MAX_VALUE)
+                    assertThat(seen[0]).as(chain).isEqualTo(max);
+                else
+                    assertThat(seen[1]).as(chain).isGreaterThan(text.length() - 10_000);
+            }
+        }
+        // what a filter makes of a text counts too
+        String grams = filter("{'name':'whitespace'}", "nGram", "'minGramSize':'1','maxGramSize':'256'");
+        long[] characters = new long[1];
+        LuceneTextAnalyzer.forIndex(grams).analyze(Strings.repeat("x", 255), new TextAnalyzer.Visitor()
+        {
+            @Override
+            public boolean token(Bytes term, int positionIncrement, int positionLength)
+            {
+                return true;
+            }
+
+            @Override
+            public boolean progress(int more)
+            {
+                characters[0] += more;
+                return true;
+            }
+        });
+        assertThat(characters[0]).isGreaterThan(1_000_000);
+    }
+
     @Test
     public void testGraphs()
     {
-        String synonyms = "{\"name\":\"%s\",\"args\":{\"synonyms\":\"usa\\\\, united states\"}}";
-        for (String name : List.of("synonymGraph", "synonym", "SYNONYMGRAPH"))
-        {
-            String chain = WHITESPACE + ",\"filters\":[" + String.format(synonyms, name) + "]}";
-            assertThat(tokens(LuceneTextAnalyzer.forQueries(chain), "united states")).as(name)
-            .anyMatch(token -> token.startsWith("usa+") && token.endsWith("x2"));
-        }
-        String shingles = WHITESPACE + ",\"filters\":[{\"name\":\"shingle\"}]}";
+        String joined = "'catenateAll':'1'";
+        String graph = chain("'tokenizer':{'name':'whitespace'},'filters':[{'name':'wordDelimiterGraph','args':{" +
+                             joined + "}}]");
+        assertThat(tokens(LuceneTextAnalyzer.forQueries(graph), "wi-fi")).containsExactly("wifi+1x2", "wi+0", "fi+1",
+                                                                                          "end+0");
+        String shingles = filter("{'name':'whitespace'}", "shingle", "");
         assertThat(tokens(LuceneTextAnalyzer.forQueries(shingles), "a b"))
         .containsExactly("a+1", "a b+0", "b+1", "end+0");
 
-        String graph = WHITESPACE + ",\"filters\":[" + String.format(synonyms, "synonymGraph");
-        assertRefused(graph + "]}", "The filter synonymGraph of an index analyzer must be followed by the filter " +
-                                    "flattenGraph");
+        assertRefused(graph, "The filter wordDelimiterGraph of an index analyzer must be followed by the filter " +
+                             "flattenGraph");
         assertRefused(WHITESPACE + ",\"filters\":[{\"name\":\"flattenGraph\"},{\"name\":\"wordDelimiterGraph\"}]}",
                       "The filter wordDelimiterGraph of an index analyzer");
-        LuceneTextAnalyzer.forIndex(graph + ",{\"name\":\"flattengraph\"}]}");
-        LuceneTextAnalyzer.forIndex(WHITESPACE + ",\"filters\":[" + String.format(synonyms, "synonym") + "]}");
+        LuceneTextAnalyzer.forIndex(filter("{'name':'whitespace'}", "worddelimitergraph", joined)
+                                    .replace("]}", ",{\"name\":\"flattengraph\"}]}"));
+    }
+
+    /** It puts the whole word at the place of one of its parts, so a text with the word alone would not match. */
+    @Test
+    public void testWordsWithTheirPartsInAQuery()
+    {
+        for (String name : List.of("preserveOriginal", "catenateWords", "catenateNumbers", "catenateAll"))
+        {
+            String chain = filter("{'name':'whitespace'}", "wordDelimiter", '\'' + name + "':'1'");
+            assertThatThrownBy(() -> LuceneTextAnalyzer.forQueries(chain))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("The filter wordDelimiter of a query analyzer cannot have preserveOriginal")
+            .hasMessageContaining("set query_analyzer to a chain without them");
+            LuceneTextAnalyzer.forIndex(chain);
+        }
+        LuceneTextAnalyzer.forQueries(filter("{'name':'whitespace'}", "wordDelimiter", "'catenateAll':'0'"));
+    }
+
+    @Test
+    public void testPartsThatAreNotSupported()
+    {
+        assertNotSupported("tokenizer", TokenizerFactory.availableTokenizers(), AnalyzerParts.tokenizers(),
+                           name -> chain("'tokenizer':{'name':'" + name + "'}"));
+        assertNotSupported("filter", TokenFilterFactory.availableTokenFilters(), AnalyzerParts.filters(),
+                           name -> filter("{'name':'whitespace'}", name, ""));
+        assertNotSupported("charFilter", CharFilterFactory.availableCharFilters(), AnalyzerParts.charFilters(),
+                           name -> chain("'charFilters':[{'name':'" + name + "'}]"));
+        assertRefused("Thai", "The analyzer 'Thai' is not one that a JSON index supports");
+    }
+
+    private static void assertNotSupported(String kind, Set<String> available, Set<String> supported,
+                                           Function<String, String> definition)
+    {
+        assertThat(available).containsAll(supported);
+        for (String name : available)
+        {
+            if (!supported.contains(name))
+                assertRefused(definition.apply(name),
+                              "The " + kind + " '" + name + "' is not one that a JSON index supports: [");
+        }
+    }
+
+    @Test
+    public void testArgumentsThatAreNotSupported()
+    {
+        String whitespace = "{'name':'whitespace'}";
+        assertRefused(filter(whitespace, "keywordMarker", "'pattern':'(a|b)*c'"),
+                      "The filter 'keywordMarker' has arguments that a JSON index does not support: [pattern]; it " +
+                      "supports [ignoreCase, protected]");
+        assertRefused(filter(whitespace, "lowercase", "'luceneMatchVersion':'8.0.0'"), "[luceneMatchVersion]");
+        assertRefused(filter(whitespace, "nGram", "'minGramSize':'8193','maxGramSize':'20000'"),
+                      "The filter 'nGram' is not valid: The argument maxGramSize must be a number from 1 to 256, " +
+                      "but is '20000'");
+        assertRefused(filter(whitespace, "nGram", "'minGramSize':'5','maxGramSize':'4'"),
+                      "minGramSize must be a number from 1 to 4");
+        assertRefused(filter(whitespace, "shingle", "'maxShingleSize':'x'"), "from 2 to 16, but is 'x'");
+        assertRefused(filter("{'name':'standard','args':{'maxTokenLength':'256'}}", "lowercase", ""),
+                      "The tokenizer 'standard' is not valid: The argument maxTokenLength must be a number from 1 " +
+                      "to 255");
+        assertRefused(filter("{'name':'whitespace','args':{'maxTokenLen':'8193'}}", "lowercase", ""),
+                      "from 1 to 8192");
+        assertRefused(filter(whitespace, "length", "'min':'a','max':'5'"), "The arguments of 'length' are not valid");
+        assertRefused(filter(whitespace, "length", "'min':'5','max':'2'"), "The arguments are not valid");
+        assertRefused(filter(whitespace, "length", ""), "The arguments of 'length' are not valid");
+        assertRefused(filter(whitespace, "snowballPorter", "'language':'x.Y'"),
+                      "The arguments of 'snowballPorter' are not valid");
+    }
+
+    /** The parts that hold most for a character are not put after each other without a limit. */
+    @Test
+    public void testChainsThatAreTooLong()
+    {
+        String lowercase = "{'name':'lowercase'}";
+        String filters = String.join(",", Collections.nCopies(16, lowercase));
+        LuceneTextAnalyzer.forIndex(chain("'filters':[" + filters + ']'));
+        assertRefused(chain("'filters':[" + filters + ',' + lowercase + ']'), "An analyzer can have 16 filters");
+        String grams = "{'name':'nGram','args':{'minGramSize':'1','maxGramSize':'100'}}";
+        assertRefused(chain("'filters':[" + grams + ",{'name':'removeDuplicates'}]"),
+                      "The filter 'removeDuplicates' would hold too many tokens after the parts before it");
+        assertRefused(chain("'tokenizer':{'name':'whitespace'},'filters':[" +
+                            String.join(",", Collections.nCopies(6, grams)) + ']'),
+                      "The filter 'nGram' would hold too many tokens");
+    }
+
+    /** An argument is never the name of a file, and nothing is read before a part is known to be supported. */
+    @Test
+    public void testNoFileIsRead() throws Exception
+    {
+        Path file = Files.createTempFile("words", ".txt");
+        try
+        {
+            Files.write(file, List.of("fox"));
+            String stop = filter("{'name':'whitespace'}", "stop", "'words':'" + file + '\'');
+            assertThat(tokens(LuceneTextAnalyzer.forIndex(stop), "fox " + file)).containsExactly("fox+1", "end+1");
+            String xml = "<!DOCTYPE x [<!ENTITY y SYSTEM \\\"file://" + file + "\\\">]><x>&y;</x>";
+            assertRefused(filter("{'name':'whitespace'}", "hyphenationCompoundWord", "'hyphenator':'" + xml + '\''),
+                          "The filter 'hyphenationCompoundWord' is not one that a JSON index supports");
+        }
+        finally
+        {
+            Files.delete(file);
+        }
+    }
+
+    @Test
+    public void testLocaleOfTheNode()
+    {
+        Locale before = Locale.getDefault();
+        try
+        {
+            Locale.setDefault(new Locale("tr", "TR"));
+            assertThat(tokens(LuceneTextAnalyzer.forIndex("simple"), "TITLE")).containsExactly("title+1", "end+0");
+            assertThat(tokens(LuceneTextAnalyzer.forIndex("english"), "TITLE")).containsExactly("titl+1", "end+0");
+            String chain = filter("{'name':'KEYWORD'}", "ITALIANLIGHTSTEM", "");
+            assertThat(tokens(LuceneTextAnalyzer.forIndex(chain), "a")).containsExactly("a+1", "end+0");
+        }
+        finally
+        {
+            Locale.setDefault(before);
+        }
+    }
+
+    /**
+     * No text makes a part that is supported fail, on a thread with a small stack too, or takes a time that is not in
+     * proportion to its length.
+     */
+    @Test
+    public void testHostileTexts() throws Exception
+    {
+        List<String> texts = new ArrayList<>();
+        for (String unit : List.of("ab", "a", "\u03a3", "\ud83e\udd8a", "a\u200d", "Z-", "<?", "1,", "' ", "\u4e2d",
+                                   "xY1", "\ud800", "\udc00a", "\u0130", "\u0e2a\u0e27"))
+            texts.add(Strings.repeat(unit, 32_000 / unit.length()));
+        List<String> failures = Collections.synchronizedList(new ArrayList<>());
+        Map<String, TextAnalyzer> analyzers = new LinkedHashMap<>();
+        for (String chain : chains())
+            analyzers.put(chain, LuceneTextAnalyzer.forIndex(chain));
+        AtomicInteger ended = new AtomicInteger();
+        Thread thread = new Thread(null, () -> {
+            for (Map.Entry<String, TextAnalyzer> entry : analyzers.entrySet())
+            {
+                String chain = entry.getKey();
+                TextAnalyzer analyzer = entry.getValue();
+                for (String text : texts)
+                {
+                    long start = System.nanoTime();
+                    long[] characters = new long[1];
+                    try
+                    {
+                        analyzer.analyze(text, new TextAnalyzer.Visitor()
+                        {
+                            @Override
+                            public boolean token(Bytes term, int positionIncrement, int positionLength)
+                            {
+                                return true;
+                            }
+
+                            @Override
+                            public boolean progress(int more)
+                            {
+                                characters[0] += more;
+                                return true;
+                            }
+                        });
+                    }
+                    catch (Throwable t)
+                    {
+                        failures.add(chain + " on " + text.substring(0, 2) + ": " + t.getCause());
+                    }
+                    // some hundred nanoseconds for each character is what the slowest take
+                    long nanos = System.nanoTime() - start;
+                    if (nanos > 2_000_000_000L + 2_000 * characters[0])
+                        failures.add(chain + " on " + text.substring(0, 2) + ": " + nanos / 1_000_000 + " ms for " +
+                                     characters[0] + " characters");
+                    ended.incrementAndGet();
+                }
+            }
+        }, "small stack", 256 << 10);
+        thread.start();
+        thread.join();
+        assertThat(failures).isEmpty();
+        assertThat(ended).hasValue(analyzers.size() * texts.size());
+    }
+
+    /** What an analyzer takes beside the tokens that it gives. */
+    @Test
+    public void testBuffers()
+    {
+        String longest = Strings.repeat("a-", TextAnalyzer.MAX_TOKEN_BYTES / 2);
+        List<String> texts = List.of(Strings.repeat("a", 200),
+                                     longest,
+                                     longest + ' ' + longest + ' ' + longest,
+                                     Strings.repeat("a", 8_190) + "\u00e9 b",
+                                     Strings.repeat("\ufb03", 8_000) + " \ufb03",
+                                     Strings.repeat("\u4e2d", 20_000),
+                                     Strings.repeat("ab ", 5_000),
+                                     Strings.repeat("wi-Fi7 ", 5_000));
+        for (String chain : chains())
+        {
+            LuceneTextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(chain);
+            tokens(analyzer, "a");
+            long before = ObjectSizes.measureDeep(analyzer.kept());
+            for (String text : texts)
+            {
+                int bytes = text.getBytes(StandardCharsets.UTF_8).length;
+                long bound = analyzer.bufferBytes(bytes);
+                int[] count = new int[1];
+                long[] most = new long[1];
+                analyze(analyzer, text, (term, increment, length) -> {
+                    // the first, the second, the fourth and so on
+                    if ((count[0] & ++count[0]) == 0)
+                        most[0] = Math.max(most[0], ObjectSizes.measureDeep(analyzer.kept()));
+                    return true;
+                });
+                assertThat(most[0] - before).as("%s on %d bytes of %s", chain, bytes, text.substring(0, 2))
+                                            .isLessThanOrEqualTo(bound + 1_000);
+            }
+        }
     }
 
     /**
@@ -174,39 +594,16 @@ public class LuceneTextAnalyzerTest
     @Test
     public void testExpansion()
     {
-        String filter = WHITESPACE + ",\"filters\":[{\"name\":\"%s\"%s}]}";
-        List<String> chains = new ArrayList<>();
-        for (BuiltInAnalyzers analyzer : BuiltInAnalyzers.values())
-            chains.add(analyzer.name());
-        chains.add("{\"tokenizer\":{\"name\":\"ngram\"}}");
-        chains.add("{\"tokenizer\":{\"name\":\"ngram\",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"1\"}}}");
-        chains.add("{\"tokenizer\":{\"name\":\"ngram\",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"9\"}}}");
-        chains.add("{\"tokenizer\":{\"name\":\"edgengram\",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"9\"}}}");
-        chains.add("{\"tokenizer\":{\"name\":\"keyword\"}}");
-        chains.add("{\"tokenizer\":{\"name\":\"pattern\",\"args\":{\"pattern\":\"[,;]\"}}}");
-        chains.add(String.format(filter, "ngram", ",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"9\"}"));
-        chains.add(String.format(filter, "ngram", ",\"args\":{\"minGramSize\":\"3\",\"maxGramSize\":\"3\"," +
-                                                  "\"preserveOriginal\":\"true\"}"));
-        chains.add(String.format(filter, "edgengram", ",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"9\"}"));
-        chains.add(String.format(filter, "shingle", ""));
-        chains.add(String.format(filter, "shingle", ",\"args\":{\"maxShingleSize\":\"5\"}"));
-        chains.add(String.format(filter, "asciifolding", ",\"args\":{\"preserveOriginal\":\"true\"}"));
-        chains.add(String.format(filter, "cjkbigram", ",\"args\":{\"outputUnigrams\":\"true\"}"));
-        chains.add(String.format(filter, "keywordrepeat", ""));
-        chains.add(String.format(filter, "worddelimiter", ",\"args\":{\"catenateAll\":\"1\",\"catenateWords\":\"1\"," +
-                                                          "\"catenateNumbers\":\"1\",\"preserveOriginal\":\"1\"}"));
-        chains.add(String.format(filter, "synonym", ",\"args\":{\"synonyms\":\"a\\\\,bb\\\\,ccc,x=>yyyy\"}"));
-
         Random random = new Random(0);
-        for (String chain : chains)
+        for (String chain : chains())
         {
             TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(chain);
-            assertThat(analyzer.expansion()).as(chain).isBetween(1L, 1_000L);
+            assertThat(analyzer.expansion()).as(chain).isBetween(2L, 100_000L);
             for (int i = 0; i < 200; i++)
             {
                 String text = randomText(random);
                 long[] taken = new long[2];
-                analyzer.analyze(text, (term, increment, length) -> {
+                analyze(analyzer, text, (term, increment, length) -> {
                     taken[0]++;
                     taken[1] += term.length();
                     return true;
@@ -217,11 +614,6 @@ public class LuceneTextAnalyzerTest
                 assertThat(taken[1]).as("%s on %s", chain, text).isLessThanOrEqualTo(bound);
             }
         }
-
-        // nothing tells how much text a pattern adds
-        String replace = String.format(filter, "patternreplace",
-                                       ",\"args\":{\"pattern\":\"a\",\"replacement\":\"bbbbbbbb\"}");
-        assertThat(LuceneTextAnalyzer.forIndex(replace).expansion()).isEqualTo(Long.MAX_VALUE);
     }
 
     private static String randomText(Random random)
@@ -238,12 +630,18 @@ public class LuceneTextAnalyzerTest
     @Test
     public void testInvalidDefinitions()
     {
-        assertRefused("nothing", "Invalid analyzer config");
-        assertRefused("null", "Invalid analyzer");
-        assertRefused("{}", "requires at least a tokenizer, a filter, or a charFilter");
-        assertRefused("{\"tokenizer\":{}}", "Invalid analyzer");
-        assertRefused("{\"tokenizer\":{\"name\":\"none\"}}", "Unknown tokenizer 'none'");
-        assertRefused("{\"analyzer\":\"standard\"}", "Invalid field name 'analyzer'");
-        assertRefused(WHITESPACE + ",\"filters\":[{\"name\":\"none\"}]}", "Unknown filter 'none'");
+        for (String text : List.of("nothing", "\"standard\"", "[]", "{\"analyzer\":\"standard\"}",
+                                   "{\"tokenizer\":\"standard\"}"))
+            assertRefused(text, "Neither the name of an analyzer nor a JSON object with a tokenizer");
+        assertRefused("", "Neither the name of an analyzer");
+        for (String text : List.of("null", "{}", "{\"filters\":[]}"))
+            assertRefused(text, "An analyzer needs a tokenizer, a filter or a charFilter");
+        assertRefused("{\"tokenizer\":{}}", "A tokenizer needs a name");
+        assertRefused("{\"filters\":[null]}", "A filter needs a name");
+        assertRefused("{\"charFilters\":[{\"args\":{}}]}", "A charFilter needs a name");
+        assertRefused(filter("{'name':'whitespace'}", "stop", "'words':null"),
+                      "The argument words of the filter 'stop' is null");
+        assertRefused("{\"tokenizer\":{\"name\":\"none\"}}",
+                      "The tokenizer 'none' is not one that a JSON index supports");
     }
 }

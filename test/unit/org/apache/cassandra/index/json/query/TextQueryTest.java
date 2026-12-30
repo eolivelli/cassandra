@@ -42,7 +42,7 @@ public class TextQueryTest
     private static final String PATTERNS = "11".repeat(16);
     private static final String LEXICAL = "22".repeat(16);
     private static final String GRAPH = "{\"tokenizer\":{\"name\":\"whitespace\"},\"filters\":[{\"name\":" +
-                                        "\"synonymGraph\",\"args\":{\"synonyms\":\"nyc\\\\,new york\"}}]}";
+                                        "\"wordDelimiterGraph\",\"args\":{\"catenateAll\":\"1\"}}]}";
     private static final TextIndexes INDEXES =
         new TextIndexes(List.of(index(LIST, "english", "english", "title", "a&.b"),
                                 index(PATTERNS, "whitespace", GRAPH, "comments.*.text"),
@@ -170,10 +170,37 @@ public class TextQueryTest
             .isInstanceOf(InvalidExpressionException.class);
 
         // a query analyzer that gives a graph refuses the texts that have one
-        assertInvalid("{\"comments.*.text\":{\"$match\":\"in new york\"}}",
-                      "The query analyzer of the path index on 'comments.*.text' replaces words of the text by a " +
-                      "different number of words, which is not supported, at path 'filter.comments&.*&.text.$match'");
-        parse("{\"comments.*.text\":{\"$match\":\"in york\"}}");
+        assertInvalid("{\"comments.*.text\":{\"$match\":\"a wi-fi\"}}",
+                      "The query analyzer of the path index on 'comments.*.text' gives 'wifi' for several words of " +
+                      "the text, which is not supported: set query_analyzer to a chain without the filter " +
+                      "wordDelimiterGraph, at path 'filter.comments&.*&.text.$match'");
+        parse("{\"comments.*.text\":{\"$match\":\"a wifi\"}}");
+    }
+
+    /** A text of which no word is left still ends, and one on which the analyzer fails is refused. */
+    @Test
+    public void testTextsThatCannotBeAnalyzed() throws Exception
+    {
+        String grams = "{\"tokenizer\":{\"name\":\"whitespace\"},\"filters\":[{\"name\":\"nGram\",\"args\":" +
+                       "{\"minGramSize\":\"1\",\"maxGramSize\":\"200\"}},{\"name\":\"length\",\"args\":" +
+                       "{\"min\":\"300\",\"max\":\"400\"}}]}";
+        TextIndexes withGrams = new TextIndexes(List.of(index(LIST, "standard", grams, "a")));
+        assertInvalid(withGrams, "x".repeat(60_000), "Text that is too long to analyze, at path 'filter.a.$match'");
+        TextIndex failing = new TextIndex(LIST, List.of(PathPattern.parse("a")), new FailingAnalyzer(),
+                                          new FailingAnalyzer());
+        TextIndexes indexes = new TextIndexes(List.of(failing));
+        assertInvalid(indexes, FailingAnalyzer.ENDLESS, "Text that is too long to analyze, at path 'filter.a.$match'");
+        assertInvalid(indexes, FailingAnalyzer.BAD,
+                      "The query analyzer of the path index on 'a' fails on the text, at path 'filter.a.$match'");
+    }
+
+    private static void assertInvalid(TextIndexes indexes, String text, String message)
+    {
+        ByteBuffer expression = utf8("{\"filter\":{\"a\":{\"$match\":\"" + text + "\"}}}");
+        assertThatThrownBy(() -> QueryExpressionParser.parseStatement(expression, 100, PathTree.EMPTY,
+                                                                      IndexedPaths.EVERYTHING, indexes,
+                                                                      FilterLimits.builder().build()))
+        .isInstanceOf(InvalidExpressionException.class).hasMessage(message);
     }
 
     @Test

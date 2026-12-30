@@ -60,7 +60,6 @@ public class ParseBoundsTest
     public void testAnalyzedText()
     {
         ParseBounds small = ParseBounds.smallReferences();
-        assertThat(small.analysisBuffers(1_000)).isEqualTo(10 * 1_000);
         // a short text: bounded by its bytes
         assertThat(small.tokens(1_000, 2, 10_000, false)).isEqualTo(75 * 2_000 + 2_000);
         // a long one: by the tokens that are indexed

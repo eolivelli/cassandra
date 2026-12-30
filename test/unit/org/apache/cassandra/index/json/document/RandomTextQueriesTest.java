@@ -107,7 +107,7 @@ public class RandomTextQueriesTest
         TextAnalyzer words = LuceneTextAnalyzer.forIndex("whitespace");
         TextAnalyzer grams = LuceneTextAnalyzer.forQueries(
         "{\"tokenizer\":{\"name\":\"whitespace\"},\"filters\":[{\"name\":\"nGram\"," +
-        "\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"512\"}}]}");
+        "\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"256\"}}]}");
         TextIndexes indexes = new TextIndexes(List.of(new TextIndex(NONCES[0], patterns("a, b"), words, grams)));
         DocumentSettings settings = DocumentSettings.builder().idType(UTF8Type.instance).textIndexes(indexes).build();
         DedicatedPaths paths = DedicatedPaths.create(10, List.of());
@@ -186,7 +186,8 @@ public class RandomTextQueriesTest
         // and a third leaves some documents without any field of their values
         int maxValues = seed % 3 == 0 ? 6 : 1_000;
         DocumentSettings settings = DocumentSettings.builder().idType(UTF8Type.instance).textIndexes(indexes)
-                                                    .limits(DocumentLimits.builder().maxIndexedValues(5).maxArrayLength(5)
+                                                    .limits(DocumentLimits.builder().maxIndexedValues(5)
+                                                                          .maxArrayLength(5)
                                                                           .maxParsedValues(maxValues).build())
                                                     .maxAnalyzedTokens(maxTokens).build();
         DedicatedPaths paths = DedicatedPaths.create(10, List.of());

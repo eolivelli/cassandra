@@ -20,16 +20,23 @@ import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
 import javax.annotation.Nullable;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.exceptions.ExpectedReadFailure;
+import org.apache.cassandra.exceptions.ReadTimeoutException;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.json.document.DocumentSort;
+import org.apache.cassandra.index.json.engine.AnalysisFailedException;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.matcher.JsonMatcher;
@@ -43,6 +50,8 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientWarn;
 import org.apache.cassandra.utils.NoSpamLogger;
 
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
+
 /**
  * The custom expression of a JSON index, parsed: on the coordinator from the text of the statement, on a replica from
  * the value of the message. Its value is the one sent to the replicas, with the nonce of the document index before the
@@ -52,8 +61,6 @@ final class JsonExpression extends RowFilter.CustomExpression
 {
     private static final Logger logger = LoggerFactory.getLogger(JsonExpression.class);
     private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
-
-    private static final BooleanSupplier NEVER_STOPPED = () -> false;
 
     private final ByteBuffer text;
     private final String documentIndexNonce;
@@ -156,32 +163,41 @@ final class JsonExpression extends RowFilter.CustomExpression
     @Override
     public boolean isSatisfiedBy(TableMetadata metadata, DecoratedKey partitionKey, Row row, long nowInSec)
     {
-        return matches(partitionKey, row, nowInSec, NEVER_STOPPED);
+        // there is no command here to tell how much of its time is left
+        long timeout = DatabaseDescriptor.getRangeRpcTimeout(TimeUnit.NANOSECONDS);
+        long deadline = approxTime.now() + timeout;
+        try
+        {
+            return matches(partitionKey, document(row, nowInSec), () -> approxTime.now() >= deadline);
+        }
+        catch (OperationStoppedException e)
+        {
+            throw new FilterTimeoutException();
+        }
     }
 
-    /**
-     * @param row the row of the key, null when it has none
-     * @param stopped as {@link JsonMatcher#matches}
-     */
-    boolean matches(DecoratedKey partitionKey, @Nullable Row row, long nowInSec, BooleanSupplier stopped)
+    boolean matches(DecoratedKey partitionKey, @Nullable ByteBuffer document, BooleanSupplier stopped)
     {
-        return matches(partitionKey, document(row, nowInSec), stopped);
+        return matches(partitionKey, document, stopped, tokens -> {});
     }
 
     /**
      * A row on which the matcher fails matches no filter, as one whose document is not valid: it is counted and logged,
-     * and the other rows are answered.
+     * and the other rows are answered. One whose text an analyzer cannot split fails the read: its document is valid,
+     * and nothing tells whether it matches.
      *
      * @param document the text of the row, null when it has none
      * @param stopped as {@link JsonMatcher#matches}
+     * @param analyzed as {@link JsonMatcher#matches}
      */
-    boolean matches(DecoratedKey partitionKey, @Nullable ByteBuffer document, BooleanSupplier stopped)
+    boolean matches(DecoratedKey partitionKey, @Nullable ByteBuffer document, BooleanSupplier stopped,
+                    IntConsumer analyzed)
     {
         try
         {
-            return matcher.matches(partitionKey.getKey(), document, stopped);
+            return matcher.matches(partitionKey.getKey(), document, stopped, analyzed);
         }
-        catch (OperationStoppedException e)
+        catch (OperationStoppedException | AnalysisFailedException e)
         {
             throw e;
         }
@@ -278,5 +294,23 @@ final class JsonExpression extends RowFilter.CustomExpression
     ColumnMetadata documentColumn()
     {
         return column;
+    }
+
+    /**
+     * The filter took too long on one row: a timeout for the client when the coordinator tests the row, and the reason
+     * of the failure when a replica does.
+     */
+    private static final class FilterTimeoutException extends ReadTimeoutException implements ExpectedReadFailure
+    {
+        private FilterTimeoutException()
+        {
+            super(ConsistencyLevel.ONE);
+        }
+
+        @Override
+        public RequestFailureReason getReason()
+        {
+            return RequestFailureReason.TIMEOUT;
+        }
     }
 }

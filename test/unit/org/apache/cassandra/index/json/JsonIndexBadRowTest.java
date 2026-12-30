@@ -22,7 +22,9 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import com.datastax.driver.core.Row;
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.ReadFailureException;
+import com.datastax.driver.core.exceptions.ReadTimeoutException;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -63,7 +65,26 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                 targetMethod = "document",
                 targetLocation = FaultPointRule.AT_ENTRY,
                 condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.breaksTheShard($3)",
+                action = "throw new java.lang.LinkageError(\"injected\")"),
+        @BMRule(name = "document of a bad row that is too much for the stack",
+                targetClass = "org.apache.cassandra.index.json.document.DocumentBuilder",
+                targetMethod = "document",
+                targetLocation = FaultPointRule.AT_ENTRY,
+                condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.overflows($3)",
                 action = "throw new java.lang.StackOverflowError(\"injected\")"),
+        @BMRule(name = "analysis of a bad text",
+                targetClass = "org.apache.cassandra.index.json.engine.LuceneTextAnalyzer",
+                targetMethod = "analyze(org.apache.cassandra.index.json.engine.LuceneTextAnalyzer$Analysis, " +
+                               "java.lang.String)",
+                targetLocation = FaultPointRule.AT_ENTRY,
+                condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.failsToAnalyze($2)",
+                action = "throw new java.lang.StackOverflowError(\"injected\")"),
+        @BMRule(name = "a row of a sort that comes too late",
+                targetClass = "org.apache.cassandra.index.json.read.SortCoordinator",
+                targetMethod = "position",
+                targetLocation = FaultPointRule.AT_ENTRY,
+                condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.isLate()",
+                action = "org.apache.cassandra.index.json.JsonIndexBadRowTest.endTheTime()"),
         @BMRule(name = "filter on a bad row",
                 targetClass = "org.apache.cassandra.index.json.matcher.JsonMatcher",
                 targetMethod = "matches",
@@ -86,9 +107,13 @@ public class JsonIndexBadRowTest extends CQLTester
     private static volatile boolean failsToMatch;
     private static volatile boolean failsToSort;
     private static volatile boolean breaksTheShard;
+    private static volatile boolean overflows;
+    private static volatile boolean failsToAnalyze;
+    private static volatile boolean isLate;
 
     private StorageCompatibilityMode mode;
     private boolean allowCreate;
+    private long timeout;
 
     @BeforeClass
     public static void connect()
@@ -103,6 +128,7 @@ public class JsonIndexBadRowTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         allowCreate = DatabaseDescriptor.getRawConfig().json_index.allow_create;
         DatabaseDescriptor.getRawConfig().json_index.allow_create = true;
+        timeout = DatabaseDescriptor.getRangeRpcTimeout(TimeUnit.MILLISECONDS);
     }
 
     @After
@@ -112,6 +138,10 @@ public class JsonIndexBadRowTest extends CQLTester
         failsToMatch = false;
         failsToSort = false;
         breaksTheShard = false;
+        overflows = false;
+        failsToAnalyze = false;
+        isLate = false;
+        DatabaseDescriptor.setRangeRpcTimeout(timeout);
         DatabaseDescriptor.setStorageCompatibilityMode(mode);
         DatabaseDescriptor.getRawConfig().json_index.allow_create = allowCreate;
     }
@@ -138,6 +168,30 @@ public class JsonIndexBadRowTest extends CQLTester
     public static boolean breaksTheShard(ByteBuffer document)
     {
         return breaksTheShard && isBad(document);
+    }
+
+    /** Called by a rule. */
+    public static boolean overflows(ByteBuffer document)
+    {
+        return overflows && isBad(document);
+    }
+
+    /** Called by a rule. */
+    public static boolean failsToAnalyze(String text)
+    {
+        return failsToAnalyze && text.contains("bad");
+    }
+
+    /** Called by a rule. */
+    public static boolean isLate()
+    {
+        return isLate;
+    }
+
+    /** Called by a rule. */
+    public static void endTheTime()
+    {
+        DatabaseDescriptor.setRangeRpcTimeout(1);
     }
 
     private static boolean isBad(ByteBuffer document)
@@ -184,6 +238,82 @@ public class JsonIndexBadRowTest extends CQLTester
         assertThat(index.lifecycle().shards().rejectedDocuments()).isEqualTo(2);
         assertThat(hasFailedShard(index)).isFalse();
         assertThat(index.status().failure()).isNull();
+    }
+
+    @Test
+    public void testDocumentThatIsTooMuchForTheStack() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("i");
+        overflows = true;
+        insert(1, GOOD);
+        insert(2, BAD);
+        insert(3, GOOD);
+        assertKeys("{\"a\": 1}", 1, 2, 3);
+        assertThat(index.lifecycle().shards().rejectedDocuments()).isEqualTo(1);
+        assertThat(hasFailedShard(index)).isFalse();
+    }
+
+    /**
+     * The text of a row on which an analyzer fails is lost for the index only: the other conditions find the row, and
+     * those on its words fail, as long as the analyzer does.
+     */
+    @Test
+    public void testAnalyzerThatFails() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("i");
+        createJsonIndex("words", " WITH OPTIONS = {'path': 't', 'index_analyzer': 'standard'}");
+        String good = "{\"t\": {\"$match\": \"good\"}}";
+        failsToAnalyze = true;
+        insert(1, "{\"a\": 1, \"t\": \"good\"}");
+        insert(2, "{\"a\": 1, \"t\": \"good or bad\"}");
+        insert(3, "{\"a\": 1, \"t\": \"other\"}");
+        assertKeys("{\"a\": 1}", 1, 2, 3);
+        for (String filter : List.of(good, "{\"$not\": " + good + '}'))
+            assertThatThrownBy(() -> assertKeys(filter)).as(filter).isInstanceOf(ReadFailureException.class);
+        assertThatThrownBy(() -> assertKeys("{\"t\": {\"$match\": \"bad\"}}"))
+        .isInstanceOf(InvalidQueryException.class)
+        .hasMessageContaining("The query analyzer of the path index on 't' fails on the text");
+        assertThat(hasFailedShard(index)).isFalse();
+        assertThat(index.lifecycle().shards().rejectedDocuments()).isZero();
+        assertThat(index.reads().metrics().matchFailures.getCount()).isZero();
+        assertThat(index.lifecycle().shards().analysisCutDocuments()).isZero();
+        index.lifecycle().shards().refreshPlaceholders().get(1, TimeUnit.MINUTES);
+        assertThat(index.lifecycle().shards().analysisCutDocuments()).isEqualTo(1);
+
+        failsToAnalyze = false;
+        assertKeys(good, 1, 2);
+        assertKeys("{\"$not\": " + good + '}', 3);
+        assertKeys("{\"t\": {\"$match\": \"bad\"}}", 2);
+    }
+
+    /** The coordinator does not look at a row of a sort after the time of the statement. */
+    @Test
+    public void testSortThatEndsAtItsTime() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createJsonIndex("sorted", " WITH OPTIONS = {'sort_paths': 'n'}");
+        insert(1, "{\"n\": 5}");
+        String query = "SELECT k FROM %s " +
+                       "WHERE expr(sorted, '{\"sort\": {\"n\": 1}, \"refresh\": \"wait_for\"}') LIMIT 5";
+        assertRowsNet(executeNet(query), row(1));
+        isLate = true;
+        assertThatThrownBy(() -> executeNet(query)).isInstanceOf(ReadTimeoutException.class);
+    }
+
+    /** A filter on a row read by its key has a time to end, that of a range read. */
+    @Test
+    public void testFilterThatTakesTooLong() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        createJsonIndex("i");
+        createJsonIndex("words", " WITH OPTIONS = {'path': 't', 'index_analyzer': 'english'}");
+        insert(1, "{\"t\": \"" + "running ".repeat(300_000) + "\"}");
+        String query = "SELECT k FROM %s WHERE k = 1 AND expr(i, '{\"filter\": {\"t\": {\"$match\": \"x\"}}}')";
+        assertRowsNet(executeNet(query));
+        DatabaseDescriptor.setRangeRpcTimeout(1);
+        assertThatThrownBy(() -> executeNet(query)).isInstanceOf(ReadTimeoutException.class);
     }
 
     /** The coordinator computes where the row is now. */

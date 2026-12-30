@@ -18,20 +18,35 @@ package org.apache.cassandra.index.json.document;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.apache.cassandra.index.json.engine.AnalysisFailedException;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.TextToken;
 import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.ParsedDocument;
 import org.apache.cassandra.index.json.query.TextIndex;
+import org.apache.cassandra.utils.NoSpamLogger;
 
 /**
  * Finds the tokens that the path indexes with an analyzer add to a document.
  */
 final class TextIndexer implements PathIndexer
 {
+    private static final Logger logger = LoggerFactory.getLogger(TextIndexer.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
+
     private final List<TextIndex> indexes;
     private final int maxTokens;
+
+    /**
+     * The characters, for each of the tokens that a document can have, after which its analysis ends. A text whose
+     * tokens are indexed takes some tens; this ends the analysis of one whose tokens are all left out.
+     */
+    private static final long CHARACTERS_PER_TOKEN = 1_024;
 
     /**
      * @param maxTokens of a document in one index; the others are left out, and the document is marked
@@ -49,7 +64,17 @@ final class TextIndexer implements PathIndexer
         for (TextIndex index : indexes)
         {
             Tokens tokens = new Tokens(index.paths().size() > 1);
-            boolean isWhole = index.analyze(document.root(), TextIndex.EVERY_PATH, tokens);
+            boolean isWhole;
+            try
+            {
+                isWhole = index.analyze(document.root(), TextIndex.EVERY_PATH, tokens);
+            }
+            catch (AnalysisFailedException e)
+            {
+                // as a document that is cut: a query on the words reads the row, and fails as this did
+                noSpamLogger.error("The path index {} has not all the words of a document", index.nonce(), e);
+                isWhole = false;
+            }
             values.text(index.nonce(), tokens.tokens, tokens.tokensByPath, !isWhole);
         }
         return values.build();
@@ -60,6 +85,7 @@ final class TextIndexer implements PathIndexer
         private final boolean isByPath;
         private final List<TextToken> tokens = new ArrayList<>();
         private final List<TextToken> tokensByPath = new ArrayList<>();
+        private long characters;
 
         private Tokens(boolean isByPath)
         {
@@ -76,6 +102,13 @@ final class TextIndexer implements PathIndexer
                 tokensByPath.add(new TextToken(Bytes.wrap(Encodings.pathTokenTerm(path, term.array())),
                                                positionIncrement));
             return true;
+        }
+
+        @Override
+        public boolean progress(int characters)
+        {
+            this.characters += characters;
+            return this.characters <= maxTokens * CHARACTERS_PER_TOKEN;
         }
     }
 }

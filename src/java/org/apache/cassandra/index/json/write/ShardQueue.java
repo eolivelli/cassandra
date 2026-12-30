@@ -130,8 +130,6 @@ public final class ShardQueue
     private final ShardEngine engine;
     /** Replaced when the sort paths of the table change; what is made with the old one may still be applied then. */
     private volatile DocumentBuilder builder;
-    /** Those of the {@link #builder}. */
-    private volatile DocumentSettings settings;
     private final Path shardDirectory;
     private final Path dataDirectory;
     private final DocumentLimits limits;
@@ -297,7 +295,6 @@ public final class ShardQueue
         this.pool = pool;
         this.shard = shard;
         this.engine = shard.writtenByQueue();
-        this.settings = settings;
         // one builder, so one set of dedicated paths, for all the parts
         this.builder = new DocumentBuilder(settings, shard.dedicatedPaths());
         this.shardDirectory = shardDirectory;
@@ -335,15 +332,14 @@ public final class ShardQueue
     public void changeSettings(DocumentSettings settings, int sortPaths)
     {
         this.sortPaths = sortPaths;
+        // with the settings in it, so that no document is made with those that parseBound does not count
         builder = new DocumentBuilder(settings, shard.dedicatedPaths());
-        // last: who sees these settings gets no document made with those before
-        this.settings = settings;
     }
 
     /** @return the settings of the documents made from now on */
     public DocumentSettings settings()
     {
-        return settings;
+        return builder.settings();
     }
 
     /**
@@ -1407,7 +1403,7 @@ public final class ShardQueue
         long text = entry.valueBytes();
         long tree = text == 0 ? 0 : ParseBounds.NODE.tree(text, limits.maxParsedValues);
         return tree + ParseBounds.NODE.description(text, limits.maxIndexedValues, limits.maxParsedValues, sortPaths)
-               + settings.analysisBound(text);
+               + builder.settings().analysisBound(text);
     }
 
     /**
@@ -2097,7 +2093,7 @@ public final class ShardQueue
         {
             return builder.document(key, stamp, entry.value(), VersionRules.hasInvalidDeletionTime(entry));
         }
-        catch (RuntimeException e)
+        catch (RuntimeException | StackOverflowError e)
         {
             rejectedDocuments.increment();
             // the message may have a value of the document

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
@@ -81,9 +82,17 @@ public final class JsonMatcher
      */
     public boolean matches(ByteBuffer key, @Nullable ByteBuffer document, BooleanSupplier stopped)
     {
+        return matches(key, document, stopped, tokens -> {});
+    }
+
+    /**
+     * @param analyzed gets the number of tokens of each analysis of the document
+     */
+    public boolean matches(ByteBuffer key, @Nullable ByteBuffer document, BooleanSupplier stopped, IntConsumer analyzed)
+    {
         if (document == null)
             return false;
-        Row row = new Row(key, document, maxNumberLength, indexedPaths, stopped);
+        Row row = new Row(key, document, maxNumberLength, indexedPaths, stopped, analyzed);
         // a filter that did not look at the document says nothing of its validity
         return filter.matches(row) && row.isValid();
     }
@@ -151,6 +160,7 @@ public final class JsonMatcher
         private final int maxNumberLength;
         private final IndexedPaths indexedPaths;
         private final BooleanSupplier stopped;
+        private final IntConsumer analyzed;
         private boolean isParsed;
         @Nullable
         private ObjectValue document;
@@ -163,13 +173,15 @@ public final class JsonMatcher
                     ByteBuffer text,
                     int maxNumberLength,
                     IndexedPaths indexedPaths,
-                    BooleanSupplier stopped)
+                    BooleanSupplier stopped,
+                    IntConsumer analyzed)
         {
             this.key = key;
             this.text = text;
             this.maxNumberLength = maxNumberLength;
             this.indexedPaths = indexedPaths;
             this.stopped = stopped;
+            this.analyzed = analyzed;
         }
 
         /**
@@ -228,6 +240,7 @@ public final class JsonMatcher
             if (found == null)
             {
                 found = wanted.findIn(document, stopped);
+                analyzed.accept(found.tokens());
                 tokens.put(wanted, found);
             }
             return found;

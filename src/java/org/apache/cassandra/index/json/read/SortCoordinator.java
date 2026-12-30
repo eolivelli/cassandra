@@ -24,7 +24,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -51,6 +50,7 @@ import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.DocumentSort;
+import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.locator.AbstractReplicationStrategy;
@@ -80,8 +80,6 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
                                                                        ConsistencyLevel.LOCAL_QUORUM,
                                                                        ConsistencyLevel.EACH_QUORUM,
                                                                        ConsistencyLevel.ALL);
-
-    private static final BooleanSupplier NEVER_STOPPED = () -> false;
 
     private final TableMetadata table;
     private final PartitionRangeReadQuery range;
@@ -277,8 +275,16 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     {
         ByteBuffer document = expression.document(partition.getRow(Clustering.EMPTY), range.nowInSec());
         DecoratedKey key = partition.partitionKey();
-        if (document == null || !expression.matches(key, document, NEVER_STOPPED))
-            return null;
+        long deadline = deadline();
+        try
+        {
+            if (document == null || !expression.matches(key, document, () -> preciseTime.now() >= deadline))
+                return null;
+        }
+        catch (OperationStoppedException e)
+        {
+            throw new ReadTimeoutException(consistency, 0, 1, false);
+        }
         return expression.position(sort, key, document);
     }
 }

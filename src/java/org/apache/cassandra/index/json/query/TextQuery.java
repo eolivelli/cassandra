@@ -16,11 +16,14 @@
 
 package org.apache.cassandra.index.json.query;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import javax.annotation.Nullable;
 
+import org.apache.cassandra.index.json.engine.AnalysisFailedException;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.TextAnalyzer;
 
@@ -31,6 +34,9 @@ public final class TextQuery
 {
     /** The tokens of an operand, those of all its positions together. */
     public static final int MAX_TOKENS = 512;
+
+    /** Of what the analysis of an operand takes, see {@link TextAnalyzer.Visitor#progress}. */
+    private static final int MAX_CHARACTERS = 1 << 20;
 
     private final TextIndex index;
     private final int path;
@@ -50,13 +56,24 @@ public final class TextQuery
     static TextQuery of(TextIndexes.Target target, String text)
     {
         Words words = new Words();
-        target.index.queryAnalyzer().analyze(text, words);
-        if (words.isGraph)
+        try
+        {
+            target.index.queryAnalyzer().analyze(text, words);
+        }
+        catch (AnalysisFailedException e)
+        {
             throw new IllegalArgumentException("The query analyzer of the path index on " +
-                                               target.index.quotedPaths() + " replaces words of the text by a " +
-                                               "different number of words, which is not supported");
+                                               target.index.quotedPaths() + " fails on the text", e);
+        }
+        if (words.graph != null)
+            throw new IllegalArgumentException("The query analyzer of the path index on " +
+                                               target.index.quotedPaths() + " gives '" + words.graph + "' for " +
+                                               "several words of the text, which is not supported: set " +
+                                               "query_analyzer to a chain without the filter wordDelimiterGraph");
         if (words.tokens > MAX_TOKENS)
             throw new IllegalArgumentException("Text of more than " + MAX_TOKENS + " tokens");
+        if (words.characters > MAX_CHARACTERS)
+            throw new IllegalArgumentException("Text that is too long to analyze");
         // the same word at two positions asks for nothing more
         return new TextQuery(target.index, target.path, List.copyOf(new LinkedHashSet<>(words.positions)));
     }
@@ -87,17 +104,28 @@ public final class TextQuery
     {
         private final List<Set<Bytes>> positions = new ArrayList<>();
         private int tokens;
-        private boolean isGraph;
+        private int characters;
+        /** A token that stands for several words, null for none. */
+        @Nullable
+        private String graph;
 
         @Override
         public boolean token(Bytes term, int positionIncrement, int positionLength)
         {
             tokens++;
-            isGraph |= positionLength > 1;
+            if (positionLength > 1)
+                graph = new String(term.array(), StandardCharsets.UTF_8);
             if (positionIncrement > 0)
                 positions.add(new LinkedHashSet<>());
             positions.get(positions.size() - 1).add(term);
-            return !isGraph && tokens <= MAX_TOKENS;
+            return graph == null && tokens <= MAX_TOKENS;
+        }
+
+        @Override
+        public boolean progress(int characters)
+        {
+            this.characters += characters;
+            return this.characters <= MAX_CHARACTERS;
         }
     }
 }

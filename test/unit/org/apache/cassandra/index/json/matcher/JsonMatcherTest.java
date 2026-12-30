@@ -41,15 +41,19 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.TimestampType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UUIDType;
+import org.apache.cassandra.index.json.engine.LuceneTextAnalyzer;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
+import org.apache.cassandra.index.json.engine.TextAnalyzer;
 import org.apache.cassandra.index.json.model.DocumentParser;
 import org.apache.cassandra.index.json.model.IndexedPaths;
+import org.apache.cassandra.index.json.model.PathPattern;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.query.FilterLimits;
 import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.IdType;
 import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
+import org.apache.cassandra.index.json.query.TextIndex;
 import org.apache.cassandra.index.json.query.TextIndexes;
 
 import static org.apache.cassandra.index.json.matcher.Matchers.NEVER;
@@ -511,6 +515,31 @@ public class JsonMatcherTest
                 assertThat(askedBeforeStop[0]).as(filter.getKey()).isEqualTo(stop);
             }
             assertThat(matcher.matches(KEY, document, NEVER)).isEqualTo(matches);
+        }
+    }
+
+    /** The caller is asked during the analysis of a text too, also when no word comes out of it. */
+    @Test
+    public void testStoppedInAnAnalysis() throws Exception
+    {
+        TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex("standard");
+        TextIndexes indexes = new TextIndexes(List.of(new TextIndex("00".repeat(16), List.of(PathPattern.parse("a")),
+                                                                    analyzer, analyzer)));
+        QueryExpression expression =
+            QueryExpressionParser.parseStatement(Matchers.utf8("{\"filter\":{\"a\":{\"$match\":\"x\"}}}"),
+                                                 Matchers.MAX_NUMBER_LENGTH, PathTree.EMPTY, IndexedPaths.EVERYTHING,
+                                                 indexes, FilterLimits.builder().build());
+        JsonMatcher matcher = new JsonMatcher(new IdConditions(expression, null));
+        for (String text : List.of("word ".repeat(100_000), "? ".repeat(250_000)))
+        {
+            ByteBuffer document = Matchers.utf8("{\"a\":\"" + text + "\"}");
+            AtomicInteger asked = new AtomicInteger();
+            assertThat(matcher.matches(KEY, document, () -> asked.incrementAndGet() < 0)).isFalse();
+            assertThat(asked.get()).isGreaterThan(text.length() / 10_000);
+            asked.set(0);
+            assertThatThrownBy(() -> matcher.matches(KEY, document, () -> asked.incrementAndGet() == 20))
+            .isInstanceOf(OperationStoppedException.class);
+            assertThat(asked.get()).isEqualTo(20);
         }
     }
 

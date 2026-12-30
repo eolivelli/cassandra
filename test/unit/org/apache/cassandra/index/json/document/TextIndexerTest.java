@@ -28,15 +28,20 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.DocumentDescription;
+import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.LuceneTextAnalyzer;
 import org.apache.cassandra.index.json.engine.TextToken;
 import org.apache.cassandra.index.json.model.DocumentParser;
+import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.IndexedPaths;
 import org.apache.cassandra.index.json.model.PathPattern;
+import org.apache.cassandra.index.json.query.FailingAnalyzer;
 import org.apache.cassandra.index.json.query.TextIndex;
 import org.apache.cassandra.index.json.query.TextIndexes;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.ObjectSizes;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -140,10 +145,10 @@ public class TextIndexerTest
         int limit = 10_000;
         double worst = 0;
         String grams = "{\"tokenizer\":{\"name\":\"ngram\",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"20\"}}}";
-        String unknown = "{\"tokenizer\":{\"name\":\"whitespace\"},\"filters\":[{\"name\":\"patternreplace\"," +
-                         "\"args\":{\"pattern\":\"x\",\"replacement\":\"" + Strings.repeat("y", 100) + "\"}}]}";
+        String shingles = "{\"tokenizer\":{\"name\":\"whitespace\"},\"filters\":[{\"name\":\"shingle\"," +
+                          "\"args\":{\"maxShingleSize\":\"4\"}}]}";
         String keyword = "{\"tokenizer\":{\"name\":\"keyword\"}}";
-        for (String analyzer : List.of("whitespace", "standard", keyword, grams, unknown))
+        for (String analyzer : List.of("whitespace", "standard", keyword, grams, shingles))
         {
             for (String[] paths : new String[][]{ { "a" }, { "a", "b" } })
             {
@@ -164,7 +169,7 @@ public class TextIndexerTest
                         // what each document has, with or without tokens, is in the bound of the description
                         assertThat(heap).as(shape).isLessThan(bound + 1_000);
                         // not of what the analysis itself takes
-                        double share = (double) heap / (bound - 10L * json.length());
+                        double share = (double) heap / (bound - index.bufferBytes(json.length()));
                         if (words >= 1_000 && share > worst)
                         {
                             worst = share;
@@ -176,6 +181,69 @@ public class TextIndexerTest
         }
         assertThat(worst).isGreaterThan(0.6);
         assertThat(settings(limit).analysisBound(1_000)).isZero();
-        assertThat(settings(limit, index(NONCE, unknown, "a", "b")).analysisBound(Integer.MAX_VALUE)).isPositive();
+        assertThat(settings(limit, index(NONCE, grams, "a", "b")).analysisBound(Integer.MAX_VALUE)).isPositive();
+        // one analysis follows the other: the largest buffers, and the tokens of both
+        TextIndex first = index(NONCE, "whitespace", "a");
+        TextIndex second = index(OTHER, shingles, "b");
+        long buffers = second.bufferBytes(1_000);
+        assertThat(buffers).isGreaterThan(first.bufferBytes(1_000));
+        assertThat(settings(limit, first, second).analysisBound(1_000))
+        .isEqualTo(settings(limit, first).analysisBound(1_000) - first.bufferBytes(1_000)
+                   + settings(limit, second).analysisBound(1_000));
+    }
+
+    /** Whatever a document has at the paths, it tells which indexes looked, so that no build reads its row for them. */
+    @Test
+    public void testMarksOfTheIndexes() throws Exception
+    {
+        DocumentSettings settings = settings(10, index(NONCE, "standard", "a"), index(OTHER, "standard", "b"));
+        DocumentBuilder builder = new DocumentBuilder(settings, DedicatedPaths.create(10, List.of()));
+        DocumentKey key = DocumentBuilder.key(ByteBufferUtil.bytes("key"), 5);
+        DocumentStamp stamp = new DocumentStamp(DocumentVersion.of(1, 2, 0, 4, null), 6, false);
+        for (String json : List.of("{\"a\":\"x\"}", "{\"a\":\"?\",\"b\":5}", "{}"))
+        {
+            assertThat(marks(builder.document(key, stamp, ByteBufferUtil.bytes(json), false, settings.pathIndexer)))
+            .as(json)
+            .containsExactly(Bytes.wrap(Encodings.nonceTerm(NONCE)), Bytes.wrap(Encodings.nonceTerm(OTHER)));
+        }
+        assertThat(marks(builder.document(key, stamp, ByteBufferUtil.bytes("{"), false, settings.pathIndexer)))
+        .isEmpty();
+    }
+
+    private static List<Bytes> marks(DocumentDescription document)
+    {
+        List<Bytes> marks = new ArrayList<>();
+        for (FieldValue value : document.values())
+        {
+            if (value.field().equals(Fields.ANALYZED))
+                marks.add(value.bytesValue());
+        }
+        return marks;
+    }
+
+    /** An analysis that gives no token ends too. */
+    @Test
+    public void testTextWithoutTokens() throws Exception
+    {
+        DocumentSettings settings = settings(10, index(NONCE, "standard", "a"), index(OTHER, "standard", "b"));
+        PathIndexValues values = values(settings, "{\"a\":\"" + "? ".repeat(20_000) + "x\",\"b\":\"" +
+                                                  "? ".repeat(1_000) + "x\"}");
+        assertThat(values.analysisCuts).containsExactly(DocumentSettings.analysisCut(NONCE));
+        assertThat(values.textFields).containsExactly(FieldValue.ofTokens(Fields.text(OTHER), tokens(term("x"), 1)));
+    }
+
+    /** The other indexes have their part of a document on which an analyzer fails. */
+    @Test
+    public void testAnalyzerThatFails() throws Exception
+    {
+        TextIndex failing = new TextIndex(NONCE, List.of(PathPattern.parse("a")), new FailingAnalyzer(),
+                                          new FailingAnalyzer());
+        DocumentSettings settings = settings(100, failing, index(OTHER, "standard", "a"));
+        PathIndexValues values = values(settings, "{\"a\":[\"x\",\"" + FailingAnalyzer.BAD + "\"]}");
+        assertThat(values.analysisCuts).containsExactly(DocumentSettings.analysisCut(NONCE));
+        assertThat(values.textFields)
+        .containsExactly(FieldValue.ofTokens(Fields.text(NONCE), tokens(term("x"), 1)),
+                         FieldValue.ofTokens(Fields.text(OTHER), tokens(term("x"), 1,
+                                                                        term(FailingAnalyzer.BAD), 101)));
     }
 }

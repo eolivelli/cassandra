@@ -49,19 +49,26 @@ import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.json.document.DedicatedPath;
+import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
 import org.apache.cassandra.index.json.engine.EngineFailedException;
 import org.apache.cassandra.index.json.engine.FieldValue;
+import org.apache.cassandra.index.json.engine.LuceneTextAnalyzer;
 import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.index.json.engine.SteppedLuceneShards;
+import org.apache.cassandra.index.json.engine.TextAnalyzer;
 import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultyFileSystem;
 import org.apache.cassandra.index.json.fault.FileFaults;
 import org.apache.cassandra.index.json.model.DocumentVersion;
+import org.apache.cassandra.index.json.model.PathPattern;
+import org.apache.cassandra.index.json.query.TextIndex;
+import org.apache.cassandra.index.json.query.TextIndexes;
 import org.apache.cassandra.index.json.space.ParseSpace;
 import org.apache.cassandra.io.FSWriteError;
 import org.apache.cassandra.io.filesystem.ListenableFileSystem;
@@ -156,6 +163,24 @@ public class IndexerPoolTest
         assertThat(second.appliedKeys()).containsExactly(b);
         await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.writes.used() == 0);
         assertThat(fixture.parseSpace.available()).isEqualTo(fixture.parseSpace.capacity());
+    }
+
+    /** The heap of an analysis is in the space that a document waits for, from the moment its index is there. */
+    @Test
+    public void testSpaceOfAnAnalysis() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 1, 1L << 20, NO_TARGET, 1);
+        ShardQueue queue = fixture.addShard("shard", ShardRole.SERVING, 10).queue;
+        fixture.open();
+        QueueEntry entry = QueueEntry.of(QueueFixture.update(1, SMALL, 1), QueueFixture.COLUMN);
+        long without = queue.parseBound(entry);
+        TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex("standard");
+        TextIndex index = new TextIndex("00".repeat(16), List.of(PathPattern.parse("a")), analyzer, analyzer);
+        DocumentSettings settings = DocumentSettings.builder().idType(UTF8Type.instance)
+                                                    .textIndexes(new TextIndexes(List.of(index))).build();
+        queue.changeSettings(settings, 0);
+        assertThat(settings.analysisBound(entry.valueBytes())).isPositive();
+        assertThat(queue.parseBound(entry)).isEqualTo(without + settings.analysisBound(entry.valueBytes()));
     }
 
     /**

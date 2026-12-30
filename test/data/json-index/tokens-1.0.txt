@@ -33,6 +33,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == simple
 empty: end+0
 only punctuation: end+0
@@ -49,6 +51,8 @@ devanagari: "\u0915"+1 "\u0924"+1 "\u092c"+1 "\u0932\u0921"+1 "\u0915"+1 end+0
 cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27"+1 "\u0e2a\u0e14"+1 "\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 "\ua7c8\u08be"+1 "\ua7c1\ud801\udd97"+1 "\ud839\udcd0"+1 end+0
 == whitespace
 empty: end+0
 only punctuation: ".,;!?"+1 end+0
@@ -65,6 +69,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff34\uff25\uff33\uff34"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
 a value twice: "fox,"+1 "fox;"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u1c90"+1 "\ua7c2"+1 "\ua7c7\u08be"+1 "\ua7c0\ud801\udd70"+1 "\ud839\udcd0"+1 "\ud87a\udff0"+1 "\ua7cb\ud801\uddc0"+1 "\ua7ce\ud803\uded0"+1 end+0
 == stop
 empty: end+0
 only punctuation: end+0
@@ -81,6 +87,8 @@ devanagari: "\u0915"+1 "\u0924"+1 "\u092c"+1 "\u0932\u0921"+1 "\u0915"+1 end+0
 cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27"+1 "\u0e2a\u0e14"+1 "\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 "\ua7c8\u08be"+1 "\ua7c1\ud801\udd97"+1 "\ud839\udcd0"+1 end+0
 == lowercase
 empty: ""+1 end+0
 only punctuation: " \u0009.,;!? "+1 end+0
@@ -97,6 +105,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902 \u0932\u0921\u093c\u0915
 cjk: "\u4e2d\u6587\u5206\u8bcd \u30c6\u30b9\u30c8 \uff54\uff45\uff53\uff54 \ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox \ud83e\udd8a\ud83e\udd8a \ud801\udc28\ud801\udc29 dog"+1 end+0
 a value twice: "fox, fox; fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01 \u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0 \ua7c3 \ua7c8\u08be \ua7c1\ud801\udd97 \ud839\udcd0 \ud87a\udff0 \ua7cb\ud801\uddc0 \ua7ce\ud803\uded0"+1 end+0
 == keyword
 empty: ""+1 end+0
 only punctuation: " \u0009.,;!? "+1 end+0
@@ -113,6 +123,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902 \u0932\u0921\u093c\u0915
 cjk: "\u4e2d\u6587\u5206\u8bcd \u30c6\u30b9\u30c8 \uff34\uff25\uff33\uff34 \ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 dog"+1 end+0
 a value twice: "fox, fox; fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01 \u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u1c90 \ua7c2 \ua7c7\u08be \ua7c0\ud801\udd70 \ud839\udcd0 \ud87a\udff0 \ua7cb\ud801\uddc0 \ua7ce\ud803\uded0"+1 end+0
 == arabic
 empty: end+0
 only punctuation: end+0
@@ -129,6 +141,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "12"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == armenian
 empty: end+0
 only punctuation: end+0
@@ -145,6 +159,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == basque
 empty: end+0
 only punctuation: end+0
@@ -161,6 +177,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == bengali
 empty: end+0
 only punctuation: end+0
@@ -177,6 +195,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u095c\u0915\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "12"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == brazilian
 empty: end+0
 only punctuation: end+0
@@ -193,6 +213,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == bulgarian
 empty: end+0
 only punctuation: end+0
@@ -209,6 +231,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == catalan
 empty: end+0
 only punctuation: end+0
@@ -225,6 +249,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == cjk
 empty: end+0
 only punctuation: end+0
@@ -241,6 +267,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d\u6587"+1 "\u6587\u5206"+1 "\u5206\u8bcd"+1 "\u30c6\u30b9"+1 "\u30b9\u30c8"+1 "test"+1 "\ud55c\uad6d"+1 "\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == czech
 empty: end+0
 only punctuation: end+0
@@ -257,6 +285,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == danish
 empty: end+0
 only punctuation: end+0
@@ -273,6 +303,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 end+1
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == dutch
 empty: end+0
 only punctuation: end+0
@@ -289,6 +321,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == english
 empty: end+0
 only punctuation: end+0
@@ -305,6 +339,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == estonian
 empty: end+0
 only punctuation: end+0
@@ -321,6 +357,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == finnish
 empty: end+0
 only punctuation: end+0
@@ -337,6 +375,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == french
 empty: end+0
 only punctuation: end+0
@@ -353,6 +393,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == galician
 empty: end+0
 only punctuation: end+0
@@ -369,6 +411,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == german
 empty: end+0
 only punctuation: end+0
@@ -385,6 +429,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == greek
 empty: end+0
 only punctuation: end+0
@@ -401,6 +447,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == hindi
 empty: end+0
 only punctuation: end+0
@@ -417,6 +465,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c"+1 "\u0932\u0921\u0915"+1 end+0
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "12"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == hungarian
 empty: end+0
 only punctuation: end+0
@@ -433,6 +483,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == indonesian
 empty: end+0
 only punctuation: end+0
@@ -449,6 +501,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == irish
 empty: end+0
 only punctuation: end+0
@@ -465,6 +519,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == italian
 empty: end+0
 only punctuation: end+0
@@ -481,6 +537,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == latvian
 empty: end+0
 only punctuation: end+0
@@ -497,6 +555,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == lithuanian
 empty: end+0
 only punctuation: end+0
@@ -513,6 +573,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == norwegian
 empty: end+0
 only punctuation: end+0
@@ -529,6 +591,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == persian
 empty: end+0
 only punctuation: end+0
@@ -545,6 +609,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "12"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == portuguese
 empty: end+0
 only punctuation: end+0
@@ -561,6 +627,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == romanian
 empty: end+0
 only punctuation: end+0
@@ -577,6 +645,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == russian
 empty: end+0
 only punctuation: end+0
@@ -593,6 +663,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == sorani
 empty: end+0
 only punctuation: end+0
@@ -609,6 +681,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "12"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == spanish
 empty: end+0
 only punctuation: end+0
@@ -625,6 +699,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == swedish
 empty: end+0
 only punctuation: end+0
@@ -641,6 +717,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == turkish
 empty: end+0
 only punctuation: end+0
@@ -657,22 +735,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
-== thai
-empty: end+0
-only punctuation: end+0
-english: "the"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "ran"+1 end+0
-numbers and marks: "wi-fi"+1 "2.5ghz"+1 "e-mail"+1 "a.b"+1 "example.com"+1 "1,000.50"+1 "c"+1 "b"+1 "bold"+1 "b"+1 "under"+1 "score"+1 end+0
-accents: "les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0153uvre"+1 end+0
-german: "die"+1 "stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "h\u00e4user"+1 "\u00fcberm\u00fctig"+1 end+0
-spanish: "los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
-turkish: "istanbul'un"+1 "i\u015f\u0131klar\u0131"+1 "kitaplar"+1 end+0
-greek: "\u03bf\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
-cyrillic: "\u0431\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
-arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
-devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
-cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
-above the basic plane: "fox"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
-a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == {"tokenizer":{"name":"standard"},"filters":[{"name":"lowercase"},{"name":"porterstem"}]}
 empty: end+0
 only punctuation: end+0
@@ -689,6 +753,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == {"tokenizer":{"name":"whitespace"},"filters":[{"name":"lowercase"},{"name":"asciifolding"}]}
 empty: end+0
 only punctuation: ".,;!?"+1 end+0
@@ -705,6 +771,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "test"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox,"+1 "fox;"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 "\ua7c8\u08be"+1 "\ua7c1\ud801\udd97"+1 "\ud839\udcd0"+1 "\ud87a\udff0"+1 "\ua7cb\ud801\uddc0"+1 "\ua7ce\ud803\uded0"+1 end+0
 == {"tokenizer":{"name":"standard"},"filters":[{"name":"lowercase"},{"name":"stop"}]}
 empty: end+0
 only punctuation: end+0
@@ -721,6 +789,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff54\uff45\uff53\uff54"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc28\ud801\udc29"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0"+1 "\ua7c3"+1 end+0
 == {"filters":[{"name":"lowercase"},{"name":"trim"}]}
 empty: ""+1 end+0
 only punctuation: ".,;!?"+1 end+0
@@ -737,6 +807,8 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902 \u0932\u0921\u093c\u0915
 cjk: "\u4e2d\u6587\u5206\u8bcd \u30c6\u30b9\u30c8 \uff54\uff45\uff53\uff54 \ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox \ud83e\udd8a\ud83e\udd8a \ud801\udc28\ud801\udc29 dog"+1 end+0
 a value twice: "fox, fox; fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01 \u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0 \ua7c3 \ua7c8\u08be \ua7c1\ud801\udd97 \ud839\udcd0 \ud87a\udff0 \ua7cb\ud801\uddc0 \ua7ce\ud803\uded0"+1 end+0
 == {"tokenizer":{"name":"ngram"}}
 empty: end+0
 only punctuation: " \u0009."+1 " \u0009.,"+1 " \u0009.,;"+1 " \u0009.,;!"+1 " \u0009.,;!?"+1 "\u0009.,"+1 "\u0009.,;"+1 "\u0009.,;!"+1 "\u0009.,;!?"+1 "\u0009.,;!? "+1 ".,;"+1 ".,;!"+1 ".,;!?"+1 ".,;!? "+1 ",;!"+1 ",;!?"+1 ",;!? "+1 ";!?"+1 ";!? "+1 "!? "+1 end+0
@@ -753,6 +825,8 @@ devanagari: "\u0915\u093f\u0924"+1 "\u0915\u093f\u0924\u093e"+1 "\u0915\u093f\u0
 cjk: "\u4e2d\u6587\u5206"+1 "\u4e2d\u6587\u5206\u8bcd"+1 "\u4e2d\u6587\u5206\u8bcd "+1 "\u4e2d\u6587\u5206\u8bcd \u30c6"+1 "\u4e2d\u6587\u5206\u8bcd \u30c6\u30b9"+1 "\u6587\u5206\u8bcd"+1 "\u6587\u5206\u8bcd "+1 "\u6587\u5206\u8bcd \u30c6"+1 "\u6587\u5206\u8bcd \u30c6\u30b9"+1 "\u6587\u5206\u8bcd \u30c6\u30b9\u30c8"+1 "\u5206\u8bcd "+1 "\u5206\u8bcd \u30c6"+1 "\u5206\u8bcd \u30c6\u30b9"+1 "\u5206\u8bcd \u30c6\u30b9\u30c8"+1 "\u5206\u8bcd \u30c6\u30b9\u30c8 "+1 "\u8bcd \u30c6"+1 "\u8bcd \u30c6\u30b9"+1 "\u8bcd \u30c6\u30b9\u30c8"+1 "\u8bcd \u30c6\u30b9\u30c8 "+1 "\u8bcd \u30c6\u30b9\u30c8 \uff34"+1 " \u30c6\u30b9"+1 " \u30c6\u30b9\u30c8"+1 " \u30c6\u30b9\u30c8 "+1 " \u30c6\u30b9\u30c8 \uff34"+1 " \u30c6\u30b9\u30c8 \uff34\uff25"+1 "\u30c6\u30b9\u30c8"+1 "\u30c6\u30b9\u30c8 "+1 "\u30c6\u30b9\u30c8 \uff34"+1 "\u30c6\u30b9\u30c8 \uff34\uff25"+1 "\u30c6\u30b9\u30c8 \uff34\uff25\uff33"+1 "\u30b9\u30c8 "+1 "\u30b9\u30c8 \uff34"+1 "\u30b9\u30c8 \uff34\uff25"+1 "\u30b9\u30c8 \uff34\uff25\uff33"+1 "\u30b9\u30c8 \uff34\uff25\uff33\uff34"+1 "\u30c8 \uff34"+1 "\u30c8 \uff34\uff25"+1 "\u30c8 \uff34\uff25\uff33"+1 "\u30c8 \uff34\uff25\uff33\uff34"+1 "\u30c8 \uff34\uff25\uff33\uff34 "+1 " \uff34\uff25"+1 " \uff34\uff25\uff33"+1 " \uff34\uff25\uff33\uff34"+1 " \uff34\uff25\uff33\uff34 "+1 " \uff34\uff25\uff33\uff34 \ud55c"+1 "\uff34\uff25\uff33"+1 "\uff34\uff25\uff33\uff34"+1 "\uff34\uff25\uff33\uff34 "+1 "\uff34\uff25\uff33\uff34 \ud55c"+1 "\uff34\uff25\uff33\uff34 \ud55c\uad6d"+1 "\uff25\uff33\uff34"+1 "\uff25\uff33\uff34 "+1 "\uff25\uff33\uff34 \ud55c"+1 "\uff25\uff33\uff34 \ud55c\uad6d"+1 "\uff25\uff33\uff34 \ud55c\uad6d\uc5b4"+1 "\uff33\uff34 "+1 "\uff33\uff34 \ud55c"+1 "\uff33\uff34 \ud55c\uad6d"+1 "\uff33\uff34 \ud55c\uad6d\uc5b4"+1 "\uff34 \ud55c"+1 "\uff34 \ud55c\uad6d"+1 "\uff34 \ud55c\uad6d\uc5b4"+1 " \ud55c\uad6d"+1 " \ud55c\uad6d\uc5b4"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "fox "+1 "fox \ud83e\udd8a"+1 "fox \ud83e\udd8a\ud83e\udd8a"+1 "fox \ud83e\udd8a\ud83e\udd8a "+1 "ox "+1 "ox \ud83e\udd8a"+1 "ox \ud83e\udd8a\ud83e\udd8a"+1 "ox \ud83e\udd8a\ud83e\udd8a "+1 "ox \ud83e\udd8a\ud83e\udd8a \ud801\udc00"+1 "x \ud83e\udd8a"+1 "x \ud83e\udd8a\ud83e\udd8a"+1 "x \ud83e\udd8a\ud83e\udd8a "+1 "x \ud83e\udd8a\ud83e\udd8a \ud801\udc00"+1 "x \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01"+1 " \ud83e\udd8a\ud83e\udd8a"+1 " \ud83e\udd8a\ud83e\udd8a "+1 " \ud83e\udd8a\ud83e\udd8a \ud801\udc00"+1 " \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01"+1 " \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 "+1 "\ud83e\udd8a\ud83e\udd8a "+1 "\ud83e\udd8a\ud83e\udd8a \ud801\udc00"+1 "\ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01"+1 "\ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 "+1 "\ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 d"+1 "\ud83e\udd8a \ud801\udc00"+1 "\ud83e\udd8a \ud801\udc00\ud801\udc01"+1 "\ud83e\udd8a \ud801\udc00\ud801\udc01 "+1 "\ud83e\udd8a \ud801\udc00\ud801\udc01 d"+1 "\ud83e\udd8a \ud801\udc00\ud801\udc01 do"+1 " \ud801\udc00\ud801\udc01"+1 " \ud801\udc00\ud801\udc01 "+1 " \ud801\udc00\ud801\udc01 d"+1 " \ud801\udc00\ud801\udc01 do"+1 " \ud801\udc00\ud801\udc01 dog"+1 "\ud801\udc00\ud801\udc01 "+1 "\ud801\udc00\ud801\udc01 d"+1 "\ud801\udc00\ud801\udc01 do"+1 "\ud801\udc00\ud801\udc01 dog"+1 "\ud801\udc01 d"+1 "\ud801\udc01 do"+1 "\ud801\udc01 dog"+1 " do"+1 " dog"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox,"+1 "fox, "+1 "fox, f"+1 "fox, fo"+1 "ox,"+1 "ox, "+1 "ox, f"+1 "ox, fo"+1 "ox, fox"+1 "x, "+1 "x, f"+1 "x, fo"+1 "x, fox"+1 "x, fox;"+1 ", f"+1 ", fo"+1 ", fox"+1 ", fox;"+1 ", fox; "+1 " fo"+1 " fox"+1 " fox;"+1 " fox; "+1 " fox; f"+1 "fox"+1 "fox;"+1 "fox; "+1 "fox; f"+1 "fox; fo"+1 "ox;"+1 "ox; "+1 "ox; f"+1 "ox; fo"+1 "ox; fox"+1 "x; "+1 "x; f"+1 "x; fo"+1 "x; fox"+1 "; f"+1 "; fo"+1 "; fox"+1 " fo"+1 " fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31"+1 "\u0e2a\u0e27\u0e31\u0e2a"+1 "\u0e2a\u0e27\u0e31\u0e2a\u0e14"+1 "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35"+1 "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a"+1 "\u0e27\u0e31\u0e2a"+1 "\u0e27\u0e31\u0e2a\u0e14"+1 "\u0e27\u0e31\u0e2a\u0e14\u0e35"+1 "\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a"+1 "\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32"+1 "\u0e31\u0e2a\u0e14"+1 "\u0e31\u0e2a\u0e14\u0e35"+1 "\u0e31\u0e2a\u0e14\u0e35\u0e0a"+1 "\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32"+1 "\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27"+1 "\u0e2a\u0e14\u0e35"+1 "\u0e2a\u0e14\u0e35\u0e0a"+1 "\u0e2a\u0e14\u0e35\u0e0a\u0e32"+1 "\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27"+1 "\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42"+1 "\u0e14\u0e35\u0e0a"+1 "\u0e14\u0e35\u0e0a\u0e32"+1 "\u0e14\u0e35\u0e0a\u0e32\u0e27"+1 "\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42"+1 "\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25"+1 "\u0e35\u0e0a\u0e32"+1 "\u0e35\u0e0a\u0e32\u0e27"+1 "\u0e35\u0e0a\u0e32\u0e27\u0e42"+1 "\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25"+1 "\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e0a\u0e32\u0e27"+1 "\u0e0a\u0e32\u0e27\u0e42"+1 "\u0e0a\u0e32\u0e27\u0e42\u0e25"+1 "\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01 "+1 "\u0e32\u0e27\u0e42"+1 "\u0e32\u0e27\u0e42\u0e25"+1 "\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e32\u0e27\u0e42\u0e25\u0e01 "+1 "\u0e32\u0e27\u0e42\u0e25\u0e01 \u0e51"+1 "\u0e27\u0e42\u0e25"+1 "\u0e27\u0e42\u0e25\u0e01"+1 "\u0e27\u0e42\u0e25\u0e01 "+1 "\u0e27\u0e42\u0e25\u0e01 \u0e51"+1 "\u0e27\u0e42\u0e25\u0e01 \u0e51\u0e52"+1 "\u0e42\u0e25\u0e01"+1 "\u0e42\u0e25\u0e01 "+1 "\u0e42\u0e25\u0e01 \u0e51"+1 "\u0e42\u0e25\u0e01 \u0e51\u0e52"+1 "\u0e25\u0e01 "+1 "\u0e25\u0e01 \u0e51"+1 "\u0e25\u0e01 \u0e51\u0e52"+1 "\u0e01 \u0e51"+1 "\u0e01 \u0e51\u0e52"+1 " \u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u1c90 \ua7c2"+1 "\u1c90 \ua7c2 "+1 "\u1c90 \ua7c2 \ua7c7"+1 "\u1c90 \ua7c2 \ua7c7\u08be"+1 "\u1c90 \ua7c2 \ua7c7\u08be "+1 " \ua7c2 "+1 " \ua7c2 \ua7c7"+1 " \ua7c2 \ua7c7\u08be"+1 " \ua7c2 \ua7c7\u08be "+1 " \ua7c2 \ua7c7\u08be \ua7c0"+1 "\ua7c2 \ua7c7"+1 "\ua7c2 \ua7c7\u08be"+1 "\ua7c2 \ua7c7\u08be "+1 "\ua7c2 \ua7c7\u08be \ua7c0"+1 "\ua7c2 \ua7c7\u08be \ua7c0\ud801\udd70"+1 " \ua7c7\u08be"+1 " \ua7c7\u08be "+1 " \ua7c7\u08be \ua7c0"+1 " \ua7c7\u08be \ua7c0\ud801\udd70"+1 " \ua7c7\u08be \ua7c0\ud801\udd70 "+1 "\ua7c7\u08be "+1 "\ua7c7\u08be \ua7c0"+1 "\ua7c7\u08be \ua7c0\ud801\udd70"+1 "\ua7c7\u08be \ua7c0\ud801\udd70 "+1 "\ua7c7\u08be \ua7c0\ud801\udd70 \ud839\udcd0"+1 "\u08be \ua7c0"+1 "\u08be \ua7c0\ud801\udd70"+1 "\u08be \ua7c0\ud801\udd70 "+1 "\u08be \ua7c0\ud801\udd70 \ud839\udcd0"+1 "\u08be \ua7c0\ud801\udd70 \ud839\udcd0 "+1 " \ua7c0\ud801\udd70"+1 " \ua7c0\ud801\udd70 "+1 " \ua7c0\ud801\udd70 \ud839\udcd0"+1 " \ua7c0\ud801\udd70 \ud839\udcd0 "+1 " \ua7c0\ud801\udd70 \ud839\udcd0 \ud87a\udff0"+1 "\ua7c0\ud801\udd70 "+1 "\ua7c0\ud801\udd70 \ud839\udcd0"+1 "\ua7c0\ud801\udd70 \ud839\udcd0 "+1 "\ua7c0\ud801\udd70 \ud839\udcd0 \ud87a\udff0"+1 "\ua7c0\ud801\udd70 \ud839\udcd0 \ud87a\udff0 "+1 "\ud801\udd70 \ud839\udcd0"+1 "\ud801\udd70 \ud839\udcd0 "+1 "\ud801\udd70 \ud839\udcd0 \ud87a\udff0"+1 "\ud801\udd70 \ud839\udcd0 \ud87a\udff0 "+1 "\ud801\udd70 \ud839\udcd0 \ud87a\udff0 \ua7cb"+1 " \ud839\udcd0 "+1 " \ud839\udcd0 \ud87a\udff0"+1 " \ud839\udcd0 \ud87a\udff0 "+1 " \ud839\udcd0 \ud87a\udff0 \ua7cb"+1 " \ud839\udcd0 \ud87a\udff0 \ua7cb\ud801\uddc0"+1 "\ud839\udcd0 \ud87a\udff0"+1 "\ud839\udcd0 \ud87a\udff0 "+1 "\ud839\udcd0 \ud87a\udff0 \ua7cb"+1 "\ud839\udcd0 \ud87a\udff0 \ua7cb\ud801\uddc0"+1 "\ud839\udcd0 \ud87a\udff0 \ua7cb\ud801\uddc0 "+1 " \ud87a\udff0 "+1 " \ud87a\udff0 \ua7cb"+1 " \ud87a\udff0 \ua7cb\ud801\uddc0"+1 " \ud87a\udff0 \ua7cb\ud801\uddc0 "+1 " \ud87a\udff0 \ua7cb\ud801\uddc0 \ua7ce"+1 "\ud87a\udff0 \ua7cb"+1 "\ud87a\udff0 \ua7cb\ud801\uddc0"+1 "\ud87a\udff0 \ua7cb\ud801\uddc0 "+1 "\ud87a\udff0 \ua7cb\ud801\uddc0 \ua7ce"+1 "\ud87a\udff0 \ua7cb\ud801\uddc0 \ua7ce\ud803\uded0"+1 " \ua7cb\ud801\uddc0"+1 " \ua7cb\ud801\uddc0 "+1 " \ua7cb\ud801\uddc0 \ua7ce"+1 " \ua7cb\ud801\uddc0 \ua7ce\ud803\uded0"+1 "\ua7cb\ud801\uddc0 "+1 "\ua7cb\ud801\uddc0 \ua7ce"+1 "\ua7cb\ud801\uddc0 \ua7ce\ud803\uded0"+1 "\ud801\uddc0 \ua7ce"+1 "\ud801\uddc0 \ua7ce\ud803\uded0"+1 " \ua7ce\ud803\uded0"+1 end+0
 == {"tokenizer":{"name":"ngram","args":{"minGramSize":"2","maxGramSize":"3"}},"filters":[{"name":"lowercase"}]}
 empty: end+0
 only punctuation: " \u0009"+1 " \u0009."+1 "\u0009."+1 "\u0009.,"+1 ".,"+1 ".,;"+1 ",;"+1 ",;!"+1 ";!"+1 ";!?"+1 "!?"+1 "!? "+1 "? "+1 end+0
@@ -769,6 +843,8 @@ devanagari: "\u0915\u093f"+1 "\u0915\u093f\u0924"+1 "\u093f\u0924"+1 "\u093f\u09
 cjk: "\u4e2d\u6587"+1 "\u4e2d\u6587\u5206"+1 "\u6587\u5206"+1 "\u6587\u5206\u8bcd"+1 "\u5206\u8bcd"+1 "\u5206\u8bcd "+1 "\u8bcd "+1 "\u8bcd \u30c6"+1 " \u30c6"+1 " \u30c6\u30b9"+1 "\u30c6\u30b9"+1 "\u30c6\u30b9\u30c8"+1 "\u30b9\u30c8"+1 "\u30b9\u30c8 "+1 "\u30c8 "+1 "\u30c8 \uff54"+1 " \uff54"+1 " \uff54\uff45"+1 "\uff54\uff45"+1 "\uff54\uff45\uff53"+1 "\uff45\uff53"+1 "\uff45\uff53\uff54"+1 "\uff53\uff54"+1 "\uff53\uff54 "+1 "\uff54 "+1 "\uff54 \ud55c"+1 " \ud55c"+1 " \ud55c\uad6d"+1 "\ud55c\uad6d"+1 "\ud55c\uad6d\uc5b4"+1 "\uad6d\uc5b4"+1 end+0
 above the basic plane: "fo"+1 "fox"+1 "ox"+1 "ox "+1 "x "+1 "x \ud83e\udd8a"+1 " \ud83e\udd8a"+1 " \ud83e\udd8a\ud83e\udd8a"+1 "\ud83e\udd8a\ud83e\udd8a"+1 "\ud83e\udd8a\ud83e\udd8a "+1 "\ud83e\udd8a "+1 "\ud83e\udd8a \ud801\udc28"+1 " \ud801\udc28"+1 " \ud801\udc28\ud801\udc29"+1 "\ud801\udc28\ud801\udc29"+1 "\ud801\udc28\ud801\udc29 "+1 "\ud801\udc29 "+1 "\ud801\udc29 d"+1 " d"+1 " do"+1 "do"+1 "dog"+1 "og"+1 end+0
 a value twice: "fo"+1 "fox"+1 "ox"+1 "ox,"+1 "x,"+1 "x, "+1 ", "+1 ", f"+1 " f"+1 " fo"+1 "fo"+1 "fox"+1 "ox"+1 "ox;"+1 "x;"+1 "x; "+1 "; "+1 "; f"+1 " f"+1 " fo"+1 "fo"+1 "fox"+1 "ox"+1 end+0
+thai: "\u0e2a\u0e27"+1 "\u0e2a\u0e27\u0e31"+1 "\u0e27\u0e31"+1 "\u0e27\u0e31\u0e2a"+1 "\u0e31\u0e2a"+1 "\u0e31\u0e2a\u0e14"+1 "\u0e2a\u0e14"+1 "\u0e2a\u0e14\u0e35"+1 "\u0e14\u0e35"+1 "\u0e14\u0e35\u0e0a"+1 "\u0e35\u0e0a"+1 "\u0e35\u0e0a\u0e32"+1 "\u0e0a\u0e32"+1 "\u0e0a\u0e32\u0e27"+1 "\u0e32\u0e27"+1 "\u0e32\u0e27\u0e42"+1 "\u0e27\u0e42"+1 "\u0e27\u0e42\u0e25"+1 "\u0e42\u0e25"+1 "\u0e42\u0e25\u0e01"+1 "\u0e25\u0e01"+1 "\u0e25\u0e01 "+1 "\u0e01 "+1 "\u0e01 \u0e51"+1 " \u0e51"+1 " \u0e51\u0e52"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u10d0 "+1 "\u10d0 \ua7c3"+1 " \ua7c3"+1 " \ua7c3 "+1 "\ua7c3 "+1 "\ua7c3 \ua7c8"+1 " \ua7c8"+1 " \ua7c8\u08be"+1 "\ua7c8\u08be"+1 "\ua7c8\u08be "+1 "\u08be "+1 "\u08be \ua7c1"+1 " \ua7c1"+1 " \ua7c1\ud801\udd97"+1 "\ua7c1\ud801\udd97"+1 "\ua7c1\ud801\udd97 "+1 "\ud801\udd97 "+1 "\ud801\udd97 \ud839\udcd0"+1 " \ud839\udcd0"+1 " \ud839\udcd0 "+1 "\ud839\udcd0 "+1 "\ud839\udcd0 \ud87a\udff0"+1 " \ud87a\udff0"+1 " \ud87a\udff0 "+1 "\ud87a\udff0 "+1 "\ud87a\udff0 \ua7cb"+1 " \ua7cb"+1 " \ua7cb\ud801\uddc0"+1 "\ua7cb\ud801\uddc0"+1 "\ua7cb\ud801\uddc0 "+1 "\ud801\uddc0 "+1 "\ud801\uddc0 \ua7ce"+1 " \ua7ce"+1 " \ua7ce\ud803\uded0"+1 "\ua7ce\ud803\uded0"+1 end+0
 == {"tokenizer":{"name":"whitespace"},"filters":[{"name":"edgengram","args":{"minGramSize":"1","maxGramSize":"4"}}]}
 empty: end+0
 only punctuation: "."+1 ".,"+0 ".,;"+0 ".,;!"+0 end+0
@@ -785,6 +861,8 @@ devanagari: "\u0915"+1 "\u0915\u093f"+0 "\u0915\u093f\u0924"+0 "\u0915\u093f\u09
 cjk: "\u4e2d"+1 "\u4e2d\u6587"+0 "\u4e2d\u6587\u5206"+0 "\u4e2d\u6587\u5206\u8bcd"+0 "\u30c6"+1 "\u30c6\u30b9"+0 "\u30c6\u30b9\u30c8"+0 "\uff34"+1 "\uff34\uff25"+0 "\uff34\uff25\uff33"+0 "\uff34\uff25\uff33\uff34"+0 "\ud55c"+1 "\ud55c\uad6d"+0 "\ud55c\uad6d\uc5b4"+0 end+0
 above the basic plane: "f"+1 "fo"+0 "fox"+0 "\ud83e\udd8a"+1 "\ud83e\udd8a\ud83e\udd8a"+0 "\ud801\udc00"+1 "\ud801\udc00\ud801\udc01"+0 "d"+1 "do"+0 "dog"+0 end+0
 a value twice: "f"+1 "fo"+0 "fox"+0 "fox,"+0 "f"+1 "fo"+0 "fox"+0 "fox;"+0 "f"+1 "fo"+0 "fox"+0 end+0
+thai: "\u0e2a"+1 "\u0e2a\u0e27"+0 "\u0e2a\u0e27\u0e31"+0 "\u0e2a\u0e27\u0e31\u0e2a"+0 "\u0e51"+1 "\u0e51\u0e52"+0 end+0
+letters by version of Unicode: "\u1c90"+1 "\ua7c2"+1 "\ua7c7"+1 "\ua7c7\u08be"+0 "\ua7c0"+1 "\ua7c0\ud801\udd70"+0 "\ud839\udcd0"+1 "\ud87a\udff0"+1 "\ua7cb"+1 "\ua7cb\ud801\uddc0"+0 "\ua7ce"+1 "\ua7ce\ud803\uded0"+0 end+0
 == {"tokenizer":{"name":"standard"},"filters":[{"name":"shingle"}]}
 empty: end+0
 only punctuation: end+0
@@ -801,38 +879,44 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0915\u093f\u0924\u
 cjk: "\u4e2d"+1 "\u4e2d \u6587"+0 "\u6587"+1 "\u6587 \u5206"+0 "\u5206"+1 "\u5206 \u8bcd"+0 "\u8bcd"+1 "\u8bcd \u30c6\u30b9\u30c8"+0 "\u30c6\u30b9\u30c8"+1 "\u30c6\u30b9\u30c8 \uff34\uff25\uff33\uff34"+0 "\uff34\uff25\uff33\uff34"+1 "\uff34\uff25\uff33\uff34 \ud55c\uad6d\uc5b4"+0 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "fox \ud83e\udd8a"+0 "\ud83e\udd8a"+1 "\ud83e\udd8a \ud83e\udd8a"+0 "\ud83e\udd8a"+1 "\ud83e\udd8a \ud801\udc00\ud801\udc01"+0 "\ud801\udc00\ud801\udc01"+1 "\ud801\udc00\ud801\udc01 dog"+0 "dog"+1 end+0
 a value twice: "fox"+1 "fox fox"+0 "fox"+1 "fox fox"+0 "fox"+1 end+0
-== {"tokenizer":{"name":"pattern","args":{"pattern":"[,;]"}}}
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01 \u0e51\u0e52"+0 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u1c90"+1 "\u1c90 \ua7c2"+0 "\ua7c2"+1 end+0
+== {"tokenizer":{"name":"letter"},"filters":[{"name":"uppercase"}]}
 empty: end+0
-only punctuation: " \u0009."+1 "!? "+1 end+0
-english: "The quick brown foxes weren't jumping over the lazy dog's kennels"+1 " they RAN."+1 end+0
-numbers and marks: "Wi-Fi 2.5GHz"+1 " e-mail: a.b@example.com #42 1"+1 "000.50 C++ <b>bold</b> under_score"+1 end+0
-accents: "Les \u00e9l\u00e8ves fran\u00e7ais s'\u00e9merveillent"+1 " e\u0301tude"+1 " na\u00efve"+1 " \u0152uvre"+1 end+0
-german: "Die Stra\u00dfen der gro\u00dfen H\u00e4user"+1 " \u00dcberm\u00fctig"+1 end+0
-spanish: "Los ni\u00f1os corr\u00edan r\u00e1pidamente"+1 end+0
-turkish: "\u0130stanbul'un I\u015f\u0131klar\u0131 KITAPLAR"+1 end+0
-greek: "\u039f\u03b9 \u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9 \u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
-cyrillic: "\u0411\u044b\u0441\u0442\u0440\u044b\u0435 \u043b\u0438\u0441\u0438\u0446\u044b \u0438 \u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
-arabic: "\u0627\u0644\u0643\u062a\u0628 \u0627\u0644\u062c\u062f\u064a\u062f\u0629 \u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
-devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902 \u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
-cjk: "\u4e2d\u6587\u5206\u8bcd \u30c6\u30b9\u30c8 \uff34\uff25\uff33\uff34 \ud55c\uad6d\uc5b4"+1 end+0
-above the basic plane: "fox \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 dog"+1 end+0
-a value twice: "fox"+1 " fox"+1 " fox"+1 end+0
-== {"tokenizer":{"name":"whitespace"},"filters":[{"name":"synonymgraph","args":{"synonyms":"fox\\,brown => reynard"}},{"name":"flattengraph"}]}
+only punctuation: end+0
+english: "THE"+1 "QUICK"+1 "BROWN"+1 "FOXES"+1 "WEREN"+1 "T"+1 "JUMPING"+1 "OVER"+1 "THE"+1 "LAZY"+1 "DOG"+1 "S"+1 "KENNELS"+1 "THEY"+1 "RAN"+1 end+0
+numbers and marks: "WI"+1 "FI"+1 "GHZ"+1 "E"+1 "MAIL"+1 "A"+1 "B"+1 "EXAMPLE"+1 "COM"+1 "C"+1 "B"+1 "BOLD"+1 "B"+1 "UNDER"+1 "SCORE"+1 end+0
+accents: "LES"+1 "\u00c9L\u00c8VES"+1 "FRAN\u00c7AIS"+1 "S"+1 "\u00c9MERVEILLENT"+1 "E"+1 "TUDE"+1 "NA\u00cfVE"+1 "\u0152UVRE"+1 end+0
+german: "DIE"+1 "STRA\u00dfEN"+1 "DER"+1 "GRO\u00dfEN"+1 "H\u00c4USER"+1 "\u00dcBERM\u00dcTIG"+1 end+0
+spanish: "LOS"+1 "NI\u00d1OS"+1 "CORR\u00cdAN"+1 "R\u00c1PIDAMENTE"+1 end+0
+turkish: "\u0130STANBUL"+1 "UN"+1 "I\u015eIKLARI"+1 "KITAPLAR"+1 end+0
+greek: "\u039f\u0399"+1 "\u0386\u039d\u0398\u03a1\u03a9\u03a0\u039f\u0399"+1 "\u03a3\u038a\u03a3\u03a5\u03a6\u039f\u03a3"+1 end+0
+cyrillic: "\u0411\u042b\u0421\u0422\u0420\u042b\u0415"+1 "\u041b\u0418\u0421\u0418\u0426\u042b"+1 "\u0418"+1 "\u0421\u041e\u0411\u0410\u041a\u0418"+1 end+0
+arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628"+1 "\u0647\u0627"+1 end+0
+devanagari: "\u0915"+1 "\u0924"+1 "\u092c"+1 "\u0932\u0921"+1 "\u0915"+1 end+0
+cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff34\uff25\uff33\uff34"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+above the basic plane: "FOX"+1 "\ud801\udc00\ud801\udc01"+1 "DOG"+1 end+0
+a value twice: "FOX"+1 "FOX"+1 "FOX"+1 end+0
+thai: "\u0e2a\u0e27"+1 "\u0e2a\u0e14"+1 "\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 end+0
+letters by version of Unicode: "\u1c90"+1 "\ua7c2"+1 "\ua7c7\u08be"+1 "\ua7c0\ud801\udd70"+1 "\ud839\udcd0"+1 end+0
+== {"tokenizer":{"name":"uax29urlemail"},"filters":[{"name":"cjkbigram"},{"name":"decimaldigit"}]}
 empty: end+0
-only punctuation: ".,;!?"+1 end+0
-english: "The"+1 "quick"+1 "reynard"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels;"+1 "they"+1 "RAN."+1 end+0
-numbers and marks: "Wi-Fi"+1 "2.5GHz,"+1 "e-mail:"+1 "a.b@example.com"+1 "#42"+1 "1,000.50"+1 "C++"+1 "<b>bold</b>"+1 "under_score"+1 end+0
-accents: "Les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent;"+1 "e\u0301tude,"+1 "na\u00efve,"+1 "\u0152uvre"+1 end+0
-german: "Die"+1 "Stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "H\u00e4user,"+1 "\u00dcberm\u00fctig"+1 end+0
+only punctuation: end+0
+english: "The"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "RAN"+1 end+0
+numbers and marks: "Wi"+1 "Fi"+1 "2.5GHz"+1 "e"+1 "mail"+1 "a.b@example.com"+1 "42"+1 "1,000.50"+1 "C"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
+accents: "Les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0152uvre"+1 end+0
+german: "Die"+1 "Stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "H\u00e4user"+1 "\u00dcberm\u00fctig"+1 end+0
 spanish: "Los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
 turkish: "\u0130stanbul'un"+1 "I\u015f\u0131klar\u0131"+1 "KITAPLAR"+1 end+0
 greek: "\u039f\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u03a3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"+1 end+0
 cyrillic: "\u0411\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
 arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
 devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
-cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff34\uff25\uff33\uff34"+1 "\ud55c\uad6d\uc5b4"+1 end+0
-above the basic plane: "reynard"+1 "\ud83e\udd8a\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
-a value twice: "fox,"+1 "fox;"+1 "reynard"+1 end+0
+cjk: "\u4e2d\u6587"+1 "\u6587\u5206"+1 "\u5206\u8bcd"+1 "\u30c6\u30b9"+1 "\u30b9\u30c8"+1 "\uff34\uff25\uff33\uff34"+1 "\ud55c\uad6d"+1 "\uad6d\uc5b4"+1 end+0
+above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
+a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "12"+1 end+0
+letters by version of Unicode: "\u1c90"+1 "\ua7c2"+1 end+0
 == {"tokenizer":{"name":"whitespace"},"filters":[{"name":"worddelimitergraph","args":{"catenateAll":"1","preserveOriginal":"1"}},{"name":"flattengraph"}]}
 empty: end+0
 only punctuation: ".,;!?"+1 end+0
@@ -849,11 +933,13 @@ devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u
 cjk: "\u4e2d\u6587\u5206\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff34\uff25\uff33\uff34"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
 a value twice: "fox,"+1 "fox"+0 "fox;"+1 "fox"+0 "fox"+1 end+0
-== {"tokenizer":{"name":"standard"},"charFilters":[{"name":"htmlstrip"}]}
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u1c90"+1 "\ua7c2"+1 "\ua7c7\u08be"+1 "\ua7c0\ud801\udd70"+1 "\ud839\udcd0"+1 "\ud87a\udff0"+1 "\ua7cb\ud801\uddc0"+1 "\ud801\uddc0"+0 "\ua7ce\ud803\uded0"+1 "\ud803\uded0"+0 end+0
+== {"tokenizer":{"name":"standard"},"charFilters":[{"name":"cjkwidth"}]}
 empty: end+0
 only punctuation: end+0
 english: "The"+1 "quick"+1 "brown"+1 "foxes"+1 "weren't"+1 "jumping"+1 "over"+1 "the"+1 "lazy"+1 "dog's"+1 "kennels"+1 "they"+1 "RAN"+1 end+0
-numbers and marks: "Wi"+1 "Fi"+1 "2.5GHz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "C"+1 "bold"+1 "under_score"+1 end+0
+numbers and marks: "Wi"+1 "Fi"+1 "2.5GHz"+1 "e"+1 "mail"+1 "a.b"+1 "example.com"+1 "42"+1 "1,000.50"+1 "C"+1 "b"+1 "bold"+1 "b"+1 "under_score"+1 end+0
 accents: "Les"+1 "\u00e9l\u00e8ves"+1 "fran\u00e7ais"+1 "s'\u00e9merveillent"+1 "e\u0301tude"+1 "na\u00efve"+1 "\u0152uvre"+1 end+0
 german: "Die"+1 "Stra\u00dfen"+1 "der"+1 "gro\u00dfen"+1 "H\u00e4user"+1 "\u00dcberm\u00fctig"+1 end+0
 spanish: "Los"+1 "ni\u00f1os"+1 "corr\u00edan"+1 "r\u00e1pidamente"+1 end+0
@@ -862,6 +948,8 @@ greek: "\u039f\u03b9"+1 "\u03ac\u03bd\u03b8\u03c1\u03c9\u03c0\u03bf\u03b9"+1 "\u
 cyrillic: "\u0411\u044b\u0441\u0442\u0440\u044b\u0435"+1 "\u043b\u0438\u0441\u0438\u0446\u044b"+1 "\u0438"+1 "\u0441\u043e\u0431\u0430\u043a\u0438"+1 end+0
 arabic: "\u0627\u0644\u0643\u062a\u0628"+1 "\u0627\u0644\u062c\u062f\u064a\u062f\u0629"+1 "\u06a9\u062a\u0627\u0628\u200c\u0647\u0627"+1 end+0
 devanagari: "\u0915\u093f\u0924\u093e\u092c\u0947\u0902"+1 "\u0932\u0921\u093c\u0915\u094b\u0902"+1 end+0
-cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "\uff34\uff25\uff33\uff34"+1 "\ud55c\uad6d\uc5b4"+1 end+0
+cjk: "\u4e2d"+1 "\u6587"+1 "\u5206"+1 "\u8bcd"+1 "\u30c6\u30b9\u30c8"+1 "TEST"+1 "\ud55c\uad6d\uc5b4"+1 end+0
 above the basic plane: "fox"+1 "\ud83e\udd8a"+1 "\ud83e\udd8a"+1 "\ud801\udc00\ud801\udc01"+1 "dog"+1 end+0
 a value twice: "fox"+1 "fox"+1 "fox"+1 end+0
+thai: "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01"+1 "\u0e51\u0e52"+1 end+0
+letters by version of Unicode: "\u1c90"+1 "\ua7c2"+1 end+0

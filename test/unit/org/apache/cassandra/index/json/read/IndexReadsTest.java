@@ -464,6 +464,11 @@ public class IndexReadsTest extends CQLTester
 
     private void indexDocument(IndexShard shard, int k, String json) throws IOException
     {
+        indexDocument(shard, k, json, false);
+    }
+
+    private void indexDocument(IndexShard shard, int k, String json, boolean mustRecheck) throws IOException
+    {
         DecoratedKey key = decorated(k);
         long token = key.getToken().getLongValue();
         ByteBuffer value = UTF8Type.instance.decompose(json);
@@ -471,7 +476,7 @@ public class IndexReadsTest extends CQLTester
                                                 false);
         DocumentUpdate update = DocumentUpdate.replace(new DocumentBuilder(documents, shard.dedicatedPaths())
                                                        .document(DocumentBuilder.key(key.getKey(), token), stamp, value,
-                                                                 false, PathIndexer.NONE));
+                                                                 mustRecheck, PathIndexer.NONE));
         AppliedBatch applied = shard.engine().apply(List.of(update));
         assertThat(applied.rejections()).isEmpty();
     }
@@ -1306,6 +1311,47 @@ public class IndexReadsTest extends CQLTester
             settings().max_rejected_candidates = maxRejected;
         }
         assertThat(openReaders).hasValue(0);
+    }
+
+    /** The tokens of a rejected row count as more of them, and a match costs nothing. */
+    @Test
+    public void testTokensOfRejectedRows() throws Exception
+    {
+        String nonce = injectPathIndex("t", "name, words", "index_analyzer", "standard");
+        for (IndexShard shard : shards)
+            shard.close();
+        shards.clear();
+        openShard(0, 9, new Range<>(MIN, MIN), index.lifecycle().view().nonce(), Map.of("t", nonce));
+        documents = IndexView.of(currentTableMetadata(), index.getIndexMetadata())
+                             .documentSettings(currentTableMetadata());
+        String words = "w ".repeat(1_100);
+        for (int k = 0; k < 6; k++)
+        {
+            String json = "{\"words\": \"" + words + (k == 0 ? "x" : "") + "\"}";
+            execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k, json);
+            // each query looks at its row
+            indexDocument(shards.get(0), k, json, true);
+        }
+        refresh();
+        int maxRejected = settings().max_rejected_candidates;
+        try
+        {
+            // each of the five counts 3
+            int[][] limitsAndRequests = { { 1_000, 1 }, { 4, 3 }, { 3, 6 }, { 1, 6 } };
+            for (int[] limit : limitsAndRequests)
+            {
+                settings().max_rejected_candidates = limit[0];
+                List<Integer> keys = new ArrayList<>();
+                int requests = readToTheEnd(command("{\"filter\": {\"words\": {\"$match\": \"x\"}}}"),
+                                            new IndexReadRequest(1000, 1 << 20, 0), keys);
+                assertThat(keys).containsExactly(0);
+                assertThat(requests).as("limit %d", limit[0]).isBetween(limit[1] - 1, limit[1]);
+            }
+        }
+        finally
+        {
+            settings().max_rejected_candidates = maxRejected;
+        }
     }
 
     /** @param requests how many requests read all the rows, negative when it is not known */

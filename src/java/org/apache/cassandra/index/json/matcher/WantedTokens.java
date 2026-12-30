@@ -34,8 +34,6 @@ import org.apache.cassandra.index.json.query.TextQuery;
  */
 final class WantedTokens
 {
-    private static final int TOKENS_BETWEEN_CHECKS = 1024;
-
     private final TextIndex index;
     /** By the path where a condition looks for them, or {@link TextIndex#EVERY_PATH}. */
     private final Map<Integer, Set<Bytes>> byPath = new HashMap<>();
@@ -56,8 +54,9 @@ final class WantedTokens
     }
 
     /**
-     * @param stopped asked every 1,024 tokens
+     * @param stopped asked for every few thousand characters that the analyzer goes through
      * @throws OperationStoppedException as soon as {@code stopped} says so
+     * @throws org.apache.cassandra.index.json.engine.AnalysisFailedException if the analyzer fails on a value
      */
     Found findIn(ObjectValue document, BooleanSupplier stopped)
     {
@@ -92,11 +91,24 @@ final class WantedTokens
         @Override
         public boolean token(Bytes term, int positionIncrement, int path)
         {
-            if (++tokens % TOKENS_BETWEEN_CHECKS == 0 && stopped.getAsBoolean())
-                throw new OperationStoppedException();
+            tokens++;
             add(TextIndex.EVERY_PATH, term);
             add(path, term);
             return missing > 0;
+        }
+
+        @Override
+        public boolean progress(int characters)
+        {
+            if (stopped.getAsBoolean())
+                throw new OperationStoppedException();
+            return true;
+        }
+
+        /** @return how many tokens the analyzer gave */
+        int tokens()
+        {
+            return tokens;
         }
 
         private void add(int path, Bytes term)

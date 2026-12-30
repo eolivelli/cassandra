@@ -99,12 +99,26 @@ public final class DocumentSettings
      */
     public long analysisBound(long textBytes)
     {
-        if (textIndexes.all().isEmpty())
-            return 0;
-        long bytes = ParseBounds.NODE.analysisBuffers(textBytes);
-        for (TextIndex index : textIndexes.all())
-            bytes += ParseBounds.NODE.tokens(textBytes, index.expansion(), maxAnalyzedTokens, index.paths().size() > 1);
-        return bytes;
+        return analysisBound(textBytes, textIndexes.all(), maxAnalyzedTokens);
+    }
+
+    /**
+     * As {@link #analysisBound(long)}, for other indexes.
+     *
+     * @param maxAnalyzedTokens of a document in each of them
+     */
+    public static long analysisBound(long textBytes, List<TextIndex> indexes, int maxAnalyzedTokens)
+    {
+        long buffers = 0;
+        long tokens = 0;
+        for (TextIndex index : indexes)
+        {
+            // one analysis follows the other
+            buffers = Math.max(buffers, index.bufferBytes(textBytes));
+            tokens += ParseBounds.NODE.tokens(textBytes, index.expansion(), maxAnalyzedTokens,
+                                              index.paths().size() > 1);
+        }
+        return buffers + tokens;
     }
 
     /**

@@ -106,6 +106,9 @@ final class JsonSearcher implements Index.Searcher
 
     private static final ClusteringIndexSliceFilter WHOLE_PARTITION = new ClusteringIndexSliceFilter(Slices.ALL, false);
 
+    /** The tokens of a rejected row that count as one more: the analysis of a long text costs more than its read. */
+    private static final int TOKENS_PER_REJECTED_ROW = 500;
+
     /**
      * The fewest matches a window of the engine aims at, whatever the limit of the command: with fewer, each candidate
      * that the matcher or the filter after the index rejects would cost a window over every segment.
@@ -297,7 +300,10 @@ final class JsonSearcher implements Index.Searcher
         private final int maxRejected;
         private int returnedRows;
         private long returnedBytes;
-        private int rejectedRows;
+        /** The rows rejected, and one more for some tokens of their texts. */
+        private long rejectedRows;
+        /** Of the row that is tested. */
+        private int analyzedTokens;
         /** The documents examined by the sources released. */
         private long visitedBefore;
         private boolean allExhausted = true;
@@ -547,10 +553,12 @@ final class JsonSearcher implements Index.Searcher
             }
             // a table of a JSON index has no clustering columns
             Row row = partition.getRow(Clustering.EMPTY);
-            if (!expression.matches(key, row, command.nowInSec(), stop)
+            analyzedTokens = 0;
+            if (!expression.matches(key, expression.document(row, command.nowInSec()), stop,
+                                    tokens -> analyzedTokens += tokens)
                 || (request != null && !postIndexFilter.isSatisfiedBy(table, key, row, command.nowInSec())))
             {
-                rejectedRows++;
+                rejectedRows += 1 + analyzedTokens / TOKENS_PER_REJECTED_ROW;
                 return null;
             }
             returnedRows++;

@@ -24,7 +24,10 @@ package org.apache.cassandra.index.json.engine;
  */
 public interface TextAnalyzer
 {
-    /** Longer tokens are left out, in documents and in queries. */
+    /**
+     * Longer tokens are left out, in documents and in queries. Inside an analyzer this is the most characters of a
+     * token that a part gives to the next one.
+     */
     int MAX_TOKEN_BYTES = 8_192;
 
     /**
@@ -35,14 +38,22 @@ public interface TextAnalyzer
      * @param visitor it must not use this analyzer
      * @return the positions between the last token given and the end of the text, which only removed tokens leave; 0
      * when the visitor stopped
+     * @throws AnalysisFailedException if the analyzer fails on the text, which it then does each time; what the visitor
+     * throws comes through as it is
      */
     int analyze(String text, Visitor visitor);
 
     /**
      * @return a bound, for each byte of a JSON string in UTF-8 with its quotes, of the number of tokens and of their
-     * bytes; {@link Long#MAX_VALUE} when the analyzer has none
+     * bytes
      */
     long expansion();
+
+    /**
+     * @param textBytes the bytes of a string
+     * @return the most bytes of heap that its analysis takes beside the tokens given
+     */
+    long bufferBytes(long textBytes);
 
     interface Visitor
     {
@@ -53,5 +64,14 @@ public interface TextAnalyzer
          * @return whether to go on
          */
         boolean token(Bytes term, int positionIncrement, int positionLength);
+
+        /**
+         * Called at least once for every few thousand characters that are read or that the parts of the analyzer give
+         * to each other, whether tokens come out or not: the work of an analysis is in proportion to their number.
+         *
+         * @param characters since the last call for this text
+         * @return whether to go on
+         */
+        boolean progress(int characters);
     }
 }

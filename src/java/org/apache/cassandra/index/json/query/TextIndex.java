@@ -73,6 +73,14 @@ public final class TextIndex
         return indexAnalyzer.expansion();
     }
 
+    /**
+     * @return as {@link TextAnalyzer#bufferBytes}, for the text of the documents
+     */
+    public long bufferBytes(long textBytes)
+    {
+        return indexAnalyzer.bufferBytes(textBytes);
+    }
+
     TextAnalyzer queryAnalyzer()
     {
         return queryAnalyzer;
@@ -95,6 +103,11 @@ public final class TextIndex
          * @return whether to go on
          */
         boolean token(Bytes term, int positionIncrement, int path);
+
+        /**
+         * @see TextAnalyzer.Visitor#progress
+         */
+        boolean progress(int characters);
     }
 
     /**
@@ -102,6 +115,7 @@ public final class TextIndex
      *
      * @param path the position of the only path to look at, or {@link #EVERY_PATH}
      * @return false when the visitor stopped
+     * @throws org.apache.cassandra.index.json.engine.AnalysisFailedException if the analyzer fails on a value
      */
     public boolean analyze(ObjectValue document, int path, TokenVisitor visitor)
     {
@@ -153,6 +167,13 @@ public final class TextIndex
             int increment = skipped + positionIncrement;
             skipped = 0;
             isStopped = !visitor.token(term, increment, path);
+            return !isStopped;
+        }
+
+        @Override
+        public boolean progress(int characters)
+        {
+            isStopped = !visitor.progress(characters);
             return !isStopped;
         }
     }

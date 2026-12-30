@@ -330,14 +330,17 @@ public class IndexOptionsTest
     public void testAnalyzersAreChecked()
     {
         assertRefused(options("path", "a", "index_analyzer", "nothing"),
-                      "The option index_analyzer is not valid: Invalid analyzer config");
+                      "The option index_analyzer is not valid: Neither the name of an analyzer nor a JSON object");
         assertRefused(options("path", "a", "index_analyzer", "standard", "query_analyzer", "{}"),
-                      "The option query_analyzer is not valid: Analzyer config requires at least a tokenizer");
-        String graph = "{\"tokenizer\":{\"name\":\"whitespace\"},\"filters\":[{\"name\":\"synonymGraph\"," +
-                       "\"args\":{\"synonyms\":\"a => b c\"}}]}";
+                      "The option query_analyzer is not valid: An analyzer needs a tokenizer, a filter");
+        String graph = "{\"tokenizer\":{\"name\":\"whitespace\"},\"filters\":[{\"name\":" +
+                       "\"wordDelimiterGraph\",\"args\":{\"catenateAll\":\"1\"}}]}";
         assertRefused(options("path", "a", "index_analyzer", graph),
-                      "The option index_analyzer is not valid: The filter synonymGraph of an index analyzer " +
-                      "must be followed by the filter flattenGraph");
+                      "The option index_analyzer is not valid: The filter wordDelimiterGraph of an index " +
+                      "analyzer must be followed by the filter flattenGraph");
+        assertRefused(options("path", "a", "index_analyzer", graph.replace("wordDelimiterGraph", "synonymGraph")),
+                      "The option index_analyzer is not valid: The filter 'synonymGraph' is not one that a JSON " +
+                      "index supports");
         // those of a query are refused for the texts that give a graph only
         complete(options("path", "a", "index_analyzer", "standard", "query_analyzer", graph), DEFAULTS);
     }
