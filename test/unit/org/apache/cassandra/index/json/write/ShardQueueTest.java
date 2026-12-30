@@ -1219,6 +1219,25 @@ public class ShardQueueTest
     }
 
     /** Applies the entries queued, as one batch. */
+    /** What a build queues, or has read from the table instead, holds its room until it is applied. */
+    @Test
+    public void testRoomOfTheBuilds() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        long truncates = queue.startedTruncates();
+        for (boolean readsRow : new boolean[]{ false, true })
+        {
+            QueueEntry entry = QueueEntry.of(update(1, "{\"a\":\"a value\"}", 1), COLUMN);
+            assertThat(fixture.table.enqueueBuild(queue, entry, () -> readsRow, truncates - 1, () -> false)).isFalse();
+            assertThat(fixture.builds.used()).isZero();
+            assertThat(fixture.table.enqueueBuild(queue, entry, () -> readsRow, truncates, () -> false)).isTrue();
+            long held = readsRow ? QueueEntry.refresh(entry.key(), 0).bytes() : entry.bytes();
+            assertThat(fixture.builds.used()).isEqualTo(held);
+            applyAll(queue);
+            assertThat(fixture.builds.used()).isZero();
+        }
+    }
+
     private static void applyAll(ShardQueue queue) throws IOException
     {
         int part = queue.claim(1, NO_TARGET);

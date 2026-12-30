@@ -100,6 +100,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                                             ".gaps" + FaultPointRule.COMPILE,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     GapBuildsTest.CHOSEN + "\")"),
+                   @BMRule(name = "a read of a base row",
+                           targetClass = "org.apache.cassandra.index.json.write.TableRows",
+                           targetMethod = "read",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    GapBuildsTest.BASE_READ + "\")"),
                    @BMRule(name = "a look for the sstables to build",
                            targetClass = "org.apache.cassandra.index.json.lifecycle.SSTableRecords",
                            targetMethod = "gaps",
@@ -136,6 +142,7 @@ public class GapBuildsTest extends CQLTester
     static final String APPLY = "apply of a batch";
     static final String END_FLUSH = "end of a flush";
     static final String CHOSEN = "sstables chosen";
+    static final String BASE_READ = "read of a base row";
     static final String LOOK = "look for sstables";
     static final String SECOND_LOOK = "second look";
     static final String SYNC_JOURNAL = "sync of a journal";
@@ -523,11 +530,56 @@ public class GapBuildsTest extends CQLTester
         giveGap();
         for (int number = 0; number < 3; number++)
             writeOlder(key(lossy, NEW, number), 3);
+        // of the sstable that the table still has alone
+        write(key(lossy, NEW, 3), 3);
         flush();
         Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().held().size() == 2);
-        shards.builds().start();
-        assertServes();
-        assertThat(LiveShardsTest.count(index, shards, "{\"v\":3}")).isEqualTo(3);
+        try (Fault reads = FaultPoints.delay(BASE_READ, 0))
+        {
+            shards.builds().start();
+            assertServes();
+            assertThat(reads.hits()).isEqualTo(3);
+        }
+        assertThat(LiveShardsTest.count(index, shards, "{\"v\":3}")).isEqualTo(4);
+    }
+
+    /** The table has the sstable when the scan starts, and no longer when the shard takes the row. */
+    @Test
+    public void testCompactionWhileTheScanWaits() throws Throwable
+    {
+        startUnderPressure();
+        try (Fault reads = FaultPoints.delay(BASE_READ, 0))
+        {
+            // the scan has read its first row
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> {
+                Integer percent = shards.builds().progress().percent();
+                return percent != null && percent > 0;
+            });
+            compactTable();
+            lossy.setPressureFloor(0);
+            assertServes();
+            assertThat(reads.hits()).as("the new row, the new version and the deletion").isEqualTo(3);
+        }
+    }
+
+    /** The builds leave a margin under the mark of the admission, whatever it is. */
+    @Test
+    public void testLowMarkOfTheAdmission() throws Throwable
+    {
+        JsonIndexOptions settings = DatabaseDescriptor.getRawConfig().json_index;
+        int mark = settings.admission_high_mark;
+        settings.admission_high_mark = 40;
+        try
+        {
+            lossy.setPressureFloor(30);
+            assertThat(lossy.takesBuild()).isFalse();
+            lossy.setPressureFloor(29);
+            assertThat(lossy.takesBuild()).isTrue();
+        }
+        finally
+        {
+            settings.admission_high_mark = mark;
+        }
     }
 
     /**
@@ -543,6 +595,9 @@ public class GapBuildsTest extends CQLTester
         Set<SSTableReader> before = Set.copyOf(table.getLiveSSTables());
         giveGap();
         delete(key(lossy, NEW, 0));
+        // a deletion alone, and a value that is replaced by another one: no compaction makes the table show others
+        delete(key(lossy, NEW, 1));
+        write(key(lossy, NEW, 2), 1);
         flush();
         List<SSTableReader> deletions = new ArrayList<>(table.getLiveSSTables());
         deletions.removeAll(before);
@@ -552,10 +607,15 @@ public class GapBuildsTest extends CQLTester
             assertThat(compaction).isNotNull();
             giveGap();
             writeOlder(key(lossy, NEW, 0), 3);
+            write(key(lossy, NEW, 2), 2);
             flush();
             Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> shards.builds().held().size() == 2);
-            shards.builds().start();
-            awaitServed(shards);
+            try (Fault reads = FaultPoints.delay(BASE_READ, 0))
+            {
+                shards.builds().start();
+                awaitServed(shards);
+                assertThat(reads.hits()).isEqualTo(1);
+            }
             // both were read, and the table still has the deletion
             assertThat(execute("SELECT k FROM %s WHERE k = ?", key(lossy, NEW, 0)).size()).isZero();
             compaction.obsoleteOriginals();
