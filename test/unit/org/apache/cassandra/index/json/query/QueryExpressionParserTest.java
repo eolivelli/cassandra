@@ -153,7 +153,7 @@ public class QueryExpressionParserTest
         assertInvalid("{\"sort\": {\"$x\": 1}}",
                       "Unknown operator, or path segment that starts with $, at path 'sort.$x'");
         assertInvalid("{\"sort\": {\"$lexical\": \"words\"}}",
-                      "This release does not support text search in a sort, at path 'sort.$lexical'");
+                      "No path index with an analyzer has this path, at path 'sort.$lexical'");
         for (String vector : List.of("[0.1, 0.2]", "{\"$binary\": \"AAAAAA==\"}"))
             assertInvalid("{\"sort\": {\"$vector\": " + vector + "}}",
                           "This release does not support vector search, at path 'sort.$vector'");

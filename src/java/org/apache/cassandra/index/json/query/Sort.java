@@ -53,14 +53,31 @@ final class Sort
         final String path;
         final boolean isId;
         final boolean isDescending;
+        /** The words whose score is the order, null for a sort path. Such a key is the only one. */
+        @Nullable
+        final TextQuery text;
         /** The place in the expression. */
         final ValuePath position;
 
         Key(String path, boolean isId, boolean isDescending, ValuePath position)
         {
+            this(path, isId, isDescending, null, position);
+        }
+
+        /**
+         * @param paths as they are written
+         */
+        Key(String paths, TextQuery text, ValuePath position)
+        {
+            this(paths, false, true, text, position);
+        }
+
+        private Key(String path, boolean isId, boolean isDescending, @Nullable TextQuery text, ValuePath position)
+        {
             this.path = path;
             this.isId = isId;
             this.isDescending = isDescending;
+            this.text = text;
             this.position = position;
         }
     }

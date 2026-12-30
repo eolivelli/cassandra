@@ -18,8 +18,10 @@ package org.apache.cassandra.index.json.query;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
 
@@ -28,7 +30,8 @@ import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.TextAnalyzer;
 
 /**
- * The words that a text must have: the tokens that the query analyzer gives for the operand of a condition.
+ * The words that a query looks for in the text of a path index: the tokens that the query analyzer gives for the
+ * operand of a condition, which needs all of them, or for the text of a sort, which needs one.
  */
 public final class TextQuery
 {
@@ -41,12 +44,18 @@ public final class TextQuery
     private final TextIndex index;
     private final int path;
     private final List<Set<Bytes>> words;
+    /** How many times the text has each of {@link #words}, in the same order. */
+    private final List<Integer> occurrences;
 
-    private TextQuery(TextIndex index, int path, List<Set<Bytes>> words)
+    private TextQuery(TextIndex index, int path, List<Set<Bytes>> positions)
     {
         this.index = index;
         this.path = path;
-        this.words = words;
+        Map<Set<Bytes>, Integer> counts = new LinkedHashMap<>();
+        for (Set<Bytes> word : positions)
+            counts.merge(word, 1, Integer::sum);
+        this.words = List.copyOf(counts.keySet());
+        this.occurrences = List.copyOf(counts.values());
     }
 
     /**
@@ -74,8 +83,7 @@ public final class TextQuery
             throw new IllegalArgumentException("Text of more than " + MAX_TOKENS + " tokens");
         if (words.characters > MAX_CHARACTERS)
             throw new IllegalArgumentException("Text that is too long to analyze");
-        // the same word at two positions asks for nothing more
-        return new TextQuery(target.index, target.path, List.copyOf(new LinkedHashSet<>(words.positions)));
+        return new TextQuery(target.index, target.path, words.positions);
     }
 
     public TextIndex index()
@@ -98,6 +106,15 @@ public final class TextQuery
     public List<Set<Bytes>> words()
     {
         return words;
+    }
+
+    /**
+     * @return for each of the {@link #words}, in the same order, how many times the text has it: a condition asks for
+     * nothing more when it has a word twice, but a score counts it twice
+     */
+    public List<Integer> occurrences()
+    {
+        return occurrences;
     }
 
     private static final class Words implements TextAnalyzer.Visitor

@@ -102,7 +102,7 @@ final class JsonExpression extends RowFilter.CustomExpression
         this.documentIndexNonce = documentIndexNonce;
         this.pathIndexNonces = pathIndexNonces;
         this.ids = ids;
-        this.matcher = new JsonMatcher(ids);
+        this.matcher = new JsonMatcher(ids, sort == null ? null : sort.text());
         this.column = column;
         this.sort = sort;
         this.metrics = metrics;
@@ -206,8 +206,9 @@ final class JsonExpression extends RowFilter.CustomExpression
         }
         catch (AnalysisFailedException e)
         {
-            noSpamLogger.error("Every $match on the path index {} that reads the row of {} fails until its document " +
-                               "changes: an analyzer failed on it", e.index(), partitionKey, e);
+            noSpamLogger.error("Every $match and every sort by score on the path index {} that reads the row of {} " +
+                               "fails until its document changes: an analyzer failed on it",
+                               e.index(), partitionKey, e);
             throw new TextNotAnalyzedException(e.index());
         }
         catch (RuntimeException e)
@@ -275,6 +276,27 @@ final class JsonExpression extends RowFilter.CustomExpression
         warn("undecided", "The answer of the JSON index " + getTargetIndex().name + " can be off because of " +
                           documents + " documents: the index cannot tell whether they match, and they are too many " +
                           "to be read");
+    }
+
+    /**
+     * Tells the client of a sort by score that the replicas gave as many entries as they may, and that too few of their
+     * rows match.
+     */
+    void warnTooFewEntries(int maxEntries)
+    {
+        metrics.incompleteAnswers.mark();
+        warn("entries", "The answer of the JSON index " + getTargetIndex().name + " can miss rows with a lower " +
+                        "score: a replica gives " + maxEntries + " of them at most, search_max_limit, and too few " +
+                        "match");
+    }
+
+    /**
+     * Tells the client of the rows of its answer whose score is that of a part of their text.
+     */
+    void warnCutTexts(long rows)
+    {
+        warn("cut", "The answer of the JSON index " + getTargetIndex().name + " has " + rows + " rows with the score " +
+                    "of a part of their text: the rest, after max_analyzed_tokens, is not indexed");
     }
 
     /** @param cause each one of each index is logged on its own */

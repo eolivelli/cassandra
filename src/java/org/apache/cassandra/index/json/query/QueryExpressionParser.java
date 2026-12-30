@@ -255,21 +255,45 @@ public final class QueryExpressionParser
             if (!paths.add(key.path))
                 throw InvalidExpressionException.at(key.position, "The sort has this path twice");
             keys.add(key);
+            if (keys.size() > 1 && (key.text != null || keys.get(0).text != null))
+                throw InvalidExpressionException.at(key.position, "A sort by the score of a text has no other key");
         }
         return keys;
     }
 
     private Sort.Key parseSortKey(String name, JsonValue value, ValuePath position) throws InvalidExpressionException
     {
-        Field field = parseField(name, position);
         if (value.kind() == Kind.STRING)
-            throw unsupported("text search in a sort", position);
+            return parseTextSort(name, ((TextValue) value).text(), position);
+        Field field = parseField(name, position);
         if (value.kind() == Kind.ARRAY || value.kind() == Kind.BINARY)
             throw unsupported("vector search", position);
         Number direction = value.kind() == Kind.NUMBER ? ((NumberValue) value).canonical() : null;
         if (!Long.valueOf(1).equals(direction) && !Long.valueOf(-1).equals(direction))
             throw InvalidExpressionException.at(position, "The order of a sort path is 1 or -1");
         return new Sort.Key(field.path, field.isId, (Long) direction < 0, position);
+    }
+
+    /**
+     * @param paths a list, as an index with an analyzer declares it
+     */
+    private Sort.Key parseTextSort(String paths, String text, ValuePath position) throws InvalidExpressionException
+    {
+        TextQuery query;
+        try
+        {
+            TextIndexes.Target target = textIndexes.find(paths);
+            if (target.path != TextIndex.EVERY_PATH)
+                throw new IllegalArgumentException("The score is that of a whole path index, " +
+                                                   target.index.quotedPaths() + ", not of one of its paths");
+            query = TextQuery.of(target, text);
+        }
+        catch (IllegalArgumentException e)
+        {
+            throw InvalidExpressionException.at(position, e.getMessage());
+        }
+        usedTextIndexes.add(query.index().nonce());
+        return new Sort.Key(paths, query, position);
     }
 
     /**
@@ -291,6 +315,9 @@ public final class QueryExpressionParser
                                                     "Accepted only with a sort by paths");
             return null;
         }
+        if (keys.get(0).text != null && (after != null || skip != null))
+            throw InvalidExpressionException.at(after != null ? afterPath : skipPath,
+                                                "Not accepted with a sort by the score of a text, which has one page");
         if (after != null && skip != null)
             throw InvalidExpressionException.at(skipPath, "Not accepted together with " + Sort.AFTER);
         if (after != null && after.size() != keys.size() + 1)

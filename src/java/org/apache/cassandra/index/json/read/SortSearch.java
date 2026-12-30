@@ -42,7 +42,6 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.index.IndexOverloadedException;
 import org.apache.cassandra.index.json.document.DocumentSort;
-import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.engine.BestEntries;
 import org.apache.cassandra.index.json.engine.MissingSortKeyException;
 import org.apache.cassandra.index.json.engine.QueryDescription;
@@ -74,8 +73,6 @@ final class SortSearch extends ReplicaSearch
 
     /** The kind of query in the registry. */
     static final String KIND = "sort";
-
-    private static final QueryDescription PLACEHOLDERS = QueryDescription.marked(Fields.REINDEX);
 
     /** An entry is expected to take less; when the entries take more the answer has fewer of them. */
     private static final long ENTRY_BYTES = 1024;
@@ -163,6 +160,24 @@ final class SortSearch extends ReplicaSearch
         long node = Math.min(DatabaseDescriptor.getRawConfig().json_index.search_merge_space.toBytes(),
                              DatabaseDescriptor.getInternodeMaxMessageSizeInBytes() / 2);
         return Math.min(request.maxBytes, Math.max(1, node));
+    }
+
+    /**
+     * Reserves the memory of the entries of an answer, less than for all of them when little is free.
+     *
+     * @param shares how many times the search holds these entries
+     * @return the bytes, to be released
+     * @throws IndexOverloadedException when too little is free
+     */
+    static long reserve(SearchSpace space, SortRequest request, int shares)
+    {
+        long wanted = Math.min(maxBytes(request), (long) request.maxEntries * ENTRY_BYTES);
+        long min = shares * Math.min(wanted, MIN_BYTES);
+        long reserved = space.reserveUpTo(min, Math.max(min, Math.min(shares * wanted, space.maxPerStatement())));
+        if (reserved == 0)
+            throw new IndexOverloadedException("A sorted query found no room in " + space.name() + " for the entries " +
+                                               "of its search");
+        return reserved;
     }
 
     /**
@@ -333,12 +348,7 @@ final class SortSearch extends ReplicaSearch
             return;
         // the engine holds as much as the best entries for each shard that it searches
         int shares = 1 + Math.min(parts.size(), maxTasks);
-        long wanted = Math.min(maxBytes(request), (long) request.maxEntries * ENTRY_BYTES);
-        long min = shares * Math.min(wanted, MIN_BYTES);
-        reserved = space.reserveUpTo(min, Math.max(min, Math.min(shares * wanted, space.maxPerStatement())));
-        if (reserved == 0)
-            throw new IndexOverloadedException("A sorted query found no room in " + space.name() + " for the entries " +
-                                               "of its search");
+        reserved = reserve(space, request, shares);
         best = new BestEntries(sort.order(), request.maxEntries, reserved / shares, start);
     }
 
@@ -382,16 +392,6 @@ final class SortSearch extends ReplicaSearch
         }
     }
 
-    private boolean isSuperseded(SortPosition position)
-    {
-        for (Part part : parts)
-        {
-            if (part.tokens.contains(position.token()))
-                return part.written.contains(position.key(), position.token());
-        }
-        return false;
-    }
-
     /**
      * Reads the rows of the documents that the index cannot sort, and keeps the positions of those that match. When
      * they are more than a request may read, the tokens are left out of the search, unless what the index lacks is the
@@ -412,11 +412,7 @@ final class SortSearch extends ReplicaSearch
         long placeholderCount = reader.count(placeholders, tokens, stopped);
         List<SortAnswer.Entry> found = new ArrayList<>();
         if (placeholderCount > maxRows - rows)
-            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
-                             "Sorts on the JSON index of {} are refused for a part of its tokens: {} documents wait " +
-                             "for their rows to be read again, more than max_recheck_rows, {}. The node does it by " +
-                             "itself, and nodetool rebuild_index at once; see the metric Placeholders",
-                             table, placeholderCount, maxRows);
+            warnOfPlaceholders(placeholderCount, maxRows);
         // a row that waits to be indexed again can be indexed on another replica
         if (placeholderCount > maxRows - rows || readRows(reader, placeholders, tokens, found) > 0)
         {

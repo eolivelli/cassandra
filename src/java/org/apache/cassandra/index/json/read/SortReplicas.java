@@ -740,8 +740,10 @@ final class SortReplicas implements SortMerge.Replicas
      */
     private boolean isAdvancing(Request request, SortAnswer answer)
     {
+        // a search by score starts again, and asks for more entries at most until it asks for as many as it may
         return answer.bound == null
                || request.continueAfter == null
+               || order.isByScore()
                || order.compare(answer.bound, request.continueAfter) > 0;
     }
 

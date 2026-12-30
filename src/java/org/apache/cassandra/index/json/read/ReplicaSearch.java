@@ -47,6 +47,7 @@ import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.engine.QueryDescription;
 import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.engine.TooManyTermsException;
 import org.apache.cassandra.index.json.read.SortAnswer.Reason;
@@ -67,6 +68,8 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 abstract class ReplicaSearch implements AutoCloseable
 {
     private static final Logger logger = LoggerFactory.getLogger(ReplicaSearch.class);
+
+    static final QueryDescription PLACEHOLDERS = QueryDescription.marked(Fields.REINDEX);
 
     static final ClusteringIndexSliceFilter WHOLE_PARTITION = new ClusteringIndexSliceFilter(Slices.ALL, false);
 
@@ -254,6 +257,28 @@ abstract class ReplicaSearch implements AutoCloseable
         for (TokenIntervals.Interval interval : intervals.intervals())
             tokens += (double) interval.last() - interval.first() + 1;
         return tokens;
+    }
+
+    /**
+     * @return whether the row was written since the last refresh, so that the index shows it as it was
+     */
+    final boolean isSuperseded(SortPosition position)
+    {
+        for (Part part : parts)
+        {
+            if (part.tokens.contains(position.token()))
+                return part.written.contains(position.key(), position.token());
+        }
+        return false;
+    }
+
+    final void warnOfPlaceholders(long placeholders, int maxRows)
+    {
+        NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
+                         "Sorts on the JSON index of {} are refused for a part of its tokens: {} documents wait " +
+                         "for their rows to be read again, more than max_recheck_rows, {}. The node does it by " +
+                         "itself, and nodetool rebuild_index at once; see the metric Placeholders",
+                         table, placeholders, maxRows);
     }
 
     interface Step

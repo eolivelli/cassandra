@@ -498,6 +498,16 @@ public final class IndexReads
     }
 
     /**
+     * @param expression of a statement, made by {@link #customExpressionFor}
+     * @see Index#scoresRows(RowFilter.CustomExpression)
+     */
+    public boolean scoresRows(RowFilter.CustomExpression expression)
+    {
+        QuerySort sort = statementExpression(expression).sort();
+        return sort != null && sort.text() != null;
+    }
+
+    /**
      * @param expression of a statement, made by {@link #customExpressionFor}, with a sort
      * @throws InvalidRequestException if the statement has no limit or one too large, or its cursor is not supported
      * @see Index#orderedQuery(RowFilter.CustomExpression, PartitionRangeReadQuery)
@@ -755,12 +765,12 @@ public final class IndexReads
      * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when the index
      * is not queryable on this node
      */
-    SortSearch sortSearch(ColumnFamilyStore table,
-                          SortRequest request,
-                          boolean awaitsHints,
-                          SearchSpace space,
-                          int maxTasks,
-                          BooleanSupplier stopped)
+    ReplicaSearch sortSearch(ColumnFamilyStore table,
+                             SortRequest request,
+                             boolean awaitsHints,
+                             SearchSpace space,
+                             int maxTasks,
+                             BooleanSupplier stopped)
     {
         TableMetadata metadata = table.metadata();
         JsonExpression expression = (JsonExpression) customExpressionForReplica(metadata, request.expression);
@@ -769,6 +779,8 @@ public final class IndexReads
                                         " has no sort");
         TokenIntervals tokens = replicatedAndQueryable(table, expression);
         ReadShards open = openShards(metadata);
+        if (expression.sort().text() != null)
+            return new ScoreSearch(table, request, expression, open, tokens, awaitsHints, queries, space, stopped);
         DocumentSort sort = new DocumentSort(open.documentSettings(), expression.sort());
         return new SortSearch(table, request, expression, sort, open, tokens, awaitsHints, queries, space, maxTasks,
                               stopped);

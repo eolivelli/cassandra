@@ -591,6 +591,12 @@ public class JsonIndex implements Index
     }
 
     @Override
+    public boolean scoresRows(RowFilter.CustomExpression expression)
+    {
+        return reads.scoresRows(expression);
+    }
+
+    @Override
     public ReadQuery orderedQuery(RowFilter.CustomExpression expression, PartitionRangeReadQuery range)
     {
         return reads.orderedQuery(expression, range);

@@ -558,9 +558,9 @@ such entry, and a count reads only the rows of the documents that the index cann
   query without a sort.
 - **By score.** Scores differ between replicas and refreshes, so a continuation of a BM25 or vector search asks the
   replica again, from the start, for more entries, and the coordinator ignores the keys it has already seen. The largest
-  request is `search_max_limit` entries, for a vector search `vector_max_limit` plus its margin: when that is not
-  enough the rows verified are returned, with a warning. A BM25 row is verified at the score of its entry, a vector
-  row at its recomputed similarity ([section 14](07-SEARCH.md)).
+  request is `search_max_limit` entries, up to which each one asks for four times as many, for a vector search
+  `vector_max_limit` plus its margin: when that is not enough the rows verified are returned, with a warning. A BM25 row
+  is verified at the score of its entry, a vector row at its recomputed similarity ([section 14](07-SEARCH.md)).
 - **There is no limit on the number of rounds, but one on the rows read**: `search_max_limit` and ten for each row
   wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there. The rows of documents
   that the index cannot decide on, such as those with a string longer than `max_exact_bytes`, are read beside them, up
@@ -635,10 +635,10 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | version | of this payload, one byte |
 | search id | a UUID per request, not per attempt: the replica also drops a request that comes after its cancellation |
 | table id, expression | the bytes of the custom expression, with the fingerprint (section 10.1) |
-| kind | sort, BM25, vector, count, aggregation |
+| kind | sort, vector, count, aggregation; the expression says whether a sort is by paths or by score |
 | ranges | the exact token ranges of the attempt |
 | page start | absent, a position, or a cursor (sort keys, token, key or its hash): only entries whose **current** position is after it are wanted. Sort only |
-| continue after | absent in the first request to an attempt, then its bound: only entries whose position **in the index** is after it are examined. The documents without a usable sort key are read again, and those after it are sent again. Sort only |
+| continue after | absent in the first request to an attempt, then its bound: only entries whose position **in the index** is after it are examined. The documents without a usable sort key are read again, and those after it are sent again. In a BM25 sort it only says that the request continues another: the search starts from the first entry. Sort only |
 | max entries, max bytes | the limits of this answer. The replica lowers the bytes to its own `search_merge_space` and to half of `internode_max_message_size` |
 | accept incomplete | false: incomplete ranges are left out and listed; true: they are searched |
 | nowInSec | of the statement: replicas and matcher must agree on what is expired |
@@ -726,7 +726,8 @@ after reconciliation, so replica filtering protection is not involved.
   the keys that it has seen. Other cuts do not affect sort keys, which are computed from the parsed
   document, and a legacy cell (`_recheck` with `_doc`) has a valid key: both are sorted normally.
 - **Documents without a usable score.** A BM25 sort leaves out the documents without indexed text (placeholders,
-  rejected documents, documents over `max_document_bytes` or `max_parsed_values`) and a note counts them. Placeholders
+  rejected documents, documents over `max_document_bytes` or `max_parsed_values`) and a note counts those that the
+  filter can match. Placeholders
   beyond `max_recheck_rows` make their slices not indexed, as for a sort, so that another replica is searched after a
   crash. A text cut by `max_analyzed_tokens` is returned with the score of its indexed tokens ([section
   14.1](07-SEARCH.md)).

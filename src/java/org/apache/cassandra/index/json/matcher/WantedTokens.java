@@ -29,8 +29,8 @@ import org.apache.cassandra.index.json.query.TextIndex;
 import org.apache.cassandra.index.json.query.TextQuery;
 
 /**
- * The tokens of one path index that the conditions of a filter look for. A document is analyzed once for all of them,
- * and only the tokens that a condition names are kept.
+ * The tokens of one path index that the conditions of a filter and the text of a sort look for. A document is analyzed
+ * once for all of them, and only the tokens that one of them names are kept.
  */
 final class WantedTokens
 {
@@ -133,6 +133,20 @@ final class WantedTokens
                     return false;
             }
             return true;
+        }
+
+        /**
+         * @param text one of those that were {@link WantedTokens#add added}
+         */
+        boolean hasSomeWord(TextQuery text)
+        {
+            Set<Bytes> tokens = found.get(text.path());
+            for (Set<Bytes> word : text.words())
+            {
+                if (hasAny(tokens, word))
+                    return true;
+            }
+            return false;
         }
 
         private boolean hasAny(Set<Bytes> tokens, Set<Bytes> word)

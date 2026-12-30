@@ -136,7 +136,10 @@ final class SortAnswer
     /** Written by its ordinal. */
     enum Note
     {
-        /** The index cannot sort them, and they were too many to read their rows. */
+        /**
+         * The index cannot sort them, and their rows were not read: they were too many, or the sort is by score, which
+         * only the index gives.
+         */
         UNSORTED_DOCUMENTS_LEFT_OUT,
         /**
          * The index cannot tell whether they match. In a count they were too many to read their rows, and it is off by
@@ -177,11 +180,25 @@ final class SortAnswer
          * answer, and can be after it.
          */
         final boolean isOutOfPlace;
+        /** Whether the score is that of a part of the text only, since the rest is not indexed. */
+        final boolean isCut;
 
         Entry(SortPosition position, boolean isOutOfPlace)
         {
+            this(position, isOutOfPlace, false);
+        }
+
+        /** An entry of a sort by score. */
+        static Entry scored(SortPosition position, boolean isCut)
+        {
+            return new Entry(position, false, isCut);
+        }
+
+        private Entry(SortPosition position, boolean isOutOfPlace, boolean isCut)
+        {
             this.position = position;
             this.isOutOfPlace = isOutOfPlace;
+            this.isCut = isCut;
         }
     }
 
@@ -203,6 +220,7 @@ final class SortAnswer
             for (Entry entry : answer.entries)
             {
                 out.writeBoolean(entry.isOutOfPlace);
+                out.writeBoolean(entry.isCut);
                 SortMessages.writePosition(entry.position, out);
             }
             SortMessages.writePosition(answer.bound, out);
@@ -262,7 +280,8 @@ final class SortAnswer
             for (int i = 0; i < size; i++)
             {
                 boolean isOutOfPlace = in.readBoolean();
-                entries.add(new Entry(SortMessages.readPosition(in), isOutOfPlace));
+                boolean isCut = in.readBoolean();
+                entries.add(new Entry(SortMessages.readPosition(in), isOutOfPlace, isCut));
             }
             SortPosition bound = SortMessages.readPosition(in);
             List<Report> excluded = readReports(in);
@@ -283,7 +302,7 @@ final class SortAnswer
         {
             long size = 1 + TypeSizes.sizeofUnsignedVInt(answer.entries.size());
             for (Entry entry : answer.entries)
-                size += TypeSizes.BOOL_SIZE + SortMessages.positionSize(entry.position);
+                size += 2 * TypeSizes.BOOL_SIZE + SortMessages.positionSize(entry.position);
             size += SortMessages.positionSize(answer.bound)
                     + reportsSize(answer.excluded)
                     + reportsSize(answer.incomplete)

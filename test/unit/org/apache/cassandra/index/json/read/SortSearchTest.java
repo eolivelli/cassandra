@@ -2571,7 +2571,9 @@ public class SortSearchTest extends CQLTester
             assertThat(received(message).payload).usingRecursiveComparison().isEqualTo(request);
             List<SortAnswer.Entry> entries = new ArrayList<>();
             for (int e = random.nextInt(5); e > 0; e--)
-                entries.add(new SortAnswer.Entry(position(random), random.nextBoolean()));
+                entries.add(random.nextInt(3) == 0
+                            ? SortAnswer.Entry.scored(position(random), random.nextBoolean())
+                            : new SortAnswer.Entry(position(random), random.nextBoolean()));
             Map<SortAnswer.Note, Long> notes = random.nextBoolean()
                                                ? Map.of()
                                                : Map.of(UNSORTED_DOCUMENTS_LEFT_OUT, number(random));

@@ -29,8 +29,8 @@ import org.apache.cassandra.schema.TableMetadata;
 
 /**
  * The order that a query asks for, by paths that the indexes of the table declare as sort paths or by {@code _id}, and
- * where its page starts in it. Documents with equal keys are in the order of their token, then of their partition key,
- * both ascending.
+ * where its page starts in it; or by the score of a text, which has one page. Documents with equal keys or scores are
+ * in the order of their token, then of their partition key, both ascending.
  */
 public final class QuerySort
 {
@@ -38,12 +38,15 @@ public final class QuerySort
     private final long skip;
     @Nullable
     private final SortCursor after;
+    @Nullable
+    private final TextQuery text;
 
-    private QuerySort(List<Key> keys, long skip, @Nullable SortCursor after)
+    private QuerySort(List<Key> keys, long skip, @Nullable SortCursor after, @Nullable TextQuery text)
     {
         this.keys = Collections.unmodifiableList(keys);
         this.skip = skip;
         this.after = after;
+        this.text = text;
     }
 
     /**
@@ -65,6 +68,8 @@ public final class QuerySort
         Sort sort = expression.sort();
         if (sort == null)
             return null;
+        if (sort.keys.get(0).text != null)
+            return new QuerySort(List.of(), 0, null, sort.keys.get(0).text);
 
         KeyLiterals literals = new KeyLiterals(table, expression.maxNumberLength(), idFormat);
         List<Key> keys = new ArrayList<>(sort.keys.size());
@@ -78,11 +83,20 @@ public final class QuerySort
             keys.add(new Key(key.path, key.isId ? null : nonce, key.isDescending));
         }
         SortCursor after = sort.after == null ? null : SortCursor.of(sort, literals, sortKeyBytes);
-        return new QuerySort(keys, sort.skip, after);
+        return new QuerySort(keys, sort.skip, after, null);
     }
 
     /**
-     * @return the keys in the order in which they are compared, at least one
+     * @return the text whose score is the order, the highest first, or {@code null} for a sort by paths
+     */
+    @Nullable
+    public TextQuery text()
+    {
+        return text;
+    }
+
+    /**
+     * @return the keys in the order in which they are compared, at least one; none with a {@link #text}
      */
     public List<Key> keys()
     {
@@ -107,11 +121,13 @@ public final class QuerySort
     }
 
     /**
-     * @return the nonces of the indexes that declare the paths, in ascending order
+     * @return the nonces of the indexes that declare the paths or analyze the text, in ascending order
      */
     public Set<String> nonces()
     {
         Set<String> nonces = new TreeSet<>();
+        if (text != null)
+            nonces.add(text.index().nonce());
         for (Key key : keys)
         {
             if (key.nonce != null)

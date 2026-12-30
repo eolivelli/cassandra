@@ -59,7 +59,8 @@ import org.apache.cassandra.utils.Closeable;
 /**
  * A statement whose expression has a sort. Its first page starts at the {@code skip} or the {@code after} of the
  * expression; the paging state holds the position of the last row of a page, and the next page has the rows after it.
- * So a paging state is what an {@code after} would be, and it replaces the one of the expression.
+ * So a paging state is what an {@code after} would be, and it replaces the one of the expression. A sort by score has
+ * no such position: all its rows are in one page, whatever the size of the pages.
  * <p>
  * It is not executed internally.
  */
@@ -107,6 +108,11 @@ final class SortedQuery implements ReadQuery
     {
         return new InvalidRequestException("The expression of the JSON index " + expression.getTargetIndex().name +
                                            " has a sort: " + reason);
+    }
+
+    private boolean isByScore()
+    {
+        return expression.sort().text() != null;
     }
 
     @Nullable
@@ -256,6 +262,8 @@ final class SortedQuery implements ReadQuery
 
         SortPager(@Nullable PagingState state)
         {
+            if (state != null && isByScore())
+                throw refused(expression, "it is by score, which has one page and no paging state");
             if (state == null)
             {
                 pageStart = cursor();
@@ -273,15 +281,15 @@ final class SortedQuery implements ReadQuery
         public PartitionIterator fetchPage(PageSize pageSize, ConsistencyLevel consistency, ClientState clientState,
                                            Dispatcher.RequestTime requestTime)
         {
-            if (pageSize.isDefined() && pageSize.getUnit() == PageSize.PageUnit.BYTES)
+            if (!isByScore() && pageSize.isDefined() && pageSize.getUnit() == PageSize.PageUnit.BYTES)
                 throw refused(expression, "it does not support pages of a size in bytes");
             if (isExhausted())
                 return EmptyIterators.partition();
-            int wanted = pageSize.minRowsCount(remaining);
+            int wanted = isByScore() ? remaining : pageSize.minRowsCount(remaining);
             SortMerge.Page<FilteredPartition> page = page(pageStart, skip, wanted, consistency, clientState,
                                                           requestTime);
             remaining -= page.rows.size();
-            isExhausted = page.isLast || page.rows.size() < wanted;
+            isExhausted = isByScore() || page.isLast || page.rows.size() < wanted;
             pageStart = page.end;
             skip = 0;
             return iterator(page);

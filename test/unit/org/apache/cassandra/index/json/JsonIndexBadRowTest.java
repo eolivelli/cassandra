@@ -320,7 +320,8 @@ public class JsonIndexBadRowTest extends CQLTester
         .filteredOn(error -> error.contains("The path index " + path + " lacks words of the document of " +
                                             "00000002@")).hasSize(1);
         assertThat(errors)
-        .filteredOn(error -> error.contains("Every $match on the path index " + path + " that reads the row of " +
+        .filteredOn(error -> error.contains("Every $match and every sort by score on the path index " + path +
+                                          " that reads the row of " +
                                             key + " fails until")).hasSize(1);
         // for the reads too, as a failure that is expected and not as a defect of the node
         assertThat(errors).anyMatch(error -> error.startsWith("TextNotAnalyzedException: ") &&

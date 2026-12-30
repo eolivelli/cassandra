@@ -1223,7 +1223,8 @@ public class DataApiFilterConformanceTest extends CQLTester
         assertRefused("{\"skip\": 2}", " LIMIT 5", "Accepted only with a sort by paths", "skip");
         assertRefused("{\"sort\": {\"$vector\": [0.1, 0.2]}}", " LIMIT 5", "does not support vector search",
                       "sort.$vector");
-        assertRefused("{\"sort\": {\"$lexical\": \"shoes\"}}", " LIMIT 5", "does not support text search in a sort",
+        assertRefused("{\"sort\": {\"$lexical\": \"shoes\"}}", " LIMIT 5",
+                      "No path index with an analyzer has this path",
                       "sort.$lexical");
         assertRefused("{\"aggs\": {}}", "", "This release does not support", "aggs");
         for (String function : new String[]{ "json_index_aggs", "json_index_similarity" })

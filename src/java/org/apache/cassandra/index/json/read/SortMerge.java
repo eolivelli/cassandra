@@ -47,6 +47,10 @@ import org.apache.cassandra.index.json.engine.SortPosition;
  * A row written since the last refresh of its index has the place that it had before in the entries: when that is after
  * the end of the page, or when it has none, the page does not have it.
  * <p>
+ * A sort by score has no position to go on from, since a replica can score a document otherwise at the next request: it
+ * is asked for more entries from the first one, and those whose keys were used are passed over. When it was asked for
+ * as many as it may be, the page ends where its entries do.
+ * <p>
  * It holds the entries of one answer of each replica at most, since a replica is asked for more once those that it
  * sent are used.
  *
@@ -159,13 +163,27 @@ final class SortMerge<R>
         final SortPosition end;
         /** Whether no row is known to be left, nor can be. */
         final boolean isLast;
+        /** Whether the page ended because no replica may be asked for more entries. */
+        final boolean lacksEntries;
+        /** How many of the rows have the score of a part of their text. */
+        final long cutTexts;
 
-        private Page(TreeMap<SortPosition, R> rows, int skip, boolean isLast)
+        private Page(TreeMap<SortPosition, R> rows, int skip, boolean isLast, boolean lacksEntries, long cutTexts)
         {
             List<R> all = new ArrayList<>(rows.values());
             this.rows = all.subList(Math.min(skip, all.size()), all.size());
             this.end = this.rows.isEmpty() ? null : rows.lastKey();
             this.isLast = isLast;
+            this.lacksEntries = lacksEntries;
+            this.cutTexts = cutTexts;
+        }
+
+        /**
+         * @return the page of a sort that no row can match
+         */
+        static <R> Page<R> empty()
+        {
+            return new Page<>(new TreeMap<>(), 0, true, false, 0);
         }
     }
 
@@ -223,6 +241,10 @@ final class SortMerge<R>
     private boolean hasMissed;
     /** Whether a row that matches was left out because the page was full. */
     private boolean hasDropped;
+    /** Whether a replica holds the next entry back and may not be asked for more. */
+    private boolean lacksEntries;
+    /** The keys of the entries with the score of a part of their text. */
+    private final Set<Bytes> cutTexts = new HashSet<>();
 
     /**
      * @param shares the part of the ring of each replica
@@ -291,8 +313,19 @@ final class SortMerge<R>
             if (!entries.isEmpty())
                 verify(entries);
             else if (!askForMore())
-                return new Page<>(verified, skip, isExhausted() && !hasDropped);
+                return new Page<>(verified, skip, isExhausted() && !hasDropped, lacksEntries, countCutTexts());
         }
+    }
+
+    private long countCutTexts()
+    {
+        long count = 0;
+        for (SortPosition row : verified.keySet())
+        {
+            if (cutTexts.contains(row.key()))
+                count++;
+        }
+        return count;
     }
 
     /**
@@ -482,18 +515,27 @@ final class SortMerge<R>
     {
         SortPosition next = firstEntry(firstWithEntries());
         List<Replica> asked = new ArrayList<>();
+        boolean isLimited = false;
         for (Replica replica : states)
         {
             if (!replica.isHoldingBack()
                 || verified.size() == wanted && !isBoundBefore(replica, verified.lastKey())
                 || next != null && !isBoundBefore(replica, next))
                 continue;
+            if (order.isByScore() && replica.bound != null && replica.asked == maxRequest)
+            {
+                isLimited = true;
+                continue;
+            }
             if (replica.bound != null)
                 replica.asked = Ints.saturatedCast(Math.min((long) replica.asked * GROWTH, maxRequest));
             asked.add(replica);
         }
         if (asked.isEmpty())
+        {
+            lacksEntries = isLimited;
             return false;
+        }
         ask(asked);
         return true;
     }
@@ -526,6 +568,8 @@ final class SortMerge<R>
                     replica.entries.add(entry.position);
                 // until its row does not match, and its key until the end of the page
                 memory.add(entry.position.bytes());
+                if (entry.isCut)
+                    cutTexts.add(entry.position.key());
             }
             if (answer.bound == null)
                 replica.isExhausted = true;

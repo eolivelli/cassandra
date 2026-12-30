@@ -79,7 +79,7 @@ public final class QueryBuilder
     /**
      * The documents whose sort keys say nothing about their row: those without sort keys that every query must look at,
      * and those that were not parsed, which have the sort key of a missing value for each path. A sort leaves them out,
-     * and their rows are read apart.
+     * and their rows are read apart. They have no indexed text either, whatever analyzers there are.
      */
     public static final QueryDescription UNSORTED_DOCUMENTS;
     /** Those of {@link #UNSORTED_DOCUMENTS} without the sort key of {@code _id}. The documents not parsed have it. */
@@ -121,6 +121,14 @@ public final class QueryBuilder
         this.maxDepth = settings.limits.maxDepth;
         this.valuePaths = settings.valuePaths;
         this.encoder = new TypedValueEncoder(settings.maxExactBytes);
+    }
+
+    /**
+     * @return the documents with a text that is indexed in part, for the path index with this nonce
+     */
+    public static QueryDescription documentsWithCutText(String nonce)
+    {
+        return QueryDescription.term(Fields.CUTS, DocumentSettings.analysisCut(nonce));
     }
 
     /**

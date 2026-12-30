@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 import javax.annotation.Nullable;
 
 import org.junit.Test;
@@ -382,5 +383,114 @@ public class SortMergeTest
         read.clear();
         assertThatThrownBy(() -> page(null, 0, 40, 1000)).isInstanceOf(IndexResultTooLargeException.class)
                                                          .hasMessageContaining("use a lower LIMIT");
+    }
+
+    private static SortPosition scored(double score, int key)
+    {
+        return SortPosition.ofScore((float) score, key, Bytes.wrap((byte) key));
+    }
+
+    private static SortAnswer scoredAnswer(int maxEntries, SortPosition... index)
+    {
+        List<SortAnswer.Entry> entries = new ArrayList<>();
+        for (int i = 0; i < Math.min(maxEntries, index.length); i++)
+            entries.add(SortAnswer.Entry.scored(index[i], index[i].key().array()[0] % 10 == 0));
+        return new SortAnswer(entries, index.length > maxEntries ? index[maxEntries - 1] : null, List.of(), List.of(),
+                              Map.of(), SortAnswer.Counters.NONE);
+    }
+
+    /**
+     * @param indexes for each request of one replica, what its index has by then
+     * @param gone the keys whose row does not match any more
+     */
+    private SortMerge.Page<Integer> pageByScore(int wanted, int maxRequest, Set<Integer> gone,
+                                                SortPosition[]... indexes)
+    {
+        SortMerge.Rows<Integer> rows = new SortMerge.Rows<>()
+        {
+            @Override
+            public Map<SortPosition, Integer> read(List<SortPosition> entries)
+            {
+                Map<SortPosition, Integer> found = new HashMap<>();
+                for (SortPosition entry : entries)
+                {
+                    assertThat(read.add(entry.key())).as("read once").isTrue();
+                    int key = entry.key().array()[0];
+                    if (!gone.contains(key))
+                        found.put(entry, key);
+                }
+                return found;
+            }
+
+            @Override
+            public long size(Integer row)
+            {
+                return rowBytes;
+            }
+
+            @Override
+            public long largest()
+            {
+                return read.isEmpty() ? 0 : rowBytes;
+            }
+        };
+        SortMerge.Replicas replicas = asked -> {
+            assertThat(asked).hasSize(1);
+            requests.add(asked.get(0));
+            SortPosition[] index = indexes[Math.min(requests.size(), indexes.length) - 1];
+            return new SortMerge.Answers(List.of(scoredAnswer(asked.get(0).maxEntries, index)), List.of());
+        };
+        read.clear();
+        requests.clear();
+        try (SortMemory memory = new SortMemory(space))
+        {
+            return new SortMerge<>(SortOrder.byScore(), replicas, rows, List.of(1.0), null, 0, wanted, 128, maxRequest,
+                                   maxUndecidedReads, memory).run();
+        }
+        finally
+        {
+            assertThat(space.reserved).isZero();
+        }
+    }
+
+    /**
+     * The scores change between two requests: the next one starts again, and the keys of the entries used are passed
+     * over, wherever they are now.
+     */
+    @Test
+    public void testSortByScore()
+    {
+        SortPosition[] first = { scored(9, 1), scored(8, 20), scored(7, 3), scored(6, 4), scored(5, 30) };
+        SortPosition[] second = { scored(9.5, 3), scored(9.2, 1), scored(7.7, 20), scored(5.5, 5), scored(5.2, 4),
+                                  scored(5.1, 30) };
+        SortMerge.Page<Integer> page = pageByScore(3, 3, Set.of(), first, second);
+        assertThat(page.rows).containsExactly(1, 20, 3);
+        assertThat(page.lacksEntries).isFalse();
+        assertThat(page.cutTexts).isEqualTo(1);
+        assertThat(requests).hasSize(1);
+
+        page = pageByScore(3, 1000, Set.of(1, 20), first);
+        assertThat(page.rows).containsExactly(3, 4, 30);
+        assertThat(page.cutTexts).isEqualTo(1);
+
+        int[] gone = IntStream.rangeClosed(1, 40).toArray();
+        SortPosition[] many = IntStream.rangeClosed(1, 60).mapToObj(k -> scored(100 - k, k))
+                                       .toArray(SortPosition[]::new);
+        SortPosition[] changed = IntStream.rangeClosed(1, 60).mapToObj(k -> scored(300 - k, k))
+                                          .toArray(SortPosition[]::new);
+        Set<Integer> old = new HashSet<>();
+        for (int key : gone)
+            old.add(key);
+        page = pageByScore(2, 1000, old, many, changed);
+        assertThat(page.rows).containsExactly(41, 42);
+        assertThat(page.lacksEntries).isFalse();
+        assertThat(requests.size()).isGreaterThan(1);
+        assertThat(requests.get(1).maxEntries).isGreaterThan(requests.get(0).maxEntries);
+
+        // not as many as it takes: the rows found are given, and the page says it
+        page = pageByScore(5, 42, old, many, changed);
+        assertThat(page.rows).containsExactly(41, 42);
+        assertThat(page.lacksEntries).isTrue();
+        assertThat(requests.get(requests.size() - 1).maxEntries).isEqualTo(42);
     }
 }

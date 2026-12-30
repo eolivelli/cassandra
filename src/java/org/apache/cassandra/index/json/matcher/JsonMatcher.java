@@ -65,7 +65,18 @@ public final class JsonMatcher
      */
     public JsonMatcher(IdConditions idConditions)
     {
-        this.filter = test(idConditions.expression().filter(), idConditions, new IdentityHashMap<>());
+        this(idConditions, null);
+    }
+
+    /**
+     * @param text of which the document must have a word too, in all the paths of its index; {@code null} for none
+     */
+    public JsonMatcher(IdConditions idConditions, @Nullable TextQuery text)
+    {
+        Map<TextIndex, WantedTokens> wanted = new IdentityHashMap<>();
+        Test filter = test(idConditions.expression().filter(), idConditions, wanted);
+        this.filter = text == null ? filter
+                                   : new GroupTest(true, filter, new SomeWordTest(text, wanted));
         this.maxNumberLength = idConditions.expression().maxNumberLength();
         this.indexedPaths = idConditions.expression().indexedPaths();
     }
@@ -280,7 +291,7 @@ public final class JsonMatcher
             this(group.kind() == Filter.Kind.AND, tests(group.members(), idConditions, wanted));
         }
 
-        private GroupTest(boolean isAnd, Test[] members)
+        private GroupTest(boolean isAnd, Test... members)
         {
             super(members[members.length - 1].usesDocument);
             this.isAnd = isAnd;
@@ -357,6 +368,30 @@ public final class JsonMatcher
         {
             ObjectValue document = row.document();
             return document != null && row.tokens(document, wanted).hasEveryWord(text) != isNegated;
+        }
+    }
+
+    /**
+     * As {@link TextTest}, for the text of a sort.
+     */
+    private static final class SomeWordTest extends Test
+    {
+        private final TextQuery text;
+        private final WantedTokens wanted;
+
+        private SomeWordTest(TextQuery text, Map<TextIndex, WantedTokens> wantedByIndex)
+        {
+            super(true);
+            this.text = text;
+            this.wanted = wantedByIndex.computeIfAbsent(text.index(), WantedTokens::new);
+            this.wanted.add(text);
+        }
+
+        @Override
+        boolean matches(Row row)
+        {
+            ObjectValue document = row.document();
+            return document != null && row.tokens(document, wanted).hasSomeWord(text);
         }
     }
 

@@ -43,7 +43,7 @@ final class SortRequest
     /** What the replica answers. Written by its ordinal. */
     enum Kind
     {
-        /** The entries of a sort. */
+        /** The entries of a sort, by paths or by score as the expression says. */
         SORT,
         /** The number of rows that match, up to the maximum of the expression. */
         COUNT
@@ -63,7 +63,8 @@ final class SortRequest
     /**
      * The bound of the last answer, null in the first request. Only the documents that the index has after it are
      * searched. The rows of those that the index cannot sort are read again, so an entry out of place that is after it
-     * comes again.
+     * comes again. In a sort by score, whose scores can change between two requests, it only tells that the request
+     * continues another: the search starts again from the first entry, for more of them.
      */
     @Nullable
     final SortPosition continueAfter;

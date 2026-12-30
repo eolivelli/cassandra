@@ -34,7 +34,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The conditions with {@code $match}: the index and the paths they name, and the words they look for.
+ * The conditions with {@code $match} and the sorts by score: the index and the paths they name, and the words they look
+ * for.
  */
 public class TextQueryTest
 {
@@ -65,7 +66,12 @@ public class TextQueryTest
     /** As the coordinator and a replica read it. */
     private static List<QueryExpression> parse(String filter) throws InvalidExpressionException
     {
-        ByteBuffer text = utf8("{\"filter\":" + filter + '}');
+        return parseExpression("{\"filter\":" + filter + '}');
+    }
+
+    private static List<QueryExpression> parseExpression(String expression) throws InvalidExpressionException
+    {
+        ByteBuffer text = utf8(expression);
         ByteBuffer encoded = ReplicaExpression.encode(LEXICAL, List.of(), text);
         return List.of(QueryExpressionParser.parseStatement(text, 100, PathTree.EMPTY, IndexedPaths.EVERYTHING, INDEXES,
                                                             FilterLimits.builder().build()),
@@ -192,6 +198,52 @@ public class TextQueryTest
         assertInvalid(indexes, FailingAnalyzer.ENDLESS, "Text that is too long to analyze, at path 'filter.a.$match'");
         assertInvalid(indexes, FailingAnalyzer.BAD,
                       "The query analyzer of the path index on 'a' fails on the text, at path 'filter.a.$match'");
+    }
+
+    private static void assertInvalidSort(String sort, String message)
+    {
+        assertThatThrownBy(() -> parseExpression("{\"sort\":" + sort + '}'))
+        .as(sort).isInstanceOf(InvalidExpressionException.class).hasMessage(message);
+    }
+
+    /** The words of a sort by score are those of the text, a repeated one with its number. */
+    @Test
+    public void testSortByScore() throws Exception
+    {
+        for (String sort : List.of("{\"title, a&.b\":\"The Foxes run, foxes\"}",
+                                   "[{\"a&.b,title\":\"The Foxes run, foxes\"}]"))
+        {
+            for (QueryExpression expression : parseExpression("{\"sort\":" + sort + '}'))
+            {
+                TextQuery text = expression.sort().keys.get(0).text;
+                assertThat(text.index().nonce()).isEqualTo(LIST);
+                assertThat(words(text)).containsExactly(List.of("fox"), List.of("run"));
+                assertThat(text.occurrences()).containsExactly(2, 1);
+                assertThat(expression.textIndexes()).containsExactly(LIST);
+            }
+        }
+        for (QueryExpression expression : parseExpression("{\"sort\":{\"$lexical\":\"x\"}}"))
+            assertThat(expression.sort().keys.get(0).text.index().nonce()).isEqualTo(LEXICAL);
+
+        assertInvalidSort("{\"title\":\"x\"}",
+                          "The score is that of a whole path index, 'title, a&.b', not of one of its paths, " +
+                          "at path 'sort.title'");
+        assertInvalidSort("{\"other\":\"x\"}",
+                          "No path index with an analyzer has this path, at path 'sort.other'");
+        for (String sort : List.of("{\"$lexical\":\"x\",\"other\":1}", "[{\"$lexical\":\"x\"},{\"other\":-1}]"))
+            assertThatThrownBy(() -> parseExpression("{\"sort\":" + sort + '}'))
+            .hasMessageContaining("A sort by the score of a text has no other key, at path 'sort.")
+            .hasMessageEndingWith("other'");
+        assertInvalidSort("{\"other\":1,\"$lexical\":\"x\"}",
+                          "A sort by the score of a text has no other key, at path 'sort.$lexical'");
+        assertInvalidSort("{\"$lexical\":\"" + "x ".repeat(513) + "\"}",
+                          "Text of more than 512 tokens, at path 'sort.$lexical'");
+        for (String page : List.of("skip\":0", "after\":[0.5,\"k\"]"))
+            assertThatThrownBy(() -> parseExpression("{\"sort\":{\"$lexical\":\"x\"},\"" + page + '}'))
+            .hasMessage("Not accepted with a sort by the score of a text, which has one page, at path '" +
+                        page.substring(0, page.indexOf('"')) + '\'');
+        assertThatThrownBy(() -> parseExpression("{\"sort\":{\"$search\":{\"query\":\"x\",\"path\":\"$lexical\"}}}"))
+        .isInstanceOf(InvalidExpressionException.class);
     }
 
     private static void assertInvalid(TextIndexes indexes, String text, String message)

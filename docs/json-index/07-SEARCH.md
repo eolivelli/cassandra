@@ -29,7 +29,8 @@ document. This document holds section 14; section numbers are shared by all the 
   returns the documents that contain **any** of its tokens, as a Lucene query does, and no other; it does not require
   all of them, as `ORDER BY ... BM25 OF` of SAI does ([COMPARISON-SAI.md](COMPARISON-SAI.md)). To require all the
   words, add a `$match` on the same path to the filter. A query text of more than 512 tokens is an error in both
-  ([section 5.5](03-CQL.md)).
+  ([section 5.5](03-CQL.md)). A word that the query has twice counts twice in the score. Alternatives of one word,
+  tokens that the query analyzer puts at the same place, count as the best of them, as over the paths of `$search`.
 - BM25 is Lucene's default similarity. A BM25 sort runs as [section 10.4](06-READ-PATH.md): the entries carry the
   **score** computed by the replica, the coordinator orders by it and fetches the rows. The score cannot be recomputed
   from the row, so:
@@ -37,23 +38,35 @@ document. This document holds section 14; section numbers are shared by all the 
     row is dropped. With `$search` it checks `matchCriteria` over all the paths ("Ranking over several paths", below);
   - there is no stable cursor: `after` and `skip` are rejected. The bound of an answer is the position (score, token,
     key) of its last entry, and a continuation is a new search from the start with a larger K, as
-    [section 10.4](06-READ-PATH.md) defines;
+    [section 10.4](06-READ-PATH.md) defines. When a replica has given `search_max_limit` entries and too few of their
+    rows still match, the answer has the rows found and a client warning;
+  - a row **written since the last refresh** has the score of its indexed version. The replica reads the rows of such
+    entries, `max_recheck_rows` of them at most, and leaves out those that do not match any more; the coordinator tests
+    all of them;
   - a **placeholder** has no analyzed text and is not returned by a BM25 sort; a client warning says how many of them
-    were in the ranges searched. When the ranges of a request hold more than `max_recheck_rows` of them, their slices
-    are reported not indexed and another replica is searched ([section 10.4](06-READ-PATH.md)).
+    were in the ranges searched, together with the documents that were not parsed ([section 10.4](06-READ-PATH.md)), of
+    those that the filter can match. When the ranges of a request hold more than `max_recheck_rows` of them, their
+    slices are reported not indexed and another replica is searched ([section 10.4](06-READ-PATH.md)).
 - **Texts over `max_analyzed_tokens`** ([section 4.5](02-DOCUMENT-MODEL.md)) are scored on the tokens that were
   indexed, the first ones, and returned like any other document. A query token that occurs only after the cut does not
   find the document in a BM25 sort, although `$match` does. When a returned document was cut, a client warning says
   so.
 - **Ties.** Equal scores are ordered by token, then key bytes, ascending, on the replica and on the coordinator, so a
-  query on unchanged data returns the same order from the same replicas. On the replica this is a Lucene sort on
-  `(score, _token)`, which keeps the skipping of documents that cannot enter the top K; the documents that share the
-  last token are collected as a group and ordered by key.
+  query on unchanged data returns the same order from the same replicas. On the replica the documents of a segment are
+  in the order of their tokens, so once there are K entries a document needs a higher score than the last one, or the
+  same score when it is before it or shares its token. Lucene is told of this score and skips the blocks of documents
+  that cannot reach it; all the shards of a request share the K entries.
+- **Cost.** Measured on one shard of 1,000,000 documents of 50 words, in 4 segments, on one thread: the best 25 take
+  4 ms for the most frequent word, which most documents have, 60 ms for the three most frequent ones together, where
+  little can be skipped, and 0.3 ms for rare words. The best 10,000 take 38, 98 and 0.3 ms. The longest query, of 512
+  words that are all frequent, takes 3 to 5 s: the statement timeout is what bounds it. A search holds about 12 KiB
+  for each token of the query, 6 MiB at most, beside its entries; they are counted in the memory of the search.
 - **BM25 statistics are those of one node.** Before it scores, the replica sums the document frequency of each query
   term, the number of documents and the field length over **all its shards of the serving generation**, and scores
-  every shard with the sums (`IndexSearcher.termStatistics` and `collectionStatistics` are overridden). Shards of one
-  node are therefore comparable, whatever their size. There is no step that collects statistics across nodes
-  (OpenSearch's `dfs_query_then_fetch`). So:
+  every shard with the sums (`IndexSearcher.termStatistics` and `collectionStatistics` are overridden). It opens every
+  shard for it, also those without a token of the request, so a document has the same score whatever the request asks
+  for; the cost is one lookup per token, shard and segment. Shards of one node are therefore comparable, whatever their
+  size. There is no step that collects statistics across nodes (OpenSearch's `dfs_query_then_fetch`). So:
   - the same document can score differently on two nodes, and the replica chosen for a range can change between two
     runs of a query. Nodes hold random slices of the ring of similar size, so their statistics converge; the effect
     matters on small tables and rare terms;

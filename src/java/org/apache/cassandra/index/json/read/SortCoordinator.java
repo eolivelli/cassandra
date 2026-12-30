@@ -36,10 +36,15 @@ import org.apache.cassandra.db.PartitionRangeReadQuery;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
+import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.partitions.FilteredPartition;
 import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.db.rows.BTreeRow;
+import org.apache.cassandra.db.rows.BufferCell;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.RowIterator;
+import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ExpectedReadFailure;
@@ -51,10 +56,12 @@ import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
+import org.apache.cassandra.index.json.engine.SortOrder;
 import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.locator.AbstractReplicationStrategy;
 import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.transport.Dispatcher.RequestTime;
@@ -84,6 +91,9 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     private final TableMetadata table;
     private final PartitionRangeReadQuery range;
     private final JsonExpression expression;
+    private final SortOrder order;
+    /** Gives the positions of the rows; null for a sort by score, whose rows have those of their entries. */
+    @Nullable
     private final DocumentSort sort;
     private final ConsistencyLevel consistency;
     private final ClientState state;
@@ -110,7 +120,8 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
         this.table = range.metadata();
         this.range = range;
         this.expression = expression;
-        this.sort = new DocumentSort(documents, expression.sort());
+        this.sort = expression.sort().text() == null ? new DocumentSort(documents, expression.sort()) : null;
+        this.order = sort == null ? SortOrder.byScore() : sort.order();
         this.consistency = consistency;
         this.state = state;
         this.requestTime = requestTime;
@@ -125,8 +136,14 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     SortMerge.Page<FilteredPartition> page(@Nullable SortPosition pageStart, long skip, int wanted)
     {
         this.pageStart = pageStart;
-        return requests.search(sort.order(), settings.sort_searches_quorum, this, deadline(),
-                               replicas -> page(replicas, pageStart, skip, wanted));
+        SortMerge.Page<FilteredPartition> page =
+            requests.search(order, settings.sort_searches_quorum, this, deadline(),
+                            replicas -> page(replicas, pageStart, skip, wanted));
+        if (page.lacksEntries)
+            expression.warnTooFewEntries(settings.search_max_limit);
+        if (page.cutTexts > 0)
+            expression.warnCutTexts(page.cutTexts);
+        return page;
     }
 
     /**
@@ -151,10 +168,12 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
                                                    int wanted)
     {
         refuseOneOfSeveralReplicas();
+        if (sort == null && expression.sort().text().words().isEmpty())
+            return SortMerge.Page.empty();
         try (SortMemory memory = new SortMemory(SearchSpace.node()))
         {
             this.memory = memory;
-            return new SortMerge<>(sort.order(), replicas, this, replicas.start(), pageStart, skip, wanted,
+            return new SortMerge<>(order, replicas, this, replicas.start(), pageStart, skip, wanted,
                                    settings.fetch_window, settings.search_max_limit,
                                    settings.max_rejected_candidates, memory).run();
         }
@@ -225,9 +244,12 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
         if (preciseTime.now() >= deadline())
             throw new ReadTimeoutException(consistency, 0, 1, false);
         List<SinglePartitionReadCommand> commands = new ArrayList<>(entries.size());
+        Map<ByteBuffer, SortPosition> scored = new HashMap<>();
         for (SortPosition entry : entries)
         {
             DecoratedKey key = table.partitioner.decorateKey(ByteBuffer.wrap(entry.key().array()));
+            if (sort == null)
+                scored.put(key.getKey(), entry);
             commands.add(SinglePartitionReadCommand.create(table, range.nowInSec(), range.columnFilter(),
                                                            RowFilter.none(), DataLimits.NONE, key,
                                                            SortSearch.WHOLE_PARTITION));
@@ -244,9 +266,10 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
                 {
                     FilteredPartition row = FilteredPartition.create(partition);
                     largestRow = Math.max(largestRow, size(row));
-                    SortPosition position = position(row);
+                    SortPosition entry = scored.get(row.partitionKey().getKey());
+                    SortPosition position = position(row, entry);
                     if (position != null)
-                        rows.put(position, row);
+                        rows.put(position, entry == null ? row : withScore(row, entry.score()));
                 }
             }
         }
@@ -267,11 +290,34 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
     }
 
     /**
+     * @return the row with its score beside its cells, for the selection of the statement
+     */
+    private FilteredPartition withScore(FilteredPartition partition, float score)
+    {
+        ColumnMetadata column = ColumnMetadata.syntheticScoreColumn(expression.documentColumn(), FloatType.instance);
+        Cell<?> cell = BufferCell.live(column, 0, FloatType.instance.decompose(score));
+        return FilteredPartition.create(Transformation.apply(partition.rowIterator(), new Transformation<RowIterator>()
+        {
+            @Override
+            protected Row applyToRow(Row row)
+            {
+                Row.Builder scored = BTreeRow.unsortedBuilder();
+                scored.newRow(row.clustering());
+                scored.addPrimaryKeyLivenessInfo(row.primaryKeyLivenessInfo());
+                row.cells().forEach(scored::addCell);
+                scored.addCell(cell);
+                return scored.build();
+            }
+        }));
+    }
+
+    /**
+     * @param entry of a sort by score, else null
      * @return where the row is now, null when it does not match. One on which the filter or the sort fails is left out,
      * as in a query without a sort
      */
     @Nullable
-    private SortPosition position(FilteredPartition partition)
+    private SortPosition position(FilteredPartition partition, @Nullable SortPosition entry)
     {
         ByteBuffer document = expression.document(partition.getRow(Clustering.EMPTY), range.nowInSec());
         DecoratedKey key = partition.partitionKey();
@@ -285,6 +331,6 @@ final class SortCoordinator implements SortReplicas.Transport, SortMerge.Rows<Fi
         {
             throw new ReadTimeoutException(consistency, 0, 1, false);
         }
-        return expression.position(sort, key, document);
+        return entry != null ? entry : expression.position(sort, key, document);
     }
 }
