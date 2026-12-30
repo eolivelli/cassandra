@@ -1325,7 +1325,7 @@ public class IndexReadsTest extends CQLTester
         documents = IndexView.of(currentTableMetadata(), index.getIndexMetadata())
                              .documentSettings(currentTableMetadata());
         String words = "w ".repeat(1_100);
-        for (int k = 0; k < 6; k++)
+        for (int k = 0; k < 30; k++)
         {
             String json = "{\"words\": \"" + words + (k == 0 ? "x" : "") + "\"}";
             execute("INSERT INTO %s (k, doc) VALUES (?, ?)", k, json);
@@ -1336,8 +1336,8 @@ public class IndexReadsTest extends CQLTester
         int maxRejected = settings().max_rejected_candidates;
         try
         {
-            // each of the five counts 3
-            int[][] limitsAndRequests = { { 1_000, 1 }, { 4, 3 }, { 3, 6 }, { 1, 6 } };
+            // each of the 29 counts 3, whatever the others before it count
+            int[][] limitsAndRequests = { { 1_000, 1 }, { 40, 3 }, { 3, 30 }, { 1, 30 } };
             for (int[] limit : limitsAndRequests)
             {
                 settings().max_rejected_candidates = limit[0];

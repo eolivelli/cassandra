@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.junit.After;
 import org.junit.Before;
@@ -1113,6 +1115,10 @@ public class JsonIndexTest extends CQLTester
                                  "lower max_document_bytes, max_parsed_values, max_indexed_values or " +
                                  "max_analyzed_tokens to reduce it"));
 
+        // the tokens that are kept of a document take a part of the heap
+        long few = heapOfTheWarning("100");
+        assertThat(heapOfTheWarning("1000000")).isGreaterThan(few + 50);
+
         createDocumentTable();
         assertThat(warnings(String.format(CREATE, "j"))).isEmpty();
         assertThat(warnings(String.format(CREATE, "other_words") +
@@ -1171,8 +1177,23 @@ public class JsonIndexTest extends CQLTester
         execute("INSERT INTO %s (k, doc) VALUES (1, '{\"p7\": \"The Running shoes\"}')");
         for (int i = 0; i < allowed.length; i++)
             awaitStatus("allowed" + i, Index.Status.BUILD_SUCCEEDED);
-        assertRows(execute("SELECT k FROM %s WHERE expr(i, '{\"filter\": {\"p7\": {\"$match\": \"run SHOE\"}}, " +
-                           "\"refresh\": \"wait_for\"}')"), row(1));
+        // the coordinator is the one that waits for the refresh
+        assertRowsNet(executeNet("SELECT k FROM %s WHERE expr(i, '{\"filter\": {\"p7\": {\"$match\": " +
+                                 "\"run SHOE\"}}, \"refresh\": \"wait_for\"}')"), row(1));
+    }
+
+    /** @return the MiB that the creation of an index with an analyzer warns of */
+    private long heapOfTheWarning(String maxAnalyzedTokens) throws Throwable
+    {
+        createDocumentTable();
+        createDocumentIndex("large" + maxAnalyzedTokens, " WITH OPTIONS = {'max_document_bytes': '16000000', " +
+                                     "'max_parsed_values': '250000', 'max_analyzed_tokens': '" + maxAnalyzedTokens +
+                                     "'}");
+        List<String> warnings = warnings(String.format(CREATE, "tokens" + maxAnalyzedTokens) +
+                                         analyzers("a", "standard", null));
+        Matcher heap = Pattern.compile("can take up to (\\d+) MiB").matcher(String.join("", warnings));
+        assertThat(heap.find()).as("%s", warnings).isTrue();
+        return Long.parseLong(heap.group(1));
     }
 
     private static String analyzers(String path, String index, String query)
