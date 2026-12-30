@@ -1830,7 +1830,7 @@ transparent_data_encryption_options:
   ## The names, in any case, that index_analyzer and query_analyzer can have in a CREATE INDEX that this node
   ## coordinates: built-in analyzers, then the tokenizers, filters and charFilters of a definition in JSON. Indexes that
   ## exist do not need them. More names can be added: with one that the index does not support the node does not start,
-  ## and the error lists all of them.
+  ## and the error lists all of them. Each value is one text with commas, not a YAML list, and "" for no name.
   # allowed_analyzers: standard, simple, whitespace, stop, lowercase, keyword, english
   # allowed_tokenizers: standard, whitespace, keyword
   # allowed_token_filters: lowercase, stop, porterstem, asciifolding

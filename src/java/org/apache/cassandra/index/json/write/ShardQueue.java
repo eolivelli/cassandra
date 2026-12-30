@@ -332,7 +332,8 @@ public final class ShardQueue
     public void changeSettings(DocumentSettings settings, int sortPaths)
     {
         this.sortPaths = sortPaths;
-        // with the settings in it, so that no document is made with those that parseBound does not count
+        // with the settings in it, so that no document is made with a part of them. An entry that parseBound counted
+        // before this can have its document made after it, with more than its bound: a few documents at most
         builder = new DocumentBuilder(settings, shard.dedicatedPaths());
     }
 
