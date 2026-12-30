@@ -62,7 +62,8 @@ public class ReplicaExpressionTest
         expression.text().get();
         assertThat(expression.text()).isEqualTo(text);
 
-        QueryExpression parsed = QueryExpressionParser.parseReplica(expression, 100, IndexedPaths.EVERYTHING);
+        QueryExpression parsed = QueryExpressionParser.parseReplica(expression, 100, IndexedPaths.EVERYTHING,
+                                                                    TextIndexes.NONE);
         assertThat(((Filter.Condition) parsed.filter()).path()).isEqualTo("\u20ac");
 
         assertThat(ReplicaExpression.decode(utf8("1:" + NONCE)).text().remaining()).isZero();
@@ -137,7 +138,8 @@ public class ReplicaExpressionTest
     private static QueryExpression parseStatement(String text) throws InvalidExpressionException
     {
         return QueryExpressionParser.parseStatement(utf8(text), 100, PathTree.EMPTY,
-                                                    IndexedPaths.EVERYTHING, FilterLimits.builder().build());
+                                                    IndexedPaths.EVERYTHING, TextIndexes.NONE,
+                                                    FilterLimits.builder().build());
     }
 
     private static String encode(String text, String... pathIndexes) throws InvalidExpressionException

@@ -997,10 +997,15 @@ public class IndexReadsTest extends CQLTester
      */
     private String injectPathIndex(String name, String path)
     {
+        return injectPathIndex(name, path, "sortable", "true");
+    }
+
+    private String injectPathIndex(String name, String path, String option, String value)
+    {
         Map<String, String> options = new HashMap<>();
         options.put("class_name", "JsonIndex");
         options.put("path", path);
-        options.put("sortable", "true");
+        options.put(option, value);
         TableMetadata table = currentTableMetadata();
         Map<String, String> completed = IndexOptions.complete(options, TableIndexes.of(table).documentLimits(),
                                                               Integer.MAX_VALUE);
@@ -1057,7 +1062,42 @@ public class IndexReadsTest extends CQLTester
         assertUnavailable(() -> sorting.customExpressionForReplica(table, encoded("{\"sort\": {\"b\": 1}}")),
                           "Not a sort path of the table");
         assertUnavailable(() -> sorting.customExpressionForReplica(table, encoded("{\"sort\": {\"a\": 1}}")),
-                          "sorts by a path that another index declares here");
+                          "has a path that another index declares here");
+    }
+
+    /**
+     * The nonces of the indexes whose words a filter looks for go with those of its sort, each once.
+     */
+    @Test
+    public void testMatchOfAnExpression() throws Exception
+    {
+        IndexView without = index.lifecycle().view();
+        String sortNonce = injectPathIndex("p", "a");
+        String textNonce = injectPathIndex("t", "a, b", "index_analyzer", "standard");
+        injectPathIndex("unused", "c", "index_analyzer", "standard");
+        TableMetadata table = currentTableMetadata();
+        IndexView view = IndexView.of(table, index.getIndexMetadata());
+        IndexReads matching = new IndexReads(index, () -> view, this::openShards, approxTime::now, queries);
+        String filter = "{\"$or\": [{\"a\": {\"$match\": \"x\"}}, {\"$not\": {\"b\": {\"$match\": \"y\"}}}]}";
+
+        String matched = "{\"filter\": " + filter + '}';
+        JsonExpression statement = (JsonExpression) matching.customExpressionFor(table, text(matched));
+        assertThat(statement.pathIndexNonces()).containsExactly(textNonce);
+        JsonExpression replica = (JsonExpression) matching.customExpressionForReplica(table, statement.getValue());
+        assertThat(replica.pathIndexNonces()).containsExactly(textNonce);
+        String sorted = "{\"filter\": " + filter + ", \"sort\": {\"a\": 1}}";
+        assertThat(((JsonExpression) matching.customExpressionFor(table, text(sorted))).pathIndexNonces())
+        .containsExactlyInAnyOrder(textNonce, sortNonce).isSorted();
+        assertUnavailable(() -> matching.customExpressionForReplica(table, encoded(matched)),
+                          "has a path that another index declares here");
+
+        // on a replica without the index, and with another one of the same path
+        IndexReads other = new IndexReads(index, () -> without, this::openShards, approxTime::now, queries);
+        assertUnavailable(() -> other.customExpressionForReplica(table, statement.getValue()),
+                          "No path index with an analyzer has this path");
+        ByteBuffer dropped = ReplicaExpression.encode(view.nonce(), List.of("ab".repeat(16)), text(matched));
+        assertUnavailable(() -> matching.customExpressionForReplica(table, dropped),
+                          "uses another definition of the index");
     }
 
     @Test

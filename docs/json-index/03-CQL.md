@@ -314,7 +314,7 @@ come at the end of phase 2, `$match`, `$phrase` and `$word` are phase 3, `json_i
 phase 5; an earlier release rejects them with an error that names the feature, as it does the keys of later phases.
 
 **Not built yet**: `$elemMatch` (rows 7.17a to 7.17c of the [plan](IMPLEMENTATION-PLAN.md)), `$fuzzy`, `$regexp`,
-`$match`, `$phrase` and `$word`. The parser refuses them, `$elemMatch` as an "Unknown operator".
+`$phrase` and `$word`. The parser refuses them, `$elemMatch` as an "Unknown operator".
 
 - **An object as operand** is decided in this order:
   1. empty: equality with the empty object;

@@ -22,6 +22,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -86,6 +87,7 @@ import org.apache.cassandra.index.json.query.Operator;
 import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
 import org.apache.cassandra.index.json.query.ReplicaExpression;
+import org.apache.cassandra.index.json.query.TextIndexes;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -235,7 +237,7 @@ public class RandomQueriesTest
             Random random = new Random(seed);
             Index index = Index.random(random, false);
             Shard shard = index.shards.get(0);
-            try (ShardEngine engine = luceneShard(seed))
+            try (ShardEngine engine = luceneShard(folder.getRoot().toPath().resolve("shard" + seed)))
             {
                 for (Row row : shard.rows)
                     engine.apply(List.of(DocumentUpdate.replace(row.document)));
@@ -358,7 +360,7 @@ public class RandomQueriesTest
         }
     }
 
-    private static Set<Bytes> search(ShardReader reader, QueryDescription query) throws IOException
+    static Set<Bytes> search(ShardReader reader, QueryDescription query) throws IOException
     {
         return search(reader, SearchRequest.builder(query, TokenIntervals.ALL, 1_000).build());
     }
@@ -379,7 +381,7 @@ public class RandomQueriesTest
         return keys;
     }
 
-    private ShardEngine luceneShard(int seed) throws IOException
+    static ShardEngine luceneShard(Path directory) throws IOException
     {
         InMemoryMergeExecutor merges = new InMemoryMergeExecutor(new MergeGuard()
         {
@@ -394,8 +396,8 @@ public class RandomQueriesTest
             {
             }
         });
-        ShardEngine.Factory shards = new LuceneShards(new LuceneSettings(), directory -> {}, merges);
-        return shards.create(folder.getRoot().toPath().resolve("shard" + seed), COMMIT, ShardRole.SERVING);
+        ShardEngine.Factory shards = new LuceneShards(new LuceneSettings(), path -> {}, merges);
+        return shards.create(directory, COMMIT, ShardRole.SERVING);
     }
 
     static DocumentDescription document(DocumentBuilder builder, String key, long token, String json)
@@ -1005,7 +1007,8 @@ public class RandomQueriesTest
                 ByteBuffer encoded = ReplicaExpression.encode(NONCE, List.of(), utf8("{\"filter\":" + text + '}'));
                 QueryExpression expression = QueryExpressionParser.parseReplica(ReplicaExpression.decode(encoded),
                                                                                 MAX_NUMBER_LENGTH,
-                                                                                index.projection.indexedPaths());
+                                                                                index.projection.indexedPaths(),
+                                                                                TextIndexes.NONE);
                 IdType idType = new IdType(keyType, MAX_NUMBER_LENGTH, format(keyType));
                 IdConditions ids = new IdConditions(expression, idType);
                 return new Parsed(expression.filter(), ids);

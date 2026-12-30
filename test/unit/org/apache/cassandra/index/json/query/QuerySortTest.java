@@ -329,7 +329,7 @@ public class QuerySortTest
             table.addPartitionKeyColumn("k" + i, types[i]);
         QueryExpression parsed = QueryExpressionParser.parseStatement(utf8(expression), MAX_NUMBER_LENGTH,
                                                                       PathTree.EMPTY,
-                                                                      IndexedPaths.EVERYTHING,
+                                                                      IndexedPaths.EVERYTHING, TextIndexes.NONE,
                                                                       FilterLimits.builder().build());
         return QuerySort.of(parsed, table.build(), SORT_PATHS, SORT_KEY_BYTES, format);
     }

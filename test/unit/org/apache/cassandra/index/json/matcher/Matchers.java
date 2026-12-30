@@ -32,6 +32,7 @@ import org.apache.cassandra.index.json.query.InvalidExpressionException;
 import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
 import org.apache.cassandra.index.json.query.ReplicaExpression;
+import org.apache.cassandra.index.json.query.TextIndexes;
 
 /**
  * The matchers of a filter written as JSON: that of a coordinator and that of a replica.
@@ -63,7 +64,8 @@ final class Matchers
     {
         ByteBuffer text = expression(filter);
         return matcher(QueryExpressionParser.parseStatement(text, maxNumberLength, PathTree.EMPTY,
-                                                            IndexedPaths.EVERYTHING, LIMITS), keyType);
+                                                            IndexedPaths.EVERYTHING, TextIndexes.NONE, LIMITS),
+                       keyType);
     }
 
     static JsonMatcher onReplica(String filter, @Nullable AbstractType<?> keyType) throws InvalidExpressionException
@@ -76,7 +78,7 @@ final class Matchers
     {
         ByteBuffer value = ReplicaExpression.encode(NONCE, List.of(), expression(filter));
         return matcher(QueryExpressionParser.parseReplica(ReplicaExpression.decode(value), maxNumberLength,
-                                                          IndexedPaths.EVERYTHING), keyType);
+                                                          IndexedPaths.EVERYTHING, TextIndexes.NONE), keyType);
     }
 
     private static JsonMatcher matcher(QueryExpression expression, @Nullable AbstractType<?> keyType)

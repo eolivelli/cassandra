@@ -841,7 +841,7 @@ public class IdConditionsTest
     {
         ByteBuffer text = ByteBuffer.wrap(("{\"filter\":" + filter + '}').getBytes(StandardCharsets.UTF_8));
         return QueryExpressionParser.parseStatement(text, MAX_NUMBER_LENGTH, PathTree.EMPTY, IndexedPaths.EVERYTHING,
-                                                    FilterLimits.builder().build());
+                                                    TextIndexes.NONE, FilterLimits.builder().build());
     }
 
     private static IdConditions conditions(AbstractType<?> type, String filter) throws InvalidExpressionException

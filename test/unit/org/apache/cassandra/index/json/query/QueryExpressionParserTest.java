@@ -99,15 +99,18 @@ public class QueryExpressionParserTest
                 .hasMessageEndingWith(", at path '" + key + '\'');
         }
 
-        String message = "This release does not support text search with $match, at path 'filter.a.$match'";
+        String message = "No path index with an analyzer has this path, at path 'filter.a.$match'";
         assertInvalidFilter("{\"a\": {\"$match\": \"x\"}}", message);
-        assertInvalidFilter("{\"a\": {\"$exists\": true, \"$match\": \"x\"}}", message);
+        assertInvalidFilter("{\"a\": {\"$exists\": true, \"$match\": \"x\"}}",
+                            "Not accepted beside another operator: write an $and of two conditions, " +
+                            "at path 'filter.a.$match'");
         assertInvalidFilter("{\"$not\": {\"$not\": {\"$lexical\": {\"$match\": \"x\"}}}}",
-                            "This release does not support text search with $match, " +
+                            "No path index with an analyzer has this path, " +
                             "at path 'filter.$not.$not.$lexical.$match'");
         // the name is not one path for this operator
         assertInvalidFilter("{\"a&\": {\"$match\": \"x\"}}",
-                            "This release does not support text search with $match, at path 'filter.a&&.$match'");
+                            "The list of paths has an ampersand that is not followed by . & , * or a space in 'a&', " +
+                            "at path 'filter.a&&.$match'");
     }
 
     @Test
@@ -617,6 +620,7 @@ public class QueryExpressionParserTest
 
         ByteBuffer sort = utf8("{\"sort\": {\"x\": 1}}");
         assertThatThrownBy(() -> QueryExpressionParser.parseStatement(sort, MAX_NUMBER_LENGTH, VECTORS, some,
+                                                                      TextIndexes.NONE,
                                                                       FilterLimits.builder().build()))
         .hasMessage("Path that is not indexed, at path 'sort.x'");
     }
@@ -624,7 +628,7 @@ public class QueryExpressionParserTest
     private static QueryExpression parse(String filter, IndexedPaths indexedPaths) throws InvalidExpressionException
     {
         return QueryExpressionParser.parseStatement(utf8("{\"filter\": " + filter + '}'), MAX_NUMBER_LENGTH, VECTORS,
-                                                    indexedPaths, FilterLimits.builder().build());
+                                                    indexedPaths, TextIndexes.NONE, FilterLimits.builder().build());
     }
 
     @Test
@@ -860,7 +864,7 @@ public class QueryExpressionParserTest
     {
         ByteBuffer value = ReplicaExpression.encode(NONCE, List.of(), utf8(expression));
         return QueryExpressionParser.parseReplica(ReplicaExpression.decode(value), MAX_NUMBER_LENGTH,
-                                                  IndexedPaths.EVERYTHING);
+                                                  IndexedPaths.EVERYTHING, TextIndexes.NONE);
     }
 
     private static QueryExpression parse(String expression) throws InvalidExpressionException
@@ -871,13 +875,13 @@ public class QueryExpressionParserTest
     private static QueryExpression parse(String expression, FilterLimits limits) throws InvalidExpressionException
     {
         return QueryExpressionParser.parseStatement(utf8(expression), MAX_NUMBER_LENGTH, VECTORS,
-                                                    IndexedPaths.EVERYTHING, limits);
+                                                    IndexedPaths.EVERYTHING, TextIndexes.NONE, limits);
     }
 
     private static QueryExpression parse(ByteBuffer expression) throws InvalidExpressionException
     {
         return QueryExpressionParser.parseStatement(expression, MAX_NUMBER_LENGTH, VECTORS, IndexedPaths.EVERYTHING,
-                                                    FilterLimits.builder().build());
+                                                    TextIndexes.NONE, FilterLimits.builder().build());
     }
 
     private static ByteBuffer utf8(String text)

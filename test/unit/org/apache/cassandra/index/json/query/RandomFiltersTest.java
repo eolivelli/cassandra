@@ -132,14 +132,14 @@ public class RandomFiltersTest
     {
         FilterLimits limits = FilterLimits.builder().maxProperties(MAX_OPERATORS).maxObjects(1_000).build();
         return QueryExpressionParser.parseStatement(utf8(text), 100, PathTree.of(List.of(VECTOR)),
-                                                    IndexedPaths.EVERYTHING, limits).filter();
+                                                    IndexedPaths.EVERYTHING, TextIndexes.NONE, limits).filter();
     }
 
     private static Filter parseReplica(String text) throws InvalidExpressionException
     {
         ByteBuffer value = ReplicaExpression.encode(NONCE, List.of(), utf8(text));
         return QueryExpressionParser.parseReplica(ReplicaExpression.decode(value), 100,
-                                                  IndexedPaths.EVERYTHING).filter();
+                                                  IndexedPaths.EVERYTHING, TextIndexes.NONE).filter();
     }
 
     private static ByteBuffer utf8(String text)

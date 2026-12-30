@@ -19,15 +19,18 @@ package org.apache.cassandra.index.json.lifecycle;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 import org.junit.After;
 import org.junit.Before;
@@ -36,6 +39,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import com.datastax.driver.core.ResultSet;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.exceptions.ReadFailureException;
 import org.awaitility.Awaitility;
@@ -130,6 +134,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     PathIndexesTest.MADE_DOCUMENTS + "\")"),
+                   @BMRule(name = "a shard that a query is about to read",
+                           targetClass = "org.apache.cassandra.index.json.read.IndexReads",
+                           targetMethod = "acquireReader",
+                           targetLocation = FaultPointRule.AT_ENTRY,
+                           action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
+                                    PathIndexesTest.SEARCHED_SHARD + "\")"),
                    @BMRule(name = "a batch, taken and not applied",
                            targetClass = "org.apache.cassandra.index.json.write.ShardQueue",
                            targetMethod = "readBase",
@@ -143,6 +153,7 @@ public class PathIndexesTest extends CQLTester
     static final String BUILD_ROW = "row read by any build";
     static final String COMMIT = "commit of a shard";
     static final String MADE_DOCUMENTS = "documents made and not applied";
+    static final String SEARCHED_SHARD = "shard about to be read";
     static final String TAKEN_BATCH = "batch taken and not applied";
 
     private static final int ROWS = 300;
@@ -198,7 +209,7 @@ public class PathIndexesTest extends CQLTester
 
     private static String document(int k, int a)
     {
-        return "{\"a\": " + a + ", \"b\": " + -k + ", \"c\": {\"d\": " + k % 3 + "}}";
+        return "{\"a\": " + a + ", \"b\": " + -k + ", \"c\": {\"d\": " + k % 3 + "}, \"t\": \"Every word" + a + "\"}";
     }
 
     private JsonIndex index(String name)
@@ -707,7 +718,8 @@ public class PathIndexesTest extends CQLTester
     @Test
     public void testDocumentsOfPurgedDeletions() throws Throwable
     {
-        createDocumentsOfPurgedDeletions();
+        createDocumentsOfPurgedDeletions("'path': 'a', 'sortable': 'true'");
+        assertSortRefused();
         index("by_a").rebuild().get(1, TimeUnit.MINUTES);
         awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
         assertThat(documents()).isEqualTo(rows.size());
@@ -721,7 +733,7 @@ public class PathIndexesTest extends CQLTester
     @Test
     public void testCommitHasTheEndOfAScan() throws Throwable
     {
-        createDocumentsOfPurgedDeletions();
+        createDocumentsOfPurgedDeletions("'path': 'a', 'sortable': 'true'");
         LiveShards shards = docs.lifecycle().shards();
         Map<Range<Token>, Long> uncommitted = new ConcurrentHashMap<>();
         BuildRecords records = new BuildRecords()
@@ -795,10 +807,12 @@ public class PathIndexesTest extends CQLTester
     }
 
     /**
-     * Leaves 40 documents, 15 of which have no row, and a build of the sort path {@code a} that was stopped before it
-     * looked for the documents that its scan did not meet.
+     * Leaves 40 documents, 15 of which have no row, and a build of the path index {@code by_a} that was stopped before
+     * it looked for the documents that its scan did not meet.
+     *
+     * @param pathIndex the options of the path index
      */
-    private void createDocumentsOfPurgedDeletions() throws Throwable
+    private void createDocumentsOfPurgedDeletions(String pathIndex) throws Throwable
     {
         // the deletions are written before the index is created, and are not told to it
         execute("DROP INDEX " + KEYSPACE + ".docs");
@@ -853,14 +867,14 @@ public class PathIndexesTest extends CQLTester
 
         try (Fault end = FaultPoints.stop(END_OF_SCAN))
         {
-            createPathIndex("by_a", "a");
+            execute("CREATE CUSTOM INDEX by_a ON %s (doc) USING 'JsonIndex' WITH OPTIONS = {" + pathIndex + '}');
             // the scan of each shard
             end.awaitHits(docs.lifecycle().shards().shards().size());
             CompactionManager.instance.stopCompaction("INDEX_MAINTENANCE");
         }
         Awaitility.await().atMost(1, TimeUnit.MINUTES)
                   .until(() -> CompactionManager.instance.active.getTableOperations().isEmpty());
-        assertSortRefused();
+        assertThat(status("by_a")).isNotEqualTo(Index.Status.BUILD_SUCCEEDED);
         assertThat(documents()).isEqualTo(40);
     }
 
@@ -1254,6 +1268,164 @@ public class PathIndexesTest extends CQLTester
         opened.close();
     }
 
+    private void createTextIndex(String name, String paths, String analyzer) throws Throwable
+    {
+        execute("CREATE CUSTOM INDEX " + name + " ON %s (doc) USING 'JsonIndex' WITH OPTIONS = {'path': '" + paths +
+                "', 'index_analyzer': '" + analyzer + "'}");
+    }
+
+    private Set<Integer> matches(String paths, String text)
+    {
+        Set<Integer> keys = new HashSet<>();
+        for (Row row : executeNet("SELECT k FROM %s WHERE expr(docs, '{\"filter\": " + match(paths, text) + "}')"))
+            keys.add(row.getInt("k"));
+        return keys;
+    }
+
+    private static String match(String paths, String text)
+    {
+        return "{\"" + paths + "\": {\"$match\": \"" + text + "\"}}";
+    }
+
+    /** Each value of {@code a} is a word of the text of its row. */
+    private void assertWordsFound(String paths) throws Exception
+    {
+        awaitVisible();
+        assertThat(matches(paths, "every")).isEqualTo(rows.keySet());
+        for (int a = 0; a < 12; a++)
+        {
+            Set<Integer> expected = new HashSet<>();
+            for (Map.Entry<Integer, Integer> row : rows.entrySet())
+            {
+                if (row.getValue() == a)
+                    expected.add(row.getKey());
+            }
+            assertThat(matches(paths, "WORD" + a + ", every")).as("word %d", a).isEqualTo(expected);
+        }
+        // a document made without the index is counted among those without the word
+        long others = rows.values().stream().filter(a -> a != 1).count();
+        assertThat(executeNet("SELECT json_index_count(doc) FROM %s WHERE expr(docs, '{\"filter\": {\"$not\": " +
+                              match(paths, "word1") + "}}')").one().getLong(0)).isEqualTo(others);
+    }
+
+    /**
+     * An index with an analyzer is built and dropped as one that makes a path sortable.
+     */
+    @Test
+    public void testIndexWithAnAnalyzer() throws Throwable
+    {
+        assertThatThrownBy(() -> matches("t", "every")).hasMessageContaining("No path index with an analyzer");
+        try (Fault build = FaultPoints.stop(REWRITTEN_ROW))
+        {
+            createTextIndex("words", "t, u.*", "standard");
+            build.awaitHit();
+            assertThatThrownBy(() -> matches("t", "every"))
+            .isInstanceOfSatisfying(ReadFailureException.class,
+                                    e -> assertThat(e.getFailuresMap().values())
+                                         .containsOnly(RequestFailureReason.INDEX_BUILD_IN_PROGRESS
+                                                                           .codeForNativeProtocol()));
+            for (int k = 0; k < ROWS + 50; k += 7)
+                write(k, k % 13);
+            execute("DELETE FROM %s WHERE k = 3");
+            rows.remove(3);
+            awaitVisible();
+            assertThat(sorted("b")).hasSameSizeAs(rows.keySet());
+        }
+        for (int k = 1; k < ROWS + 100; k += 5)
+            write(k, k % 17);
+        awaitStatus("words", Index.Status.BUILD_SUCCEEDED);
+        for (String paths : List.of("t", "t, u.*"))
+            assertWordsFound(paths);
+        awaitCommitted(Map.of("words", nonce("words")));
+
+        // with a sort path built beside it, and then alone
+        createPathIndex("by_a", "a");
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        assertThat(find(match("t", "word3"), "{\"a\": 1, \"b\": 1}", 1000))
+        .isEqualTo(expected(rows.keySet().stream().filter(k -> rows.get(k) == 3).collect(Collectors.toSet()),
+                            Comparator.reverseOrder()));
+        execute("DROP INDEX " + KEYSPACE + ".words");
+        assertThatThrownBy(() -> matches("t", "every")).hasMessageContaining("No path index with an analyzer");
+        for (int k = 0; k < 20; k++)
+            write(k, 100 - k);
+        assertSorted();
+
+        // the documents written meanwhile lack the tokens
+        createTextIndex("words", "t", "english");
+        awaitStatus("words", Index.Status.BUILD_SUCCEEDED);
+        awaitVisible();
+        assertThat(matches("t", "word100 every")).containsExactly(0);
+        assertThat(matches("t", "word5")).doesNotContain(5);
+    }
+
+    /**
+     * A query that has started when its index is dropped fails: the shard can have a document without the words.
+     */
+    @Test
+    public void testDropOfAnAnalyzerBesideAQuery() throws Throwable
+    {
+        for (String columns : List.of("k", "json_index_count(doc)"))
+        {
+            createTextIndex("words", "t", "standard");
+            awaitStatus("words", Index.Status.BUILD_SUCCEEDED);
+            CompletableFuture<ResultSet> query;
+            try (Fault search = FaultPoints.stop(SEARCHED_SHARD))
+            {
+                String text = "SELECT " + columns + " FROM %s WHERE expr(docs, '{\"filter\": " +
+                              match("t", "every") + "}')";
+                query = CompletableFuture.supplyAsync(() -> executeNet(text));
+                search.awaitHit();
+                execute("DROP INDEX " + KEYSPACE + ".words");
+                for (int k = 0; k < ROWS; k++)
+                    write(k, k % 10);
+                awaitVisible();
+            }
+            assertThatThrownBy(() -> query.get(1, TimeUnit.MINUTES)).as(columns)
+            .hasCauseInstanceOf(ReadFailureException.class)
+            .satisfies(e -> assertThat(((ReadFailureException) e.getCause()).getFailuresMap().values())
+                            .containsOnly(RequestFailureReason.INDEX_NOT_AVAILABLE.codeForNativeProtocol()));
+        }
+    }
+
+    private static List<Integer> expected(Set<Integer> keys, Comparator<Integer> order)
+    {
+        List<Integer> sorted = new ArrayList<>(keys);
+        sorted.sort(order);
+        return sorted;
+    }
+
+    @Test
+    public void testDocumentsOfPurgedDeletionsWithAnAnalyzer() throws Throwable
+    {
+        createDocumentsOfPurgedDeletions("'path': 't', 'index_analyzer': 'standard'");
+        index("by_a").rebuild().get(1, TimeUnit.MINUTES);
+        awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
+        assertThat(documents()).isEqualTo(rows.size());
+        assertWordsFound("t");
+    }
+
+    /** Of two that are created at once, the one that loses is built when the other is dropped. */
+    @Test
+    public void testTwoAnalyzersOfAValue() throws Throwable
+    {
+        createTextIndex("words", "t, u", "standard");
+        awaitStatus("words", Index.Status.BUILD_SUCCEEDED);
+        injectIndex("again", Map.of("path", "*", "index_analyzer", "standard"));
+        IndexMetadata first = index("words").getIndexMetadata();
+        IndexMetadata second = index("again").getIndexMetadata();
+        String winner = first.id.compareTo(second.id) < 0 ? "words" : "again";
+        String loser = winner.equals("words") ? "again" : "words";
+        awaitStatus(winner, Index.Status.BUILD_SUCCEEDED);
+        awaitStatus(loser, Index.Status.BUILD_FAILED);
+        assertWordsFound(winner.equals("words") ? "t" : "*");
+        assertThatThrownBy(() -> matches(winner.equals("words") ? "*" : "t", "every"))
+        .hasMessageContaining("The paths must be written as a path index with an analyzer has them");
+
+        execute("DROP INDEX " + KEYSPACE + '.' + winner);
+        awaitStatus(loser, Index.Status.BUILD_SUCCEEDED);
+        assertWordsFound(loser.equals("words") ? "t" : "*");
+    }
+
     /** Of two indexes created at once for a path, the one that loses is built when the other is dropped. */
     @Test
     public void testTwoIndexesOfAPath() throws Throwable
@@ -1287,14 +1459,20 @@ public class PathIndexesTest extends CQLTester
     /** Adds the index to the schema as one that comes from another node, without its validation. */
     private void injectPathIndex(String name, String path)
     {
+        injectIndex(name, Map.of("path", path, "sortable", "true"));
+    }
+
+    private void injectIndex(String name, Map<String, String> namesAndValues)
+    {
         TableMetadata table = currentTableMetadata();
-        Map<String, String> options = IndexOptions.complete(Map.of("class_name", "JsonIndex", "path", path,
-                                                                   "sortable", "true"),
+        Map<String, String> added = new HashMap<>(namesAndValues);
+        added.put("class_name", "JsonIndex");
+        Map<String, String> options = IndexOptions.complete(added,
                                                             TableIndexes.of(table).documentLimits(),
                                                             Integer.MAX_VALUE);
         options.put("target", "doc");
-        IndexMetadata added = IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM, options);
-        TableMetadata withIndex = table.unbuild().indexes(table.indexes.with(added)).build();
+        IndexMetadata index = IndexMetadata.fromSchemaMetadata(name, IndexMetadata.Kind.CUSTOM, options);
+        TableMetadata withIndex = table.unbuild().indexes(table.indexes.with(index)).build();
         Schema.instance.transform(schema -> {
             KeyspaceMetadata keyspace = schema.getNullable(withIndex.keyspace);
             return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(withIndex)));

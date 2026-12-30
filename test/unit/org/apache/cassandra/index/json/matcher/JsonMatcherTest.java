@@ -50,6 +50,7 @@ import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.IdType;
 import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
+import org.apache.cassandra.index.json.query.TextIndexes;
 
 import static org.apache.cassandra.index.json.matcher.Matchers.NEVER;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -606,7 +607,7 @@ public class JsonMatcherTest
     private static QueryExpression parse(String text) throws Exception
     {
         return QueryExpressionParser.parseStatement(Matchers.utf8(text), Matchers.MAX_NUMBER_LENGTH, PathTree.EMPTY,
-                                                    IndexedPaths.EVERYTHING,
+                                                    IndexedPaths.EVERYTHING, TextIndexes.NONE,
                                                     FilterLimits.builder().build());
     }
 

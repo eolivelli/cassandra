@@ -61,6 +61,7 @@ import org.apache.cassandra.index.json.query.IdType;
 import org.apache.cassandra.index.json.query.IdValue;
 import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
+import org.apache.cassandra.index.json.query.TextIndexes;
 import org.apache.cassandra.serializers.MarshalException;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -238,7 +239,8 @@ public class RandomMatcherTest
         FilterLimits limits = FilterLimits.builder().build();
         QueryExpression expression = QueryExpressionParser.parseStatement(text, Matchers.MAX_NUMBER_LENGTH,
                                                                           PathTree.EMPTY,
-                                                                          IndexedPaths.EVERYTHING, limits);
+                                                                          IndexedPaths.EVERYTHING, TextIndexes.NONE,
+                                                                          limits);
         IdConditions conditions = new IdConditions(expression, new IdType(type, Matchers.MAX_NUMBER_LENGTH));
         ByteBuffer key = conditions.restriction().iterator().next();
         byte[] bytes = new byte[key.remaining()];

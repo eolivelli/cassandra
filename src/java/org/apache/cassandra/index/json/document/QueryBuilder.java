@@ -51,6 +51,8 @@ import org.apache.cassandra.index.json.model.TypedValueEncoder;
 import org.apache.cassandra.index.json.query.Filter;
 import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.Operator;
+import org.apache.cassandra.index.json.query.TextIndex;
+import org.apache.cassandra.index.json.query.TextQuery;
 
 /**
  * Makes the description of the query of a filter, in the fields that {@link DocumentBuilder} writes. Its candidates
@@ -278,6 +280,8 @@ public final class QueryBuilder
             case CONDITION:
             {
                 Filter.Condition condition = (Filter.Condition) filter;
+                if (condition.operator().isText())
+                    return textNode(condition);
                 return isId(condition) ? idNode(condition, ids)
                                        : new PathNode(Collections.singletonList(condition));
             }
@@ -347,6 +351,37 @@ public final class QueryBuilder
             return ids.bound(condition).kind();
         Kind kind = condition.literals().get(0).kind();
         return kind == Kind.UUID || kind == Kind.OBJECT_ID ? Kind.STRING : kind;
+    }
+
+    /**
+     * The documents with every word, where a word with alternatives is found by any of them. Of a document whose
+     * analysis was cut only the tokens that it has are certain.
+     */
+    private static Node textNode(Filter.Condition condition)
+    {
+        TextQuery text = condition.text();
+        boolean isNegated = condition.operator() == Operator.NOT_MATCH;
+        if (text.words().isEmpty())
+            return new Fixed(isNegated ? VALID_DOCUMENTS : QueryDescription.noDocument());
+
+        String nonce = text.index().nonce();
+        boolean isByPath = text.path() != TextIndex.EVERY_PATH;
+        FieldDescription field = isByPath ? Fields.textByPath(nonce) : Fields.text(nonce);
+        List<QueryDescription> words = new ArrayList<>(text.words().size());
+        for (Set<Bytes> word : text.words())
+        {
+            List<Bytes> terms = new ArrayList<>(word.size());
+            for (Bytes token : word)
+                terms.add(isByPath ? Bytes.wrap(Encodings.pathTokenTerm(text.path(), token.array())) : token);
+            words.add(QueryDescription.terms(field, terms));
+        }
+        QueryDescription found = words.size() == 1 ? words.get(0) : QueryDescription.and(words);
+        Bytes analysisCut = DocumentSettings.analysisCut(nonce);
+        QueryDescription cut = QueryDescription.term(Fields.CUTS, analysisCut);
+        if (isNegated)
+            return new Fixed(validExcept(found), validExcept(QueryDescription.or(List.of(found, cut))), cut);
+        QueryDescription notAnalyzed = QueryDescription.terms(Fields.CUTS, List.of(CUT_AT_ROOT, analysisCut));
+        return new Fixed(QueryDescription.or(List.of(found, notAnalyzed)), found, cut);
     }
 
     private abstract static class Node

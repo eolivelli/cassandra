@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.query;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.model.IndexedPaths;
@@ -36,6 +37,7 @@ public final class QueryExpression
     private final List<ValuePath> idConditionPaths;
     private final int maxNumberLength;
     private final IndexedPaths indexedPaths;
+    private final Set<String> textIndexes;
     @Nullable
     private final Sort sort;
     @Nullable
@@ -47,6 +49,8 @@ public final class QueryExpression
      * @param idConditionPaths the place of the operand of each of them; kept, and must not change
      * @param maxNumberLength the characters above which a number is unrepresentable, with which it was parsed
      * @param indexedPaths those with which it was parsed
+     * @param textIndexes the nonces of the path indexes that analyze the text of a condition, also of one that is not
+     * in the filter
      * @param sort {@code null} when the rows are not sorted
      * @param maxCount {@code null} when a count has no maximum
      */
@@ -57,6 +61,7 @@ public final class QueryExpression
                     List<ValuePath> idConditionPaths,
                     int maxNumberLength,
                     IndexedPaths indexedPaths,
+                    Set<String> textIndexes,
                     @Nullable Sort sort,
                     @Nullable Long maxCount)
     {
@@ -67,6 +72,7 @@ public final class QueryExpression
         this.idConditionPaths = idConditionPaths;
         this.maxNumberLength = maxNumberLength;
         this.indexedPaths = indexedPaths;
+        this.textIndexes = Collections.unmodifiableSet(textIndexes);
         this.sort = sort;
         this.maxCount = maxCount;
     }
@@ -118,6 +124,15 @@ public final class QueryExpression
     public IndexedPaths indexedPaths()
     {
         return indexedPaths;
+    }
+
+    /**
+     * @return the nonces of the path indexes that analyze the text of a condition as it is written, also of one that
+     * does not change the result
+     */
+    public Set<String> textIndexes()
+    {
+        return textIndexes;
     }
 
     /**

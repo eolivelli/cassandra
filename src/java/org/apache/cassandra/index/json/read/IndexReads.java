@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
@@ -237,12 +239,13 @@ public final class IndexReads
                                                                               current.limits().maxNumberLength,
                                                                               current.vectorPaths(),
                                                                               current.options().indexedPaths(),
+                                                                              current.textIndexes(),
                                                                               filterLimits());
             IdConditions ids = new IdConditions(expression, idType(table, current));
             QuerySort sort = querySort(expression, table, current);
             if (sort != null)
                 checkValuePaths(expression.filter(), current);
-            List<String> pathIndexNonces = pathIndexNonces(sort, current.nonce());
+            List<String> pathIndexNonces = pathIndexNonces(expression, sort, current.nonce());
             ByteBuffer encoded = ReplicaExpression.encode(current.nonce(), pathIndexNonces, value);
             ByteBuffer text = encoded.duplicate();
             text.position(text.limit() - value.remaining());
@@ -264,13 +267,18 @@ public final class IndexReads
     }
 
     /**
-     * @return the nonces of the path indexes that declare the paths of the sort, in ascending order
+     * @return the nonces of the path indexes that declare the paths of the sort or analyze a text of the filter, in
+     * ascending order
      */
-    private static List<String> pathIndexNonces(@Nullable QuerySort sort, String documentIndexNonce)
+    private static List<String> pathIndexNonces(QueryExpression expression,
+                                                @Nullable QuerySort sort,
+                                                String documentIndexNonce)
     {
-        List<String> nonces = sort == null ? new ArrayList<>() : new ArrayList<>(sort.nonces());
+        SortedSet<String> nonces = new TreeSet<>(expression.textIndexes());
+        if (sort != null)
+            nonces.addAll(sort.nonces());
         nonces.remove(documentIndexNonce);
-        return nonces;
+        return new ArrayList<>(nonces);
     }
 
     private static FilterLimits filterLimits()
@@ -321,11 +329,12 @@ public final class IndexReads
         try
         {
             QueryExpression expression = QueryExpressionParser.parseReplica(received, current.limits().maxNumberLength,
-                                                                            current.options().indexedPaths());
+                                                                            current.options().indexedPaths(),
+                                                                            current.textIndexes());
             IdConditions ids = new IdConditions(expression, idType(table, current));
             QuerySort sort = querySort(expression, table, current);
-            if (!received.pathIndexNonces().containsAll(pathIndexNonces(sort, current.nonce())))
-                throw unavailable(table, "the expression sorts by a path that another index declares here");
+            if (!received.pathIndexNonces().containsAll(pathIndexNonces(expression, sort, current.nonce())))
+                throw unavailable(table, "the expression has a path that another index declares here");
             return new JsonExpression(table, current.metadata(), value, received.text(), received.documentIndexNonce(),
                                       received.pathIndexNonces(), ids, current.column(), sort, metrics);
         }
@@ -824,6 +833,29 @@ public final class IndexReads
             return null;
         return unavailable(table, "the expression uses another definition of the index " +
                                      expression.getTargetIndex().name + " than the shard " + shard);
+    }
+
+    /**
+     * @return a reader of the shard, whose documents all have the fields of the path indexes that the expression uses
+     */
+    static ShardReader acquireReader(TableMetadata table, JsonExpression expression, IndexShard shard)
+    throws IOException
+    {
+        ShardReader reader;
+        try
+        {
+            reader = shard.engine().acquireReader();
+        }
+        catch (IllegalStateException e)
+        {
+            throw unavailable(table, "the shard " + shard + " is closed");
+        }
+        // the shard does not name a dropped index any more before the first document without its fields
+        RuntimeException failure = definitionFailure(table, expression, shard, shard.lastCommit());
+        if (failure == null)
+            return reader;
+        reader.close();
+        throw failure;
     }
 
     /**

@@ -36,7 +36,9 @@ public enum Operator
     /** A string, or an element of the array that is a string, matches {@link Filter.Condition#pattern}. */
     WILDCARD, NOT_WILDCARD,
     /** The value is an object, and one of its members, whatever its name, is equal to the literal as a whole. */
-    HAS_VALUE, NOT_HAS_VALUE;
+    HAS_VALUE, NOT_HAS_VALUE,
+    /** The text of the paths has every word of {@link Filter.Condition#text}. */
+    MATCH, NOT_MATCH;
 
     /**
      * @return the operator that takes the place of this one under a {@code $not}
@@ -81,6 +83,10 @@ public enum Operator
                 return NOT_HAS_VALUE;
             case NOT_HAS_VALUE:
                 return HAS_VALUE;
+            case MATCH:
+                return NOT_MATCH;
+            case NOT_MATCH:
+                return MATCH;
             default:
                 throw new IllegalStateException("No negation of " + this);
         }
@@ -92,6 +98,14 @@ public enum Operator
     public boolean isPattern()
     {
         return this == WILDCARD || this == NOT_WILDCARD;
+    }
+
+    /**
+     * @return whether the condition has a {@link Filter.Condition#text}
+     */
+    public boolean isText()
+    {
+        return this == MATCH || this == NOT_MATCH;
     }
 
     public boolean isHasValue()

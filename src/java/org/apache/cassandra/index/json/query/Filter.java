@@ -117,6 +117,8 @@ public abstract class Filter
         private final List<JsonValue> literals;
         @Nullable
         private final WildcardPattern pattern;
+        @Nullable
+        private final TextQuery text;
 
         /**
          * @param segments the segments of the path; kept, and must not change
@@ -124,7 +126,7 @@ public abstract class Filter
          */
         Condition(String path, List<String> segments, Operator operator, List<JsonValue> literals)
         {
-            this(path, segments, operator, literals, null);
+            this(path, segments, operator, literals, null, null);
         }
 
         /**
@@ -133,11 +135,21 @@ public abstract class Filter
          */
         Condition(String path, List<String> segments, Operator operator, JsonValue text, WildcardPattern pattern)
         {
-            this(path, segments, operator, Collections.singletonList(text), pattern);
+            this(path, segments, operator, Collections.singletonList(text), pattern, null);
+        }
+
+        /**
+         * @param paths one or several, as an index declares them; none is in {@link #segments}
+         * @param operator {@link Operator#MATCH} or its negation
+         * @param operand the text as it is written
+         */
+        Condition(String paths, Operator operator, JsonValue operand, TextQuery text)
+        {
+            this(paths, Collections.emptyList(), operator, Collections.singletonList(operand), null, text);
         }
 
         private Condition(String path, List<String> segments, Operator operator, List<JsonValue> literals,
-                          @Nullable WildcardPattern pattern)
+                          @Nullable WildcardPattern pattern, @Nullable TextQuery text)
         {
             super(Kind.CONDITION);
             this.path = path;
@@ -145,10 +157,12 @@ public abstract class Filter
             this.operator = operator;
             this.literals = Collections.unmodifiableList(literals);
             this.pattern = pattern;
+            this.text = text;
         }
 
         /**
-         * @return the path in the form of {@link EscapedPaths}
+         * @return the path in the form of {@link EscapedPaths}; the list of paths for {@link Operator#MATCH} and its
+         * negation
          */
         public String path()
         {
@@ -156,7 +170,7 @@ public abstract class Filter
         }
 
         /**
-         * @return the segments of the path, without escapes
+         * @return the segments of the path, without escapes; none for {@link Operator#MATCH} and its negation
          */
         public List<String> segments()
         {
@@ -171,7 +185,8 @@ public abstract class Filter
         /**
          * @return the values of the operand: the whole list, also with equal values, for {@link Operator#IN},
          * {@link Operator#ALL} and their negations, never empty; none for {@link Operator#EXISTS} and its negation; the
-         * text of the pattern for {@link Operator#WILDCARD} and its negation; one for the others. A number is never
+         * text of the pattern for {@link Operator#WILDCARD} and its negation, and the text of {@link Operator#MATCH}
+         * and its negation; one for the others. A number is never
          * unrepresentable, and no value contains a {@code $binary}.
          * <p>
          * A {@link JsonValue.Kind#UUID} or {@link JsonValue.Kind#OBJECT_ID} is equal to the plain string of its text:
@@ -190,6 +205,16 @@ public abstract class Filter
             if (pattern == null)
                 throw new IllegalStateException("No pattern for " + operator);
             return pattern;
+        }
+
+        /**
+         * @return the words of the operand of {@link Operator#MATCH} or of its negation
+         */
+        public TextQuery text()
+        {
+            if (text == null)
+                throw new IllegalStateException("No text for " + operator);
+            return text;
         }
 
         /**

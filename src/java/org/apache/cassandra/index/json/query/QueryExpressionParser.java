@@ -74,6 +74,7 @@ public final class QueryExpressionParser
                                                                          Map.entry("$size", Operator.SIZE),
                                                                          Map.entry("$wildcard", Operator.WILDCARD),
                                                                          Map.entry("$hasValue", Operator.HAS_VALUE));
+    /** Its key is a list of paths and not one path. */
     private static final String MATCH = "$match";
 
     /** The keys of the features that are not implemented yet. */
@@ -88,6 +89,7 @@ public final class QueryExpressionParser
     private final int maxNumberLength;
     private final PathTree vectorPaths;
     private final IndexedPaths indexedPaths;
+    private final TextIndexes textIndexes;
     private final FilterLimits limits;
     private int properties;
     private int objects;
@@ -96,15 +98,19 @@ public final class QueryExpressionParser
     private ValuePath idPath;
     private final List<Filter.Condition> idConditions = new ArrayList<>();
     private final List<ValuePath> idConditionPaths = new ArrayList<>();
+    /** The nonces of those that a condition names. */
+    private final Set<String> usedTextIndexes = new HashSet<>();
 
     private QueryExpressionParser(int maxNumberLength,
                                   PathTree vectorPaths,
                                   IndexedPaths indexedPaths,
+                                  TextIndexes textIndexes,
                                   FilterLimits limits)
     {
         this.maxNumberLength = maxNumberLength;
         this.vectorPaths = vectorPaths;
         this.indexedPaths = indexedPaths;
+        this.textIndexes = textIndexes;
         this.limits = limits;
     }
 
@@ -115,18 +121,20 @@ public final class QueryExpressionParser
      * @param maxNumberLength the characters above which a number is unrepresentable
      * @param vectorPaths the paths of all the vector indexes of the table
      * @param indexedPaths the paths that the document index has: the expression can name no other
+     * @param textIndexes the path indexes with an analyzer of the table
      */
     public static QueryExpression parseStatement(ByteBuffer text,
                                                  int maxNumberLength,
                                                  PathTree vectorPaths,
                                                  IndexedPaths indexedPaths,
+                                                 TextIndexes textIndexes,
                                                  FilterLimits limits) throws InvalidExpressionException
     {
         ReplicaExpression.checkSize(ReplicaExpression.MIN_PREFIX_BYTES, text);
         if (ReplicaExpression.isEncoded(text))
             throw new InvalidExpressionException("The expression starts with the identity of an index, which only a " +
                                                  "node can add: it must be a JSON object");
-        return new QueryExpressionParser(maxNumberLength, vectorPaths, indexedPaths, limits).parse(text);
+        return new QueryExpressionParser(maxNumberLength, vectorPaths, indexedPaths, textIndexes, limits).parse(text);
     }
 
     /**
@@ -142,10 +150,11 @@ public final class QueryExpressionParser
      */
     public static QueryExpression parseReplica(ReplicaExpression expression,
                                                int maxNumberLength,
-                                               IndexedPaths indexedPaths) throws InvalidExpressionException
+                                               IndexedPaths indexedPaths,
+                                               TextIndexes textIndexes) throws InvalidExpressionException
     {
-        return new QueryExpressionParser(maxNumberLength, PathTree.EMPTY, indexedPaths, FilterLimits.MAXIMA)
-               .parse(expression.text());
+        return new QueryExpressionParser(maxNumberLength, PathTree.EMPTY, indexedPaths, textIndexes,
+                                         FilterLimits.MAXIMA).parse(expression.text());
     }
 
     private QueryExpression parse(ByteBuffer text) throws InvalidExpressionException
@@ -210,7 +219,7 @@ public final class QueryExpressionParser
         if (maxCount != null && !sortKeys.isEmpty())
             throw InvalidExpressionException.at(ValuePath.ROOT.member(MAX_COUNT), "Not accepted with a sort");
         return new QueryExpression(filter, waitsForRefresh, idPath, idConditions, idConditionPaths, maxNumberLength,
-                                   indexedPaths,
+                                   indexedPaths, usedTextIndexes,
                                    parsePage(sortKeys, root.get(Sort.AFTER), root.get(Sort.SKIP)), maxCount);
     }
 
@@ -401,12 +410,19 @@ public final class QueryExpressionParser
         }
 
         ObjectValue operators = (ObjectValue) operand;
+        // before the name is read as one path
+        if (operators.get(MATCH) != null)
+        {
+            ValuePath matchPosition = position.member(MATCH);
+            if (operators.size() > 1)
+                throw InvalidExpressionException.at(matchPosition, "Not accepted beside another operator: write an " +
+                                                                   "$and of two conditions");
+            level.add(parseMatch(name, operators.get(MATCH), matchPosition, level.isNegated));
+            return;
+        }
         for (int i = 0; i < operators.size(); i++)
         {
             String operator = operators.name(i);
-            // before the name is read as one path, which it is not for this operator
-            if (operator.equals(MATCH))
-                throw unsupported("text search with " + MATCH, position.member(operator));
             if (!OPERATORS.containsKey(operator))
                 throw InvalidExpressionException.at(position.member(operator), "Unknown operator");
         }
@@ -572,6 +588,28 @@ public final class QueryExpressionParser
         return new Filter.Condition(field.path, field.segments,
                                     isNegated ? Operator.NOT_WILDCARD : Operator.WILDCARD, value,
                                     operand.pattern);
+    }
+
+    /**
+     * @param paths a list, as an index with an analyzer declares it
+     */
+    private Filter parseMatch(String paths, JsonValue value, ValuePath position, boolean isNegated)
+    throws InvalidExpressionException
+    {
+        countProperty(position);
+        if (value.kind() != Kind.STRING)
+            throw InvalidExpressionException.at(position, "Not a string with the words to search");
+        TextQuery text;
+        try
+        {
+            text = TextQuery.of(textIndexes.find(paths), ((TextValue) value).text());
+        }
+        catch (IllegalArgumentException e)
+        {
+            throw InvalidExpressionException.at(position, e.getMessage());
+        }
+        usedTextIndexes.add(text.index().nonce());
+        return new Filter.Condition(paths, isNegated ? Operator.NOT_MATCH : Operator.MATCH, value, text);
     }
 
     private void countProperty(ValuePath position) throws InvalidExpressionException

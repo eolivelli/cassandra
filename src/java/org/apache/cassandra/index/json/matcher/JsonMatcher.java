@@ -19,7 +19,9 @@ package org.apache.cassandra.index.json.matcher;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
@@ -36,6 +38,8 @@ import org.apache.cassandra.index.json.query.IdConditions;
 import org.apache.cassandra.index.json.query.IdType;
 import org.apache.cassandra.index.json.query.IdValue;
 import org.apache.cassandra.index.json.query.Operator;
+import org.apache.cassandra.index.json.query.TextIndex;
+import org.apache.cassandra.index.json.query.TextQuery;
 
 /**
  * Tells whether a row, as it is stored, satisfies the filter of a query. It defines the result of a query: the index
@@ -60,7 +64,7 @@ public final class JsonMatcher
      */
     public JsonMatcher(IdConditions idConditions)
     {
-        this.filter = test(idConditions.expression().filter(), idConditions, idConditions.type());
+        this.filter = test(idConditions.expression().filter(), idConditions, new IdentityHashMap<>());
         this.maxNumberLength = idConditions.expression().maxNumberLength();
         this.indexedPaths = idConditions.expression().indexedPaths();
     }
@@ -71,7 +75,8 @@ public final class JsonMatcher
      * @param key the serialized partition key; its position is not changed
      * @param document the stored text, or {@code null} when the row has none; its position is not changed
      * @param stopped asked before and after the text is read, between the members of a group, and every 1,024 elements
-     * of an array that a condition searches, and every 65,536 steps of the comparison of strings with a pattern
+     * of an array that a condition searches, every 1,024 tokens of a text, and every 65,536 steps of the
+     * comparison of strings with a pattern
      * @throws OperationStoppedException as soon as {@code stopped} says so
      */
     public boolean matches(ByteBuffer key, @Nullable ByteBuffer document, BooleanSupplier stopped)
@@ -89,8 +94,12 @@ public final class JsonMatcher
             throw new OperationStoppedException();
     }
 
-    private static Test test(Filter filter, IdConditions idConditions, @Nullable IdType idType)
+    /**
+     * @param wanted receives the tokens that the conditions on words look for, by index
+     */
+    private static Test test(Filter filter, IdConditions idConditions, Map<TextIndex, WantedTokens> wanted)
     {
+        IdType idType = idConditions.type();
         switch (filter.kind())
         {
             case EVERY_DOCUMENT:
@@ -113,10 +122,12 @@ public final class JsonMatcher
                 };
             case AND:
             case OR:
-                return new GroupTest((Filter.Group) filter, idConditions, idType);
+                return new GroupTest((Filter.Group) filter, idConditions, wanted);
             case CONDITION:
             {
                 Filter.Condition condition = (Filter.Condition) filter;
+                if (condition.operator().isText())
+                    return new TextTest(condition, wanted);
                 if (!condition.path().equals("_id"))
                     return new PathTest(condition);
                 if (condition.operator().isRange())
@@ -145,6 +156,8 @@ public final class JsonMatcher
         private ObjectValue document;
         @Nullable
         private IdValue id;
+        /** The tokens found in the document, by index. */
+        private final Map<WantedTokens, WantedTokens.Found> tokens = new IdentityHashMap<>(4);
 
         private Row(ByteBuffer key,
                     ByteBuffer text,
@@ -206,6 +219,20 @@ public final class JsonMatcher
             return document;
         }
 
+        /**
+         * @param document of this row
+         */
+        private WantedTokens.Found tokens(ObjectValue document, WantedTokens wanted)
+        {
+            WantedTokens.Found found = tokens.get(wanted);
+            if (found == null)
+            {
+                found = wanted.findIn(document, stopped);
+                tokens.put(wanted, found);
+            }
+            return found;
+        }
+
         private IdValue id(IdType type)
         {
             if (id == null)
@@ -235,9 +262,9 @@ public final class JsonMatcher
         /** First those that need the key only. */
         private final Test[] members;
 
-        private GroupTest(Filter.Group group, IdConditions idConditions, @Nullable IdType idType)
+        private GroupTest(Filter.Group group, IdConditions idConditions, Map<TextIndex, WantedTokens> wanted)
         {
-            this(group.kind() == Filter.Kind.AND, tests(group.members(), idConditions, idType));
+            this(group.kind() == Filter.Kind.AND, tests(group.members(), idConditions, wanted));
         }
 
         private GroupTest(boolean isAnd, Test[] members)
@@ -247,13 +274,15 @@ public final class JsonMatcher
             this.members = members;
         }
 
-        private static Test[] tests(List<Filter> filters, IdConditions idConditions, @Nullable IdType idType)
+        private static Test[] tests(List<Filter> filters,
+                                    IdConditions idConditions,
+                                    Map<TextIndex, WantedTokens> wanted)
         {
             List<Test> tests = new ArrayList<>(filters.size());
             List<Test> onDocument = new ArrayList<>(filters.size());
             for (Filter filter : filters)
             {
-                Test test = test(filter, idConditions, idType);
+                Test test = test(filter, idConditions, wanted);
                 (test.usesDocument ? onDocument : tests).add(test);
             }
             tests.addAll(onDocument);
@@ -289,6 +318,32 @@ public final class JsonMatcher
         {
             ObjectValue document = row.document();
             return document != null && condition.matches(document, row.stopped);
+        }
+    }
+
+    /**
+     * The words of the text of a document, with the analyzer that indexed it.
+     */
+    private static final class TextTest extends Test
+    {
+        private final TextQuery text;
+        private final boolean isNegated;
+        private final WantedTokens wanted;
+
+        private TextTest(Filter.Condition condition, Map<TextIndex, WantedTokens> wantedByIndex)
+        {
+            super(true);
+            this.text = condition.text();
+            this.isNegated = condition.operator() == Operator.NOT_MATCH;
+            this.wanted = wantedByIndex.computeIfAbsent(text.index(), WantedTokens::new);
+            this.wanted.add(text);
+        }
+
+        @Override
+        boolean matches(Row row)
+        {
+            ObjectValue document = row.document();
+            return document != null && row.tokens(document, wanted).hasEveryWord(text) != isNegated;
         }
     }
 

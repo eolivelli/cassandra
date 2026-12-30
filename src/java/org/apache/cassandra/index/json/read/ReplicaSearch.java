@@ -339,14 +339,7 @@ abstract class ReplicaSearch implements AutoCloseable
 
     final ShardReader acquireReader(IndexShard shard) throws IOException
     {
-        try
-        {
-            return shard.engine().acquireReader();
-        }
-        catch (IllegalStateException e)
-        {
-            throw IndexReads.unavailable(table, "the shard " + shard + " is closed");
-        }
+        return IndexReads.acquireReader(table, expression, shard);
     }
 
     /**

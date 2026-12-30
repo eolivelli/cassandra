@@ -515,15 +515,7 @@ final class JsonSearcher implements Index.Searcher
         private Source open(Part part) throws IOException
         {
             long visited = visited();
-            ShardReader reader;
-            try
-            {
-                reader = part.shard.engine().acquireReader();
-            }
-            catch (IllegalStateException e)
-            {
-                throw IndexReads.unavailable(table, "the shard " + part.shard + " is closed");
-            }
+            ShardReader reader = IndexReads.acquireReader(table, expression, part.shard);
             Source source = new Source(part, reader);
             open.add(source);
             if (query == null)

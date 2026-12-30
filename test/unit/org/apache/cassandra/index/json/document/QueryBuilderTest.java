@@ -53,6 +53,7 @@ import org.apache.cassandra.index.json.query.IdType;
 import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
 import org.apache.cassandra.index.json.query.ReplicaExpression;
+import org.apache.cassandra.index.json.query.TextIndexes;
 
 import static org.apache.cassandra.index.json.engine.QueryDescription.and;
 import static org.apache.cassandra.index.json.engine.QueryDescription.andNot;
@@ -1086,7 +1087,7 @@ public class QueryBuilderTest
     {
         ByteBuffer encoded = ReplicaExpression.encode(NONCE, List.of(), utf8Buffer("{\"filter\":" + filter + '}'));
         return QueryExpressionParser.parseReplica(ReplicaExpression.decode(encoded), MAX_NUMBER_LENGTH,
-                                                  IndexedPaths.EVERYTHING);
+                                                  IndexedPaths.EVERYTHING, TextIndexes.NONE);
     }
 
     private static IdConditions ids(QueryExpression expression) throws Exception
