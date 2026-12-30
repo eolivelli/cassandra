@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.engine;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,6 +29,7 @@ import com.google.common.base.Strings;
 import org.junit.Test;
 
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.sai.analyzer.filter.BuiltInAnalyzers;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -164,6 +166,73 @@ public class LuceneTextAnalyzerTest
                       "The filter wordDelimiterGraph of an index analyzer");
         LuceneTextAnalyzer.forIndex(graph + ",{\"name\":\"flattengraph\"}]}");
         LuceneTextAnalyzer.forIndex(WHITESPACE + ",\"filters\":[" + String.format(synonyms, "synonym") + "]}");
+    }
+
+    /**
+     * The number and the bytes of the tokens are below the bound that an analyzer gives.
+     */
+    @Test
+    public void testExpansion()
+    {
+        String filter = WHITESPACE + ",\"filters\":[{\"name\":\"%s\"%s}]}";
+        List<String> chains = new ArrayList<>();
+        for (BuiltInAnalyzers analyzer : BuiltInAnalyzers.values())
+            chains.add(analyzer.name());
+        chains.add("{\"tokenizer\":{\"name\":\"ngram\"}}");
+        chains.add("{\"tokenizer\":{\"name\":\"ngram\",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"1\"}}}");
+        chains.add("{\"tokenizer\":{\"name\":\"ngram\",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"9\"}}}");
+        chains.add("{\"tokenizer\":{\"name\":\"edgengram\",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"9\"}}}");
+        chains.add("{\"tokenizer\":{\"name\":\"keyword\"}}");
+        chains.add("{\"tokenizer\":{\"name\":\"pattern\",\"args\":{\"pattern\":\"[,;]\"}}}");
+        chains.add(String.format(filter, "ngram", ",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"9\"}"));
+        chains.add(String.format(filter, "ngram", ",\"args\":{\"minGramSize\":\"3\",\"maxGramSize\":\"3\"," +
+                                                  "\"preserveOriginal\":\"true\"}"));
+        chains.add(String.format(filter, "edgengram", ",\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"9\"}"));
+        chains.add(String.format(filter, "shingle", ""));
+        chains.add(String.format(filter, "shingle", ",\"args\":{\"maxShingleSize\":\"5\"}"));
+        chains.add(String.format(filter, "asciifolding", ",\"args\":{\"preserveOriginal\":\"true\"}"));
+        chains.add(String.format(filter, "cjkbigram", ",\"args\":{\"outputUnigrams\":\"true\"}"));
+        chains.add(String.format(filter, "keywordrepeat", ""));
+        chains.add(String.format(filter, "worddelimiter", ",\"args\":{\"catenateAll\":\"1\",\"catenateWords\":\"1\"," +
+                                                          "\"catenateNumbers\":\"1\",\"preserveOriginal\":\"1\"}"));
+        chains.add(String.format(filter, "synonym", ",\"args\":{\"synonyms\":\"a\\\\,bb\\\\,ccc,x=>yyyy\"}"));
+
+        Random random = new Random(0);
+        for (String chain : chains)
+        {
+            TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(chain);
+            assertThat(analyzer.expansion()).as(chain).isBetween(1L, 1_000L);
+            for (int i = 0; i < 200; i++)
+            {
+                String text = randomText(random);
+                long[] taken = new long[2];
+                analyzer.analyze(text, (term, increment, length) -> {
+                    taken[0]++;
+                    taken[1] += term.length();
+                    return true;
+                });
+                // with the quotes of the string: an empty one can be a token
+                long bound = analyzer.expansion() * (text.getBytes(StandardCharsets.UTF_8).length + 2);
+                assertThat(taken[0]).as("%s on %s", chain, text).isLessThanOrEqualTo(bound);
+                assertThat(taken[1]).as("%s on %s", chain, text).isLessThanOrEqualTo(bound);
+            }
+        }
+
+        // nothing tells how much text a pattern adds
+        String replace = String.format(filter, "patternreplace",
+                                       ",\"args\":{\"pattern\":\"a\",\"replacement\":\"bbbbbbbb\"}");
+        assertThat(LuceneTextAnalyzer.forIndex(replace).expansion()).isEqualTo(Long.MAX_VALUE);
+    }
+
+    private static String randomText(Random random)
+    {
+        String[] alphabets = { "a", "ab ", "ABx1- ", "\u0130I\u00df\u023a ", "\u4e2d\u6587\uff34\ud55c",
+                               "a\u4e2d,.\ud83e\udd8a", "\u00c6\u0152\ufb03 ", "a\u0915\u093f \u0627" };
+        int[] characters = alphabets[random.nextInt(alphabets.length)].codePoints().toArray();
+        StringBuilder text = new StringBuilder();
+        for (int i = random.nextInt(40); i > 0; i--)
+            text.appendCodePoint(characters[random.nextInt(characters.length)]);
+        return text.toString();
     }
 
     @Test

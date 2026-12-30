@@ -33,12 +33,13 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.utils.concurrent.Future;
 
 /**
- * The path indexes that make a path sortable, in the open shards of the document index of their table. The commits of
- * a shard name those whose sort keys all its documents have: an index of the schema that a shard does not name, as one
- * that has just been created or whose build a stop of the node has interrupted, is missing until it is built.
+ * The path indexes that add fields to the documents, a sort key or analyzed text, in the open shards of the document
+ * index of their table. The commits of a shard name those whose fields all its documents have: an index of the schema
+ * that a shard does not name, as one that has just been created or whose build a stop of the node has interrupted, is
+ * missing until it is built.
  * <p>
- * An index is built in place. The queues first make the documents of every write with its sort key; then a build
- * flushes the table and makes the document of each row again. A document without the sort key was queued before that
+ * An index is built in place. The queues first make the documents of every write with its fields; then a build
+ * flushes the table and makes the document of each row again. A document without them was queued before that
  * flush, so an sstable has its row, or a later one: the build replaces the document, once the queue has applied what it
  * holds of the same key. The other indexes serve meanwhile. A drop builds nothing.
  * <p>
@@ -60,7 +61,7 @@ final class PathIndexes
     private volatile Set<String> built = Set.of();
 
     /**
-     * @param queues which make documents with the sort keys of the indexes, from their first entry on
+     * @param queues which make documents with the fields of the indexes, from their first entry on
      * @param column of the documents
      * @param declared the nonces of the indexes, by their names
      * @param listener told without a lock when a build ends, after which {@link #isBuilt} may have changed
@@ -99,7 +100,7 @@ final class PathIndexes
     }
 
     /**
-     * @return whether every document of the shards has the sort key of the index
+     * @return whether every document of the shards has the fields of the index
      */
     boolean isBuilt(String nonce)
     {
@@ -129,10 +130,10 @@ final class PathIndexes
             if (!built.contains(nonce))
                 isAdded |= missing.putIfAbsent(nonce, NOT_ASKED) == null;
         }
-        // the shards name no dropped index once documents are made without its sort key
+        // the shards name no dropped index once documents are made without its fields
         changed();
         for (ShardQueue queue : queues.queues())
-            queue.changeSortPaths(settings, sortPaths);
+            queue.changeSettings(settings, sortPaths);
         buildMissing();
         // who creates an index asks for its build, also after one that was stopped or that waits to be tried again
         if (isAdded)

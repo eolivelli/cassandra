@@ -165,6 +165,54 @@ public class TableIndexesTest
     }
 
     @Test
+    public void testIndexesWithAnAnalyzer()
+    {
+        IndexMetadata document = index("d");
+        String[] nonces = { "ffeeddccbbaa99887766554433221100", "eeffddccbbaa99887766554433221100" };
+        IndexMetadata[] texts = byId(index("t1", "path", "a, b.*", "index_analyzer", "standard", "nonce", nonces[0]),
+                                     index("t2", "path", "b.c, x", "index_analyzer", "english", "nonce", nonces[1]));
+        // not on a value of the others; a sortable index shares its path with an analyzer
+        IndexMetadata apart = index("t3", "path", "b.c.d", "index_analyzer", "standard");
+        IndexMetadata sortable = index("s", "path", "b.c", "sortable", "true");
+        TableMetadata table = table(document, texts[1], texts[0], apart, sortable);
+        TableIndexes indexes = TableIndexes.of(table);
+        assertThat(indexes.textIndexes()).containsExactlyInAnyOrder(texts[0], apart);
+        assertThat(indexes.textIndexWithPathOf(texts[1])).isEqualTo(texts[0]);
+        assertThat(indexes.textIndexWithPathOf(texts[0])).isNull();
+        assertThat(indexes.sortPaths()).containsOnlyKeys("b.c");
+
+        assertThat(IndexView.of(table, texts[0]).failure()).isNull();
+        assertThat(IndexView.of(table, texts[0]).addsFields()).isTrue();
+        IndexView lost = IndexView.of(table, texts[1]);
+        assertThat(lost.addsFields()).isFalse();
+        assertThat(lost.failure()).isEqualTo("The index " + texts[0].name + " of the table analyzes a value of the " +
+                                             "paths '" + texts[1].options.get("path") + "' already: drop this index");
+        IndexView documents = IndexView.of(table, document);
+        assertThat(documents.textIndexes().all()).hasSize(2);
+        assertThat(documents.pathIndexes(table))
+        .containsOnly(entry(texts[0].name, texts[0].options.get("nonce")), entry("t3", NONCE), entry("s", NONCE));
+    }
+
+    /** As after a downgrade, or when it comes from another node. */
+    @Test
+    public void testAnalyzerThatCannotBeMade()
+    {
+        IndexMetadata document = index("d");
+        IndexMetadata unknown = index("t", "path", "a", "index_analyzer", "of_a_later_release");
+        IndexMetadata known = index("other", "path", "b", "index_analyzer", "standard",
+                                    "nonce", "ffeeddccbbaa99887766554433221100");
+        TableMetadata table = table(document, unknown, known);
+        IndexView view = IndexView.of(table, unknown);
+        assertThat(view.addsFields()).isFalse();
+        assertThat(view.failure()).startsWith("The analyzers of the index cannot be made: The option index_analyzer " +
+                                              "is not valid");
+        IndexView documents = IndexView.of(table, document);
+        assertThat(documents.failure()).isNull();
+        assertThat(documents.textIndexes().all()).hasSize(1);
+        assertThat(documents.pathIndexes(table)).containsOnlyKeys("other");
+    }
+
+    @Test
     public void testUnreadableAndOtherIndexes()
     {
         IndexMetadata unreadable = index("bad", "nonce", "nope");

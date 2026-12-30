@@ -248,7 +248,7 @@ public class IndexOptionsTest
                                                              DEFAULTS);
         IndexOptions analyzed = IndexOptions.validate(analyzer);
         assertThat(analyzed.hasAnalyzer()).isTrue();
-        assertThat(analyzed.laterFeature()).isEqualTo("analyzers");
+        assertThat(analyzed.laterFeature()).isNull();
         complete(options("path", "$lexical", "index_analyzer", "standard"), DEFAULTS);
 
         Map<String, String> vector = complete(options("path", "$vector", "dimension", "3",
@@ -324,6 +324,32 @@ public class IndexOptionsTest
         DocumentLimits shallow = DocumentLimits.builder().maxDepth(1).build();
         assertThatThrownBy(() -> complete(options("path", "a.b", "sortable", "true"), shallow))
         .hasMessageContaining("more than max_depth (1)");
+    }
+
+    @Test
+    public void testAnalyzersAreChecked()
+    {
+        assertRefused(options("path", "a", "index_analyzer", "nothing"),
+                      "The option index_analyzer is not valid: Invalid analyzer config");
+        assertRefused(options("path", "a", "index_analyzer", "standard", "query_analyzer", "{}"),
+                      "The option query_analyzer is not valid: Analzyer config requires at least a tokenizer");
+        String graph = "{\"tokenizer\":{\"name\":\"whitespace\"},\"filters\":[{\"name\":\"synonymGraph\"," +
+                       "\"args\":{\"synonyms\":\"a => b c\"}}]}";
+        assertRefused(options("path", "a", "index_analyzer", graph),
+                      "The option index_analyzer is not valid: The filter synonymGraph of an index analyzer " +
+                      "must be followed by the filter flattenGraph");
+        // those of a query are refused for the texts that give a graph only
+        complete(options("path", "a", "index_analyzer", "standard", "query_analyzer", graph), DEFAULTS);
+    }
+
+    @Test
+    public void testOverlapsInAList()
+    {
+        assertRefused(options("path", "a, b.*, b.c", "index_analyzer", "standard"),
+                      "The option path has the paths 'b.*' and 'b.c', which overlap: a value cannot be analyzed twice");
+        assertRefused(options("path", "labels.*, labels", "index_analyzer", "standard"),
+                      "The option path has the paths 'labels.*' and 'labels', which overlap");
+        complete(options("path", "a, a.b.*, c.*.d", "index_analyzer", "standard"), DEFAULTS);
     }
 
     @Test

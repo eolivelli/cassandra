@@ -108,7 +108,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                                     PathIndexesTest.REWRITTEN_ROW + "\")"),
                    @BMRule(name = "the end of a scan, before the documents that it did not meet",
                            targetClass = "org.apache.cassandra.index.json.builds.TableBuilds$Build$Scan",
-                           targetMethod = "queueDocumentsWithoutSortKeys",
+                           targetMethod = "queueDocumentsWithoutPathFields",
                            targetLocation = FaultPointRule.AT_ENTRY,
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     PathIndexesTest.END_OF_SCAN + "\")"),
@@ -928,7 +928,7 @@ public class PathIndexesTest extends CQLTester
         for (int i = 0; i < queues.size(); i++)
         {
             settings.add(queues.get(i).settings());
-            queues.get(i).changeSortPaths(before.get(i), 1);
+            queues.get(i).changeSettings(before.get(i), 1);
         }
         write(7, -1);
         awaitVisible();
@@ -937,7 +937,7 @@ public class PathIndexesTest extends CQLTester
         assertThat(sorted("b")).hasSize(ROWS);
 
         for (int i = 0; i < queues.size(); i++)
-            queues.get(i).changeSortPaths(settings.get(i), 2);
+            queues.get(i).changeSettings(settings.get(i), 2);
         index("by_a").rebuild().get(1, TimeUnit.MINUTES);
         assertThat(sorted("a", 1)).containsExactly(7);
         assertSorted();
@@ -957,7 +957,7 @@ public class PathIndexesTest extends CQLTester
         awaitStatus("by_a", Index.Status.BUILD_SUCCEEDED);
         List<ShardQueue> queues = docs.lifecycle().shards().queues().queues();
         for (int i = 0; i < queues.size(); i++)
-            queues.get(i).changeSortPaths(before.get(i), 1);
+            queues.get(i).changeSettings(before.get(i), 1);
 
         execute("INSERT INTO %s (k, doc) VALUES (5001, ?) USING TTL 1", document(5001, 1));
         execute("INSERT INTO %s (k, doc) VALUES (5003, ?)", document(5003, 1));
@@ -1039,13 +1039,13 @@ public class PathIndexesTest extends CQLTester
         for (int i = 0; i < queues.size(); i++)
         {
             settings.add(queues.get(i).settings());
-            queues.get(i).changeSortPaths(before.get(i), 1);
+            queues.get(i).changeSettings(before.get(i), 1);
         }
         write(7, -1);
         awaitVisible();
         assertRefused("a", RequestFailureReason.INDEX_NOT_AVAILABLE);
         for (int i = 0; i < queues.size(); i++)
-            queues.get(i).changeSortPaths(settings.get(i), 4);
+            queues.get(i).changeSettings(settings.get(i), 4);
 
         JsonIndexOptions options = DatabaseDescriptor.getRawConfig().json_index;
         DurationSpec.LongMillisecondsBound backoff = options.shard_rebuild_backoff;

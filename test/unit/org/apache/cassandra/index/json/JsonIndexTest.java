@@ -901,9 +901,6 @@ public class JsonIndexTest extends CQLTester
         createDocumentTable();
         // what this release refuses comes before any other rule
         assertRefused("CREATE CUSTOM INDEX p ON %s (doc) USING 'JsonIndex' WITH OPTIONS = {'path': 'a', " +
-                      "'index_analyzer': 'standard'}",
-                      "This release of the JSON index does not support analyzers");
-        assertRefused("CREATE CUSTOM INDEX p ON %s (doc) USING 'JsonIndex' WITH OPTIONS = {'path': 'a', " +
                       "'dimension': '3'}",
                       "This release of the JSON index does not support vector indexes");
 
@@ -990,6 +987,30 @@ public class JsonIndexTest extends CQLTester
     }
 
     @Test
+    public void testAnalyzedPaths()
+    {
+        createDocumentTable();
+        injectIndex("d", "doc", "excluded_paths", "secret, open.part");
+        injectIndex("t", "doc", "path", "title, comments.*.text", "index_analyzer", "standard");
+
+        String analyzed = "The index t analyzes the values at 'title, comments.*.text', which overlap '%s': a value " +
+                          "cannot be analyzed twice";
+        assertRules(pathIndex("u", "doc", "path", "title", "index_analyzer", "english"),
+                    String.format(analyzed, "title"));
+        assertRules(pathIndex("u", "doc", "path", "a, *.x.text", "index_analyzer", "standard"),
+                    String.format(analyzed, "a, *.x.text"));
+        assertThatThrownBy(() -> StatementRules.checkIndexesOfTable(currentTableMetadata(),
+                                                                    pathIndex("u", "doc", "path", "secret.x",
+                                                                              "index_analyzer", "standard")))
+        .hasMessageContaining("secret.x");
+        // some of the paths of a pattern are indexed, and one path can have an analyzer and be a sort path
+        StatementRules.checkIndexesOfTable(currentTableMetadata(),
+                                           pathIndex("u", "doc", "path", "open.*", "index_analyzer", "standard"));
+        StatementRules.checkIndexesOfTable(currentTableMetadata(),
+                                           pathIndex("u", "doc", "path", "title", "sortable", "true"));
+    }
+
+    @Test
     public void testSortAndVectorPaths()
     {
         createDocumentTable();
@@ -1027,7 +1048,7 @@ public class JsonIndexTest extends CQLTester
         assertThat(index(loser.name).view().handlesDocuments()).isFalse();
 
         // a path index of a later release is registered, not queryable
-        injectIndex("path", "doc", "path", "a", "index_analyzer", "standard");
+        injectIndex("path", "doc", "path", "a", "dimension", "3");
         assertServing("path");
         assertThat(getCurrentColumnFamilyStore().indexManager.isIndexQueryable("path")).isFalse();
         assertThat(index("path").ownsDirectory(IndexLifecycle.DIRECTORY)).isTrue();

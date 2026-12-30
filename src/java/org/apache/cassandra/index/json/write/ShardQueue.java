@@ -50,7 +50,6 @@ import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.DocumentStamp;
 import org.apache.cassandra.index.json.document.PathIndexValues;
-import org.apache.cassandra.index.json.document.PathIndexer;
 import org.apache.cassandra.index.json.engine.AppliedBatch;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.DocumentDescription;
@@ -327,13 +326,13 @@ public final class ShardQueue
     }
 
     /**
-     * Changes the sort paths of the documents made from now on. An entry queued after this call is applied after every
-     * document of its key made with the settings before.
+     * Changes what the path indexes of the table add to the documents made from now on. An entry queued after this call
+     * is applied after every document of its key made with the settings before.
      *
-     * @param settings that differ from those before in their sort paths only
+     * @param settings that differ from those before in their sort paths and text indexes only
      * @param sortPaths how many it has
      */
-    public void changeSortPaths(DocumentSettings settings, int sortPaths)
+    public void changeSettings(DocumentSettings settings, int sortPaths)
     {
         this.sortPaths = sortPaths;
         builder = new DocumentBuilder(settings, shard.dedicatedPaths());
@@ -1407,7 +1406,8 @@ public final class ShardQueue
     {
         long text = entry.valueBytes();
         long tree = text == 0 ? 0 : ParseBounds.NODE.tree(text, limits.maxParsedValues);
-        return tree + ParseBounds.NODE.description(text, limits.maxIndexedValues, limits.maxParsedValues, sortPaths);
+        return tree + ParseBounds.NODE.description(text, limits.maxIndexedValues, limits.maxParsedValues, sortPaths)
+               + settings.analysisBound(text);
     }
 
     /**
@@ -2095,8 +2095,7 @@ public final class ShardQueue
     {
         try
         {
-            return builder.document(key, stamp, entry.value(), VersionRules.hasInvalidDeletionTime(entry),
-                                    PathIndexer.NONE);
+            return builder.document(key, stamp, entry.value(), VersionRules.hasInvalidDeletionTime(entry));
         }
         catch (RuntimeException e)
         {

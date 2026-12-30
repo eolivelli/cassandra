@@ -30,10 +30,14 @@ import javax.annotation.Nullable;
 
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.json.engine.LuceneTextAnalyzer;
+import org.apache.cassandra.index.json.engine.TextAnalyzer;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.EscapedPaths;
 import org.apache.cassandra.index.json.model.IndexedPaths;
+import org.apache.cassandra.index.json.model.PathPattern;
 import org.apache.cassandra.index.json.query.IdFormat;
+import org.apache.cassandra.index.json.query.TextIndex;
 import org.apache.cassandra.utils.Hex;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.JSON_INDEX_MAX_DEDICATED_PATHS;
@@ -433,9 +437,34 @@ public final class IndexOptions
             throw new InvalidRequestException("The path $lexical is for a path index with an analyzer");
         if (path.normalized().contains("$vector") && vector.isEmpty())
             throw new InvalidRequestException("The path $vector is for a vector index");
-        return new IndexOptions(nonce, path, PathList.EMPTY, PathList.EMPTY, PathList.EMPTY, PathList.EMPTY,
-                                PathList.EMPTY, IdFormat.CQL, Collections.emptyMap(), indexAnalyzer, queryAnalyzer,
-                                sortable, Collections.unmodifiableMap(vector));
+        IndexOptions parsed = new IndexOptions(nonce, path, PathList.EMPTY, PathList.EMPTY, PathList.EMPTY,
+                                               PathList.EMPTY, PathList.EMPTY, IdFormat.CQL, Collections.emptyMap(),
+                                               indexAnalyzer, queryAnalyzer, sortable,
+                                               Collections.unmodifiableMap(vector));
+        if (strict && analyzer)
+        {
+            checkNoOverlap(path.entries());
+            parsed.textIndex();
+        }
+        return parsed;
+    }
+
+    /**
+     * No string of a document may be analyzed twice.
+     */
+    private static void checkNoOverlap(List<PathPattern> paths)
+    {
+        for (int i = 0; i < paths.size(); i++)
+        {
+            for (int j = i + 1; j < paths.size(); j++)
+            {
+                if (paths.get(i).overlaps(paths.get(j)))
+                    throw new InvalidRequestException("The option " + PATH + " has the paths " +
+                                                      EscapedPaths.quote(paths.get(i).normalized()) + " and " +
+                                                      EscapedPaths.quote(paths.get(j).normalized()) + ", which " +
+                                                      "overlap: a value cannot be analyzed twice");
+            }
+        }
     }
 
     /**
@@ -640,14 +669,14 @@ public final class IndexOptions
      * Checks that a document index has the paths that another of its options, or a path index, needs.
      *
      * @param option the name of the option with the paths, for the message
-     * @param paths without wildcards
+     * @param paths those with wildcards are not checked: an index can have some of their paths
      * @throws InvalidRequestException if the index does not have one of them
      */
     void checkIndexed(String option, PathList paths)
     {
         for (String path : paths.escaped())
         {
-            if (indexedPaths.find(EscapedPaths.split(path)).isEmpty())
+            if (path != null && indexedPaths.find(EscapedPaths.split(path)).isEmpty())
                 throw new InvalidRequestException("The option " + option + " has the path " + EscapedPaths.quote(path) +
                                                   ", which the option " +
                                                   (indexedList.isEmpty() ? EXCLUDED_PATHS : INDEXED_PATHS) +
@@ -673,6 +702,31 @@ public final class IndexOptions
     public boolean hasAnalyzer()
     {
         return indexAnalyzer != null;
+    }
+
+    /**
+     * Makes the analyzers of a path index that has them.
+     *
+     * @throws InvalidRequestException if this release cannot
+     */
+    TextIndex textIndex()
+    {
+        TextAnalyzer forDocuments = analyzer(INDEX_ANALYZER, indexAnalyzer);
+        TextAnalyzer forQueries = queryAnalyzer == null ? forDocuments : analyzer(QUERY_ANALYZER, queryAnalyzer);
+        return new TextIndex(nonce, path.entries(), forDocuments, forQueries);
+    }
+
+    private static TextAnalyzer analyzer(String option, String definition)
+    {
+        try
+        {
+            return option.equals(INDEX_ANALYZER) ? LuceneTextAnalyzer.forIndex(definition)
+                                                 : LuceneTextAnalyzer.forQueries(definition);
+        }
+        catch (InvalidRequestException e)
+        {
+            throw new InvalidRequestException("The option " + option + " is not valid: " + e.getMessage(), e);
+        }
     }
 
     /**
@@ -712,11 +766,7 @@ public final class IndexOptions
     @Nullable
     public String laterFeature()
     {
-        if (isVectorIndex())
-            return "vector indexes";
-        if (hasAnalyzer())
-            return "analyzers";
-        return null;
+        return isVectorIndex() ? "vector indexes" : null;
     }
 
     private void checkDocumentIndex()

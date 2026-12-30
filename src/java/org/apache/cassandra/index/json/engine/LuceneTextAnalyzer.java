@@ -19,18 +19,18 @@ package org.apache.cassandra.index.json.engine;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
-import java.util.Set;
-import java.util.TreeSet;
-import javax.annotation.Nullable;
 
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.analyzer.JSONAnalyzerParser;
-import org.apache.cassandra.index.sai.analyzer.LuceneClassNameAndArgs;
-import org.apache.cassandra.index.sai.analyzer.LuceneCustomAnalyzerConfig;
-import org.apache.cassandra.utils.Pair;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.AnalyzerWrapper;
+import org.apache.lucene.analysis.TokenFilterFactory;
 import org.apache.lucene.analysis.TokenStream;
+import org.apache.lucene.analysis.core.FlattenGraphFilterFactory;
+import org.apache.lucene.analysis.custom.CustomAnalyzer;
+import org.apache.lucene.analysis.miscellaneous.WordDelimiterGraphFilterFactory;
+import org.apache.lucene.analysis.synonym.SynonymFilterFactory;
+import org.apache.lucene.analysis.synonym.SynonymGraphFilterFactory;
 import org.apache.lucene.analysis.tokenattributes.PositionIncrementAttribute;
 import org.apache.lucene.analysis.tokenattributes.PositionLengthAttribute;
 import org.apache.lucene.analysis.tokenattributes.TermToBytesRefAttribute;
@@ -41,12 +41,6 @@ import org.apache.lucene.util.BytesRef;
  */
 public final class LuceneTextAnalyzer implements TextAnalyzer
 {
-    /** The filters that can replace several words by one, or one by several. */
-    private static final Set<String> GRAPH_FILTERS = caseInsensitive("synonym", "synonymGraph", "wordDelimiterGraph");
-    /** Those of them whose tokens an index cannot hold as they are. */
-    private static final Set<String> UNFLATTENED_FILTERS = caseInsensitive("synonymGraph", "wordDelimiterGraph");
-    private static final String FLATTEN_FILTER = "flattenGraph";
-
     private static final String FIELD = "text";
 
     /** After a longer text a thread drops the buffers of the analyzer, some of which are as long as the text. */
@@ -54,10 +48,15 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
 
     private final ReusedAnalyzer analyzer;
     private final boolean givesGraphs;
+    private final long expansion;
 
-    private LuceneTextAnalyzer(Analyzer analyzer, boolean givesGraphs)
+    private LuceneTextAnalyzer(Analyzer analyzer)
     {
         this.analyzer = new ReusedAnalyzer(analyzer);
+        this.expansion = TokenExpansion.of(analyzer);
+        boolean givesGraphs = false;
+        for (TokenFilterFactory filter : filters(analyzer))
+            givesGraphs |= filter instanceof SynonymFilterFactory || isGraphFilter(filter);
         this.givesGraphs = givesGraphs;
     }
 
@@ -68,7 +67,20 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
      */
     public static LuceneTextAnalyzer forIndex(String definition)
     {
-        return create(definition, true);
+        Analyzer analyzer = parse(definition);
+        TokenFilterFactory unflattened = null;
+        for (TokenFilterFactory filter : filters(analyzer))
+        {
+            if (isGraphFilter(filter))
+                unflattened = filter;
+            else if (filter instanceof FlattenGraphFilterFactory)
+                unflattened = null;
+        }
+        if (unflattened != null)
+            throw new InvalidRequestException("The filter " + TokenFilterFactory.findSPIName(unflattened.getClass()) +
+                                              " of an index analyzer must be followed by the filter " +
+                                              FlattenGraphFilterFactory.NAME);
+        return new LuceneTextAnalyzer(analyzer);
     }
 
     /**
@@ -77,15 +89,14 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
      */
     public static LuceneTextAnalyzer forQueries(String definition)
     {
-        return create(definition, false);
+        return new LuceneTextAnalyzer(parse(definition));
     }
 
-    private static LuceneTextAnalyzer create(String definition, boolean isForIndex)
+    private static Analyzer parse(String definition)
     {
-        Pair<Analyzer, LuceneCustomAnalyzerConfig> parsed;
         try
         {
-            parsed = JSONAnalyzerParser.parse(definition);
+            return JSONAnalyzerParser.parse(definition).left;
         }
         catch (InvalidRequestException e)
         {
@@ -95,36 +106,26 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         {
             throw new InvalidRequestException("Invalid analyzer: " + e.getMessage(), e);
         }
+    }
 
-        boolean givesGraphs = false;
-        String unflattened = null;
-        for (LuceneClassNameAndArgs filter : filters(parsed.right))
-        {
-            givesGraphs |= GRAPH_FILTERS.contains(filter.getName());
-            if (UNFLATTENED_FILTERS.contains(filter.getName()))
-                unflattened = filter.getName();
-            else if (FLATTEN_FILTER.equalsIgnoreCase(filter.getName()))
-                unflattened = null;
-        }
-        if (isForIndex && unflattened != null)
-            throw new InvalidRequestException("The filter " + unflattened + " of an index analyzer must be followed " +
-                                              "by the filter " + FLATTEN_FILTER);
-        return new LuceneTextAnalyzer(parsed.left, givesGraphs);
+    /** @return none for an analyzer that is not a chain, none of which gives graphs */
+    private static List<TokenFilterFactory> filters(Analyzer analyzer)
+    {
+        return analyzer instanceof CustomAnalyzer ? ((CustomAnalyzer) analyzer).getTokenFilterFactories() : List.of();
     }
 
     /**
-     * @param config {@code null} for a built-in analyzer
+     * @return whether its tokens cannot be in an index as they are
      */
-    private static List<LuceneClassNameAndArgs> filters(@Nullable LuceneCustomAnalyzerConfig config)
+    private static boolean isGraphFilter(TokenFilterFactory filter)
     {
-        return config == null ? List.of() : config.getFilters();
+        return filter instanceof SynonymGraphFilterFactory || filter instanceof WordDelimiterGraphFilterFactory;
     }
 
-    private static Set<String> caseInsensitive(String... names)
+    @Override
+    public long expansion()
     {
-        Set<String> set = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        set.addAll(List.of(names));
-        return set;
+        return expansion;
     }
 
     @Override
@@ -210,7 +211,9 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         }
 
         @Override
-        public void setReusableComponents(Analyzer analyzer, String fieldName, Analyzer.TokenStreamComponents components)
+        public void setReusableComponents(Analyzer analyzer,
+                                          String fieldName,
+                                          Analyzer.TokenStreamComponents components)
         {
             setStoredValue(analyzer, components);
         }

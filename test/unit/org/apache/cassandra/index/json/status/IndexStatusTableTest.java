@@ -423,9 +423,9 @@ public class IndexStatusTableTest extends CQLTester
         createRows();
         createDocumentIndex();
         awaitState("docs", "built");
-        injectIndex("later", Map.of("path", "a", "index_analyzer", "standard", "query_analyzer", "standard"));
+        injectIndex("later", Map.of("path", "a", "dimension", "3"));
         assertState("later", "building", false);
-        assertThat(row("later").getString("reason")).contains("does not support analyzers");
+        assertThat(row("later").getString("reason")).contains("does not support vector indexes");
         assertThat(row("docs").has("reason")).isFalse();
     }
 

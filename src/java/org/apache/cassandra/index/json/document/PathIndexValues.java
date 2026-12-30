@@ -143,7 +143,7 @@ public final class PathIndexValues
             if (!tokensByPath.isEmpty())
                 textFields.add(FieldValue.ofTokens(Fields.textByPath(nonce), tokensByPath));
             if (isCut)
-                analysisCuts.add(Bytes.wrap(Encodings.analysisCutTerm(nonce)));
+                analysisCuts.add(DocumentSettings.analysisCut(nonce));
             return this;
         }
 

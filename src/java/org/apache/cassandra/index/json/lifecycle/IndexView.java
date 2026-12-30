@@ -22,6 +22,9 @@ import java.util.List;
 import java.util.Map;
 import javax.annotation.Nullable;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.TargetParser;
@@ -30,6 +33,8 @@ import org.apache.cassandra.index.json.document.SortPath;
 import org.apache.cassandra.index.json.journal.JournalHeader;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.PathTree;
+import org.apache.cassandra.index.json.query.TextIndex;
+import org.apache.cassandra.index.json.query.TextIndexes;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -48,11 +53,13 @@ public final class IndexView
         DOCUMENT,
         /** A document index created at once with another one of a lower id: it owns nothing and handles no write. */
         LOSING_DOCUMENT,
-        /** A path index, which this release registers as not queryable. */
+        /** A path index. */
         PATH,
         /** An index whose options this release cannot read. */
         UNREADABLE
     }
+
+    private static final Logger logger = LoggerFactory.getLogger(IndexView.class);
 
     private final IndexMetadata metadata;
     private final Role role;
@@ -66,6 +73,7 @@ public final class IndexView
     private final PathTree vectorPaths;
     /** The nonce of the index that declares each. */
     private final Map<String, String> sortPaths;
+    private final TextIndexes textIndexes;
     @Nullable
     private final String failure;
 
@@ -76,6 +84,7 @@ public final class IndexView
                       DocumentLimits limits,
                       PathTree vectorPaths,
                       Map<String, String> sortPaths,
+                      TextIndexes textIndexes,
                       @Nullable String failure)
     {
         this.metadata = metadata;
@@ -87,6 +96,7 @@ public final class IndexView
         this.limits = limits;
         this.vectorPaths = vectorPaths;
         this.sortPaths = sortPaths;
+        this.textIndexes = textIndexes;
         this.failure = failure;
     }
 
@@ -107,31 +117,68 @@ public final class IndexView
         {
             // the schema of another node or release: the index fails, not the table
             return new IndexView(index, Role.UNREADABLE, null, null, indexes.documentLimits(), indexes.vectorPathTree(),
-                                 indexes.sortPathNonces(),
+                                 indexes.sortPathNonces(), TextIndexes.NONE,
                                  "The options of the index cannot be read: " + TableIndexes.reason(e));
         }
 
         if (!options.isDocumentIndex())
             return new IndexView(index, Role.PATH, options, column, indexes.documentLimits(), indexes.vectorPathTree(),
-                                 indexes.sortPathNonces(), lostPath(index, options, indexes));
+                                 indexes.sortPathNonces(), TextIndexes.NONE, pathFailure(index, options, indexes));
 
         IndexMetadata document = indexes.documentIndex();
         if (document != null && !document.name.equals(index.name))
             return new IndexView(index, Role.LOSING_DOCUMENT, options, column, options.limits(),
-                                 indexes.vectorPathTree(), indexes.sortPathNonces(),
+                                 indexes.vectorPathTree(), indexes.sortPathNonces(), TextIndexes.NONE,
                                  "The table has the document index " + document.name + ", created at the same time " +
                                  "with a lower id: drop this index");
 
         return new IndexView(index, Role.DOCUMENT, options, column, options.limits(), indexes.vectorPathTree(),
-                             indexes.sortPathNonces(), TableRules.brokenRule(table, column));
+                             indexes.sortPathNonces(), textIndexes(indexes), TableRules.brokenRule(table, column));
     }
 
     /**
-     * @return the failure of a sortable path index whose path another index of the table keeps, null for another one
+     * @return the indexes with an analyzer of the table that this release can make; the view of another one tells why
+     */
+    private static TextIndexes textIndexes(TableIndexes indexes)
+    {
+        List<TextIndex> made = new ArrayList<>();
+        for (IndexMetadata index : indexes.textIndexes())
+        {
+            try
+            {
+                made.add(indexes.options(index).textIndex());
+            }
+            catch (RuntimeException e)
+            {
+                logger.debug("The analyzers of the index {} cannot be made", index.name, e);
+            }
+        }
+        return new TextIndexes(made);
+    }
+
+    /**
+     * @return why a path index cannot serve: another index of the table keeps its path, or this release cannot make its
+     * analyzers
      */
     @Nullable
-    private static String lostPath(IndexMetadata index, IndexOptions options, TableIndexes indexes)
+    private static String pathFailure(IndexMetadata index, IndexOptions options, TableIndexes indexes)
     {
+        if (options.hasAnalyzer())
+        {
+            IndexMetadata owner = indexes.textIndexWithPathOf(index);
+            if (owner != null)
+                return "The index " + owner.name + " of the table analyzes a value of the paths '" +
+                       options.path().toOption() + "' already: drop this index";
+            try
+            {
+                options.textIndex();
+                return null;
+            }
+            catch (RuntimeException e)
+            {
+                return "The analyzers of the index cannot be made: " + TableIndexes.reason(e);
+            }
+        }
         if (!options.isSortable())
             return null;
         String path = options.path().normalized().iterator().next();
@@ -223,6 +270,14 @@ public final class IndexView
     }
 
     /**
+     * @return the path indexes with an analyzer that a document index maintains, none for another index
+     */
+    public TextIndexes textIndexes()
+    {
+        return textIndexes;
+    }
+
+    /**
      * @return why the index cannot serve, or null if nothing keeps it from serving
      */
     @Nullable
@@ -247,9 +302,9 @@ public final class IndexView
 
     /**
      * @param table of the index, which is its document index
-     * @return the nonces of the path indexes that make a path sortable, by their names
+     * @return the nonces of the path indexes that add fields to the documents, by their names
      */
-    Map<String, String> sortPathIndexes(TableMetadata table)
+    Map<String, String> pathIndexes(TableMetadata table)
     {
         Map<String, String> nonces = new HashMap<>();
         TableIndexes indexes = TableIndexes.of(table);
@@ -257,6 +312,14 @@ public final class IndexView
         {
             if (!indexes.options(index).isDocumentIndex())
                 nonces.put(index.name, indexes.options(index).nonce());
+        }
+        for (TextIndex text : textIndexes.all())
+        {
+            for (IndexMetadata index : indexes.textIndexes())
+            {
+                if (indexes.options(index).nonce().equals(text.nonce()))
+                    nonces.put(index.name, text.nonce());
+            }
         }
         return nonces;
     }
@@ -267,6 +330,7 @@ public final class IndexView
      */
     public DocumentSettings documentSettings(TableMetadata table)
     {
+        int maxAnalyzedTokens = options().number(IndexOptions.MAX_ANALYZED_TOKENS);
         DocumentSettings.Builder builder = DocumentSettings.builder()
                                                            .limits(limits())
                                                            .maxExactBytes(options().number(IndexOptions.MAX_EXACT_BYTES))
@@ -274,18 +338,20 @@ public final class IndexView
                                                            .vectorPaths(vectorPaths())
                                                            .indexedPaths(options().indexedPaths())
                                                            .valuePaths(options().valuePaths().escaped())
-                                                           .sortPaths(keptSortPaths(table));
+                                                           .sortPaths(keptSortPaths(table))
+                                                           .textIndexes(textIndexes)
+                                                           .maxAnalyzedTokens(maxAnalyzedTokens);
         if (table.partitionKeyColumns().size() == 1)
             builder.idType(table.partitionKeyColumns().get(0).type).idFormat(options().idFormat());
         return builder.build();
     }
 
     /**
-     * @return whether the index is a path index that makes a path sortable
+     * @return whether the index is a path index that adds fields to the documents
      */
-    public boolean addsSortPath()
+    public boolean addsFields()
     {
-        return role == Role.PATH && options.isSortable() && failure == null;
+        return role == Role.PATH && options.laterFeature() == null && failure == null;
     }
 
     /**

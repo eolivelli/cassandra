@@ -38,6 +38,12 @@ public interface TextAnalyzer
      */
     int analyze(String text, Visitor visitor);
 
+    /**
+     * @return a bound, for each byte of a JSON string in UTF-8 with its quotes, of the number of tokens and of their
+     * bytes; {@link Long#MAX_VALUE} when the analyzer has none
+     */
+    long expansion();
+
     interface Visitor
     {
         /**

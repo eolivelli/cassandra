@@ -263,7 +263,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         TableEngineSettings settings = new TableEngineSettings(name, node.settings(), node::openShards);
         ShardEngine.Factory factory = new LuceneShards(settings, pool, node.merges());
         List<SortPath> sortPaths = view.keptSortPaths(table.metadata());
-        Map<String, String> pathIndexesOfTable = view.sortPathIndexes(table.metadata());
+        Map<String, String> pathIndexesOfTable = view.pathIndexes(table.metadata());
         DocumentSettings documents = view.documentSettings(table.metadata());
         List<DedicatedPath> declared = new ArrayList<>();
         for (String path : options.dedicatedPaths().escaped())
@@ -1255,7 +1255,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     void updatePathIndexes(IndexView view, TableMetadata table)
     {
         documents = view.documentSettings(table);
-        pathIndexes.update(documents, view.keptSortPaths(table).size(), view.sortPathIndexes(table));
+        pathIndexes.update(documents, view.keptSortPaths(table).size(), view.pathIndexes(table));
     }
 
     /** @return the journal of the index */

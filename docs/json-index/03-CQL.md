@@ -59,10 +59,9 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   type of the only partition key column. It is part of the definition, like a path list: an index with it is not equal
   to one without it. The name can change until the format is frozen.
 - **Which release accepts what.** The first release accepts the document index, with its `sort_paths`, and path
-  indexes with `sortable`. A `path` with any other feature (analyzer, `wildcard`, `values`, vector options) is rejected
-  with an `InvalidRequestException` that names the feature. Each feature is enabled when the minimum version of the
-  cluster is a release that ships it; an
-  unknown release is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but
+  indexes with `sortable` or with an analyzer. A `path` with any other feature (`wildcard`, `values`, vector options) is
+  rejected with an `InvalidRequestException` that names the feature. Each feature is enabled when the minimum version
+  of the cluster is a release that ships it; an unknown release is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but
   cannot tell an HCD 2 build without the index from one with it: `json_index.allow_create` stays false until every node
   runs a release with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A
   table gets further sort paths later through path indexes with `sortable`. The documents have the fields of the sort
@@ -77,9 +76,11 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   shards that serve ([section 9.4](05-BUILDS-LIFECYCLE.md)): the read of the table and the indexing of a first build,
   on every replica at the same time. The replaced documents take about as much disk as the index until they are merged
   away. The other queries are answered meanwhile; a sort on the new path is refused by each replica until its own
-  build ends. Adding an analyzer, a wildcard index or value paths builds a new generation in groups of nodes, a rack
-  at a time in the recommended deployment ([section 9.4](05-BUILDS-LIFECYCLE.md)): days on a large cluster, and a
-  second copy of the index on the nodes that are building. **Dropping** a path index takes effect at once and needs no
+  build ends. **Built first**: until there are generations (rows 8.4 to 8.6 of the [plan](IMPLEMENTATION-PLAN.md)) an
+  index with an analyzer is built in the same way. Adding an analyzer, a wildcard index or value paths builds a new
+  generation in groups of nodes, a rack at a time in the recommended deployment
+  ([section 9.4](05-BUILDS-LIFECYCLE.md)): days on a large cluster, and a second copy of the index on the nodes that
+  are building. **Dropping** a path index takes effect at once and needs no
   build; its disk space returns at the next build. The `sort_paths` of the document index cannot be dropped one by
   one. Declare sort paths and dedicated paths at creation. A vector index does not need a new generation.
 - `JsonIndex` is an alias registered next to `sai` in `IndexMetadata`. Its entry in `IndexGuardrails` has no threshold:

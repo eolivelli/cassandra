@@ -18,6 +18,8 @@ package org.apache.cassandra.index.json.space;
 
 import com.google.common.annotations.VisibleForTesting;
 
+import org.apache.cassandra.index.json.engine.TextAnalyzer;
+
 import static org.github.jamm.MemoryMeterStrategy.MEMORY_LAYOUT;
 
 /**
@@ -30,6 +32,8 @@ public final class ParseBounds
     /** The coefficients of the JVM that runs. */
     public static final ParseBounds NODE = MEMORY_LAYOUT.getReferenceSize() > 4 ? largeReferences() : smallReferences();
 
+    private static final long ANALYSIS_BUFFERS_PER_BYTE = 10;
+
     private final long treePerByte;
     private final long treeTextPerByte;
     private final long treePerParsedValue;
@@ -37,6 +41,7 @@ public final class ParseBounds
     private final long descriptionPerSortValue;
     private final long descriptionFixed;
     private final long descriptionPerSortPath;
+    private final long perToken;
 
     private ParseBounds(long treePerByte,
                         long treeTextPerByte,
@@ -44,7 +49,8 @@ public final class ParseBounds
                         long descriptionPerIndexedValue,
                         long descriptionPerSortValue,
                         long descriptionFixed,
-                        long descriptionPerSortPath)
+                        long descriptionPerSortPath,
+                        long perToken)
     {
         this.treePerByte = treePerByte;
         this.treeTextPerByte = treeTextPerByte;
@@ -53,18 +59,19 @@ public final class ParseBounds
         this.descriptionPerSortValue = descriptionPerSortValue;
         this.descriptionFixed = descriptionFixed;
         this.descriptionPerSortPath = descriptionPerSortPath;
+        this.perToken = perToken;
     }
 
     @VisibleForTesting
     static ParseBounds smallReferences()
     {
-        return new ParseBounds(32, 6, 200, 780, 280, 12_000, 200);
+        return new ParseBounds(32, 6, 200, 780, 280, 12_000, 200, 75);
     }
 
     @VisibleForTesting
     static ParseBounds largeReferences()
     {
-        return new ParseBounds(38, 6, 280, 1_050, 380, 14_000, 280);
+        return new ParseBounds(38, 6, 280, 1_050, 380, 14_000, 280, 110);
     }
 
     /**
@@ -92,5 +99,29 @@ public final class ParseBounds
         long sortValues = Math.min(Math.min((long) sortPaths * maxIndexedValues, maxParsedValues), values);
         return 3 * textBytes + descriptionPerIndexedValue * indexed + descriptionPerSortValue * sortValues
                + descriptionFixed + descriptionPerSortPath * sortPaths;
+    }
+
+    /**
+     * @param textBytes the bytes of the text
+     * @return the bytes of the buffers of an analyzer, which can hold a whole string of the text as one token
+     */
+    public long analysisBuffers(long textBytes)
+    {
+        return ANALYSIS_BUFFERS_PER_BYTE * textBytes;
+    }
+
+    /**
+     * @param textBytes the bytes of the text
+     * @param expansion that of the analyzer of a path index, see {@link TextAnalyzer#expansion}
+     * @param maxTokens {@code max_analyzed_tokens} of the index
+     * @param isByPath whether the path index lists several paths, so that each token is there twice
+     * @return the bytes of the tokens of the document in the path index
+     */
+    public long tokens(long textBytes, long expansion, int maxTokens, boolean isByPath)
+    {
+        long expanded = expansion > Long.MAX_VALUE / Math.max(textBytes, 1) ? Long.MAX_VALUE : expansion * textBytes;
+        long tokens = Math.min(maxTokens, expanded);
+        long bytes = tokens * perToken + Math.min(tokens * TextAnalyzer.MAX_TOKEN_BYTES, expanded);
+        return isByPath ? 2 * bytes : bytes;
     }
 }

@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.lifecycle;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,6 +28,7 @@ import javax.annotation.Nullable;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.index.json.journal.IndexDefinition;
 import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.model.PathPattern;
 import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -53,6 +55,10 @@ public final class TableIndexes
     private final Map<String, IndexMetadata> sortPaths = new LinkedHashMap<>();
     /** The vector paths with their index. */
     private final Map<String, IndexMetadata> vectorPaths = new LinkedHashMap<>();
+    /** The indexes with an analyzer that keep their paths, by id. */
+    private final List<IndexMetadata> textIndexes = new ArrayList<>();
+    /** The other indexes with an analyzer, with one that has a path of theirs. */
+    private final Map<IndexMetadata, IndexMetadata> overlappingTextIndexes = new HashMap<>();
     /** The escaped form of each vector path. */
     private final Map<String, String> escapedVectorPaths = new HashMap<>();
 
@@ -109,6 +115,48 @@ public final class TableIndexes
             else
                 vectorPaths.remove(path);
         }
+        keepTextIndexes();
+    }
+
+    /** Of two indexes that would analyze the same value the one with the lowest id does. */
+    private void keepTextIndexes()
+    {
+        List<IndexMetadata> analyzers = new ArrayList<>();
+        for (Map.Entry<IndexMetadata, IndexOptions> entry : indexes.entrySet())
+        {
+            if (entry.getValue().hasAnalyzer())
+                analyzers.add(entry.getKey());
+        }
+        analyzers.sort(Comparator.comparing(index -> index.id));
+        for (IndexMetadata index : analyzers)
+        {
+            IndexMetadata kept = overlapping(options(index).path());
+            if (kept == null)
+                textIndexes.add(index);
+            else
+                overlappingTextIndexes.put(index, kept);
+        }
+    }
+
+    /**
+     * @param paths of an index with an analyzer
+     * @return the first of {@link #textIndexes()} that has a value of these paths too, null for none
+     */
+    @Nullable
+    IndexMetadata overlapping(PathList paths)
+    {
+        for (IndexMetadata index : textIndexes)
+        {
+            for (PathPattern path : options(index).path().entries())
+            {
+                for (PathPattern other : paths.entries())
+                {
+                    if (path.overlaps(other))
+                        return index;
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -242,6 +290,24 @@ public final class TableIndexes
     public Map<String, IndexMetadata> vectorPaths()
     {
         return Collections.unmodifiableMap(vectorPaths);
+    }
+
+    /**
+     * @return the path indexes with an analyzer that analyze the text of their paths: no two have a value in common
+     */
+    public List<IndexMetadata> textIndexes()
+    {
+        return Collections.unmodifiableList(textIndexes);
+    }
+
+    /**
+     * @return the index that keeps a path of an index with an analyzer, which then analyzes nothing; null for one of
+     * {@link #textIndexes()} and for another index
+     */
+    @Nullable
+    IndexMetadata textIndexWithPathOf(IndexMetadata index)
+    {
+        return overlappingTextIndexes.get(index);
     }
 
     /**

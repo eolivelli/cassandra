@@ -84,6 +84,15 @@ public final class DocumentBuilder
     }
 
     /**
+     * As {@link #document(DocumentKey, DocumentStamp, ByteBuffer, boolean, PathIndexer)}, with what the path indexes of
+     * the settings add.
+     */
+    public DocumentDescription document(DocumentKey key, DocumentStamp stamp, ByteBuffer json, boolean mustRecheck)
+    {
+        return document(key, stamp, json, mustRecheck, settings.pathIndexer);
+    }
+
+    /**
      * The document of a row with a value. A text that is not valid JSON has a document that matches no filter; of one
      * that is too large to be parsed it is not known whether it is valid.
      *

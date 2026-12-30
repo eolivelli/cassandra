@@ -55,4 +55,21 @@ public class ParseBoundsTest
         assertThat(large.description(4_000_000, 10_000, 100_000, 0))
         .isEqualTo(3 * 4_000_000L + 1_050 * 10_000L + 14_000);
     }
+
+    @Test
+    public void testAnalyzedText()
+    {
+        ParseBounds small = ParseBounds.smallReferences();
+        assertThat(small.analysisBuffers(1_000)).isEqualTo(10 * 1_000);
+        // a short text: bounded by its bytes
+        assertThat(small.tokens(1_000, 2, 10_000, false)).isEqualTo(75 * 2_000 + 2_000);
+        // a long one: by the tokens that are indexed
+        assertThat(small.tokens(1_000_000, 2, 10_000, false)).isEqualTo(75 * 10_000 + 2_000_000);
+        assertThat(small.tokens(1_000_000, 2, 10_000, true)).isEqualTo(2 * (75 * 10_000 + 2_000_000));
+        // without a bound of what the analyzer adds, by the longest tokens
+        for (long expansion : new long[]{ Long.MAX_VALUE, Long.MAX_VALUE / 2 })
+            assertThat(small.tokens(1_000, expansion, 10_000, false)).isEqualTo((75 + 8_192) * 10_000L);
+        assertThat(small.tokens(0, 2, 10_000, false)).isZero();
+        assertThat(ParseBounds.largeReferences().tokens(1_000, 2, 10_000, false)).isEqualTo(110 * 2_000 + 2_000);
+    }
 }

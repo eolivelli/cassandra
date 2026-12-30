@@ -239,8 +239,12 @@ public final class StatementRules
             throw new InvalidRequestException("A path index must be on the column of the document index " +
                                               document.name);
         IndexOptions options = IndexOptions.read(index.options);
-        if (options.isSortable() || options.isVectorIndex())
-            existing.options(document).checkIndexed(IndexOptions.PATH, options.path());
+        existing.options(document).checkIndexed(IndexOptions.PATH, options.path());
+        IndexMetadata overlapping = options.hasAnalyzer() ? existing.overlapping(options.path()) : null;
+        if (overlapping != null)
+            throw new InvalidRequestException("The index " + overlapping.name + " analyzes the values at '" +
+                                              overlapping.options.get(IndexOptions.PATH) + "', which overlap '" +
+                                              options.path().toOption() + "': a value cannot be analyzed twice");
         int pathIndexes = existing.pathIndexes().size();
         if (pathIndexes + 1 > settings.max_path_indexes_per_table)
             throw new InvalidRequestException(String.format("The table has %d path indexes: " +

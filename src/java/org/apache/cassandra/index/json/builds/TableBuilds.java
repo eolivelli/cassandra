@@ -108,10 +108,11 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * truncate ends the build and forgets what was asked for.
  * <p>
  * An instance that rewrites builds the whole table only, for path indexes added to the shards: a document of the same
- * version as its row is made again, with the sort paths that the queues have when the row is applied. It has threads of
- * its own, as many as the other builds of the node, so that rows received meanwhile do not wait for its end. At the end
- * of a scan it has the rows of the documents that still lack a sort key read again: the scan has not met those whose
- * row the table no longer has, as after a compaction that purged a deletion before the index read it. They are removed.
+ * version as its row is made again, with the path indexes that the queues have when the row is applied. It has threads
+ * of its own, as many as the other builds of the node, so that rows received meanwhile do not wait for its end. At the
+ * end of a scan it has the rows of the documents that still lack the fields of one read again: the scan has not met
+ * those whose row the table no longer has, as after a compaction that purged a deletion before the index read it. They
+ * are removed.
  * <p>
  * Thread-safe. The listener is called without the lock.
  */
@@ -229,7 +230,7 @@ public final class TableBuilds implements AutoCloseable
 
     /** How much a scan reads between two requests to the rate limiter of the compactions. */
     private static final long THROTTLE_BYTES = 128 * 1024;
-    /** The documents without a sort key that a scan holds at once, about. */
+    /** The documents without the fields of a path index that a scan holds at once, about. */
     private static final int MAX_WINDOW_MATCHES = 1000;
 
     private final ColumnFamilyStore table;
@@ -895,7 +896,7 @@ public final class TableBuilds implements AutoCloseable
             this.added = added;
             this.forUser = forUser;
             this.rebuilds = rebuilds;
-            source = rewrites ? "the whole table for its new sort paths" : source(whole, slices, added);
+            source = rewrites ? "the whole table for its new path indexes" : source(whole, slices, added);
         }
 
         private static String source(boolean whole, Set<ShardQueue> slices, List<Added> added)
@@ -925,7 +926,7 @@ public final class TableBuilds implements AutoCloseable
         void start()
         {
             List<ShardQueue> shards = queues.queues();
-            // before the flush: what is written afterwards has the sort paths of these, unless they are dropped
+            // before the flush: what is written afterwards has the path indexes of these, unless they are dropped
             List<DocumentSettings> settings = new ArrayList<>(shards.size());
             for (ShardQueue shard : shards)
                 settings.add(shard.settings());
@@ -1240,7 +1241,7 @@ public final class TableBuilds implements AutoCloseable
             {
                 if (!scanners.isEmpty() && !queueRows())
                     return false;
-                return showApplied() && (!rewrites || queueDocumentsWithoutSortKeys() && showApplied()) && commit();
+                return showApplied() && (!rewrites || queueDocumentsWithoutPathFields() && showApplied()) && commit();
             }
 
             /**
@@ -1281,17 +1282,17 @@ public final class TableBuilds implements AutoCloseable
             }
 
             /**
-             * Has the row of each document that lacks a sort key read again: the document is made from it, or removed
-             * when there is none. Every other document of the shard has been made by this scan, or since the build
-             * started.
+             * Has the row of each document that may lack the fields of a path index read again: the document is made
+             * from it, or removed when there is none. Every other document of the shard has been made by this scan, or
+             * since the build started.
              */
-            private boolean queueDocumentsWithoutSortKeys() throws IOException, InterruptedException
+            private boolean queueDocumentsWithoutPathFields() throws IOException, InterruptedException
             {
-                // without the paths dropped meanwhile, which the scan has given to no document since
-                QueryDescription withoutSortKeys = shard.settings().documentsWithoutSortKeys(settings);
-                if (withoutSortKeys == null)
+                // without the indexes dropped meanwhile, which the scan has given to no document since
+                QueryDescription withoutPathFields = shard.settings().documentsWithoutPathFields(settings);
+                if (withoutPathFields == null)
                     return true;
-                SearchRequest request = SearchRequest.builder(withoutSortKeys, TokenIntervals.ALL, MAX_WINDOW_MATCHES)
+                SearchRequest request = SearchRequest.builder(withoutPathFields, TokenIntervals.ALL, MAX_WINDOW_MATCHES)
                                                      .stopped(this::ends)
                                                      .build();
                 long documents = 0;

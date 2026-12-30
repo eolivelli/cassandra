@@ -1368,8 +1368,8 @@ public final class IndexLifecycle
      * Judges a status that any replica reports, this one or another: a built document index can be queried, and so can
      * one whose status is unknown, as when it is left out of the gossiped statuses for their size: the replica checks
      * its own status at every read. This node reports built only when its shards cover the table. The same holds for a
-     * path index, which this node reports built when the documents of the shards have its fields: the sorts that use it
-     * need the document index too.
+     * path index, which this node reports built when the documents of the shards have its fields: the queries that use
+     * it need the document index too.
      *
      * @see Index#isQueryable(Index.Status)
      */
@@ -1377,7 +1377,7 @@ public final class IndexLifecycle
     {
         IndexView current = view;
         return (status == Index.Status.BUILD_SUCCEEDED || status == Index.Status.UNKNOWN)
-               && (current.handlesDocuments() || current.addsSortPath());
+               && (current.handlesDocuments() || current.addsFields());
     }
 
     private synchronized void initialized(@Nullable String failure)
@@ -1410,7 +1410,7 @@ public final class IndexLifecycle
             status.readsDisabled(readsDisabled);
         else if (covered && current.handlesDocuments() && shards != null)
             status.built();
-        else if (current.addsSortPath() && isPathIndexBuilt(current.nonce()))
+        else if (current.addsFields() && isPathIndexBuilt(current.nonce()))
             status.built();
         else
             status.building();
@@ -1445,7 +1445,7 @@ public final class IndexLifecycle
             return;
         for (Index other : table.indexManager.listIndexes())
         {
-            if (other instanceof JsonIndex && ((JsonIndex) other).lifecycle().view().addsSortPath())
+            if (other instanceof JsonIndex && ((JsonIndex) other).lifecycle().view().addsFields())
                 ((JsonIndex) other).lifecycle().reportStatusAgain();
         }
     }

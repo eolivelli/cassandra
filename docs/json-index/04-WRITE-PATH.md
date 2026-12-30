@@ -571,9 +571,20 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   | description, with a sort path | 88%: 250,000 numbers | 87%: the same |
   | description of a tiny document, key of 64 KB, 64 sort paths | 88% | 85% |
 
-  Vectors and analyzed text are not in the bound: each gets its term with its phase. The space is **`parse_space`
-  bytes of heap**. A document whose bound is above the whole space is parsed alone. Documents without a sort path that
-  fit at once, however many threads there are, with references of 4 bytes and the default `parse_space`:
+  **Analyzed text** adds, once for the document when the table has an index with an analyzer, 10 × `b` for the buffers of
+  the analyzers, which can hold a whole string as one token: computed from how they grow, not measured. Each such index
+  adds `n` × 75 + min(`e` × `b`, `n` × 8,192), or `n` × 110 with references of 8 bytes in place of `n` × 75, where `n` =
+  min(`max_analyzed_tokens`, `e` × `b`) is the number of tokens, and twice that when it lists several paths. `e` bounds
+  the tokens, and their bytes, that the analyzer makes of a byte of text: 2 for `standard`, and for a chain the product
+  of the bounds of its parts, such as that of the lengths of the grams of `nGram`. A part that is not known, as
+  `patternReplace`, has none: then `n` = `max_analyzed_tokens`, each of 8,192 bytes, 83 MB by default and 165 MB for
+  several paths, which leaves room for no other document on a small heap. Measured on words from 1 byte to 100 KB, the
+  tokens reach 82% of their bound, 81% with references of 8 bytes, with 20,000 words of one byte. What a part that is not
+  known makes of a string, before its tokens are dropped or counted, is not bounded.
+
+  Vectors are not in the bound: they get their term with their phase. The space is **`parse_space` bytes of heap**. A
+  document whose bound is above the whole space is parsed alone. Documents without a sort path that fit at once, however
+  many threads there are, with references of 4 bytes and the default `parse_space`, for a table without an analyzer:
 
   | Text | Bound, default limits | 4 GB heap (120 MiB of space) | 31 GB heap (930 MiB) | Bound, maximum limits | 4 GB | 31 GB |
   | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
