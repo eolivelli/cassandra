@@ -444,7 +444,7 @@ public final class IndexOptions
         if (strict && analyzer)
         {
             checkNoOverlap(path.entries());
-            parsed.textIndex();
+            parsed.textIndex(path.toOption());
         }
         return parsed;
     }
@@ -729,13 +729,14 @@ public final class IndexOptions
     /**
      * Makes the analyzers of a path index that has them.
      *
+     * @param name as for {@link TextIndex}
      * @throws InvalidRequestException if this release cannot
      */
-    TextIndex textIndex()
+    TextIndex textIndex(String name)
     {
         TextAnalyzer forDocuments = analyzer(INDEX_ANALYZER, indexAnalyzer);
         TextAnalyzer forQueries = queryAnalyzer == null ? forDocuments : analyzer(QUERY_ANALYZER, queryAnalyzer);
-        return new TextIndex(nonce, path.entries(), forDocuments, forQueries);
+        return new TextIndex(name, nonce, path.entries(), forDocuments, forQueries);
     }
 
     private static TextAnalyzer analyzer(String option, String definition)

@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.index.json.engine.AnalysisFailedException;
 import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.TextToken;
 import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.ParsedDocument;
@@ -58,7 +59,7 @@ final class TextIndexer implements PathIndexer
     }
 
     @Override
-    public PathIndexValues valuesOf(ParsedDocument document)
+    public PathIndexValues valuesOf(DocumentKey key, ParsedDocument document)
     {
         PathIndexValues.Builder values = PathIndexValues.builder();
         for (TextIndex index : indexes)
@@ -72,7 +73,9 @@ final class TextIndexer implements PathIndexer
             catch (AnalysisFailedException e)
             {
                 // as a document that is cut: a query on the words reads the row, and fails as this did
-                noSpamLogger.error("The path index {} has not all the words of a document", index.nonce(), e);
+                noSpamLogger.error("The path index {} lacks words of the document of {}, on which its analyzer " +
+                                   "failed; every $match on it that reads the row fails until the document changes",
+                                   index.name(), key, e);
                 isWhole = false;
             }
             values.text(index.nonce(), tokens.tokens, tokens.tokensByPath, !isWhole);

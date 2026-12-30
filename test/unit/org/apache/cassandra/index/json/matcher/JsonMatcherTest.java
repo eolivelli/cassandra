@@ -523,7 +523,7 @@ public class JsonMatcherTest
     public void testStoppedInAnAnalysis() throws Exception
     {
         TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex("standard");
-        TextIndex index = new TextIndex("00".repeat(16), List.of(PathPattern.parse("a")), analyzer, analyzer);
+        TextIndex index = new TextIndex("ks.t.i", "00".repeat(16), List.of(PathPattern.parse("a")), analyzer, analyzer);
         TextIndexes indexes = new TextIndexes(List.of(index));
         QueryExpression expression =
             QueryExpressionParser.parseStatement(Matchers.utf8("{\"filter\":{\"a\":{\"$match\":\"x\"}}}"),

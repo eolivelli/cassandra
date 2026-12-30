@@ -99,7 +99,7 @@ public class DocumentBuilderTest
 
     private DocumentDescription document(String json, boolean isLate, boolean mustRecheck, PathIndexValues values)
     {
-        return document(json, isLate, mustRecheck, parsed -> values);
+        return document(json, isLate, mustRecheck, (key, parsed) -> values);
     }
 
     private DocumentDescription document(String json, boolean isLate, boolean mustRecheck, PathIndexer indexer)
@@ -674,7 +674,7 @@ public class DocumentBuilderTest
     {
         settings.limits(DocumentLimits.builder().maxDocumentBytes(20).build());
         List<JsonValue> parsed = new ArrayList<>();
-        PathIndexer indexer = document ->
+        PathIndexer indexer = (key, document) ->
         {
             parsed.add(document.root().get("a"));
             return PathIndexValues.NONE;

@@ -39,21 +39,33 @@ public final class TextIndex
     private static final int POSITION_GAP = 100;
     private static final int CHARACTERS_BETWEEN_CHECKS = 4_096;
 
+    private final String name;
     private final String nonce;
     private final List<PathPattern> paths;
     private final TextAnalyzer indexAnalyzer;
     private final TextAnalyzer queryAnalyzer;
 
     /**
+     * @param name of the index with its table, for the log
      * @param paths the entries that the index declares, in their order: no string of a document is at two of them
      */
-    public TextIndex(String nonce, List<PathPattern> paths, TextAnalyzer indexAnalyzer, TextAnalyzer queryAnalyzer)
+    public TextIndex(String name,
+                     String nonce,
+                     List<PathPattern> paths,
+                     TextAnalyzer indexAnalyzer,
+                     TextAnalyzer queryAnalyzer)
     {
         Preconditions.checkArgument(!paths.isEmpty(), "No path");
+        this.name = name;
         this.nonce = nonce;
         this.paths = List.copyOf(paths);
         this.indexAnalyzer = indexAnalyzer;
         this.queryAnalyzer = queryAnalyzer;
+    }
+
+    public String name()
+    {
+        return name;
     }
 
     public String nonce()

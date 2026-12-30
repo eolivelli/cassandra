@@ -133,20 +133,21 @@ public final class IndexView
                                  "with a lower id: drop this index");
 
         return new IndexView(index, Role.DOCUMENT, options, column, options.limits(), indexes.vectorPathTree(),
-                             indexes.sortPathNonces(), textIndexes(indexes), TableRules.brokenRule(table, column));
+                             indexes.sortPathNonces(), textIndexes(table, indexes),
+                             TableRules.brokenRule(table, column));
     }
 
     /**
      * @return the indexes with an analyzer of the table that this release can make; the view of another one tells why
      */
-    private static TextIndexes textIndexes(TableIndexes indexes)
+    private static TextIndexes textIndexes(TableMetadata table, TableIndexes indexes)
     {
         List<TextIndex> made = new ArrayList<>();
         for (IndexMetadata index : indexes.textIndexes())
         {
             try
             {
-                made.add(indexes.options(index).textIndex());
+                made.add(indexes.options(index).textIndex(table + "." + index.name));
             }
             catch (RuntimeException e)
             {
@@ -171,7 +172,7 @@ public final class IndexView
                        options.path().toOption() + "' already: drop this index";
             try
             {
-                options.textIndex();
+                options.textIndex(index.name);
                 return null;
             }
             catch (RuntimeException e)

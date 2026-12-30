@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.json.document;
 
+import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.model.ParsedDocument;
 
 /**
@@ -25,7 +26,10 @@ import org.apache.cassandra.index.json.model.ParsedDocument;
 public interface PathIndexer
 {
     /** For a table without such indexes. */
-    PathIndexer NONE = document -> PathIndexValues.NONE;
+    PathIndexer NONE = (key, document) -> PathIndexValues.NONE;
 
-    PathIndexValues valuesOf(ParsedDocument document);
+    /**
+     * @param key for the log
+     */
+    PathIndexValues valuesOf(DocumentKey key, ParsedDocument document);
 }

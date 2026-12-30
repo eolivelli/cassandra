@@ -21,6 +21,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.ReadFailureException;
@@ -30,6 +34,7 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.slf4j.LoggerFactory;
 
 import org.awaitility.Awaitility;
 
@@ -39,6 +44,7 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.fault.FaultPointRule;
 import org.apache.cassandra.index.json.write.ShardQueue;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.jboss.byteman.contrib.bmunit.BMRule;
@@ -79,6 +85,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                 targetLocation = FaultPointRule.AT_ENTRY,
                 condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.failsToAnalyze($2)",
                 action = "throw new java.lang.StackOverflowError(\"injected\")"),
+        @BMRule(name = "analysis that breaks the node",
+                targetClass = "org.apache.cassandra.index.json.engine.LuceneTextAnalyzer",
+                targetMethod = "analyze(org.apache.cassandra.index.json.engine.LuceneTextAnalyzer$Analysis, " +
+                               "java.lang.String)",
+                targetLocation = FaultPointRule.AT_ENTRY,
+                condition = "org.apache.cassandra.index.json.JsonIndexBadRowTest.breaksTheAnalysis($2)",
+                action = "throw new java.lang.InternalError(\"injected\")"),
         @BMRule(name = "a row of a sort that comes too late",
                 targetClass = "org.apache.cassandra.index.json.read.SortCoordinator",
                 targetMethod = "position",
@@ -109,6 +122,7 @@ public class JsonIndexBadRowTest extends CQLTester
     private static volatile boolean breaksTheShard;
     private static volatile boolean overflows;
     private static volatile boolean failsToAnalyze;
+    private static volatile boolean breaksTheAnalysis;
     private static volatile boolean isLate;
 
     private StorageCompatibilityMode mode;
@@ -140,6 +154,7 @@ public class JsonIndexBadRowTest extends CQLTester
         breaksTheShard = false;
         overflows = false;
         failsToAnalyze = false;
+        breaksTheAnalysis = false;
         isLate = false;
         DatabaseDescriptor.setRangeRpcTimeout(timeout);
         DatabaseDescriptor.setStorageCompatibilityMode(mode);
@@ -180,6 +195,12 @@ public class JsonIndexBadRowTest extends CQLTester
     public static boolean failsToAnalyze(String text)
     {
         return failsToAnalyze && text.contains("bad");
+    }
+
+    /** Called by a rule. */
+    public static boolean breaksTheAnalysis(String text)
+    {
+        return breaksTheAnalysis && text.contains("bad");
     }
 
     /** Called by a rule. */
@@ -266,12 +287,42 @@ public class JsonIndexBadRowTest extends CQLTester
         createJsonIndex("words", " WITH OPTIONS = {'path': 't', 'index_analyzer': 'standard'}");
         String good = "{\"t\": {\"$match\": \"good\"}}";
         failsToAnalyze = true;
-        insert(1, "{\"a\": 1, \"t\": \"good\"}");
-        insert(2, "{\"a\": 1, \"t\": \"good or bad\"}");
-        insert(3, "{\"a\": 1, \"t\": \"other\"}");
-        assertKeys("{\"a\": 1}", 1, 2, 3);
-        for (String filter : List.of(good, "{\"$not\": " + good + '}'))
-            assertThatThrownBy(() -> assertKeys(filter)).as(filter).isInstanceOf(ReadFailureException.class);
+        String key = getCurrentColumnFamilyStore().decorateKey(ByteBufferUtil.bytes(2)).toString();
+        ListAppender<ILoggingEvent> log = new ListAppender<>();
+        log.start();
+        Logger root = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+        root.addAppender(log);
+        try
+        {
+            insert(1, "{\"a\": 1, \"t\": \"good\"}");
+            insert(2, "{\"a\": 1, \"t\": \"good or bad\"}");
+            insert(3, "{\"a\": 1, \"t\": \"other\"}");
+            assertKeys("{\"a\": 1}", 1, 2, 3);
+            for (String filter : List.of(good, "{\"$not\": " + good + '}'))
+                assertThatThrownBy(() -> assertKeys(filter)).as(filter).isInstanceOf(ReadFailureException.class);
+            String byKey = "SELECT k FROM %s WHERE k = ? AND expr(i, '{\"filter\": " + good + "}')";
+            assertRowsNet(executeNet(byKey, 1), row(1));
+            assertThatThrownBy(() -> executeNet(byKey, 2)).isInstanceOf(ReadFailureException.class);
+        }
+        finally
+        {
+            root.detachAppender(log);
+        }
+        List<String> errors = new ArrayList<>();
+        for (ILoggingEvent event : List.copyOf(log.list))
+        {
+            if (event.getLevel() == Level.ERROR)
+                errors.add(event.getFormattedMessage());
+        }
+        // once each, with the row and the index to look at
+        assertThat(errors)
+        .filteredOn(error -> error.contains("The path index " + currentTableMetadata() + ".words lacks words of the " +
+                                            "document of 00000002@")).hasSize(1);
+        assertThat(errors)
+        .filteredOn(error -> error.contains("read the row of " + key + " fail until")).hasSize(1);
+        // for the reads too, as a failure that is expected and not as a defect of the node
+        assertThat(errors).anyMatch(error -> error.startsWith("TextNotAnalyzedException: ") &&
+                                             error.contains("the JSON index i failed on the text of a row"));
         assertThatThrownBy(() -> assertKeys("{\"t\": {\"$match\": \"bad\"}}"))
         .isInstanceOf(InvalidQueryException.class)
         .hasMessageContaining("The query analyzer of the path index on 't' fails on the text");
@@ -286,6 +337,19 @@ public class JsonIndexBadRowTest extends CQLTester
         assertKeys(good, 1, 2);
         assertKeys("{\"$not\": " + good + '}', 3);
         assertKeys("{\"t\": {\"$match\": \"bad\"}}", 2);
+    }
+
+    /** A failure that may have nothing to do with the text fails the shard. */
+    @Test
+    public void testAnalysisThatBreaksTheNode() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
+        JsonIndex index = createJsonIndex("i");
+        createJsonIndex("words", " WITH OPTIONS = {'path': 't', 'index_analyzer': 'standard'}");
+        breaksTheAnalysis = true;
+        insert(1, "{\"a\": 1, \"t\": \"bad\"}");
+        assertThatThrownBy(() -> assertKeys("{\"a\": 1}", 1)).isInstanceOf(ReadFailureException.class);
+        assertThat(hasFailedShard(index)).isTrue();
     }
 
     /** The coordinator does not look at a row of a sort after the time of the statement. */

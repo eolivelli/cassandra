@@ -53,7 +53,7 @@ public class TextQueryTest
         List<PathPattern> patterns = new ArrayList<>();
         for (String path : paths)
             patterns.add(PathPattern.parse(path));
-        return new TextIndex(nonce, patterns, LuceneTextAnalyzer.forIndex(analyzer),
+        return new TextIndex("ks.t.i", nonce, patterns, LuceneTextAnalyzer.forIndex(analyzer),
                              LuceneTextAnalyzer.forQueries(queryAnalyzer));
     }
 
@@ -186,7 +186,7 @@ public class TextQueryTest
                        "{\"min\":\"300\",\"max\":\"400\"}}]}";
         TextIndexes withGrams = new TextIndexes(List.of(index(LIST, "standard", grams, "a")));
         assertInvalid(withGrams, "x".repeat(60_000), "Text that is too long to analyze, at path 'filter.a.$match'");
-        TextIndex failing = new TextIndex(LIST, List.of(PathPattern.parse("a")), new FailingAnalyzer(),
+        TextIndex failing = new TextIndex("ks.t.i", LIST, List.of(PathPattern.parse("a")), new FailingAnalyzer(),
                                           new FailingAnalyzer());
         TextIndexes indexes = new TextIndexes(List.of(failing));
         assertInvalid(indexes, FailingAnalyzer.ENDLESS, "Text that is too long to analyze, at path 'filter.a.$match'");

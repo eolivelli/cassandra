@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.read;
 
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
@@ -33,6 +34,7 @@ import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.exceptions.ExpectedReadFailure;
+import org.apache.cassandra.exceptions.ReadFailureException;
 import org.apache.cassandra.exceptions.ReadTimeoutException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.json.document.DocumentSort;
@@ -48,6 +50,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientWarn;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.NoSpamLogger;
 
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
@@ -184,7 +187,7 @@ final class JsonExpression extends RowFilter.CustomExpression
     /**
      * A row on which the matcher fails matches no filter, as one whose document is not valid: it is counted and logged,
      * and the other rows are answered. One whose text an analyzer cannot split fails the read: its document is valid,
-     * and nothing tells whether it matches.
+     * and nothing tells whether it matches. The log has its key.
      *
      * @param document the text of the row, null when it has none
      * @param stopped as {@link JsonMatcher#matches}
@@ -197,9 +200,15 @@ final class JsonExpression extends RowFilter.CustomExpression
         {
             return matcher.matches(partitionKey.getKey(), document, stopped, analyzed);
         }
-        catch (OperationStoppedException | AnalysisFailedException e)
+        catch (OperationStoppedException e)
         {
             throw e;
+        }
+        catch (AnalysisFailedException e)
+        {
+            noSpamLogger.error("The queries of the JSON index {} that read the row of {} fail until its document " +
+                               "changes: an analyzer failed on it", getTargetIndex().name, partitionKey, e);
+            throw new TextNotAnalyzedException(getTargetIndex().name);
         }
         catch (RuntimeException e)
         {
@@ -311,6 +320,39 @@ final class JsonExpression extends RowFilter.CustomExpression
         public RequestFailureReason getReason()
         {
             return RequestFailureReason.TIMEOUT;
+        }
+    }
+
+    /**
+     * The text of a row cannot be split into tokens, so nothing tells whether the row matches: no replica can.
+     */
+    private static final class TextNotAnalyzedException extends ReadFailureException implements ExpectedReadFailure
+    {
+        private final String index;
+
+        private TextNotAnalyzedException(String index)
+        {
+            super("An analyzer of the JSON index " + index + " failed on the text of a row", ConsistencyLevel.ONE, 0, 1,
+                  false, Map.of(FBUtilities.getBroadcastAddressAndPort(), RequestFailureReason.UNKNOWN));
+            this.index = index;
+        }
+
+        @Override
+        public RequestFailureReason getReason()
+        {
+            return RequestFailureReason.UNKNOWN;
+        }
+
+        @Override
+        public String logKey()
+        {
+            return index;
+        }
+
+        @Override
+        public boolean needsOperator()
+        {
+            return true;
         }
     }
 }

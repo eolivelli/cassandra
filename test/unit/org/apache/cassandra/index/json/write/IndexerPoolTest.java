@@ -175,7 +175,7 @@ public class IndexerPoolTest
         QueueEntry entry = QueueEntry.of(QueueFixture.update(1, SMALL, 1), QueueFixture.COLUMN);
         long without = queue.parseBound(entry);
         TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex("standard");
-        TextIndex index = new TextIndex("00".repeat(16), List.of(PathPattern.parse("a")), analyzer, analyzer);
+        TextIndex index = new TextIndex("ks.t.i", "00".repeat(16), List.of(PathPattern.parse("a")), analyzer, analyzer);
         DocumentSettings settings = DocumentSettings.builder().idType(UTF8Type.instance)
                                                     .textIndexes(new TextIndexes(List.of(index))).build();
         queue.changeSettings(settings, 0);

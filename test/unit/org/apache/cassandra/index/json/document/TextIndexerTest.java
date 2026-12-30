@@ -34,6 +34,7 @@ import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.LuceneTextAnalyzer;
 import org.apache.cassandra.index.json.engine.TextToken;
 import org.apache.cassandra.index.json.model.DocumentParser;
+import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.IndexedPaths;
@@ -50,6 +51,7 @@ public class TextIndexerTest
 {
     private static final Logger logger = LoggerFactory.getLogger(TextIndexerTest.class);
     private static final String NONCE = "00".repeat(16);
+    private static final DocumentKey KEY = DocumentBuilder.key(ByteBufferUtil.bytes("key"), 5);
     private static final String OTHER = "11".repeat(16);
 
     private static TextIndex index(String nonce, String analyzer, String... paths)
@@ -58,7 +60,7 @@ public class TextIndexerTest
         for (String path : paths)
             patterns.add(PathPattern.parse(path));
         // what the queries use changes no document
-        return new TextIndex(nonce, patterns, LuceneTextAnalyzer.forIndex(analyzer),
+        return new TextIndex("ks.t.i", nonce, patterns, LuceneTextAnalyzer.forIndex(analyzer),
                              LuceneTextAnalyzer.forQueries("lowercase"));
     }
 
@@ -71,8 +73,8 @@ public class TextIndexerTest
     private static PathIndexValues values(DocumentSettings settings, String json) throws Exception
     {
         ByteBuffer text = ByteBuffer.wrap(json.getBytes(StandardCharsets.UTF_8));
-        return settings.pathIndexer.valuesOf(DocumentParser.parse(text, 100, DocumentParser.UNLIMITED_VALUES,
-                                                                  IndexedPaths.EVERYTHING));
+        return settings.pathIndexer.valuesOf(KEY, DocumentParser.parse(text, 100, DocumentParser.UNLIMITED_VALUES,
+                                                                       IndexedPaths.EVERYTHING));
     }
 
     private static List<TextToken> tokens(Object... termsAndIncrements)
@@ -198,16 +200,25 @@ public class TextIndexerTest
     {
         DocumentSettings settings = settings(10, index(NONCE, "standard", "a"), index(OTHER, "standard", "b"));
         DocumentBuilder builder = new DocumentBuilder(settings, DedicatedPaths.create(10, List.of()));
-        DocumentKey key = DocumentBuilder.key(ByteBufferUtil.bytes("key"), 5);
         DocumentStamp stamp = new DocumentStamp(DocumentVersion.of(1, 2, 0, 4, null), 6, false);
         for (String json : List.of("{\"a\":\"x\"}", "{\"a\":\"?\",\"b\":5}", "{}"))
         {
-            assertThat(marks(builder.document(key, stamp, ByteBufferUtil.bytes(json), false, settings.pathIndexer)))
+            assertThat(marks(builder.document(KEY, stamp, ByteBufferUtil.bytes(json), false, settings.pathIndexer)))
             .as(json)
             .containsExactly(Bytes.wrap(Encodings.nonceTerm(NONCE)), Bytes.wrap(Encodings.nonceTerm(OTHER)));
         }
-        assertThat(marks(builder.document(key, stamp, ByteBufferUtil.bytes("{"), false, settings.pathIndexer)))
+        assertThat(marks(builder.document(KEY, stamp, ByteBufferUtil.bytes("{"), false, settings.pathIndexer)))
         .isEmpty();
+        // one of which no text is analyzed, as it is not parsed to the end
+        DocumentSettings limited = DocumentSettings.builder().idType(UTF8Type.instance)
+                                                   .textIndexes(new TextIndexes(List.of(index(NONCE, "standard", "a"))))
+                                                   .limits(DocumentLimits.builder().maxArrayLength(3)
+                                                                         .maxIndexedValues(3).maxParsedValues(3)
+                                                                         .build()).build();
+        DocumentDescription cut = new DocumentBuilder(limited, DedicatedPaths.create(10, List.of()))
+                                  .document(KEY, stamp, ByteBufferUtil.bytes("{\"a\":\"x\",\"b\":[1,2,3]}"), false);
+        assertThat(marks(cut)).containsExactly(Bytes.wrap(Encodings.nonceTerm(NONCE)));
+        assertThat(cut.values()).noneMatch(value -> value.field().equals(Fields.text(NONCE)));
     }
 
     private static List<Bytes> marks(DocumentDescription document)
@@ -236,7 +247,7 @@ public class TextIndexerTest
     @Test
     public void testAnalyzerThatFails() throws Exception
     {
-        TextIndex failing = new TextIndex(NONCE, List.of(PathPattern.parse("a")), new FailingAnalyzer(),
+        TextIndex failing = new TextIndex("ks.t.i", NONCE, List.of(PathPattern.parse("a")), new FailingAnalyzer(),
                                           new FailingAnalyzer());
         DocumentSettings settings = settings(100, failing, index(OTHER, "standard", "a"));
         PathIndexValues values = values(settings, "{\"a\":[\"x\",\"" + FailingAnalyzer.BAD + "\"]}");

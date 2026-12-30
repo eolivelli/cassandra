@@ -492,7 +492,7 @@ public class GoldenDocumentsTest
         ByteBuffer bytes = ByteBufferUtil.bytes(json);
         DocumentBuilder builder = new DocumentBuilder(settings, DedicatedPaths.create(maxPaths, List.of()));
         add(title, settingsLine(settings, maxPaths == 200 ? "" : "max_paths=" + maxPaths), json,
-            builder.document(KEY, stamp(bytes, isMarked), bytes, isMarked, document -> values));
+            builder.document(KEY, stamp(bytes, isMarked), bytes, isMarked, (key, document) -> values));
     }
 
     private void document(String title, DocumentSettings settings, DedicatedPaths paths, String more, String json)

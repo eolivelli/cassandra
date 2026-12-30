@@ -427,7 +427,7 @@ public final class StatementRules
         int indexedValues = options.number(IndexOptions.MAX_INDEXED_VALUES);
         List<TextIndex> analyzers = new ArrayList<>();
         for (IndexMetadata index : indexes.textIndexes())
-            analyzers.add(indexes.options(index).textIndex());
+            analyzers.add(indexes.options(index).textIndex(index.name));
         long bound = ParseBounds.NODE.tree(documentBytes, parsedValues)
                      + ParseBounds.NODE.description(documentBytes, indexedValues, parsedValues,
                                                     IndexOptions.MAX_SORT_PATHS)

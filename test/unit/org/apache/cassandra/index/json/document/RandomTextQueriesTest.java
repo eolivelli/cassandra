@@ -35,6 +35,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.index.json.ServerThread;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
@@ -91,11 +92,91 @@ public class RandomTextQueriesTest
     @Test
     public void testMatchFindsTheWordsOfTheDocuments() throws Exception
     {
-        for (int seed = 0; seed < SHARDS; seed++)
-            checkShard(seed, new Random(seed));
+        ServerThread.run(() -> {
+            for (int seed = 0; seed < SHARDS; seed++)
+                checkShard(seed, new Random(seed));
+        });
         assertThat(accepted).isGreaterThan(SHARDS * FILTERS);
         assertThat(undecided).isGreaterThan(SHARDS);
         assertThat(cut).isGreaterThan(SHARDS);
+    }
+
+    /**
+     * With a stemmer, and words that are too long for it: the index, the queries and the matcher stem the same ones.
+     */
+    @Test
+    public void testLongAndStemmedWords() throws Exception
+    {
+        String ys = "y".repeat(8_000);
+        String longest = "a".repeat(252);
+        Map<String, String> stems = Map.of("run", "run", "Running", "run", "RUNS", "run", "fox", "fox",
+                                           ys + "e", ys + "e", ys + "es", ys + "es", ys + "ational", ys + "ational",
+                                           longest, longest, longest + "ing", longest,
+                                           longest + "aing", longest + "aing");
+        List<String> words = List.copyOf(new TreeSet<>(stems.keySet()));
+        String chain = "{\"tokenizer\":{\"name\":\"whitespace\",\"args\":{\"maxTokenLen\":\"8192\"}}," +
+                       "\"filters\":[{\"name\":\"lowercase\"},{\"name\":\"porterstem\"}]}";
+        TextIndex index = new TextIndex("ks.t.i", NONCES[0], patterns("a"), LuceneTextAnalyzer.forIndex(chain),
+                                        LuceneTextAnalyzer.forQueries(chain));
+        TextIndexes indexes = new TextIndexes(List.of(index));
+        DocumentSettings settings = DocumentSettings.builder().idType(UTF8Type.instance).textIndexes(indexes).build();
+        DedicatedPaths paths = DedicatedPaths.create(10, List.of());
+        DocumentBuilder builder = new DocumentBuilder(settings, paths);
+        Random random = new Random(0);
+        ServerThread.run(() -> {
+            try (ShardEngine engine = RandomQueriesTest.luceneShard(folder.getRoot().toPath().resolve("stems")))
+            {
+                List<String> documents = new ArrayList<>();
+                List<Set<String>> stemsOfDocuments = new ArrayList<>();
+                for (int i = 0; i < 60; i++)
+                {
+                    Set<String> chosen = chosen(random, words);
+                    documents.add("{\"a\":\"" + String.join(" ", chosen) + "\"}");
+                    stemsOfDocuments.add(stems(chosen, stems));
+                    engine.apply(List.of(DocumentUpdate.replace(document(builder, i, documents.get(i), false))));
+                }
+                engine.refresh();
+                try (ShardReader reader = engine.acquireReader())
+                {
+                    for (int i = 0; i < 100; i++)
+                    {
+                        Set<String> chosen = chosen(random, words);
+                        String match = "{\"a\":{\"$match\":\"" + String.join(" ", chosen) + "\"}}";
+                        boolean isNegated = random.nextInt(4) == 0;
+                        IdConditions ids = parse(isNegated ? "{\"$not\":" + match + '}' : match, indexes);
+                        QueryBuilder.PreparedQuery query = new QueryBuilder(settings).prepare(ids.expression().filter(),
+                                                                                              ids);
+                        Set<Bytes> found = RandomQueriesTest.search(reader, query.bind(paths));
+                        JsonMatcher matcher = new JsonMatcher(ids);
+                        for (int j = 0; j < documents.size(); j++)
+                        {
+                            boolean isAccepted = isNegated
+                                                 != stemsOfDocuments.get(j).containsAll(stems(chosen, stems));
+                            assertThat(found.contains(Bytes.wrap(key(j).getBytes(StandardCharsets.UTF_8))))
+                            .as("filter %d, document %d", i, j).isEqualTo(isAccepted);
+                            assertThat(matcher.matches(utf8(key(j)), utf8(documents.get(j)), () -> false))
+                            .as("the matcher, filter %d, document %d", i, j).isEqualTo(isAccepted);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    private static Set<String> chosen(Random random, List<String> words)
+    {
+        Set<String> chosen = new TreeSet<>();
+        for (int i = 1 + random.nextInt(3); i > 0; i--)
+            chosen.add(words.get(random.nextInt(words.size())));
+        return chosen;
+    }
+
+    private static Set<String> stems(Set<String> words, Map<String, String> stems)
+    {
+        Set<String> found = new TreeSet<>();
+        for (String word : words)
+            found.add(stems.get(word));
+        return found;
     }
 
     /**
@@ -108,7 +189,8 @@ public class RandomTextQueriesTest
         TextAnalyzer grams = LuceneTextAnalyzer.forQueries(
         "{\"tokenizer\":{\"name\":\"whitespace\"},\"filters\":[{\"name\":\"nGram\"," +
         "\"args\":{\"minGramSize\":\"1\",\"maxGramSize\":\"256\"}}]}");
-        TextIndexes indexes = new TextIndexes(List.of(new TextIndex(NONCES[0], patterns("a, b"), words, grams)));
+        TextIndexes indexes =
+            new TextIndexes(List.of(new TextIndex("ks.t.i", NONCES[0], patterns("a, b"), words, grams)));
         DocumentSettings settings = DocumentSettings.builder().idType(UTF8Type.instance).textIndexes(indexes).build();
         DedicatedPaths paths = DedicatedPaths.create(10, List.of());
         DocumentBuilder builder = new DocumentBuilder(settings, paths);
@@ -179,7 +261,7 @@ public class RandomTextQueriesTest
         List<TextIndex> made = new ArrayList<>();
         String[] lists = LISTS[seed % LISTS.length];
         for (int i = 0; i < lists.length; i++)
-            made.add(new TextIndex(NONCES[i], patterns(lists[i]), analyzer, analyzer));
+            made.add(new TextIndex("ks.t.i", NONCES[i], patterns(lists[i]), analyzer, analyzer));
         TextIndexes indexes = new TextIndexes(made);
         // half of the shards leave tokens out of some documents
         int maxTokens = seed % 2 == 0 ? 1 + random.nextInt(4) : 10_000;

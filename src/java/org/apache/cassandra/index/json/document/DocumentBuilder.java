@@ -144,7 +144,7 @@ public final class DocumentBuilder
         }
 
         cuts = addSortValues(collector.document, cuts, values);
-        PathIndexValues pathIndexValues = pathIndexer.valuesOf(collector.document);
+        PathIndexValues pathIndexValues = pathIndexer.valuesOf(key, collector.document);
         values.addAll(pathIndexValues.textFields);
         addCuts(cuts, pathIndexValues.analysisCuts, values);
         values.addAll(pathIndexValues.vectorFields);
