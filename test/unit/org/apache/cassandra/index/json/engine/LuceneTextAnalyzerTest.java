@@ -16,28 +16,32 @@
 
 package org.apache.cassandra.index.json.engine;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import com.google.common.base.Strings;
+import com.google.common.collect.Collections2;
 import org.junit.Test;
 
+import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.json.ServerThread;
 import org.apache.cassandra.index.sai.analyzer.filter.BuiltInAnalyzers;
 import org.apache.cassandra.utils.ObjectSizes;
 import org.apache.lucene.analysis.CharFilterFactory;
@@ -73,6 +77,13 @@ public class LuceneTextAnalyzerTest
                                                "'preserveOriginal':'1'")),
         Map.entry("wordDelimiterGraph", List.of("", "'catenateAll':'1','catenateWords':'1'," +
                                                     "'catenateNumbers':'1','preserveOriginal':'1'")));
+
+    private static final List<String> SNOWBALL =
+        List.of("Arabic", "Armenian", "Basque", "Catalan", "Danish", "Dutch", "English", "Estonian", "Finnish",
+                "French", "German", "German2", "Greek", "Hindi", "Hungarian", "Indonesian", "Irish", "Italian", "Kp",
+                "Lithuanian", "Lovins", "Nepali", "Norwegian", "Porter", "Portuguese", "Romanian", "Russian", "Serbian",
+                "Spanish", "Swedish", "Tamil", "Turkish", "Yiddish");
+    private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
 
     /** A visitor that never stops an analysis without tokens. */
     interface Tokens extends TextAnalyzer.Visitor
@@ -130,6 +141,9 @@ public class LuceneTextAnalyzerTest
         String folding = "{'name':'asciiFolding','args':{'preserveOriginal':'true'}}";
         chains.add(chain("'filters':[" + folding + ',' + folding + ',' + folding + ",{'name':'removeDuplicates'}]"));
         chains.add(chain("'tokenizer':" + longWords + ",'filters':[{'name':'shingle'},{'name':'shingle'}]"));
+        // the repeated words are repeated again
+        chains.add(chain("'tokenizer':" + longWords + ",'filters':[" +
+                         String.join(",", Collections.nCopies(5, "{'name':'keywordRepeat'}")) + ']'));
         for (BuiltInAnalyzers analyzer : BuiltInAnalyzers.values())
         {
             if (analyzer != BuiltInAnalyzers.THAI)
@@ -396,6 +410,8 @@ public class LuceneTextAnalyzerTest
         assertNotSupported("charFilter", CharFilterFactory.availableCharFilters(), AnalyzerParts.charFilters(),
                            name -> chain("'charFilters':[{'name':'" + name + "'}]"));
         assertRefused("Thai", "The analyzer 'Thai' is not one that a JSON index supports");
+        assertRefused(filter("{'name':'whitespace'}", "synonym", ""),
+                      "; a new index can use those that json_index.allowed_token_filters of the coordinator has");
     }
 
     /** What the settings of the node are compared with. */
@@ -467,6 +483,8 @@ public class LuceneTextAnalyzerTest
         String filters = String.join(",", Collections.nCopies(16, lowercase));
         LuceneTextAnalyzer.forIndex(chain("'filters':[" + filters + ']'));
         assertRefused(chain("'filters':[" + filters + ',' + lowercase + ']'), "An analyzer can have 16 filters");
+        assertRefused(chain("'filters':[" + filters + "],'charFilters':[{'name':'cjkWidth'}]"),
+                      "An analyzer can have 16 filters and charFilters");
         String grams = "{'name':'nGram','args':{'minGramSize':'1','maxGramSize':'100'}}";
         assertRefused(chain("'filters':[" + grams + ",{'name':'removeDuplicates'}]"),
                       "The filter 'removeDuplicates' would hold too many tokens after the parts before it");
@@ -514,8 +532,8 @@ public class LuceneTextAnalyzerTest
     }
 
     /**
-     * No text makes a part that is supported fail, on a thread with a small stack too, or takes a time that is not in
-     * proportion to its length.
+     * No text makes a part that is supported fail on a thread of a server, or takes a time that is not in proportion to
+     * its length.
      */
     @Test
     public void testHostileTexts() throws Exception
@@ -524,55 +542,210 @@ public class LuceneTextAnalyzerTest
         for (String unit : List.of("ab", "a", "\u03a3", "\ud83e\udd8a", "a\u200d", "Z-", "<?", "1,", "' ", "\u4e2d",
                                    "xY1", "\ud800", "\udc00a", "\u0130", "\u0e2a\u0e27"))
             texts.add(Strings.repeat(unit, 32_000 / unit.length()));
-        List<String> failures = Collections.synchronizedList(new ArrayList<>());
-        Map<String, TextAnalyzer> analyzers = new LinkedHashMap<>();
-        for (String chain : chains())
-            analyzers.put(chain, LuceneTextAnalyzer.forIndex(chain));
-        AtomicInteger ended = new AtomicInteger();
-        Thread thread = new Thread(null, () -> {
-            for (Map.Entry<String, TextAnalyzer> entry : analyzers.entrySet())
+        ServerThread.run(() -> {
+            for (String chain : chains())
             {
-                String chain = entry.getKey();
-                TextAnalyzer analyzer = entry.getValue();
+                TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(chain);
                 for (String text : texts)
                 {
-                    long start = System.nanoTime();
-                    long[] characters = new long[1];
-                    try
-                    {
-                        analyzer.analyze(text, new TextAnalyzer.Visitor()
-                        {
-                            @Override
-                            public boolean token(Bytes term, int positionIncrement, int positionLength)
-                            {
-                                return true;
-                            }
-
-                            @Override
-                            public boolean progress(int more)
-                            {
-                                characters[0] += more;
-                                return true;
-                            }
-                        });
-                    }
-                    catch (Throwable t)
-                    {
-                        failures.add(chain + " on " + text.substring(0, 2) + ": " + t.getCause());
-                    }
+                    long[] cost = cost(analyzer, text);
                     // some hundred nanoseconds for each character is what the slowest take
-                    long nanos = System.nanoTime() - start;
-                    if (nanos > 2_000_000_000L + 2_000 * characters[0])
-                        failures.add(chain + " on " + text.substring(0, 2) + ": " + nanos / 1_000_000 + " ms for " +
-                                     characters[0] + " characters");
-                    ended.incrementAndGet();
+                    assertThat(cost[0]).as("%s on %s", chain, text.substring(0, 2))
+                                       .isLessThan(2_000_000_000L + 2_000 * cost[1]);
                 }
             }
-        }, "small stack", 256 << 10);
-        thread.start();
-        thread.join();
-        assertThat(failures).isEmpty();
-        assertThat(ended).hasValue(analyzers.size() * texts.size());
+        });
+    }
+
+    /** @return the nanoseconds of the processor that an analysis takes, and the characters that it counts */
+    private static long[] cost(TextAnalyzer analyzer, String text)
+    {
+        long[] cost = new long[2];
+        long start = THREADS.getCurrentThreadCpuTime();
+        analyzer.analyze(text, new TextAnalyzer.Visitor()
+        {
+            @Override
+            public boolean token(Bytes term, int positionIncrement, int positionLength)
+            {
+                return true;
+            }
+
+            @Override
+            public boolean progress(int characters)
+            {
+                cost[1] += characters;
+                return true;
+            }
+        });
+        cost[0] = THREADS.getCurrentThreadCpuTime() - start;
+        return cost;
+    }
+
+    /** A run of letters with an end that a stemmer looks for. */
+    private static List<String> words(int length, List<String> units, List<String> ends)
+    {
+        List<String> words = new ArrayList<>();
+        for (String unit : units)
+        {
+            for (String end : ends)
+                words.add(Strings.repeat(unit, length).substring(0, length - end.length()) + end);
+        }
+        return words;
+    }
+
+    /**
+     * A character of a word of 8,000 takes no longer than one of a word of 1,000: no part goes through a word again for
+     * each of its characters.
+     */
+    @Test
+    public void testTimeOfLongWords() throws Exception
+    {
+        List<String> units = List.of("a", "e", "i", "l", "s", "y", "ya", "es", "A1", "a-", "\u00e4", "\u0438", "\u0627",
+                                     "\u0915", "\u4e2d");
+        List<String> ends = List.of("", "e", "ing", "ational", "ement", "s", "ies", "mente", "\u0438\u0439");
+        List<String> longWords = words(8_000, units, ends);
+        List<String> words = words(1_000, units, ends);
+        List<String> chains = new ArrayList<>();
+        for (String name : AnalyzerParts.filters())
+        {
+            for (String args : FILTER_ARGS.getOrDefault(name, List.of("")))
+                chains.add(filter("{'name':'keyword'}", name, args));
+        }
+        for (String language : SNOWBALL)
+            chains.add(filter("{'name':'keyword'}", "snowballPorter", "'language':'" + language + '\''));
+        ServerThread.run(() -> {
+            for (String chain : chains)
+            {
+                TextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(chain);
+                for (int i = 0; i < words.size(); i++)
+                {
+                    double longest = Double.MAX_VALUE;
+                    double shorter = 0;
+                    // another process can disturb some of the measurements; most need only one
+                    for (int tries = 0; tries < 20 && longest > Math.max(1_000, 4 * shorter); tries++)
+                    {
+                        longest = Math.min(longest, nanosForACharacter(analyzer, longWords.get(i)));
+                        shorter = nanosForACharacter(analyzer, words.get(i));
+                    }
+                    assertThat(longest).as("%s on %s", chain, longWords.get(i).substring(7_990))
+                                       .isLessThanOrEqualTo(Math.max(1_000, 4 * shorter));
+                }
+            }
+        });
+    }
+
+    private static double nanosForACharacter(TextAnalyzer analyzer, String text)
+    {
+        long[] cost = cost(analyzer, text);
+        return (double) cost[0] / cost[1];
+    }
+
+    /** With what a new index can have when no setting is changed. */
+    @Test
+    public void testLongWordsWithTheDefaultNames() throws Exception
+    {
+        JsonIndexOptions settings = new JsonIndexOptions();
+        Set<String> analyzers = new TreeSet<>(AnalyzerKind.names(settings.allowed_analyzers));
+        List<String> filters = new ArrayList<>(AnalyzerKind.names(settings.allowed_token_filters));
+        assertThat(analyzers).contains("english");
+        assertThat(filters).contains("porterstem");
+        List<String> lists = new ArrayList<>();
+        lists.add("");
+        for (String filter : filters)
+            lists.add("{'name':'" + filter + "'}");
+        for (List<String> order : Collections2.orderedPermutations(filters))
+            lists.add("{'name':'" + String.join("'},{'name':'", order) + "'}");
+        for (String name : AnalyzerKind.names(settings.allowed_tokenizers))
+        {
+            for (String list : lists)
+            {
+                analyzers.add(chain("'tokenizer':{'name':'" + name + "'},'filters':[" + list + ']'));
+                if (name.equals("whitespace"))
+                    analyzers.add(chain("'tokenizer':{'name':'whitespace','args':{'maxTokenLen':'8192'}}," +
+                                        "'filters':[" + list + ']'));
+            }
+        }
+        List<String> units = new ArrayList<>();
+        for (char letter = 'a'; letter <= 'z'; letter++)
+            units.add(String.valueOf(letter));
+        units.addAll(List.of("ya", "ay", "yb", "Y", "\u00e4", "\u0130", "\u4e2d", "\ud83e\udd8a", "y\u200d", "-",
+                             "y1"));
+        List<String> words = new ArrayList<>();
+        for (int length : new int[]{ 255, 256, 8_001, 8_192 })
+            words.addAll(words(length, units, List.of("", "e", "ing", "ational")));
+        ServerThread.run(() -> {
+            for (String definition : analyzers)
+            {
+                TextAnalyzer forIndex = LuceneTextAnalyzer.forIndex(definition);
+                TextAnalyzer forQueries = LuceneTextAnalyzer.forQueries(definition);
+                for (String word : words)
+                    assertThat(tokens(forIndex, word)).as(definition).isEqualTo(tokens(forQueries, word));
+            }
+        });
+    }
+
+    /** A stemmer gets no word of more than 255 characters, and nothing else changes for the filters after it. */
+    @Test
+    public void testLongWordsAreNotStemmed()
+    {
+        String stem = Strings.repeat("a", 252);
+        String longest = stem + "ing";
+        String longer = 'a' + longest;
+        for (String name : List.of("porterStem", "snowballPorter"))
+        {
+            String chain = filter("{'name':'keyword'}", name, "");
+            for (TextAnalyzer analyzer : List.of(LuceneTextAnalyzer.forIndex(chain),
+                                                 LuceneTextAnalyzer.forQueries(chain)))
+            {
+                assertThat(tokens(analyzer, longest)).as(name).containsExactly(stem + "+1", "end+0");
+                assertThat(tokens(analyzer, longer)).as(name).containsExactly(longer + "+1", "end+0");
+            }
+        }
+        // truncate leaves the words that are marked, those of keywordMarker only
+        String chain = chain("'tokenizer':{'name':'whitespace','args':{'maxTokenLen':'8192'}},'filters':[" +
+                             "{'name':'keywordMarker','args':{'protected':'running'}},{'name':'porterStem'}," +
+                             "{'name':'truncate','args':{'prefixLength':'4'}}]");
+        assertThat(tokens(LuceneTextAnalyzer.forIndex(chain), "jumping running " + longer + " walking"))
+        .containsExactly("jump+1", "running+1", "aaaa+1", "walk+1", "end+0");
+    }
+
+    /** The filters that join tokens get them in the order of the text, whatever the parts before them give. */
+    @Test
+    public void testJoinedTokens() throws Exception
+    {
+        String delimiter = "{'name':'wordDelimiter','args':{'preserveOriginal':'1','catenateAll':'1'}}";
+        String graph = delimiter.replace("wordDelimiter", "wordDelimiterGraph") + ",{'name':'flattenGraph'}";
+        String common = "{'name':'commonGrams','args':{'words':'a\\\\,wi\\\\,fi\\\\,7'}}";
+        String[] tokenizers = { "whitespace", "keyword", "nGram", "standard" };
+        List<String> filters = List.of(delimiter, delimiter, graph, "{'name':'shingle'}", common,
+                                       "{'name':'cjkBigram','args':{'outputUnigrams':'true'}}",
+                                       "{'name':'keywordRepeat'}", "{'name':'lowercase'}",
+                                       "{'name':'nGram','args':{'minGramSize':'1','maxGramSize':'2'}}");
+        Random random = new Random(1);
+        int[] made = new int[1];
+        ServerThread.run(() -> {
+            while (made[0] < 2_000)
+            {
+                List<String> names = new ArrayList<>();
+                for (int j = 2 + random.nextInt(3); j > 0; j--)
+                    names.add(filters.get(random.nextInt(filters.size())));
+                String chain = chain("'tokenizer':{'name':'" + tokenizers[random.nextInt(tokenizers.length)] +
+                                     "'},'filters':[" + String.join(",", names) + ']');
+                TextAnalyzer analyzer;
+                try
+                {
+                    analyzer = LuceneTextAnalyzer.forIndex(chain);
+                }
+                catch (InvalidRequestException e)
+                {
+                    assertThat(e).hasMessageContaining("would hold too many tokens");
+                    continue;
+                }
+                made[0]++;
+                for (String text : List.of("a-a-", "wi-Fi7", "Wi-Fi7 a-b 7wi", "a \u4e2d\u6587-a7 b"))
+                    assertThat(tokens(analyzer, text)).as("%s on %s", chain, text).isNotEmpty();
+            }
+        });
     }
 
     /** What an analyzer takes beside the tokens that it gives. */
@@ -589,25 +762,32 @@ public class LuceneTextAnalyzerTest
                                      Strings.repeat("ab ", 5_000),
                                      Strings.repeat("wi-Fi7 ", 5_000));
         for (String chain : chains())
+            assertBuffers(chain, texts);
+        // most is what the filter puts between the words, not the text
+        String args = "'maxShingleSize':'4','tokenSeparator':'" + Strings.repeat("-", 8_000) + '\'';
+        assertBuffers(filter("{'name':'whitespace','args':{'maxTokenLen':'1'}}", "shingle", args),
+                      List.of("a b c d e f g h"));
+    }
+
+    private static void assertBuffers(String chain, List<String> texts)
+    {
+        LuceneTextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(chain);
+        tokens(analyzer, "a");
+        long before = ObjectSizes.measureDeep(analyzer.kept());
+        for (String text : texts)
         {
-            LuceneTextAnalyzer analyzer = LuceneTextAnalyzer.forIndex(chain);
-            tokens(analyzer, "a");
-            long before = ObjectSizes.measureDeep(analyzer.kept());
-            for (String text : texts)
-            {
-                int bytes = text.getBytes(StandardCharsets.UTF_8).length;
-                long bound = analyzer.bufferBytes(bytes);
-                int[] count = new int[1];
-                long[] most = new long[1];
-                analyze(analyzer, text, (term, increment, length) -> {
-                    // the first, the second, the fourth and so on
-                    if ((count[0] & ++count[0]) == 0)
-                        most[0] = Math.max(most[0], ObjectSizes.measureDeep(analyzer.kept()));
-                    return true;
-                });
-                assertThat(most[0] - before).as("%s on %d bytes of %s", chain, bytes, text.substring(0, 2))
-                                            .isLessThanOrEqualTo(bound + 1_000);
-            }
+            int bytes = text.getBytes(StandardCharsets.UTF_8).length;
+            long bound = analyzer.bufferBytes(bytes);
+            int[] count = new int[1];
+            long[] most = new long[1];
+            analyze(analyzer, text, (term, increment, length) -> {
+                // the first, the second, the fourth and so on
+                if ((count[0] & ++count[0]) == 0)
+                    most[0] = Math.max(most[0], ObjectSizes.measureDeep(analyzer.kept()));
+                return true;
+            });
+            assertThat(most[0] - before).as("%s on %d bytes of %s", chain, bytes, text.substring(0, 2))
+                                        .isLessThanOrEqualTo(bound + 1_000);
         }
     }
 
@@ -656,6 +836,9 @@ public class LuceneTextAnalyzerTest
         for (String text : List.of("nothing", "\"standard\"", "[]", "{\"analyzer\":\"standard\"}",
                                    "{\"tokenizer\":\"standard\"}"))
             assertRefused(text, "Neither the name of an analyzer nor a JSON object with a tokenizer");
+        // one of the two would be ignored
+        assertRefused(WHITESPACE + "} {\"tokenizer\":{\"name\":\"keyword\"}}", "Neither the name of an analyzer nor");
+        assertRefused(WHITESPACE + ",\"tokenizer\":{\"name\":\"keyword\"}}", "Duplicate field 'tokenizer'");
         assertRefused("", "Neither the name of an analyzer");
         for (String text : List.of("null", "{}", "{\"filters\":[]}"))
             assertRefused(text, "An analyzer needs a tokenizer, a filter or a charFilter");

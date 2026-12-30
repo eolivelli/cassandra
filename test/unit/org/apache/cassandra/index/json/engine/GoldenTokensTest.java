@@ -29,6 +29,7 @@ import java.util.Set;
 
 import org.junit.Test;
 
+import org.apache.cassandra.index.json.ServerThread;
 import org.apache.cassandra.index.sai.analyzer.filter.BuiltInAnalyzers;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -52,6 +53,7 @@ public class GoldenTokensTest
     "{'tokenizer':{'name':'whitespace'},'filters':[{'name':'lowercase'},{'name':'asciifolding'}]}",
     "{'tokenizer':{'name':'standard'},'filters':[{'name':'lowercase'},{'name':'stop'}]}",
     "{'filters':[{'name':'lowercase'},{'name':'trim'}]}",
+    "{'tokenizer':{'name':'whitespace','args':{'maxTokenLen':'8192'}},'filters':[{'name':'porterstem'}]}",
     "{'tokenizer':{'name':'ngram'}}",
     "{'tokenizer':{'name':'ngram','args':{'minGramSize':'2','maxGramSize':'3'}},'filters':[{'name':'lowercase'}]}",
     "{'tokenizer':{'name':'whitespace'},'filters':[{'name':'edgengram','args':{'minGramSize':'1','maxGramSize':'4'}}]}",
@@ -96,6 +98,8 @@ public class GoldenTokensTest
         texts.put("above the basic plane", "fox \ud83e\udd8a\ud83e\udd8a \ud801\udc00\ud801\udc01 dog");
         texts.put("a value twice", "fox, fox; fox");
         texts.put("thai", "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e0a\u0e32\u0e27\u0e42\u0e25\u0e01 \u0e51\u0e52");
+        // of 256 characters and of 255: a stemmer leaves the first
+        texts.put("long words", "a".repeat(253) + "ing " + "a".repeat(252) + "ing");
         // a capital letter and one without a case, of versions 11 to 17: the JVM says what is a letter, and its case
         texts.put(UNICODE, "\u1c90 \ua7c2 \ua7c7\u08be \ua7c0\ud801\udd70 \ud839\udcd0 \ud87a\udff0 " +
                            "\ua7cb\ud801\uddc0 \ua7ce\ud803\uded0");
@@ -107,13 +111,15 @@ public class GoldenTokensTest
     {
         Files.deleteIfExists(WRITTEN);
         List<String> lines = new ArrayList<>();
-        for (BuiltInAnalyzers analyzer : BuiltInAnalyzers.values())
-        {
-            if (analyzer != BuiltInAnalyzers.THAI)
-                add(lines, analyzer.name().toLowerCase(Locale.ROOT));
-        }
-        for (String chain : CHAINS)
-            add(lines, chain.replace('\'', '"'));
+        ServerThread.run(() -> {
+            for (BuiltInAnalyzers analyzer : BuiltInAnalyzers.values())
+            {
+                if (analyzer != BuiltInAnalyzers.THAI)
+                    add(lines, analyzer.name().toLowerCase(Locale.ROOT));
+            }
+            for (String chain : CHAINS)
+                add(lines, chain.replace('\'', '"'));
+        });
         // for a diff when they differ
         Files.createDirectories(WRITTEN.getParent());
         Files.write(WRITTEN, lines, StandardCharsets.UTF_8);

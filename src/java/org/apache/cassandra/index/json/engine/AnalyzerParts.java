@@ -22,6 +22,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import javax.annotation.Nullable;
 
 import org.apache.cassandra.exceptions.InvalidRequestException;
 
@@ -29,6 +30,11 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
  * The parts of Lucene from which an analyzer can be made. Each one gives tokens whose number and bytes the text and the
  * arguments bound, holds a bounded part of the text beside them, takes a time in proportion to the characters that it
  * is given, and reads no file. Every other part is refused, and every argument that would break one of these rules.
+ * <p>
+ * The time for a character does not grow with the length of its token either, which can be
+ * {@link TextAnalyzer#MAX_TOKEN_BYTES}: each filter goes through a token once, but for the grams, which count by the
+ * characters that they give, and the stemmers. Some of these look at a word again for each letter, or call themselves
+ * for it, so they do not get those of more than {@link #MAX_STEMMED_LENGTH}, see {@link #isStemmer}.
  * <p>
  * Refused among others: the parts with a regular expression, whose matcher can recurse for each character or try for
  * ever; {@code classic}, {@code htmlStrip} and the {@code simplePattern} tokenizers, which can read the rest of the
@@ -40,6 +46,8 @@ final class AnalyzerParts
 {
     /** Longer tokens would make {@code standard} slower for each character. */
     private static final int MAX_WORD_LENGTH = 255;
+    /** The characters of a word beyond which it stays as it is where a stemmer follows. */
+    static final int MAX_STEMMED_LENGTH = 255;
     private static final int MAX_GRAM_LENGTH = 256;
     private static final int MAX_SHINGLE_WORDS = 16;
 
@@ -71,36 +79,36 @@ final class AnalyzerParts
         CHAR_FILTERS.add("cjkWidth", AnalyzerParts::oneForOne);
         CHAR_FILTERS.add("persian", AnalyzerParts::oneForOne);
 
-        for (String name : new String[]{ "apostrophe", "arabicNormalization", "arabicStem", "bengaliNormalization",
-                                         "bengaliStem", "bulgarianStem", "cjkWidth", "czechStem", "decimalDigit",
-                                         "englishMinimalStem", "englishPossessive", "finnishLightStem",
-                                         "frenchLightStem", "frenchMinimalStem", "galicianMinimalStem", "galicianStem",
-                                         "germanLightStem", "germanMinimalStem", "germanNormalization",
-                                         "greekLowercase", "greekStem", "hindiNormalization", "hindiStem",
-                                         "hungarianLightStem", "indicNormalization", "irishLowercase",
-                                         "italianLightStem", "kStem", "latvianStem", "lowercase",
-                                         "norwegianNormalization", "persianNormalization", "persianStem", "porterStem",
-                                         "portugueseLightStem", "portugueseMinimalStem", "portugueseStem",
-                                         "reverseString", "russianLightStem", "scandinavianFolding",
-                                         "scandinavianNormalization", "soraniNormalization", "soraniStem",
-                                         "spanishLightStem", "spanishMinimalStem", "spanishPluralStem",
-                                         "swedishLightStem", "swedishMinimalStem", "teluguNormalization", "teluguStem",
-                                         "trim", "turkishLowercase", "uppercase" })
+        for (String name : new String[]{ "apostrophe", "arabicNormalization", "bengaliNormalization", "cjkWidth",
+                                         "decimalDigit", "englishPossessive", "germanNormalization", "greekLowercase",
+                                         "hindiNormalization", "indicNormalization", "irishLowercase", "lowercase",
+                                         "norwegianNormalization", "persianNormalization", "reverseString",
+                                         "scandinavianFolding", "scandinavianNormalization", "soraniNormalization",
+                                         "teluguNormalization", "trim", "turkishLowercase", "uppercase" })
             FILTERS.add(name, AnalyzerParts::oneForOne);
+        for (String name : new String[]{ "arabicStem", "bengaliStem", "bulgarianStem", "czechStem",
+                                         "englishMinimalStem", "finnishLightStem", "frenchLightStem",
+                                         "frenchMinimalStem", "galicianMinimalStem", "galicianStem", "germanLightStem",
+                                         "germanMinimalStem", "greekStem", "hindiStem", "hungarianLightStem",
+                                         "italianLightStem", "kStem", "latvianStem", "persianStem", "porterStem",
+                                         "portugueseLightStem", "portugueseMinimalStem", "portugueseStem",
+                                         "russianLightStem", "soraniStem", "spanishLightStem", "spanishMinimalStem",
+                                         "spanishPluralStem", "swedishLightStem", "swedishMinimalStem", "teluguStem" })
+            FILTERS.addStemmer(name);
         FILTERS.add("capitalization", AnalyzerParts::oneForOne, "onlyFirstWord", "keep", "keepIgnoreCase", "okPrefix",
                     "forceFirstLetter", "minWordLength", "maxWordCount", "maxTokenLength");
         FILTERS.add("elision", AnalyzerParts::oneForOne, "articles", "ignoreCase");
-        FILTERS.add("indonesianStem", AnalyzerParts::oneForOne, "stemDerivational");
+        FILTERS.addStemmer("indonesianStem", "stemDerivational");
         FILTERS.add("keepWord", AnalyzerParts::oneForOne, "words", "ignoreCase");
         // the argument pattern is a regular expression
         FILTERS.add("keywordMarker", AnalyzerParts::oneForOne, "protected", "ignoreCase");
         FILTERS.add("length", AnalyzerParts::oneForOne, "min", "max");
         FILTERS.add("limitTokenCount", AnalyzerParts::oneForOne, "maxTokenCount", "consumeAllTokens");
         FILTERS.add("limitTokenPosition", AnalyzerParts::oneForOne, "maxTokenPosition", "consumeAllTokens");
-        FILTERS.add("norwegianLightStem", AnalyzerParts::oneForOne, "variant");
-        FILTERS.add("norwegianMinimalStem", AnalyzerParts::oneForOne, "variant");
+        FILTERS.addStemmer("norwegianLightStem", "variant");
+        FILTERS.addStemmer("norwegianMinimalStem", "variant");
         FILTERS.add("serbianNormalization", AnalyzerParts::oneForOne, "haircut");
-        FILTERS.add("snowballPorter", AnalyzerParts::oneForOne, "language", "protected");
+        FILTERS.addStemmer("snowballPorter", "language", "protected");
         FILTERS.add("stop", AnalyzerParts::oneForOne, "words", "format", "ignoreCase");
         FILTERS.add("truncate", AnalyzerParts::oneForOne, "prefixLength");
 
@@ -139,19 +147,28 @@ final class AnalyzerParts
      */
     static Map<String, String> tokenizer(String name, Map<String, String> args, Chain chain)
     {
-        return TOKENIZERS.addTo(chain, name, args);
+        return TOKENIZERS.addTo(AnalyzerKind.TOKENIZER, chain, name, args);
     }
 
     static Map<String, String> filter(String name, Map<String, String> args, Chain chain)
     {
         // what most of them keep of one token
         chain.hold(COPIES);
-        return FILTERS.addTo(chain, name, args);
+        return FILTERS.addTo(AnalyzerKind.TOKEN_FILTER, chain, name, args);
     }
 
     static Map<String, String> charFilter(String name, Map<String, String> args, Chain chain)
     {
-        return CHAR_FILTERS.addTo(chain, name, args);
+        return CHAR_FILTERS.addTo(AnalyzerKind.CHAR_FILTER, chain, name, args);
+    }
+
+    /**
+     * @param filter one that {@link #filter} accepts
+     * @return whether it stems, and leaves a word as it is that is marked as a keyword
+     */
+    static boolean isStemmer(String filter)
+    {
+        return FILTERS.part(filter).isStemmer;
     }
 
     /** @return the names of the filters, for the tests to have all of them */
@@ -321,11 +338,13 @@ final class AnalyzerParts
     private static final class Part
     {
         private final Rule rule;
+        private final boolean isStemmer;
         private final Set<String> args;
 
-        private Part(Rule rule, String... args)
+        private Part(Rule rule, boolean isStemmer, String... args)
         {
             this.rule = rule;
+            this.isStemmer = isStemmer;
             this.args = Set.of(args);
         }
     }
@@ -344,8 +363,24 @@ final class AnalyzerParts
 
         private void add(String name, Rule rule, String... args)
         {
+            add(name, new Part(rule, false, args));
+        }
+
+        private void addStemmer(String name, String... args)
+        {
+            add(name, new Part(AnalyzerParts::oneForOne, true, args));
+        }
+
+        private void add(String name, Part part)
+        {
             names.add(name);
-            parts.put(name.toLowerCase(Locale.ROOT), new Part(rule, args));
+            parts.put(name.toLowerCase(Locale.ROOT), part);
+        }
+
+        @Nullable
+        private Part part(String name)
+        {
+            return parts.get(name.toLowerCase(Locale.ROOT));
         }
 
         private Set<String> names()
@@ -353,12 +388,13 @@ final class AnalyzerParts
             return names;
         }
 
-        private Map<String, String> addTo(Chain chain, String name, Map<String, String> args)
+        private Map<String, String> addTo(AnalyzerKind setting, Chain chain, String name, Map<String, String> args)
         {
-            Part part = parts.get(name.toLowerCase(Locale.ROOT));
+            Part part = part(name);
             if (part == null)
                 throw new InvalidRequestException("The " + kind + " '" + name + "' is not one that a JSON index " +
-                                                  "supports: " + names);
+                                                  "supports: " + names + "; a new index can use those that " +
+                                                  "json_index." + setting.setting() + " of the coordinator has");
             Set<String> others = new HashSet<>(args.keySet());
             others.removeAll(part.args);
             if (!others.isEmpty())

@@ -21,7 +21,9 @@ import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -29,7 +31,10 @@ import java.util.Set;
 import java.util.TreeSet;
 import javax.annotation.Nullable;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.exceptions.InvalidRequestException;
@@ -42,6 +47,7 @@ import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.AnalyzerWrapper;
 import org.apache.lucene.analysis.CharFilterFactory;
 import org.apache.lucene.analysis.FilteringTokenFilter;
+import org.apache.lucene.analysis.TokenFilter;
 import org.apache.lucene.analysis.TokenFilterFactory;
 import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.Tokenizer;
@@ -51,6 +57,8 @@ import org.apache.lucene.analysis.core.KeywordTokenizerFactory;
 import org.apache.lucene.analysis.miscellaneous.WordDelimiterFilterFactory;
 import org.apache.lucene.analysis.miscellaneous.WordDelimiterGraphFilterFactory;
 import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
+import org.apache.lucene.analysis.tokenattributes.KeywordAttribute;
+import org.apache.lucene.analysis.tokenattributes.OffsetAttribute;
 import org.apache.lucene.analysis.tokenattributes.PositionIncrementAttribute;
 import org.apache.lucene.analysis.tokenattributes.PositionLengthAttribute;
 import org.apache.lucene.util.BytesRefBuilder;
@@ -73,6 +81,12 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
     /** The behaviour of the parts, whatever version of Lucene runs them. */
     private static final String LUCENE_VERSION = Version.LUCENE_9_8_0.toString();
 
+    /** Accepts no text after the definition and no member twice. */
+    private static final ObjectReader DEFINITIONS =
+        JSON_OBJECT_MAPPER.readerFor(LuceneCustomAnalyzerConfig.class)
+                          .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                          .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+
     /** Both kinds of filters together. */
     private static final int MAX_FILTERS = 16;
     private static final int CHARACTERS_BETWEEN_CHECKS = 4_096;
@@ -91,6 +105,8 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
     @Nullable
     private final TokenizerFactory tokenizer;
     private final List<TokenFilterFactory> filters = new ArrayList<>();
+    /** Those of {@link #filters} that stem. */
+    private final Set<TokenFilterFactory> stemmers = Collections.newSetFromMap(new IdentityHashMap<>());
     private final AnalyzerParts.Chain bounds = new AnalyzerParts.Chain();
     private final boolean givesGraphs;
     private final long expansion;
@@ -129,6 +145,8 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
             Map<String, String> args = AnalyzerParts.filter(name, part.getArgs(), bounds);
             TokenFilterFactory filter = make(name, args, TokenFilterFactory::forName);
             filters.add(filter);
+            if (AnalyzerParts.isStemmer(name))
+                stemmers.add(filter);
             hasGraphFilter |= filter instanceof WordDelimiterGraphFilterFactory;
         }
         givesGraphs = hasGraphFilter;
@@ -282,7 +300,7 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         LuceneCustomAnalyzerConfig config;
         try
         {
-            config = JSON_OBJECT_MAPPER.readValue(definition, LuceneCustomAnalyzerConfig.class);
+            config = DEFINITIONS.readValue(definition);
         }
         catch (JsonProcessingException e)
         {
@@ -319,8 +337,9 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         try
         {
             T part = maker.make(name, args);
+            // the text of an argument where a part expects the name of a file
             if (part instanceof ResourceLoaderAware)
-                ((ResourceLoaderAware) part).inform(new Resources());
+                ((ResourceLoaderAware) part).inform(new ArgsStringLoader());
             return part;
         }
         catch (IOException | RuntimeException e)
@@ -329,22 +348,6 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
             Throwable cause = e.getCause() == null ? e : e.getCause();
             throw new InvalidRequestException("The arguments of '" + name + "' are not valid: " + cause.getMessage(),
                                               e);
-        }
-    }
-
-    /**
-     * Gives an argument itself where a part expects the name of a file, and no class but the stemmers.
-     */
-    private static final class Resources extends ArgsStringLoader
-    {
-        private static final String STEMMERS = "org.tartarus.snowball.ext.";
-
-        @Override
-        public <T> Class<? extends T> findClass(String name, Class<T> expectedType)
-        {
-            if (!name.startsWith(STEMMERS) || name.indexOf('.', STEMMERS.length()) >= 0)
-                throw new IllegalArgumentException("Not the class of a stemmer: " + name);
-            return super.findClass(name, expectedType);
         }
     }
 
@@ -489,14 +492,21 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
             Tokenizer first = tokenizer.create();
             TokenStream stream = new MeteredTokens(first, meter);
             for (TokenFilterFactory filter : filters)
-                stream = new MeteredTokens(filter.create(stream), meter);
+                stream = new MeteredTokens(stemmers.contains(filter) ? stemmer(filter, stream) : filter.create(stream),
+                                           meter);
             return new TokenStreamComponents(first, stream);
+        }
+
+        private TokenStream stemmer(TokenFilterFactory filter, TokenStream words)
+        {
+            LongWords longWords = new LongWords(words);
+            return new StemmedWords(filter.create(longWords), longWords);
         }
     }
 
     /**
      * Its parts are not known. They give a token for each one of the tokenizer or a few, so the text that is read is
-     * enough to count.
+     * enough to count. Those with a stemmer have a tokenizer that ends a word after 255 characters.
      */
     private static final class BuiltIn extends AnalyzerWrapper
     {
@@ -591,12 +601,15 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
     }
 
     /**
-     * The tokens of a part, without those that are too long.
+     * The tokens of a part, without those that are too long. A filter that joins tokens fails on one that begins before
+     * the token in front of it, as {@code wordDelimiter} can give: it gets the place of that one.
      */
     private static final class MeteredTokens extends FilteringTokenFilter
     {
         private final Meter meter;
         private final CharTermAttribute term = addAttribute(CharTermAttribute.class);
+        private final OffsetAttribute offsets = addAttribute(OffsetAttribute.class);
+        private int lastStart;
 
         private MeteredTokens(TokenStream tokens, Meter meter)
         {
@@ -608,7 +621,70 @@ public final class LuceneTextAnalyzer implements TextAnalyzer
         protected boolean accept()
         {
             meter.count(1 + term.length());
+            if (offsets.startOffset() < lastStart)
+                offsets.setOffset(lastStart, Math.max(lastStart, offsets.endOffset()));
+            lastStart = offsets.startOffset();
             return term.length() <= MAX_TOKEN_BYTES;
+        }
+
+        @Override
+        public void reset() throws IOException
+        {
+            super.reset();
+            lastStart = 0;
+        }
+    }
+
+    /**
+     * Marks the words that are too long for a stemmer as keywords, which it leaves as they are.
+     */
+    private static final class LongWords extends TokenFilter
+    {
+        private final CharTermAttribute term = addAttribute(CharTermAttribute.class);
+        private final KeywordAttribute keyword = addAttribute(KeywordAttribute.class);
+        /** Whether this marked the last one. */
+        private boolean isMarked;
+
+        private LongWords(TokenStream words)
+        {
+            super(words);
+        }
+
+        @Override
+        public boolean incrementToken() throws IOException
+        {
+            if (!input.incrementToken())
+                return false;
+            isMarked = term.length() > AnalyzerParts.MAX_STEMMED_LENGTH && !keyword.isKeyword();
+            if (isMarked)
+                keyword.setKeyword(true);
+            return true;
+        }
+    }
+
+    /**
+     * The words of a stemmer, which gives one for each that it takes, without the marks of {@link LongWords}: other
+     * filters look at them too.
+     */
+    private static final class StemmedWords extends TokenFilter
+    {
+        private final LongWords longWords;
+        private final KeywordAttribute keyword = addAttribute(KeywordAttribute.class);
+
+        private StemmedWords(TokenStream stemmer, LongWords longWords)
+        {
+            super(stemmer);
+            this.longWords = longWords;
+        }
+
+        @Override
+        public boolean incrementToken() throws IOException
+        {
+            if (!input.incrementToken())
+                return false;
+            if (longWords.isMarked)
+                keyword.setKeyword(false);
+            return true;
         }
     }
 
