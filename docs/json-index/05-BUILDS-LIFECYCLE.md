@@ -198,8 +198,11 @@ The sstables that a stream or an import adds are scanned the same way, each unde
 the table; when the references pass `build_threads` × `build_window_bytes` they are given back and the whole table is
 scanned, which does not see a deletion that a compaction purged meanwhile: the document it deleted stays in the shard,
 and the read of the base row leaves it out of the answers. One build of a table runs at a time: the sstables that come
-during it wait for its slowest shard, and what they refuse stays refused, also in the shards that have ended. There are
-no windows and no resume where it ended. A new sort path is built by a second scan of this kind, with its own threads
+during it wait for its slowest shard, and what they refuse stays refused, also in the shards that have ended. A shard
+under pressure that takes nothing for 30 seconds is left to a later build then, which goes on where that one ended,
+unless its whole slice is built. An sstable that left the table before its scan ends has the rows of its keys read from
+the table instead ([section 6.5](04-WRITE-PATH.md)). There are no windows, and a build that fails or that the stop of the
+node ends starts again from the first row. A new sort path is built by a second scan of this kind, with its own threads
 (section 9.4). It records nothing, as only the builds of the document index change the pending set, and waits for no
 commit.
 
@@ -216,10 +219,10 @@ has nothing to read: its range build is recorded at once.
 the queries, ends those that run, empties the shards and builds the whole table: the range build then also ends the
 checked entries of before. A truncate empties the shards too. The same rebuild is needed after a change of the table
 went on without its record (an error, not a slow journal): the pending set may then lack what the shards lack, so the
-index answers no query until it, or until a restart, which does the same. It is needed too after the shards have dropped
-writes ([section 6.5](04-WRITE-PATH.md)), which makes the index fail; a restart then builds only the sstables of the
-gaps, and meanwhile refuses only the token slices of the shards that have one. A stream or an import whose hook failed is
-recorded once the table has its sstables, and needs none.
+index answers no query until it, or until a restart, which does the same. The writes that the shards have dropped need
+none of this: the node builds them by itself, and refuses only the token slices of those shards ([section
+6.5](04-WRITE-PATH.md), *Builds of the gaps*), also after a restart. A stream or an import whose hook failed is recorded
+once the table has its sstables, and needs none.
 
 - **Cost.** A scan selects the sstables that meet the slice of its shard and references them until it ends, so those
   compacted meanwhile stay on disk. It takes the bytes it reads from the limit of the compactions
@@ -281,7 +284,7 @@ recorded once the table has its sstables, and needs none.
 | `sstableloader`, import | by size in each range: incomplete up to `large_import_percent`, not indexed above |
 | repair | by size in each range: incomplete up to `large_repair_percent`, not indexed above |
 | an sstable that the start finds and the journal does not know | by range, not indexed, whatever its size: its rows can be acknowledged writes |
-| a gap, or a flush that did not wait for a shard | after a restart: by range, the slice of the shard. Before it: by node once the shard has dropped a write, else nothing is missing. The target is by range from the first write dropped |
+| a gap, or a flush that did not wait for a shard | by range, the slice of the shard: from the first write dropped or, for a flush that did not wait, after a restart only, as nothing is missing before |
 | restart | as before the stop, but for the gaps above; by node when an sstable was compacted before its build |
 
 - **What the reads take from the journal.** The tokens not indexed and incomplete are computed again at each change of

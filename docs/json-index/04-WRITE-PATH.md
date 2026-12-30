@@ -88,11 +88,12 @@ version of the entry and the version the document stores in `_ver`. Applied in t
    - an entry that is itself such a deletion, or such an expired value, would replace a document that is not one: the
      sstable read by a build may already be compacted away, with the deletion purged.
 
-   In the first case a placeholder takes the place of the deletion at once, which would hide the row if the refresh
-   entry were lost. When the row that the refresh entry reads is still such a deletion, a placeholder is stored, not the
-   deletion: a compaction that started before older rows came, from a stream or an import, does not see them; it purges
-   the deletion after that read, and the older rows are back without a write. With a very short `gc_grace_seconds` the
-   deletions read this way leave placeholders, which every query checks against the row.
+   In both cases a placeholder takes the place of the stored document at once. The stored deletion would hide the row,
+   and the stored value would be counted, if the refresh entry were dropped. When the row that the refresh entry reads
+   is still such a deletion, a placeholder is stored, not the deletion: a compaction that started before older rows
+   came, from a stream or an import, does not see them; it purges the deletion after that read, and the older rows are
+   back without a write. With a very short `gc_grace_seconds` the deletions read this way leave placeholders, which
+   every query checks against the row.
 
 Rules 2 to 6 end with the same document whatever the order of arrival. Rule 1 does not: it can leave a stale live
 document, which the matcher rejects, but aggregations can differ between replicas because of it.
@@ -257,14 +258,14 @@ seconds by default. It follows the setting. It is time that has really passed si
 monotonic clock, looked at when the next one is queued. A **pause of the whole process**, such as a very long garbage
 collection or a frozen machine, does not count: the time between two ticks of the pool, one a second, counts for 2
 seconds at the most. Over the ceiling, the new write is dropped with a gap; `EntriesDroppedOverCeiling` counts these,
-and the reason of the failed index gives their number.
+and the reason in `json_index_status` gives their number.
 
 - **One ceiling for all of them**: client writes, whichever node or datacenter coordinates them, Paxos commits, hints,
   the batchlog, read repair and refresh entries. A gap drops every write of its memtable, so a lower ceiling for some,
   such as hints, would lose the others too.
 - **Why not the estimate**: it is what admission, the flushes and the builds go by, but it can be wrong, and a gap makes
-  the index fail. When the estimate alone is high nothing is dropped: what is queued is late, not lost, and with several
-  replicas the writes go on although one of them is slow.
+  the node refuse the queries of a slice until its rows are built. When the estimate alone is high nothing is dropped:
+  what is queued is late, not lost, and with several replicas the writes go on although one of them is slow.
 - **Why there is one**: beyond it no flush could wait for the shard, and a slow replica would answer queries from an
   index that is minutes old.
 - **What bounds the queue below it**: `queue_space` for the memory. The replay of the commit log does not get longer: a
@@ -327,18 +328,19 @@ never creates a hint.
   | Field | Type |
   | :--- | :--- |
   | version of the layout, 1 | 1 byte |
-  | number of items, one per shard above the mark | unsigned vint |
+  | number of items, one per shard above the mark or that does not serve its slice | unsigned vint |
   | item: its length, the bytes that follow up to the next item | unsigned vint |
   | item: table id | 16 bytes |
   | item: token slice, start (exclusive) and end (inclusive), each as its length and its bytes in the token factory of the table's partitioner | 2 × (unsigned vint + 8 bytes for Murmur3) |
   | item: pressure in percent | unsigned vint |
   | item: whether to refuse the writes for this replica alone (below) | 1 byte, 0 or 1 |
+  | item: whether the index serves the reads of the slice (below) | 1 byte, 0 or 1 |
 
   The first byte is the version of the layout: a reader ignores the whole value when it does not know the version, and
   a writer changes it only for a change that older readers cannot skip. Each item starts with its length. A reader
   ignores the bytes of an item after the fields it knows, an item of a table it does not have, and the bytes of the
   value after the last item. A value takes at most 2 KiB: beyond, the items of the lowest pressures are dropped and
-  counted.
+  counted, those of slices that are not served after all the others.
 
   A coordinator keeps the last value per replica, table and slice for
   `admission_pressure_ttl` (default 1 s), also from an answer that comes after the write has ended. A refused write
@@ -348,16 +350,22 @@ never creates a hint.
   report like the others. A replica without a report in the last `admission_pressure_ttl`, a joining node and the
   replicas of other datacenters do not count. A coordinator whose datacenter has no replica of the table refuses
   nothing.
-  - **A replica whose index has failed** (`BUILD_FAILED`), **or that is down**, as the failure detector of the
-    coordinator sees it at the write, serves no query, so the others must be kept from failing too: it counts as
+  - **A replica whose index has failed** (`BUILD_FAILED`), **that is down**, as the failure detector of the coordinator
+    sees it at the write, **or that does not serve the slice of the key**, as its shard dropped writes that are not
+    built yet (section 6.5), answers no query of the key, so the others must be kept from failing too: it counts as
     overloaded, but only once another replica is over the mark. Alone it never closes admission, or the writes would be
-    refused until its index is rebuilt or the node is back. What it reported before counts for nothing.
-  - **An index that is being built** does not count for that. Its replica counts by its pressure, as any other: what it
-    drops makes the build fail. The same holds for one whose reads an operator has disabled (`disable_reads`, section
-    8.2), which reports the same: it takes every write and serves again later, so the switch changes no admission.
+    refused until its rows are built or the node is back. What one that failed or is down reported before counts for
+    nothing. A replica tells that it does not serve a slice with each answer to a write of the slice, whatever its
+    pressure; for its other slices it counts by its pressure.
+  - **A replica that does not serve the slice and is over the mark** counts by its pressure, as one that serves it: it
+    builds the rows only once its pressure falls (section 6.5), so the writes are refused no longer than that lasts, and
+    accepting them would make it drop more.
+  - **An index that is being built** otherwise does not count for that. Its replica counts by its pressure, as any
+    other. The same holds for one whose reads an operator has disabled (`disable_reads`, section 8.2), which reports the
+    same: it takes every write and serves again later, so the switch changes no admission.
   - With RF 3, and the replicas in the order that suits:
 
-    | Failed or down | Over the mark | Under it | Writes |
+    | Failed, down, or not serving the slice and under the mark | Over the mark, serving the slice or not | Under it | Writes |
     | :--- | :--- | :--- | :--- |
     | 0 | 1 | 2 | accepted |
     | 0 | 2 | 1 | refused |
@@ -366,26 +374,28 @@ never creates a hint.
     | 2 | 0 | 1 | accepted |
     | 2 | 1 | 0 | refused |
 
-    With RF 1 a write is refused by the pressure of the only replica, and never once its index has failed. With RF 2 one
-    replica over the mark is not more than half, so the writes go on; one failed or down and the other over it refuse.
-    So while a node is stopped, for a rolling restart too, the writes are refused as soon as one replica more is over
-    the mark.
+    So two replicas that do not serve the slice and are over the mark refuse the writes until one is under it. With RF 1
+    a write is refused by the pressure of the only replica, also while it does not serve the slice, and never once its
+    index has failed. With RF 2 one replica over the mark is not more than half, so the writes go on; one failed or
+    down and the other over it refuse. So while a node is stopped, for a rolling restart too, the writes are refused as
+    soon as one replica more is over the mark.
 - **One replica with little room left**. A replica whose table holds 80% of what it can hold in `queue_space` asks for
-  the refusal of its writes, whatever the other replicas are: a write that finds no room is dropped, and its index
-  fails. It asks until the table is back under `admission_high_mark`, and **for 30 seconds at most**; after that the
-  replica counts by its pressure as above, and it asks again only once the table has been under the mark. So a replica
-  that stays full does not hold up the writes, and falls behind alone as below, but one that empties its queue each time
-  slows the writes down to about its own speed. A coordinator does not listen to a replica that is down or whose index
-  has failed. The answers carry the request for the token slices written, and the space is one for all the shards of the
-  table on the node, so all its slices ask in the end. The two numbers are constants, in `SpaceAdmission`; with a mark
-  over 80% the mark is the limit. `AdmissionClosedForSpace` is the time that it lasted.
+  the refusal of its writes, whatever the other replicas are: a write that finds no room is dropped, and its slice is
+  refused until it is built. It asks until the table is back under `admission_high_mark`, and **for 30 seconds at
+  most**; after that the replica counts by its pressure as above, and it asks again only once the table has been under
+  the mark. So a replica that stays full does not hold up the writes, and falls behind alone as below, but one that
+  empties its queue each time slows the writes down to about its own speed. A coordinator does not listen to a replica
+  that is down or whose index has failed. The answers carry the request for the token slices written, and the space is
+  one for all the shards of the table on the node, so all its slices ask in the end. The two numbers are constants, in
+  `SpaceAdmission`; with a mark over 80% the mark is the limit. `AdmissionClosedForSpace` is the time that it lasted.
 - **A minority falls behind alone.** One slow replica of three, or an overloaded remote datacenter, does not close
-  admission. **What it costs**: the slow replica queues up to its ceiling, then drops writes, and its index fails: it
-  refuses its queries until `nodetool rebuild_index` has built its whole table again, which is to be run once it is no
-  longer slow. Meanwhile the two others answer at `LOCAL_QUORUM`, index queries fail at `ALL`, and **no other replica
-  may fail or stop**: with two gone, index queries fail at `LOCAL_QUORUM` too. From then on the writes are refused as
-  soon as one of the two is over the mark. Its base table stays complete, and nothing is hinted. **With RF 2 one slow
-  replica is enough**: once its index has failed, index queries fail at `LOCAL_QUORUM`, which needs both.
+  admission. **What it costs**: the slow replica queues up to its ceiling, then drops writes, and refuses the queries of
+  the slices of the shards that did, until it has built their rows again: it does that by itself once it is no longer
+  slow (section 6.5). Meanwhile the two others answer at `LOCAL_QUORUM`, index queries fail at `ALL`, and **no other
+  replica may fail or stop**: with two gone, index queries fail at `LOCAL_QUORUM` too. From then on the writes are
+  refused as soon as one of the two is over the mark. Its base table stays complete, and nothing is hinted. **With RF 2
+  one slow replica is enough**: once it refuses a slice, the index queries that need it fail at `LOCAL_QUORUM`, which
+  needs both.
 - **Measured under a load that saturates the nodes**, with RF 3, on three nodes of 4 CPUs and a heap of 3 GB each, so 96
   MiB of `queue_space`, on one machine that other work kept busy, documents of 4 KB, 64 clients at `LOCAL_QUORUM`, 10
   minutes for each run:
@@ -393,8 +403,9 @@ never creates a hint.
     1,970 writes per second and refused 57 to 58 of 100. Up to two replicas had their writes refused for the room of
     their table alone, for 4 to 123 seconds in all. Without that rule one of the three nodes failed in some of the runs,
     for want of room;
-  - with one node cut to 1 CPU after a minute, the index of that node failed half a minute later, at the ceiling, and
-    the two others dropped nothing. The counts stayed exact at `LOCAL_QUORUM`, and failed at `ALL`;
+  - with one node cut to 1 CPU after a minute, that node dropped writes half a minute later, at the ceiling, and the two
+    others dropped nothing. This was measured when an index failed for a dropped write, before the node built such rows
+    by itself (section 6.5). The counts stayed exact at `LOCAL_QUORUM`, and failed at `ALL`;
   - with one node stopped after a minute and started again three minutes later, run twice: no node dropped a write, and
     55 to 56 of 100 were refused while it was down, 57 to 60 before and after. **Until its hints had arrived,
     `json_index_count` was short by the rows written while it was down** when that node answered it, as it asks one
@@ -835,21 +846,21 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
   - **Memory.** An entry holds its own copy of the value, not the memtable, and keeps its room in `queue_space` and its
     share of the pressure of its shard until it is applied. So a slow disk holds at most `queue_space`, and the
     admission of section 6.3 refuses new writes. A write that it lets pass and that finds no room is dropped, and the
-    index fails.
+    slice of its shard is refused until it is built (*Builds of the gaps* below).
   - **What ends the pending entries: the commit of the shard.** The entries of epoch E end for the slice of a shard,
     without a build, once all of this holds:
     1. the epoch is confirmed;
     2. the shard holds no entry of an epoch up to E, those parked for a stalled directory included;
     3. a commit that started after that has succeeded;
-    4. the shard has not failed, and has dropped no write, of any epoch, since it was last emptied; nor was it emptied
-       since the wait ended;
+    4. the shard has not failed, and misses no write that it dropped, of any epoch; nor was it emptied since the wait
+       ended;
     5. the shard has had no gap for the epoch, also when the gap came after the end of the epoch: a gap raises a refresh
        entry that stands for a later write too, which then no longer counts for rule 2, although its row is not read.
 
     A `built` record of the sstables of the flush, a source scan of that slice, says so. It ends nothing that was
     recorded after the `flush` record, such as a gap. The index looks once a second, only while such a flush is left,
-    and asks for the commit itself: a table without writes does not wait for its next flush. A shard that breaks rule 4
-    or 5 keeps its entries, which a start, `nodetool rebuild_index` or a truncate end.
+    and asks for the commit itself: a table without writes does not wait for its next flush. For a shard that
+    breaks rule 4 or 5, but has not failed, the sstables are built (*Builds of the gaps* below).
   - **A stop before that commit, or a crash before that record,** leaves the entries: the start builds the sstables, and
     reports the slices of these shards not indexed until then, as for a gap. A crash between the commit and the record
     costs that build, and loses nothing. A stop looks at the commits once more before it closes the shards, and waits
@@ -869,9 +880,10 @@ data is not lost: it is in the memtable, then in its sstable. So the rule is:
   closed. This is intended: refusing writes until an sstable is indexed would turn a late index into a table that
   rejects writes. The entries of the next epoch are queued and counted, so a load that is still too high closes
   admission again.
-- When the pressure of the shard is back under half of `admission_high_mark`, the index asks for a flush of the table,
-  so that the gap does not last as long as a slow memtable; at most once per `gap_flush_min_interval` (default 1
-  minute).
+- When the pressure of the shard is back under `admission_high_mark`, the index asks for a flush of the table, so that
+  the gap does not last as long as a slow memtable; at most once per `gap_flush_min_interval` (default 1 minute), and
+  not while a memtable of the table is flushed, writes of any table wait for memtable space, or no build would read the
+  sstable: until the start has replayed the commit log, and after `nodetool stop`. `GapFlushes` counts them.
 - **In memory first, then in the flush record.** A write that is dropped marks its gap on the mutation thread, in
   memory, with no disk access; only the first drop of a shard in an epoch takes the lock. The mark becomes durable in
   the flush record of its epoch. Until that record exists the commit log still holds the writes, and a crash replays
@@ -932,14 +944,49 @@ durable. A hook that fails, or that came before the index listened to the table,
 written when the tracker has received the sstables, with a gap for every shard. A memtable dropped by a truncate has its
 epoch retired once the shards are empty.
 
-Until builds of gaps exist, no build covers a gap that the journal holds, so an entry dropped by a gap makes the index
-fail, as any dropped write does; its reason tells how many of them the shard dropped for other writes of the same
-memtable that it misses. That includes a healthy shard whose refresh entry of E waits for a stalled directory. Builds of
-gaps turn this failure into an index that builds and is not queryable. Until then `nodetool rebuild_index` ends it, once
-the load has fallen: it empties the shards, which can hold documents whose deletion they dropped, and builds the whole
-table. A truncate ends it too. Neither brings back a shard that has failed. Commit log replay is known by the options of the
-replayed writes: it runs from the first of them until another write reaches a table with an index, and meanwhile a
-parked write does not end the wait of a flush.
+**Builds of the gaps.** A node builds what its shards dropped while it runs:
+
+- **What is refused**: the slice of the shard, from before the first dropped write is lost until its rows are visible
+  again. The index stays built and answers for the other slices; `SlicesBeingHealed` counts the refused ones, and
+  `json_index_status` has the reason. A read that waits for the writes before it (`"refresh": "wait_for"`) fails only
+  when it needs a refused slice.
+- **What is built**: the sstables of the flushes of the gaps, for the slice of the shard alone, as those that the table
+  receives ([section 9.1](05-BUILDS-LIFECYCLE.md)). They have the deletions too, and the version rules (section 6.2)
+  keep what the shard got since. The index looks once a second while something is left, and gives an sstable to the
+  builds once the pressure of the shard is under 50%, or under `admission_high_mark` less 10 points when that is lower,
+  from which a build waits. A table has one build at a time, so a slice has one too. It takes from the limit of the
+  compactions as the others.
+- **What the table no longer has**: an sstable that waits for its build can be compacted meanwhile, and the build still
+  reads it. The compaction may have purged a deletion that hides older values from the build but no longer from the
+  table. So the row of each key that such an sstable has is read from the table instead, as for a refresh entry: one
+  base read per key of the sstables that left each time that they are built, whatever is compacted meanwhile, in the
+  lane of the builds. The same holds for a key found in several sstables, one of them read by a compaction that already
+  ran, when the scan finds a deletion that may be purged.
+- **A shard that comes back under pressure during its build** holds that build, the only one of the table, and one of
+  `build_threads`. When its scan could queue no row for 30 seconds and another build of the table or of the node waits,
+  or a scan of the same build whose shard is not under pressure, the scan ends, and the next build of the table goes on
+  from the row that the shard did not take. The `built` record comes after the last row, so a crash builds the sstables
+  from their start. The same holds for the sstables of a stream or an import, which go on counting for `build_threads` ×
+  `build_window_bytes`: over it the whole table is built instead ([section 9.1](05-BUILDS-LIFECYCLE.md)). **A build of
+  a whole slice does not give way**: `nodetool rebuild_index` and the build of an empty shard hold the other builds of
+  the table, and their threads, for as long as the pressure lasts.
+- **When the slice is served again**: once the shard has no gap for an epoch that has not ended and nothing is pending
+  for a gap in the slice. This is decided with the lock of the queue held, under which a write is dropped and its gap is
+  marked in one step: a write dropped meanwhile keeps the slice refused, and its sstable is built after its flush.
+- **Under a load that stays too high** the shard drops writes of each memtable, and its slice stays refused. The flushes
+  asked for do not grow with the load, as there is one per `gap_flush_min_interval` at most.
+- **What it does not end**: a shard that has failed; an sstable that a compaction replaced before its build, when it was
+  over `build_window_bytes` or over the total of those that are kept; a failed flush; a build stopped with
+  `nodetool stop`. The cures are in [section 21](09-OPERATIONS.md).
+- **`nodetool rebuild_index`** builds the whole table, whose flush ends the gaps, and empties the shards only when they
+  miss what no build finds. It fails as soon as a shard drops a write of a memtable that it does not flush; the node
+  then builds those rows as above.
+- A truncate ends the builds, and nothing is given to them until the shards are empty.
+
+The reason of a refused slice tells how many writes the shard dropped for other writes of the same memtable that it
+misses. That includes a healthy shard whose refresh entry of E waits for a stalled directory. Commit log replay is known
+by the options of the replayed writes: it runs from the first of them until another write reaches a table with an index,
+and meanwhile a parked write does not end the wait of a flush.
 
 - **A task that fails** gives a gap for E to every shard that is not done, and fails every shard when it does not know
   E yet, as nothing else covers their writes of the memtable. It may hand the failure to `JVMStabilityInspector`, and
