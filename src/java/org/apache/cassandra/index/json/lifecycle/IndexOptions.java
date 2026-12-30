@@ -669,19 +669,41 @@ public final class IndexOptions
      * Checks that a document index has the paths that another of its options, or a path index, needs.
      *
      * @param option the name of the option with the paths, for the message
-     * @param paths those with wildcards are not checked: an index can have some of their paths
-     * @throws InvalidRequestException if the index does not have one of them
+     * @throws InvalidRequestException if the index does not have one of them, or nothing of one with wildcards
      */
     void checkIndexed(String option, PathList paths)
     {
-        for (String path : paths.escaped())
+        for (PathPattern path : paths.entries())
         {
-            if (path != null && indexedPaths.find(EscapedPaths.split(path)).isEmpty())
-                throw new InvalidRequestException("The option " + option + " has the path " + EscapedPaths.quote(path) +
-                                                  ", which the option " +
-                                                  (indexedList.isEmpty() ? EXCLUDED_PATHS : INDEXED_PATHS) +
-                                                  " leaves out of the index");
+            boolean isLeftOut = path.hasWildcard()
+                                ? indexedPaths.coverage(path) == IndexedPaths.Coverage.NOTHING
+                                : indexedPaths.find(EscapedPaths.split(path.escaped())).isEmpty();
+            if (isLeftOut)
+                throw new InvalidRequestException("The option " + option + " has the path " +
+                                                  EscapedPaths.quote(path.hasWildcard() ? path.normalized()
+                                                                                        : path.escaped()) +
+                                                  ", which the option " + scopeOption() + " leaves out of the index");
         }
+    }
+
+    /**
+     * @return the first path with wildcards of which a document index has only a part, null for none
+     */
+    @Nullable
+    String partlyIndexed(PathList paths)
+    {
+        for (PathPattern path : paths.entries())
+        {
+            if (path.hasWildcard() && indexedPaths.coverage(path) == IndexedPaths.Coverage.PART)
+                return path.normalized();
+        }
+        return null;
+    }
+
+    /** @return the option that leaves paths out of a document index */
+    String scopeOption()
+    {
+        return indexedList.isEmpty() ? EXCLUDED_PATHS : INDEXED_PATHS;
     }
 
     public IdFormat idFormat()

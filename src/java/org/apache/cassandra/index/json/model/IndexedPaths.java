@@ -178,6 +178,39 @@ public final class IndexedPaths
         return found;
     }
 
+    /** How much of what a pattern covers is indexed. */
+    public enum Coverage
+    {
+        NOTHING,
+        PART,
+        EVERYTHING
+    }
+
+    /**
+     * @return how much is indexed of the values that a document can have at the paths of the pattern
+     */
+    public Coverage coverage(PathPattern pattern)
+    {
+        return coverage(pattern, 0);
+    }
+
+    /** Recursive: a path has as many segments as {@code max_depth} at most. */
+    private Coverage coverage(PathPattern pattern, int depth)
+    {
+        if (members.isEmpty() || depth == pattern.size())
+            return isIndexed ? Coverage.EVERYTHING : Coverage.NOTHING;
+        if (!pattern.isWildcard(depth))
+            return member(pattern.segments().get(depth)).coverage(pattern, depth + 1);
+        Coverage coverage = isIndexed ? Coverage.EVERYTHING : Coverage.NOTHING;
+        for (Map.Entry<String, IndexedPaths> member : members.entrySet())
+        {
+            if (PathPattern.isUnderWildcard(member.getKey(), depth)
+                && member.getValue().coverage(pattern, depth + 1) != coverage)
+                return Coverage.PART;
+        }
+        return coverage;
+    }
+
     private static void addOnce(List<IndexedPaths> nodes, IndexedPaths node)
     {
         if (!nodes.contains(node))

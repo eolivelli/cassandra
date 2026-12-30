@@ -20,6 +20,8 @@ import java.util.List;
 
 import org.junit.Test;
 
+import org.apache.cassandra.index.json.model.IndexedPaths.Coverage;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class IndexedPathsTest
@@ -82,6 +84,36 @@ public class IndexedPathsTest
         assertNotIndexed(paths, "a.0.b", "a.0.1.b", "a.0.b.x", "f.1", "f.0.1", "f.1.x");
         assertIndexed(paths, "a.00.b", "0.a.b");
         assertThat(paths.isOnTheWay(ValuePath.ROOT.member("a"))).isFalse();
+    }
+
+    private static Coverage coverage(IndexedPaths paths, String pattern)
+    {
+        return paths.coverage(PathPattern.parse(pattern));
+    }
+
+    @Test
+    public void testCoverageOfAPattern()
+    {
+        for (String pattern : List.of("*", "a.*", "a.*.b"))
+            assertThat(coverage(IndexedPaths.EVERYTHING, pattern)).isEqualTo(Coverage.EVERYTHING);
+
+        IndexedPaths some = IndexedPaths.only(List.of("a", "b.c.d"));
+        for (String pattern : List.of("a.*", "a.*.*.x"))
+            assertThat(coverage(some, pattern)).as(pattern).isEqualTo(Coverage.EVERYTHING);
+        for (String pattern : List.of("*", "*.x", "b.*.d", "b.*.*"))
+            assertThat(coverage(some, pattern)).as(pattern).isEqualTo(Coverage.PART);
+        // _id is indexed, but no pattern has it
+        for (String pattern : List.of("x.*", "b.*", "b.x.*", "b.*.x"))
+            assertThat(coverage(some, pattern)).as(pattern).isEqualTo(Coverage.NOTHING);
+        assertThat(coverage(IndexedPaths.only(List.of("$lexical")), "*")).isEqualTo(Coverage.NOTHING);
+
+        IndexedPaths allBut = IndexedPaths.allBut(List.of("a", "b.c.d"));
+        for (String pattern : List.of("a.*", "a.*.x"))
+            assertThat(coverage(allBut, pattern)).as(pattern).isEqualTo(Coverage.NOTHING);
+        for (String pattern : List.of("*", "b.*.d", "b.*.*"))
+            assertThat(coverage(allBut, pattern)).as(pattern).isEqualTo(Coverage.PART);
+        for (String pattern : List.of("x.*", "b.*", "b.x.*", "b.*.x"))
+            assertThat(coverage(allBut, pattern)).as(pattern).isEqualTo(Coverage.EVERYTHING);
     }
 
     @Test

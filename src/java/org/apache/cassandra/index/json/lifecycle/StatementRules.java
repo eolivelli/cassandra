@@ -32,6 +32,8 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.index.json.document.DocumentSettings;
+import org.apache.cassandra.index.json.query.TextIndex;
 import org.apache.cassandra.index.json.space.ParseBounds;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.JsonIndexVerbs;
@@ -114,7 +116,14 @@ public final class StatementRules
         if (options.isDocumentIndex())
         {
             warnOfGcGrace(table.params.gcGraceSeconds, table);
-            warnOfLargeDocuments(options);
+            warnOfLargeDocuments(TableIndexes.with(table, index), options);
+        }
+        else if (options.hasAnalyzer())
+        {
+            TableIndexes all = TableIndexes.with(table, index);
+            IndexOptions documentIndex = all.options(all.documentIndex());
+            warnOfPathsLeftOut(index, options, documentIndex);
+            warnOfLargeDocuments(all, documentIndex);
         }
     }
 
@@ -240,7 +249,7 @@ public final class StatementRules
                                               document.name);
         IndexOptions options = IndexOptions.read(index.options);
         existing.options(document).checkIndexed(IndexOptions.PATH, options.path());
-        IndexMetadata overlapping = options.hasAnalyzer() ? existing.overlapping(options.path()) : null;
+        IndexMetadata overlapping = options.hasAnalyzer() ? existing.withPathOf(options.path()) : null;
         if (overlapping != null)
             throw new InvalidRequestException("The index " + overlapping.name + " analyzes the values at '" +
                                               overlapping.options.get(IndexOptions.PATH) + "', which overlap '" +
@@ -363,17 +372,33 @@ public final class StatementRules
                                                    TimeUnit.MILLISECONDS.toSeconds(hintWindowMillis)));
     }
 
-    private static void warnOfLargeDocuments(IndexOptions options)
+    private static void warnOfPathsLeftOut(IndexMetadata index, IndexOptions options, IndexOptions documentIndex)
+    {
+        String path = documentIndex.partlyIndexed(options.path());
+        if (path != null)
+            ClientWarn.instance.warn("The index " + index.name + " has only a part of the values at '" + path +
+                                     "': the option " + documentIndex.scopeOption() + " of the document index " +
+                                     "leaves out the others, which $match does not find");
+    }
+
+    private static void warnOfLargeDocuments(TableIndexes indexes, IndexOptions options)
     {
         int documentBytes = options.number(IndexOptions.MAX_DOCUMENT_BYTES);
         int parsedValues = options.number(IndexOptions.MAX_PARSED_VALUES);
         int indexedValues = options.number(IndexOptions.MAX_INDEXED_VALUES);
+        List<TextIndex> analyzers = new ArrayList<>();
+        for (IndexMetadata index : indexes.textIndexes())
+            analyzers.add(indexes.options(index).textIndex());
         long bound = ParseBounds.NODE.tree(documentBytes, parsedValues)
                      + ParseBounds.NODE.description(documentBytes, indexedValues, parsedValues,
-                                                    IndexOptions.MAX_SORT_PATHS);
-        if (bound > LARGE_DOCUMENT_BOUND)
-            ClientWarn.instance.warn(String.format("With these limits indexing one document can take up to %d MiB " +
-                                                   "of heap; lower max_document_bytes, max_parsed_values or " +
-                                                   "max_indexed_values to reduce it", bound >> 20));
+                                                    IndexOptions.MAX_SORT_PATHS)
+                     + DocumentSettings.analysisBound(documentBytes, analyzers,
+                                                      options.number(IndexOptions.MAX_ANALYZED_TOKENS));
+        if (bound <= LARGE_DOCUMENT_BOUND)
+            return;
+        String others = analyzers.isEmpty() ? " or max_indexed_values" : ", max_indexed_values or max_analyzed_tokens";
+        ClientWarn.instance.warn(String.format("With these limits indexing one document can take up to %d MiB of " +
+                                               "heap; lower max_document_bytes, max_parsed_values%s to reduce it",
+                                               bound >> 20, others));
     }
 }

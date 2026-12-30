@@ -253,7 +253,7 @@ public final class PathPattern
         return true;
     }
 
-    private static boolean isUnderWildcard(String name, int depth)
+    static boolean isUnderWildcard(String name, int depth)
     {
         return !name.startsWith("$") && (depth > 0 || !name.equals(SpecialNames.ID));
     }

@@ -1098,8 +1098,32 @@ public class JsonIndexTest extends CQLTester
         .anyMatch(w -> w.matches("With these limits indexing one document can take up to \\d+ MiB of heap; " +
                                  "lower max_document_bytes, max_parsed_values or max_indexed_values to reduce it"));
 
+        // of the document index, as it is with the analyzer
+        assertThat(warnings(String.format(CREATE, "words") +
+                            " WITH OPTIONS = {'path': 'a', 'index_analyzer': 'standard'}"))
+        .anyMatch(w -> w.matches("With these limits indexing one document can take up to \\d+ MiB of heap; " +
+                                 "lower max_document_bytes, max_parsed_values, max_indexed_values or " +
+                                 "max_analyzed_tokens to reduce it"));
+
         createDocumentTable();
         assertThat(warnings(String.format(CREATE, "j"))).isEmpty();
+        assertThat(warnings(String.format(CREATE, "other_words") +
+                            " WITH OPTIONS = {'path': 'a', 'index_analyzer': 'standard'}")).isEmpty();
+    }
+
+    @Test
+    public void testPatternsThatAreNotIndexed() throws Throwable
+    {
+        createDocumentTable();
+        createDocumentIndex("i", " WITH OPTIONS = {'indexed_paths': 'a, c.d'}");
+        String create = CREATE + " WITH OPTIONS = {'path': '%s', 'index_analyzer': 'standard'}";
+        assertInvalidMessage("The option path has the path 'b.*', which the option indexed_paths leaves out of the " +
+                             "index", String.format(create, "p", "a, b.*"));
+        assertThat(warnings(String.format(create, "p", "a.*, c.*")))
+        .containsExactly("The index p has only a part of the values at 'c.*': the option indexed_paths of the " +
+                         "document index leaves out the others, which $match does not find");
+        dropIndex("DROP INDEX %s.p");
+        assertThat(warnings(String.format(create, "p", "a.*"))).isEmpty();
     }
 
     @Test

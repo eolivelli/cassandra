@@ -1418,6 +1418,10 @@ public class PathIndexesTest extends CQLTester
         awaitStatus(winner, Index.Status.BUILD_SUCCEEDED);
         awaitStatus(loser, Index.Status.BUILD_FAILED);
         assertWordsFound(winner.equals("words") ? "t" : "*");
+        // the loser gets its values back: no other index takes them
+        assertThatThrownBy(() -> createTextIndex("third", winner.equals("words") ? "c" : "t", "standard"))
+        .hasMessageContaining("The index " + (winner.equals("words") ? "again analyzes" : ""))
+        .hasMessageContaining("which overlap");
         assertThatThrownBy(() -> matches(winner.equals("words") ? "*" : "t", "every"))
         .hasMessageContaining("The paths must be written as a path index with an analyzer has them");
 

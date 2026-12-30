@@ -143,20 +143,43 @@ public final class TableIndexes
      * @return the first of {@link #textIndexes()} that has a value of these paths too, null for none
      */
     @Nullable
-    IndexMetadata overlapping(PathList paths)
+    private IndexMetadata overlapping(PathList paths)
     {
         for (IndexMetadata index : textIndexes)
         {
-            for (PathPattern path : options(index).path().entries())
-            {
-                for (PathPattern other : paths.entries())
-                {
-                    if (path.overlaps(other))
-                        return index;
-                }
-            }
+            if (overlap(options(index).path(), paths))
+                return index;
         }
         return null;
+    }
+
+    /**
+     * @param paths of an index with an analyzer that is to be created
+     * @return an index that has a value of these paths too, one that lost its own to another index included: it gets
+     * them back when that one is dropped. Null for none
+     */
+    @Nullable
+    IndexMetadata withPathOf(PathList paths)
+    {
+        for (Map.Entry<IndexMetadata, IndexOptions> entry : indexes.entrySet())
+        {
+            if (entry.getValue().hasAnalyzer() && overlap(entry.getValue().path(), paths))
+                return entry.getKey();
+        }
+        return null;
+    }
+
+    private static boolean overlap(PathList paths, PathList others)
+    {
+        for (PathPattern path : paths.entries())
+        {
+            for (PathPattern other : others.entries())
+            {
+                if (path.overlaps(other))
+                    return true;
+            }
+        }
+        return false;
     }
 
     /**
