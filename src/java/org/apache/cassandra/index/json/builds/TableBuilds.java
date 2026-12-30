@@ -899,7 +899,7 @@ public final class TableBuilds implements AutoCloseable
             source = rewrites ? "the whole table for its new path indexes" : source(whole, slices, added);
         }
 
-        private static String source(boolean whole, Set<ShardQueue> slices, List<Added> added)
+        private String source(boolean whole, Set<ShardQueue> slices, List<Added> added)
         {
             if (whole)
                 return "the whole table";
