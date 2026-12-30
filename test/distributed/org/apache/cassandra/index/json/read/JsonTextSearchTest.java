@@ -15,6 +15,8 @@
  */
 package org.apache.cassandra.index.json.read;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -42,7 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Filters with {@code $match} on a cluster, from the build of the index of a table with rows on.
+ * Filters with {@code $match} and sorts by score on a cluster, from the build of the index of a table with rows on.
  */
 public class JsonTextSearchTest extends TestBaseImpl
 {
@@ -139,8 +141,55 @@ public class JsonTextSearchTest extends TestBaseImpl
         }
     }
 
+    /**
+     * Asks these coordinators for the rows with any of the words, by score. The scores of
+     * two replicas can differ.
+     */
+    private void assertRanked(Cluster cluster, String filter, String text, Predicate<Item> accepts, int... coordinators)
+    {
+        Set<Integer> expected = new TreeSet<>();
+        items.forEach((key, item) -> {
+            Set<String> words = new TreeSet<>(item.title);
+            words.addAll(item.comments);
+            if (accepts.test(item) && !Collections.disjoint(words, Set.of(text.split(" "))))
+                expected.add(key);
+        });
+        String sort = ", \"sort\": {\"title, comments.*.text\": \"" + text + "\"}}') LIMIT ";
+        for (int coordinator : coordinators)
+        {
+            Object[][] rows = find(cluster, coordinator, "k, json_index_score(doc)", filter, sort + 1000);
+            List<Integer> found = new ArrayList<>();
+            for (Object[] row : rows)
+            {
+                assertThat((Float) row[1]).as(text).isPositive();
+                if (!found.isEmpty())
+                    assertThat((Float) row[1]).as(text).isLessThanOrEqualTo((Float) rows[found.size() - 1][1]);
+                found.add((Integer) row[0]);
+            }
+            assertThat(found).as(text).containsExactlyInAnyOrderElementsOf(expected);
+            Object[][] first = find(cluster, coordinator, "k", filter, sort + 5);
+            assertThat(first).as(text).hasDimensions(Math.min(5, found.size()), 1);
+            for (Object[] row : first)
+                assertThat(expected).as(text).contains((Integer) row[0]);
+        }
+    }
+
+    private void assertRanked(Cluster cluster, int... coordinators)
+    {
+        assertRanked(cluster, "{}", "red", item -> true, coordinators);
+        assertRanked(cluster, "{}", "nice hats blue", item -> true, coordinators);
+        assertRanked(cluster, "{\"price\": {\"$gte\": 5}}", "shoes green", item -> item.price >= 5, coordinators);
+        assertRanked(cluster, "{\"$lexical\": {\"$match\": \"blue\"}}", "hats shoes",
+                     item -> item.title.contains("blue"), coordinators);
+        for (int coordinator : coordinators)
+            assertThatThrownBy(() -> find(cluster, coordinator, "json_index_score(doc)", "{}",
+                                          ", \"sort\": {\"price\": 1}}') LIMIT 5"))
+            .hasMessageContaining("json_index_score needs an expression of an index");
+    }
+
     private void assertEveryFilter(Cluster cluster)
     {
+        assertRanked(cluster, 1, 2, 3);
         String red = "{\"title\": {\"$match\": \"red\"}}";
         String hats = "{\"title, comments.*.text\": {\"$match\": \"HATS\"}}";
         assertFound(cluster, red, item -> item.title.contains("red"));
@@ -222,6 +271,11 @@ public class JsonTextSearchTest extends TestBaseImpl
                 awaitQueryable(cluster, "docs_index", "words", "lexical");
             }
             awaitEveryFilter(cluster);
+
+            // each row still has two replicas
+            cluster.get(3).shutdown().get();
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).ignoreExceptions()
+                      .untilAsserted(() -> assertRanked(cluster, 1, 2));
         }
     }
 }

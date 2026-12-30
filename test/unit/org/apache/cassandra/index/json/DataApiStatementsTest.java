@@ -721,6 +721,32 @@ public class DataApiStatementsTest extends CQLTester
         assertThat(first.getUUID("tx_id")).isEqualTo(transaction("d"));
     }
 
+    /** A find by the score of the reserved field, with the scores that the Data API asks for. */
+    @Test
+    public void testLexicalSort() throws Throwable
+    {
+        createCollection("");
+        createIndex("CREATE CUSTOM INDEX ON %s (doc_json) USING 'JsonIndex' " +
+                    "WITH OPTIONS = {'path': '$lexical', 'index_analyzer': 'standard'}");
+        insert("a", "{'$lexical': 'red shoes', 'age': 30}");
+        insert("b", "{'$lexical': 'red shoes and more red shoes', 'age': 20}");
+        insert("c", "{'$lexical': 'a blue hat', 'age': 30}");
+        refresh();
+        String find = "SELECT key, tx_id, doc_json, json_index_score(doc_json) AS score FROM %s WHERE " + EXPR +
+                      " LIMIT 50";
+        List<Row> found = net(find, json("{'sort': {'$lexical': 'shoes hat'}}")).all();
+        assertThat(ids(found)).containsExactlyInAnyOrder("a", "b", "c");
+        float previous = Float.MAX_VALUE;
+        for (Row row : found)
+        {
+            assertThat(row.getFloat("score")).isPositive().isLessThanOrEqualTo(previous);
+            previous = row.getFloat("score");
+        }
+        assertThat(ids(net(find, json("{'filter': {'age': 30}, 'sort': {'$lexical': 'shoes'}}")))).containsExactly("a");
+        assertThat(ids(net(find, json("{'filter': {'$lexical': {'$match': 'more shoes'}}, " +
+                                      "'sort': {'$lexical': 'shoes'}}")))).containsExactly("b");
+    }
+
     /** The refusals of a sort start as those of any expression, which a client recognises. */
     @Test
     public void testRefusedSorts() throws Throwable
