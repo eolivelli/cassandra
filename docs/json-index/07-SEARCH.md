@@ -453,11 +453,21 @@ applied: otherwise the new reader could show a document of which the refresh kno
 **A search** takes the views of all the directories of its request when its first task runs, for every search, with a
 filter or without. It accepts them when **each serving shard of its request is in exactly one**, and otherwise takes
 them again: a shard that is relocated leaves one view and enters another, and in between it can be in none or in both.
-It holds them until its answer is sent. It never takes a reader from the engine of a shard, which between steps 2 and 4
-shows more than the view. Range reads and counts do not need a view and go on with the readers of the shards.
+After a second of that it fails on this replica, with a log line that names the shard, and another one is asked.
 
-**The view id.** The answer of a replica names the views it used with one id, made of the boot counter and a sequence. A
-later request can ask for the same views, for all its sides, and is refused when they are gone.
+When a shard of the request stopped serving before the views were taken, the search is prepared again, once, over the
+shards that serve now, and only then fails on this replica. The same for a shard that gives only its statistics: its
+parts have them now, and without them the scores of the answer would differ. This comes with the first change of the
+shards of an open index (the first of the rows 5.3, 5.8, 6.5, 6.7 and 8.4 of the plan). Until then the search fails at
+once, and the statistics of such a shard are left out with a warning.
+
+The search holds its views until its answer is made. It never takes a reader from the engine of a shard, which between
+steps 2 and 4 shows more than the view. Range reads, counts and sorts by a path do not need a view and go on with the
+readers of the shards.
+
+**The view id.** The answer of a replica names the views it used with one id, made of the boot counter and a sequence,
+which is unique for one nonce: the replica compares the nonce too. A later request can ask for the same views, for all
+its sides, and is refused when they are gone.
 
 - **When a view is kept.** Only for an answer that can be continued: it was not "exhausted" and has no note "search
   stopped". A **vector** answer is not kept either when it was the largest request, since a continuation cannot ask for
@@ -484,8 +494,9 @@ later request can ask for the same views, for all its sides, and is refused when
   does not see that they are superseded, and sends their old entries. The coordinator reads the rows and drops them:
   such an entry costs a read, and no answer is wrong.
 - **Drop, `disable`, truncate, shutdown, a shard or a disk that fails**: the views kept for continuations are dropped at
-  once. A search that runs fails because the index is not available, or ends and releases its views. The files are
-  deleted after the last view that has them is released.
+  once. A search that runs fails because the index is not available, or ends and releases its views. A drop deletes the
+  files of the shards at once, also those that a view still reads: their space comes back when the last view that has
+  them is released.
 
 #### Segment layout and traversal codes
 
