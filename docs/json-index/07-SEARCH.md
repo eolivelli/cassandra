@@ -310,8 +310,8 @@ never reset it.
   compaction"); then a map of the recent logs. After a rebuild of the store from the rows every segment can enclose
   it: about 50 µs for 90 segments. An id is in a store **once**: nothing is appended under an id that the store has.
 - **The stores have a format version of their own**, recorded in each manifest and apart from the format `1.0` of the
-  Lucene side and the journal ([section 19.2](09-OPERATIONS.md)). It is frozen at the release that ships vector search.
-  Format `1.0` only reserves the fields `_vord:<n>` and `_vvh:<n>` of the documents.
+  Lucene side and the journal ([section 19.2](09-OPERATIONS.md)). Both are frozen together, when the whole
+  feature is ready for production. Format `1.0` only reserves the fields `_vord:<n>` and `_vvh:<n>` of the documents.
 - Files are always written under a **new name**. jvector's writer does not truncate an existing file and its reader
   finds the header from the end of the file, so a reused name could open an old graph. When a segment is opened its
   length, node count and dimension are checked against the manifest; its checksum is checked when it is written, by
@@ -323,38 +323,85 @@ therefore follows the vectors stored, whatever number of ids was ever allocated:
 with 20% dead ones. A search accepts a node only if its bit is set. **The live set is never written to disk**: what is
 live is defined by the Lucene documents, and it is computed from them (durability, below).
 
-- **A write changes the bits at a refresh only.** The refresh that shows a document sets the bit of the vector that it
-  names and clears that of the vector that it replaced. A new vector is therefore found at the refresh, about one second
-  after its write, as the document is by every other query ([section 6.4](04-WRITE-PATH.md)).
-- **Versions.** The live set of a store is a series of immutable versions. A change makes a new one, which is published
-  together with the Lucene reader of the shard (the view, below). A search uses one version from its start to its end.
-  - A version shares what did not change. The bitmap of a segment is cut into pages of 512 bytes, for 4,096 vectors
-    each. A new version copies the pages with a change, and the table of the pages of their segments, 4 KB for 2 million
-    vectors. An old version is freed with the last search that uses it.
-  - 1,000 changed vectors per second, spread evenly, copy 0.5 MB of pages per second. A refresh that changes a bit in
-    each of 90 segments copies 0.4 MB of tables: 100 shards refreshed every second, the worst case, copy 36 MB per
-    second. These are calculated, to be measured by the prototype.
-- **Publishing a segment.** Changes of bits and the publication of a set of files exclude each other. A freeze or a
-  compaction copies the bits of its inputs when it starts. When it publishes, it compares the inputs with that copy and
-  repeats on the output what changed meanwhile, so every output vector has the bit that its input has at that moment.
-  The segment and its bits enter the view in one swap. A search that still holds the inputs can return a row replaced
-  since: the coordinator drops it.
-  - A vector **left out** of the output whose bit was set since the copy is appended to the recent log under its id,
-    from the input, and that log is synced, before the manifest that no longer lists the inputs is written. When
-    there are more than `vector_insert_queue` of them, the output is discarded and made again.
-  - The liveness pass of a slice, from the first id it looks up to the last bit it changes, is one change of bits: no
-    set of files is published in between. Otherwise it could find an id in an input that is replaced before its bit
-    is set. Searches see its result as one version.
-- **Ids set aside.** The vectors of a bulk log have no bit until their segment is published, and those of a store have
-  none that count while the startup pass runs. An id cleared then is put in a set, and cleared when its bit exists.
-  The set is empty when no bulk log is left and no startup pass runs. It holds at most 1 million ids per store (16
-  MB): beyond that it is dropped, and the liveness pass runs on the slices concerned when the logs are converted or
-  the startup pass ends. A bit that is wrongly set in between costs a fetched row; it never hides one.
-  - When its segment is published, each vector of a bulk log gets its bit, except those in the set. The range is
-    reported as built only after a refresh that follows, so its vectors are searched with their documents.
-  - A pass on a running node removes from the set the ids that it finds named, and adds the unnamed ids of the slice
-    that are in bulk logs.
-  - The test "its id is live" of the write table (below) consults the set for an id whose bit does not exist yet.
+**The rule of the live bits.** A document **names** one vector id or none: that of its `_vord:<n>`, or, without that
+field, that of its valid entry in the backfill file ("Writes", below). With -1, or with neither, it names none.
+
+> In every view, the bit of a stored vector is set exactly when a document that the readers of this view show names its
+> id.
+
+The rest of this section applies this rule. A vector goes through these states:
+
+| State | From, until | Bit | A write of the same vector for the key | A freeze, a compaction, the drop of a segment |
+| :--- | :--- | :--- | :--- | :--- |
+| **Waits** | its append, until the first view that shows a document that names it | clear, or none yet | keeps the id, which counts as live | keep it |
+| **Live** | that view, until the first one where no document names it | set | keeps the id | keep it |
+| **Held** | no document names it any more, but the last commit of its shard can still have one that does (durability rule 2) | clear | takes a new id | keep it |
+| **Dead** | after that commit | clear | takes a new id | leave it out |
+
+Only three events change bits, and each publishes one new view:
+
+| Event | What changes |
+| :--- | :--- |
+| Refresh of a shard | the bits of the keys written since its last refresh, and those of the token ranges deleted since |
+| Publication of a segment made from a bulk log | its vectors get their bits: set, but for the ids set aside (below) and the vectors copied by a relocation that has not switched yet |
+| End of a liveness pass | the bits of its slice are those that the documents of its readers give |
+
+Nothing else changes a bit. A freeze and a compaction publish the bits that their inputs have at that moment. A split
+and a merge of shards show the same documents. A truncate and a drop end the store with its bits.
+
+- **A new vector is found at the refresh** that shows its document, about one second after its write, as the document is
+  by every other query ([section 6.4](04-WRITE-PATH.md)).
+- **A document without `_vord`** is judged as any other, by the id that it names through the backfill file. It is never
+  taken for a document without a vector.
+- **A vector added for a document that does not change** (added again after a loss, or what a build leaves below one
+  freeze) goes through the queue of the shard too. If the document still names the id, its key enters the map of the
+  recently written keys with it, so the next refresh sets the bit. That refresh runs its steps also when Lucene has
+  nothing new. The range is reported complete only after it.
+- **A shard enters a view with the bits of its documents.** When it was reopened, rebuilt or relocated, or its
+  generation switched, the liveness pass of its slice ends first, and its result is published in the swap that brings
+  the reader. At startup the shards do not wait: the vector indexes answer no query until the pass has ended.
+- **Where a view departs from the rule**, a report or a check of the row covers it:
+  - a document can name a vector that is still in a bulk log, or that the store does not have: the range is then
+    reported not indexed or incomplete for this vector index;
+  - a segment made from a bulk log can set the bit of a vector before its document is shown, or after the set of ids set
+    aside was dropped. Such a bit costs a candidate, which the test of step 4 of the search or the row rejects.
+
+**Versions.** The live set of a store is a series of immutable versions. A change makes a new one, which is published in
+the view (below) together with the Lucene readers. A search uses one version from its start to its end.
+
+- A version shares what did not change. The bitmap of a segment is cut into pages of 512 bytes, for 4,096 vectors each.
+  A new version copies the pages with a change, and the table of the pages of their segments, 4 KB for 2 million
+  vectors. An old version is freed with the last search that uses it.
+- 1,000 changed vectors per second, spread evenly, copy 0.5 MB of pages per second. A refresh that changes a bit in each
+  of 90 segments copies 0.4 MB of tables: 100 shards refreshed every second, the worst case, copy 36 MB per second.
+  These are calculated, to be measured by the prototype.
+
+**Publishing a segment.** Changes of bits and the publication of a set of files exclude each other. A freeze or a
+compaction copies the bits of its inputs when it starts. When it publishes, it compares the inputs with that copy and
+repeats on the output what changed meanwhile, so every output vector has the bit that its input has at that moment. The
+segment and its bits enter the view in one swap. A search that still holds the inputs can return a row replaced since:
+the coordinator drops it.
+
+- A vector **left out** of the output whose bit was set since the copy, or that the range of a relocation holds since
+  (below), is appended to the recent log under its id, from the input, and that log is synced, before the manifest that
+  no longer lists the inputs is written. When there are more than `vector_insert_queue` of them, the output is discarded
+  and made again.
+- The liveness pass of a slice, from the first id it looks up to the last bit it changes, is one change of bits: no set
+  of files is published in between. Otherwise it could find an id in an input that is replaced before its bit is set.
+  Searches see its result as one version.
+
+**Ids set aside.** The vectors of a bulk log have no bit until their segment is published, and those of a store have
+none that count while the startup pass runs. An id whose bit would be cleared then is put in a set, and cleared when its
+bit exists. The set is empty when no bulk log is left and no startup pass runs. It holds at most 1 million ids per store
+(16 MB): beyond that it is dropped, and the liveness pass runs on the slices concerned when the logs are converted or
+the startup pass ends.
+
+- A token range deleted meanwhile (a cleanup) is set aside as a range, and takes no place in the set.
+- The range of a bulk log is reported as built only after a refresh that follows the publication of its segment, so its
+  vectors are searched with their documents.
+- A pass on a running node removes from the set the ids that it finds named, and adds the unnamed ids of the slice that
+  are in bulk logs.
+- The test "its id is live" of the write table (below) consults the set for an id whose bit does not exist yet.
 
 #### The view of a data directory
 
@@ -374,27 +421,48 @@ a compaction; a liveness pass; a change of the shards that serve (a split, a mer
 a new generation). The swaps of a directory exclude each other through one lock, held while the changed pages are copied
 and never during a refresh or a merge.
 
-**The refresh of a shard:**
+**The refresh of a shard.** A key enters the map after its document is applied, so that the refresh that takes it out
+shows the document. A batch therefore also makes its keys and their ids known, apart from the map, **before** it is
+applied: otherwise the new reader could show a document of which the refresh knows nothing.
 
-1. Swap the maps of the recently written keys ([section 6.3](04-WRITE-PATH.md)). They hold, for each key, the new vector
-   id and the one that it replaced: this is the list of the bits to change, bounded by `version_map_space`.
-2. Refresh the Lucene index.
-3. The keys of the batch in progress, and of those applied since step 1, are in the new reader or not. For each of them
-   read `_vord` in the document that the new reader shows: this id is the live one. At 10,000 writes per second and a
-   refresh of 16 ms they are about 160 lookups (calculated, to be measured by the prototype). Without this step a
-   document could name an id without a bit, and its row would be missed until the next refresh.
-4. Take the lock and publish the reader with the new version of each live set.
-5. Drop the older of the two maps. A key is thus in a map until a view shows its document.
+1. Swap the maps of the recently written keys ([section 6.3](04-WRITE-PATH.md)), and take the token ranges deleted since
+   the last refresh. The maps hold, for each key, the new vector id and the **old** one: the id that its document names
+   in the last view. A second write of the key before a refresh keeps the old id of the first. This is the list of the
+   bits to change, bounded by `version_map_space`.
+2. Refresh the Lucene index. When this fails, the maps and the ranges stay for the next refresh.
+3. Other keys can be in the new reader or not: those of the batch in progress, and **every key of the current map**.
+   These are the keys put since step 1, and after a failed refresh those of a whole interval. For each of them find the
+   id that the document of the new reader names. This id gets the bit, and the old one loses it, also when the document
+   is that of a write between two others. At 10,000 writes per second and a refresh of 16 ms they are about 160 lookups
+   (calculated, to be measured by the prototype).
+4. Take the lock. Clear the bits of every id in the token ranges of step 1, found by the token files of the segments and
+   of the recent log. Then clear the old ids, set the new ones, and publish the reader with the new version of each live
+   set. From here on the old id of each key in the current map is the one that its document names in the new view,
+   whatever was put while the refresh ran.
+5. Drop the older of the two maps, then report the writes as visible to the statements that wait for them (`"refresh":
+   "wait_for"`). A key is thus in a map until a view shows its document.
 
 **A search** takes the views of all the directories of its request when its first task runs, for every search, with a
-filter or without. It then looks whether the shards that serve are still those it began with, and otherwise takes the
-views again: a shard that is relocated leaves one view and enters another. It holds them until its answer is sent. It
-never takes a reader from the engine of a shard, which between steps 2 and 4 shows more than the view. Range reads and
-counts do not need a view and go on with the readers of the shards.
+filter or without. It accepts them when **each serving shard of its request is in exactly one**, and otherwise takes
+them again: a shard that is relocated leaves one view and enters another, and in between it can be in none or in both.
+It holds them until its answer is sent. It never takes a reader from the engine of a shard, which between steps 2 and 4
+shows more than the view. Range reads and counts do not need a view and go on with the readers of the shards.
 
 **The view id.** The answer of a replica names the views it used with one id, made of the boot counter and a sequence. A
-later request can ask for the same views, for all its sides, and is refused when they are gone: after a restart, or
-because the replica keeps a limited number of them for a limited time (row 11.10c of the plan).
+later request can ask for the same views, for all its sides, and is refused when they are gone.
+
+- **Views kept for a continuation.** After an answer that was not "exhausted" the replica keeps its views until the
+  deadline of the statement, which the request tells. It keeps at most 64 on a node, a constant, and drops the oldest
+  first. After a restart there are none.
+- **Memory.** A view holds the recent graph that it was made with. A frozen graph therefore counts in
+  `vector_recent_space` until its last view is released, and a freeze that waits for space first releases all the views
+  kept for continuations.
+- **An old view shows replaced documents.** The keys written since its refresh are in no map any more, so the replica
+  does not see that they are superseded, and sends their old entries. The coordinator reads the rows and drops them:
+  such an entry costs a read, and no answer is wrong.
+- **Drop, `disable`, truncate, shutdown, a shard or a disk that fails**: the views kept for continuations are dropped at
+  once. A search that runs fails because the index is not available, or ends and releases its views. The files are
+  deleted after the last view that has them is released.
 
 #### Segment layout and traversal codes
 
@@ -477,8 +545,8 @@ built.
 | Document turned into a placeholder ([section 6.5](04-WRITE-PATH.md)) | keeps `_vord` and `_vvh` | nothing: the id stays live, and a refresh that finds the same vector costs nothing. When the document predates the index, they are taken from the backfill file; without a valid entry there, the placeholder carries "no vector" when the backfill is complete, and no field while it runs, because the scan may not have reached the key. A placeholder of a key that had no document carries "no vector" |
 | Row deleted, expired document turned into a tombstone ([section 8.1](04-WRITE-PATH.md)): the document is a tombstone | "no vector" | the old id stops being live |
 | Document without usable content: not valid JSON, rejected, or not parsed because it is over `max_document_bytes` or `max_parsed_values`. One that is "cut at the root" because of its many cuts was parsed: its vector is taken as usual | "no vector" | the old id stops being live |
-| Document purged ([section 8.1](04-WRITE-PATH.md)) | deleted | the old id stops being live |
-| Cleanup of a range | deleted by query | every id whose token is in the range stops being live |
+| Document purged ([section 8.1](04-WRITE-PATH.md)) | deleted by query | nothing for a tombstone, which names no id. An expired document that is deleted before it became a tombstone gives its id to the next refresh, as a written key does |
+| Cleanup of a range | deleted by query, and the entries of the maps removed | the range is given to the refresh that follows behind the same barrier: every id with a token in it stops being live, those that waited included |
 | Truncate | everything deleted | step 4 of the truncate in [section 12](05-BUILDS-LIFECYCLE.md): a barrier empties the insert queues, freezes and compactions are cancelled, an empty manifest is written, and the files are deleted only after **every** shard has committed. A crash in between repeats the step from the truncate marker |
 
 - **Every document written while a vector index exists carries `_vord:<n>`**: an id, or -1 for "no vector". This
@@ -486,16 +554,18 @@ built.
   table above. A missing field therefore has one meaning, "the scan decides": the document was written before the index,
   or by a release that does not maintain it, or is a placeholder of such a document. Only then is the backfill file
   asked. As a second guard, an entry of the backfill file counts only when its value hash equals the one in the
-  document's `_ver`: a document that was replaced can never take the vector of the row it had before.
-- **The old id** comes from the map of recently written keys, which holds the vector id and hash of each vector index
-  beside the version ([section 6.3](04-WRITE-PATH.md)); else from the document's doc values; else, for a document that
-  predates the index, from the backfill file (two or three probes).
-- **Order.** Append to the log, then insert queue, then the Lucene update. The **refresh** that shows the new document
-  sets the new bit and clears the old one in one version. Before it a search finds the old vector, and the replica reads
-  the row again, since its key was written meanwhile; after it, the new one. No search finds both or neither because of
-  a refresh.
-- **An id that waits for its first refresh** has no bit yet. It counts as live in the table above, so the same vector
-  written twice within a second is stored once, and a freeze or a compaction keeps it.
+  document's `_ver`: a document that was replaced can never take the vector of the row it had before. An entry that
+  passes this test is **valid**, and the document names its id ("The rule of the live bits", above).
+- **The old id** comes from the map of recently written keys, which holds the vector ids and the hash of each vector
+  index beside the version ([section 6.3](04-WRITE-PATH.md)); else it is the id that the stored document names, from its
+  doc values or, when it predates the index, from the backfill file (two or three probes). For the bits it is the id
+  that is live in the last view; the list of durability rule 2 gets every id that a document stops naming, those between
+  two refreshes too.
+- **Order.** Append to the log, then insert queue, then the keys of the batch made known to a refresh, then the Lucene
+  update, then the map. "Stops being live" in the table means: at the refresh that shows the change, in the version that
+  sets the new bit. Before it a search finds the old vector, and the replica reads the row again, since its key was
+  written meanwhile; after it, the new one. No search finds both or neither because of a refresh.
+- **An id that waits** counts as live in the table, so the same vector written twice within a second is stored once.
 - **A generation being built takes its ids from the serving one**: the entry's, or, for a scanned row, the id in the
   serving document or the backfill file. An entry with the same version but another vector id than the building
   document's rewrites that document. Only the serving generation changes the live set.
@@ -540,8 +610,8 @@ to twice at 50%. The default favours queries; the setting can be changed at runt
 **Deletes.** What the native tombstone costs, step by step:
 
 - **When it happens**: one bit, copied with its page at the refresh. No graph is read or written.
-- **Until the segment is rebuilt**: the dead vector keeps its place on disk and in locked memory, 8.6 KB and
-  392 bytes at 1,536 dimensions, and searches walk through it without returning it.
+- **Until the segment is rebuilt**: the dead vector keeps its place on disk, 8.6 KB at 1,536 dimensions, and in
+  locked memory, 392 bytes with `traversal_codes: memory`, and searches walk through it without returning it.
 - **At the rebuild**: about 4 constructions for each dead vector, 4 to 8 ms of CPU. A replacement costs this and the
   insertion of the new vector. 125 million vectors with a TTL of 30 days expire at 48 per second: less than half a core.
   A segment whose vectors have all expired is dropped without a rebuild. Calculated, to be measured by the prototype.
@@ -560,7 +630,9 @@ vector is either in a bulk log or in a segment, except while its segment is writ
 of disk is the final size of the store plus one bulk log per segment being built.
 
 - What a build leaves at its end below one freeze is inserted into the recent graph, at build priority. A small repair
-  stream therefore creates no segment.
+  stream therefore creates no segment. Where the document does not change, as at the creation of an index, the key
+  enters the map of the recently written keys, and the bit is set at the next refresh ("The rule of the live bits",
+  above).
 - **Open point of the vector phase.** When a build ends with fewer vectors on the node than `vector_pq_training_vectors`
   there is no codebook, and how bulk logs larger than one freeze are then converted is not defined yet.
 - Vectors in a bulk log are not searched. Until its last bulk log is converted, a range keeps, **for this vector index
@@ -575,9 +647,10 @@ of disk is the final size of the store plus one bulk log per segment being built
 **Freeze.** When the recent graphs of the node together pass half of `vector_recent_space`, the largest one is frozen:
 its log is synced, a new log and a new recent graph take its place, its queued vectors are inserted, the graph is
 written as a segment, the manifest is written, the segment replaces the graph for new searches, the log file is deleted,
-the heap is freed. If the other half fills before that, insertion pauses and the queues fill. There is no minimum size:
-a 31 GB heap has room for about 157,000 vectors of 1,536 dimensions, so a freeze holds about 78,000 with one store and a
-quarter of that with four.
+and the heap is freed when the last view with the graph is released. Until then the graph counts in the space. If the
+other half fills before that, insertion pauses and the queues fill. There is no minimum size: a 31 GB heap has room for
+about 157,000 vectors of 1,536 dimensions, so a freeze holds about 78,000 with one store and a quarter of that with
+four.
 
 #### Durability
 
@@ -588,20 +661,26 @@ Neither commit names the other. **One ordering holds for every shard, of every g
    every listed log of the stores of its directory that has unsynced records, bulk logs included, then Lucene commits.
    A log that is replaced by a new one is synced before the new one takes records. The shards that commit in a flush
    share one sync per log.
-2. **Documents before removal.** When a document stops naming an id, the shard keeps the id in a list until a commit
-   of the shard includes that change (Lucene returns the sequence number of an update and of a commit). A compaction
-   leaves out only ids that were not live, waited for no refresh, and were in no such list, when it started. The list of
-   a shard that fails or is closed is kept until the shard is reopened and its liveness pass has ended, or until it is
-   replaced.
+2. **Documents before removal.** When a document stops naming an id, the shard holds the id in a list until a commit of
+   the shard includes that change (Lucene returns the sequence number of an update and of a commit). A freeze or a
+   compaction **may leave out** a vector only if, when it started, the vector was dead: not live, waiting for no
+   refresh, in no list and in no held range. The list of a shard that fails or is closed is kept until the shard is
+   reopened and its liveness pass has ended, or until it is replaced.
    - **The lists are bounded**: all those of a node take at most 1/64 of `vector_recent_space`, 16 MB or 1 million ids
-     with a 31 GB heap. When they are full, the longest is replaced by the token range of its shard: until a commit
-     includes its changes, a compaction leaves out no vector of the range. The shard is asked for that commit at once,
-     without a flush. No write waits, and a list that a failed shard left cannot fill the space for good.
-   - At 1,000 changed vectors per second the lists fill in 17 minutes without a flush. Then, with 100 shards, one of
-     them commits every 10 seconds. Calculated, to be measured by the prototype.
-   - A cleanup lists no ids. It keeps the ranges that it deletes, in the same way, and asks its shards for a commit.
-   - The price is space that comes back later. Dead vectors that a compaction may not leave out yet do not count in the
-     dead fraction that starts one, or it would start again and again for nothing.
+     with a 31 GB heap. When they are full, the longest is replaced by a **held range**, the tokens of its shard, and
+     the shard is asked for a commit at once, without a flush. No write waits, and a list that a failed shard left
+     cannot fill the space for good.
+   - **The end of the range.** From the start of that commit the ids that stop being named are listed again, since the
+     commit can still name them. The range ends when the commit has ended. A list that is full again meanwhile starts a
+     second range, which a second commit ends.
+   - After a split, a merge or a relocation the new shards inherit the lists and the ranges of the old ones.
+   - At 1,000 changed vectors per second the lists fill in 17 minutes without a flush. With 100 shards one of them then
+     commits every 10 seconds at first, when all the lists are equal, and about every 20 seconds later, when the longest
+     is about twice the mean. Calculated, to be measured by the prototype.
+   - **A cleanup lists no ids.** The ranges that it deletes are held in the same way, and it asks its shards for a
+     commit. **A relocation** holds the slice in the target store (below).
+   - The price is space that comes back later. Vectors that are held do not count in the dead fraction that starts a
+     compaction, or it would start again and again for nothing.
 3. **The manifest stands alone.** It is written when the set of files changes (freeze, bulk segment, compaction, end
    of a backfill window), never at a shard commit. A log is listed before the first record is appended to it. A file
    is deleted when a durable manifest no longer lists it and no search or snapshot holds it. Startup opens the newest
@@ -609,25 +688,28 @@ Neither commit names the other. **One ordering holds for every shard, of every g
 
 **Liveness pass.** For a slice of the ring: of the vectors present in the store, those named by a document of the
 serving generation are live, the others are not. An id is live only in the store of the data directory of the shard that
-names it, so a relocation interrupted by a crash leaves no second copy. It reads one doc value per document, joins the
-documents that have none with the backfill files, sorts the ids in runs of 2 million (`vector_filter_space`) and finds
-each run in the id arrays, into a second bitmap: 5 to 20 seconds of CPU for 125 million vectors, in parallel by shard.
+names it, so a relocation interrupted by a crash leaves no second copy. It finds the id that each document names: it
+reads one doc value per document, joins the documents that have none with the backfill files, sorts the ids in runs of 2
+million (`vector_filter_space`) and finds each run in the id arrays, into a second bitmap: 5 to 20 seconds of CPU for
+125 million vectors, in parallel by shard. Its result is one change of bits, published in one view.
 
 | When | How |
 | :--- | :--- |
 | Startup, every readable shard | on the readers of the commits that startup leaves ([section 9.3](05-BUILDS-LIFECYCLE.md)) |
-| A shard was reopened at its last commit, or rebuilt; the switch of a relocation, on both stores; a segment was dropped (failures, below); the set of ids set aside overflowed; the index is enabled again; a generation switch; `nodetool json_index verify` | on the slice of one shard after the other, behind a barrier in its queue and a refresh |
+| A shard was reopened at its last commit, or rebuilt; the relocation of a shard; a generation switch; the index is enabled again | on the reader of the shard, before the shard enters a view, with no write of the shard running. The source of a relocation: after the switch |
+| A segment was dropped (failures, below); the set of ids set aside overflowed; `nodetool json_index verify` | on the slice of one shard after the other, behind a barrier in its queue and a refresh, so nothing in the slice waits |
 
-Ids of the slice of an unreadable shard stay live until that shard is rebuilt. While the pass runs at startup the
-vector indexes are not queryable; commit log replay goes on: its ids carry the new boot counter and the pass does not
-look at them. An older id that replay replaces meanwhile is set aside and cleared when the pass ends, although the
-commit that the pass reads still names it. Until the pass has reached an older id, a write treats it as live when the
-store has it: a committed document names it. No compaction starts before the startup pass has ended, no segment is
-dropped as dead, and a freeze meanwhile leaves out nothing.
+Ids of the slice of an unreadable shard stay live until that shard is rebuilt. While the pass runs at startup the vector
+indexes are not queryable; commit log replay goes on: its ids carry the new boot counter, the pass does not look at
+them, and the refreshes set their bits. An older id that replay replaces meanwhile is set aside and cleared when the
+pass ends, although the commit that the pass reads still names it. Until the pass has reached an older id, a write
+treats it as live when the store has it: a committed document names it. No compaction starts before the startup pass has
+ended, no segment is dropped as dead, and a freeze meanwhile leaves out nothing.
 
 **A document that names an id the store does not have** is the other result of the pass. Its vector is **added again
 under the same id**, through the shard's queue at build priority: the base row is read, and if the hash of its vector
-equals `_vvh` the vector is appended with that id; otherwise a refresh entry is enqueued. The share of such documents
+equals `_vvh` the vector is appended with that id, and its key enters the map of the recently written keys, so the next
+refresh sets the bit; otherwise a refresh entry is enqueued. The share of such documents
 in the slice decides how:
 
 | Absent, of the documents of the slice with a vector | Report, for this vector index | Reads of the base table |
@@ -653,7 +735,7 @@ background, up to `vector_insert_queue` of them; until fewer remain the ranges a
 | Manifest written, log or replaced segments not deleted | not listed: deleted |
 | During a compaction, or after it was published | the old or the new set, both complete for every id a committed document names |
 | A generation being built is behind the serving one, or ahead of it | the serving documents decide; the building shard takes their ids when its pending sstables are indexed |
-| During the relocation of a shard, before the switch in the journal | the target store holds copies that no document of its own shards names: not live, dropped by compaction. Its backfill entries for the slice are deleted with the next manifest. The source is complete |
+| During the relocation of a shard, before the switch in the journal | the target store holds copies that no document of its own shards names: not live, and nothing holds their range any more, so compaction drops them. Its backfill entries for the slice are deleted with the next manifest. The source is complete |
 | The same, after the switch | the target was synced before the switch and is complete. The copies in the source are not live |
 | Right after a generation switch, a file lost or damaged, any case not foreseen | ids named and absent: added again as above |
 
@@ -672,16 +754,21 @@ under new ids by the bulk path, and the liveness pass of its slice removes the o
 
 **Relocating a shard** ([section 3.1](01-ARCHITECTURE.md)) while it takes writes, which go on using the source store:
 
-1. Copy the live vectors of the slice, in id order, and the slice's entries of the backfill file to the target store.
-   The vectors take the bulk path there. An id that the target already has, from an earlier relocation, is not copied:
-   its bit is set. Copy the vectors added meanwhile in the same way, and again while each round is smaller than the one
-   before and larger than `vector_insert_queue`. A round ends when its bulk logs are converted, so that step 2 does not
-   start before the vectors copied can be searched.
+1. Hold the token range of the slice in the target store (durability rule 2) until the relocation ends: the copies have
+   no bit yet, and nothing may leave them out. Then copy the live vectors of the slice, in id order, and the slice's
+   entries of the backfill file to the target store. The vectors take the bulk path there. An id that the target already
+   has, from an earlier relocation, is not copied. Copy the vectors added meanwhile in the same way, and again while
+   each round is smaller than the one before and larger than `vector_insert_queue`. A round ends when its bulk logs are
+   converted, so that few vectors are left for step 2.
 2. Take the barrier of the relocation, refresh and commit the shard. Append to the target the vectors its documents
    name and the target lacks: to the recent log up to `vector_insert_queue`, else to a bulk log, with the slice
    reported not indexed for this vector index until it is converted. Copy the last backfill entries.
-3. Sync the logs and the backfill file of the target and write its manifest, then switch in the journal.
-4. Run the liveness pass of the slice on both stores, and release the barrier.
+3. Run the liveness pass of the slice on the target, with the documents of the shard. It sets the bits of the vectors
+   that step 2 appended too; those in a bulk log get them when it is converted. Sync the logs and the backfill file of
+   the target and write its manifest, then switch in the journal.
+4. Publish the view of the target that has the shard, with the bits of that pass, and the view of the source that no
+   longer has it. Then run the pass on the source, whose copies are dead, end the held range and release the barrier.
+   Until the source has its new view, a search that began before the switch finds the shard and its vectors there.
 
 **Snapshots** ([section 12](05-BUILDS-LIFECYCLE.md)): hold the store's current set of files and block the publication
 of a manifest; pin the shard commits; sync the logs; link the files of the set, logs included; release. Every id named
@@ -782,19 +869,22 @@ in one segment, and step 3 finds that out. `"rerank_factor"` in the expression, 
    are scored exactly; one that enters the graph meanwhile is counted once. Each segment returns its b_s best
    candidates. jvector gets `Float.NEGATIVE_INFINITY` as threshold and as rerank floor: scores of `dot_product` can be
    negative, and 0 would drop results.
-3. **Merge** the candidates of all segments by NVQ score and keep the best `rerank_k`. A key has one live id in a view.
-   Only a bit wrongly set for a while ("Ids set aside", above) can give a second one, and the highest wins. **Search
-   again** every segment whose returned candidates **all** made the best `rerank_k` and whose beam was below `rerank_k`:
-   its best may not have been exhausted. It is a new search with beam `min(4 × b_s, rerank_k)`, because a jvector search
-   belongs to one thread and cannot be resumed after it is closed. Repeat until no segment qualifies: at most three
-   times, since no segment ever needs more than `rerank_k`.
+3. **Merge** the candidates of all segments in order of their NVQ score. **All of them are kept**, 5,760 for 90 segments
+   with a beam of 64, since step 4 may need more than `rerank_k`. A key has one live id in a view. Only a bit wrongly
+   set for a while ("The rule of the live bits", above) can give a second one, which its document does not name.
 4. **Leave out the expired documents**, by the condition of the lexical side: the `_ldt` of the document in the reader
    of the view, against the time of the statement. The candidates are tested in their order, in groups, with one query
-   on their `_pk` terms per shard, until `rerank_k` of them pass. A candidate must also be named by its document. Only
-   shards that hold expiring documents are asked, and a filter that was enumerated has the condition already. It is one
-   lookup per candidate, 92 for K = 32 (calculated, to be measured by the prototype). When fewer than K pass, the
-   replica searches again with 4 times the K, up to the largest request of a continuation (below). If that is not enough
-   either, it answers with what it has and the note "search stopped".
+   on their `_pk` terms per shard, **until `rerank_k` of them pass**. Their document must also name the id of the
+   candidate. Only shards that hold expiring documents, or a bit that can be wrong, are asked, and a filter that was
+   enumerated has the condition already. It is one lookup per candidate, 92 for K = 32 (calculated, to be measured by
+   the prototype).
+   - **Search again** every segment that may not have been exhausted: it returned a full beam, and all its candidates
+     come before the last one that passed, or fewer than `rerank_k` passed in all. It is a new search with beam `min(4 ×
+     b_s, rerank_k + e)`, `e` being the candidates of the segment that did not pass, because a jvector search belongs to
+     one thread and cannot be resumed after it is closed. A segment whose beam was that large already does not qualify.
+     Repeat steps 3 and 4 until none does, at most three times.
+   - When fewer than **K** pass after that, the replica searches with 4 times the K, up to the largest request of a
+     continuation (below). If that is not enough either, it answers with what it has and the note "search stopped".
 5. **Exact rerank.** The full vectors of the best `rerank_k` are read, in groups of 16 in parallel, and scored with
    jvector's similarity function on `float` values. The best K are returned, ties by token, then key bytes. Exact
    similarities are comparable across segments and nodes.
@@ -846,7 +936,7 @@ Three strategies. The first decision is made on Lucene's estimate of the matches
 | Fraction of the store that matches | Strategy |
 | :--- | :--- |
 | at least `vector_filter_after_percent` (25%) | **Search, then filter.** The unfiltered search, with beams and `rerank_k` divided by the estimated fraction. The candidates are then checked with one Lucene query per shard: the filter, the condition on `_ldt` of step 4 **and** their `_pk` terms. A candidate passes only if a matching document names **its** vector id. When fewer than K pass, the bitmap strategy runs |
-| less | **enumerate** the matches: each gives its `_vord`; documents without one are joined with the backfill files, both in token order. The ids are turned into **ordinals per segment** (below). Then, per segment, the cheaper of the two rows below |
+| less | **enumerate** the matches: each gives the id that it names: its `_vord`, or its entry in the backfill files, both in token order. The ids are turned into **ordinals per segment** (below). Then, per segment, the cheaper of the two rows below |
 | per segment: `m² ≤ vector_scan_cost_ratio × b_s × n_s` | **Scan the matches.** `memory`: score the code of every match, then the best b_s go to step 3. `disk`: read and score the full vector of every match |
 | per segment: otherwise | **Graph with a bitmap** of accepted ordinals. Expansions are b_s / (m / n_s) |
 
@@ -901,10 +991,10 @@ threads. A tenant or category that is always filtered on is better served by its
   maximum. The segments compacted together are neighbours, among the segments **of the same tier**, in the order of
   their lowest id, which keeps the ranges of ids of the segments nearly disjoint; a full segment between them does not
   matter. A segment is also compacted when its dead fraction passes `vector_compaction_dead_percent`, and dropped
-  without a compaction when nothing in it is live or in a list of durability rule 2. The model assumes full segments to
-  be 75% full of live vectors.
+  without a compaction when a compaction could leave out all of it (durability rule 2). The model assumes full segments
+  to be 75% full of live vectors.
 - A compaction copies the live bits of its inputs **once**, at its start. What changes meanwhile is applied to the
-  output before it is published ("Live set", above). A freeze does the same.
+  output before it is published ("Publishing a segment", above). A freeze does the same.
 - **I/O** counts in `merge_throughput` of the data directory: compaction with the live merges, bulk segments with the
   builds. At the default threads it is below 100 MB/s, read and written: CPU is the limit.
 - **Threads.** Graphs are built with the `GraphIndexBuilder` constructor that takes the hierarchy and refine settings
@@ -974,14 +1064,14 @@ Everything the vector stores keep on heap, with a 31 GB heap and vectors of 1,53
 
 | On heap | Bounded by | Size |
 | :--- | :--- | :--- |
-| Recent graphs, including the one being frozen until its segment replaces it: raw vectors and graph nodes, id, key, live bit and the map from id to position of each vector, 6.6 KB per vector | `vector_recent_space`, 1/32 of the heap, all stores of all vector indexes | 1 GB: 157,000 vectors |
+| Recent graphs, including a frozen one until its segment has replaced it **and** the last view with it is released: raw vectors and graph nodes, id, key, live bit and the map from id to position of each vector, 6.6 KB per vector | `vector_recent_space`, 1/32 of the heap, all stores of all vector indexes | 1 GB: 157,000 vectors |
 | Insert queues: a log position per vector, 32 bytes | `vector_insert_queue` per store; counted in `vector_recent_space` | 160 KB per store |
 | Bulk path | nothing per queued vector: the log is a file | |
 | Graph construction for compaction and bulk segments: graph, codes and id order of the output | `vector_compaction_space`, 1/16 of the heap; a task that does not fit waits | 2 GB |
 | Training of a codebook: the sample as full vectors, counted twice | `vector_compaction_space`; the sample is reduced when it would take more than half of it | 0.8 GB for 64,000 vectors, during the training |
 | Live set | 1 bit per stored vector, that is live vectors / (1 − dead fraction), twice that during a liveness pass, a copy for the inputs of a running compaction, and the changed pages of older versions that a search still uses. No budget: it is counted with the live-document bitsets of Lucene ([section 6.7](04-WRITE-PATH.md)), in their metric and in the startup check | 20 MB for 125 million live vectors with 20% dead, 40 MB during a pass |
 | Ids set aside | 1 million per store | at most 16 MB per store |
-| Ids replaced since the last commit of their shard, 16 bytes each | 1/64 of `vector_recent_space`, for the node; beyond it the longest list becomes a token range (durability rule 2) | at most 16 MB: 1 million ids |
+| Ids replaced since the last commit of their shard, 16 bytes each | 1/64 of `vector_recent_space`, for the node; beyond it the longest list becomes a held range (durability rule 2) | at most 16 MB: 1 million ids |
 | Ids that wait for a refresh, and those that they replace | the maps of the recently written keys, in `version_map_space` ([section 6.3](04-WRITE-PATH.md)) | |
 | Codebooks | one per version (`memory`), one per open segment (`disk`), 2 MB each | a few MB; 180 MB for 90 segments |
 | Filters: runs of ids, lists of ordinals, bitmaps of 1 bit per stored vector; the runs of a liveness pass | `vector_filter_space`, 1/64 of the heap, node-wide | 0.5 GB: 25 bitmaps over a whole node of 125 million vectors, or 13 while they are built |
@@ -995,8 +1085,8 @@ graph to about 0.5 KB per vector; it is an option to measure.
 
 #### What is measured, and the targets
 
-Measured on one node before the store format is frozen, then on a cluster before a figure of this section is
-published. A target that is missed is a decision to take, not a detail:
+Measured on one node, then on a cluster before a figure of this section is published, and all before the formats are
+frozen. A target that is missed is a decision to take, not a detail:
 
 | Measure | Target |
 | :--- | :--- |
@@ -1031,11 +1121,19 @@ writes, and forward again; negative similarities; a search stopped by its limit 
   vector under a new id; a refresh clears X. The shard fails before it commits, a compaction of the segment of X starts,
   and the shard is reopened at the commit that names X. K is found after the compaction, whether it is published before
   or after the liveness pass. The same with a shard relocated back to a directory that still holds its dead copies.
-- **One view.** After each of many random writes, deletes, refreshes, freezes, compactions and splits, the live ids of a
-  view are exactly those that its documents name. The three filter strategies find the same documents while writes and
-  refreshes run, with an exact search in place of the graph.
-- **The bound on the replaced ids.** Lists that fill the space, also with a failed shard and during a cleanup of 10% of
-  a store, then a crash before and after the commit: every row is found, and the heap stays in its budget.
+- **One view.** After each of many random writes, deletes, refreshes, failed refreshes, freezes, compactions, cleanups
+  and splits, the bits of a view are exactly those that the rule of the live bits gives for its documents. The three
+  filter strategies find the same documents while writes and refreshes run, with an exact search in place of the graph.
+- **Each way to a bit.** A key written three times between two refreshes; a write between two others that the new reader
+  shows; a failed refresh, then one that does not fail; a document that predates the index and is replaced, or expires;
+  the vectors that a build leaves below one freeze, those added again after a loss, and those appended in step 2 of a
+  relocation: each is found once its range is reported complete, and no replaced one is.
+- **The bound on the held ids.** Lists that fill the space, also with a failed shard and during a cleanup of 10% of a
+  store; ids replaced while the commit that ends a range runs; a split of a shard with a held range; then a crash before
+  and after each commit: every row is found, no segment that a commit needs was dropped, and the heap stays in its
+  budget.
+- **Kept views.** A frozen graph is counted while a continuation keeps it, and a freeze that waits for space gets it;
+  after a drop, a `disable`, a truncate or a shutdown no view and no file is left.
 - **Backfill files kept while they are needed.** A merge that starts before the end of the backfill and ends after it;
   a rollback to the first release that flushes and merges segments, then forward again. In both, no file is deleted
   before the segments are rewritten, and every row is found after a further liveness pass.
@@ -1100,9 +1198,11 @@ candidates = "candidates" ":" ( integer | "{" path ":" integer "," path ":" inte
   path of a vector index is the vector side: the members of `$hybrid` have the form of the single sorts of [section
   5.2](03-CQL.md). No path is special: `$lexical` and `$vector`, the paths of the Data API, are written as any other.
 - **`candidates`**, a top-level key: how many rows each side gives, one number for both or an object with one number for
-  each of the two paths. Default 50 for each, or the setting when it is lower. From 1 to `search_max_hybrid_candidates`,
-  100 by default ([section 20](09-OPERATIONS.md)); more is an error that names the setting. It is a setting of the
-  coordinator: a replica accepts up to 1,000, the most that the setting can be.
+  each of the two paths. Default 50 for each, or the limit below when it is lower. From 1 to
+  `search_max_hybrid_candidates`, 100 by default ([section 20](09-OPERATIONS.md)), and at most `search_max_limit`, and
+  `vector_max_limit` for the vector side: the lowest of the three. More is an error that names the setting that is the
+  lowest. They are read on the coordinator: a replica accepts up to 1,000, the most that `search_max_hybrid_candidates`
+  can be.
 - **`LIMIT`** cuts the fused list. With a `LIMIT` equal to the sum of the candidates, 100 by default, the client gets
   **the whole union** of the two lists, each row once, with its document. With the default of the setting the largest
   union has 200 rows.
@@ -1118,7 +1218,8 @@ candidates = "candidates" ":" ( integer | "{" path ":" integer "," path ":" inte
 #### Order of the rows
 
 - **The rank** of a row on a side is its place in the list of that side, from 1, among the rows that were read and
-  match. A row that is not in a list has no rank there.
+  match. A row that is not in a list has no rank there. **Only a row that the search of a side gave is in the list of
+  that side.** A row that the other side brought does not enter it, whatever its similarity.
 - **The fused value** is the sum of `1 / (60 + rank)` over the sides where the row has a rank (reciprocal rank fusion).
   A row that is first in both lists has 2/61. The rows come in descending order of this value.
 - **Ties**: the better vector rank first, a row without one last, then the better lexical rank. Two rows never share a
@@ -1155,6 +1256,8 @@ A refused statement is an `InvalidRequestException` whose message starts with `T
 | Case | What the message says |
 | :--- | :--- |
 | `$hybrid` beside another key of the sort | it is the only key of a sort |
+| a `$hybrid` whose value is not an object | `$hybrid` needs an object with one text and one vector |
+| the two sides on one path | a key given twice, an error for every object of the expression ([section 5.2](03-CQL.md)). So `candidates` can name a side by its path |
 | one side only, more than two, two texts or two vectors, a value that is neither, such as `1` | `$hybrid` needs one text and one vector |
 | `$search` as a side, in a release without it | `$search` is not supported |
 | a text on a path without an analyzer; a vector on a path without a vector index | as in the single sort |
@@ -1171,9 +1274,16 @@ Everything else that a sort does not combine with (`ORDER BY`, aggregates, restr
 and its consistency levels are those of [sections 5.2](03-CQL.md) and [10.5](06-READ-PATH.md).
 
 **When one side cannot answer, the statement fails**, with the reason of that side: its index is being built and no
-replica has the range for both, it is overloaded, the time is over. An order made of one side would look right and be
-wrong. A side that did answer and found nothing is not such a case: a text of stop words only, or of words that no
-document has, gives an empty lexical list, and every row then has a null lexical rank.
+replica has the range for both, it is overloaded, a request got no answer in time, or a search was stopped by the
+deadline. An order made of one side would look right and be wrong.
+
+**When a side answers in part**, its list ends short and the statement gives the warning of that side: a replica was
+stopped by `vector_max_visits`, by the largest request or by too many expired documents, or may not be asked for more.
+The rows found keep their ranks.
+
+**A side that answered and found nothing** is neither. A text of stop words only, or of words that no document has,
+gives an empty lexical list without a warning, and every row then has a null lexical rank. The vector side is searched
+all the same.
 
 The client warnings are those of each side ([section 5.2](03-CQL.md)). Rows of the union that do not fit in memory
 (below) make the query too expensive, `The query of the JSON index <name> is too expensive: `, with `search_merge_space`
@@ -1189,20 +1299,31 @@ One request asks for both sides, so one replica serves both for a range, and bot
 2. **One set of views for both sides** ("The view of a data directory", section 14.2). A document that was written,
    replaced, deleted or has expired is seen by both sides or by neither.
 3. **The two searches** run at the same time, each on its own threads: the best entries by BM25 as in section 14.1, the
-   vector search as in section 14.2. The last task to end sends the answer. The filter is evaluated once for each side.
+   vector search as in section 14.2. The last task to end sends the answer. When the deadline stops the vector search,
+   the answer is a failure and not the note "search stopped", since the statement fails. The filter is evaluated once
+   for each side.
 4. **Entries superseded since the last refresh** are read again once for both sides, under one `max_recheck_rows`.
 5. **Ranges.** One that either of the two indexes does not have is reported as excluded for the statement, and goes to a
    replica that has both.
 
-A **placeholder** ([section 6.5](04-WRITE-PATH.md)) is the exception to step 2: it has no text but keeps its vector, so
-it can be in the vector list only. The warning of the lexical side counts it.
+Step 2 has two exceptions:
+
+- a **placeholder** ([section 6.5](04-WRITE-PATH.md)) has no text but keeps its vector, so without a filter it can be in
+  the vector list only. With a filter it is in neither list. The warning of the lexical side counts it;
+- in a range reported incomplete, when the statement accepts those, a document can name a vector that the store does not
+  have (section 14.2): it can be in the lexical list only.
 
 #### On the coordinator
 
-- **Two merges over one request.** Each side is merged as a single sort of [section 10.4](06-READ-PATH.md) with a
-  `LIMIT` of its candidates: the share of each replica, the margin, the frontier, the check of the rows, all unchanged.
-  The first request to a replica carries both sides. Later ones carry the side that needs more, and name the view of the
-  first answer; when that view is gone both sides start again.
+- **Two merges over one request.** The rules of [section 10.4](06-READ-PATH.md) hold for each side, as for a single sort
+  with a `LIMIT` of its candidates: the share of each replica, the margin, the frontier, the check of the rows. The loop
+  that applies them must change: today it serves one list, and asks and reads by itself. It is driven for two lists, so
+  that one request asks for what both need and one read serves both.
+- **The view of the first answer.** The first request to a replica carries both sides. Later ones carry the side that
+  needs more, and name that view. When it is gone, both sides start again on this replica, **once in a statement**, and
+  the keys used already are passed over. If the new view goes too, the later requests to this replica name none. In both
+  cases the entries of the two sides can come from views that differ by some refreshes: the check of the rows drops what
+  is stale, and a document written in between can be in one list only.
 - **One choice of replicas** for both sides, one replica of each range by default. A replica that is replaced is
   replaced for both. With `sort_searches_quorum` each side merges the entries of several replicas by key, as today, and
   the ranks are given afterwards.
@@ -1210,12 +1331,12 @@ it can be in the vector list only. The warning of the lexical side counts it.
   a row that fails the filter leaves both lists, one that lost the last word of the text leaves the lexical list, one
   that lost its vector leaves the vector list. The lexical list keeps the score of the entry; the vector list has the
   similarity computed from the row.
-- **The ranks are given when both lists are complete**: each has its candidates, or no replica has more. A row that is
-  dropped moves all those after it, so nothing can be sent earlier. **Up to the sum of the candidates in rows is read,
-  whatever the `LIMIT`**, and those that no longer match: 100 by default.
+- **The ranks are given when both lists are complete**: each has its candidates, or no replica has more or may be asked
+  for more. A row that is dropped moves all those after it, so nothing can be sent earlier. **Up to the sum of the
+  candidates in rows is read, whatever the `LIMIT`**, and those that no longer match: 100 by default.
 - **Memory.** The entries of both sides and the rows of the union are held within one `search_merge_space`, 64 MiB by
-  default: 200 rows fit up to 335 KB each on average (calculated). Unlike the rows of a vector sort, all of them count,
-  since a low `LIMIT` returns few of those that were read.
+  default: 200 rows fit up to 335 KB each on average (calculated). A row in both lists counts once. Unlike the rows of a
+  vector sort, all of them count, since a low `LIMIT` returns few of those that were read.
 - **Time and admission.** One deadline, the range timeout, for both sides and the reads, and one place in
   `search_max_statements`.
 

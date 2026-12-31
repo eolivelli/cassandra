@@ -84,8 +84,8 @@ Sort paths, full text, vectors, counts and aggregations of the JSON index are la
 - **Snapshots and backups always hold the index.**
 - **Any table layout.** The JSON index needs one row per partition: that is what lets it keep one version per key and
   a whole document in one index document.
-- **Shipped and in production**: full text, BM25, vectors and `ORDER BY` are available today; in the JSON index sort
-  paths, full text, vectors, counts and aggregations come after the first release ([section 16](10-PROJECT.md)).
+- **Shipped and in production**: full text, BM25, vectors and `ORDER BY` are available today; the JSON index is
+  delivered when all its phases are ready, and some of these are not built yet ([section 16](10-PROJECT.md)).
 
 ## What the JSON index does better
 

@@ -496,9 +496,11 @@ indexed with `IndexOptions.DOCS`, not tokenized, no norms, no term vectors. Noth
   other term of `_trunc` affects a sort key.
 - **Every dedicated field that a range or a large `$in` reads has doc values**, so it is verified per candidate
   (`IndexOrDocValuesQuery`) instead of building a set over the whole segment. Disk is not a concern.
-- **Several vectors per document** in one vector index, a later feature, get fields under new names: `_vord:<n>` keeps
-  one value. The fields exist only in the indexes that use the feature, so this is a minor change of the format
-  ([section 19.4](09-OPERATIONS.md)).
+- **Several vectors per document** in one vector index, an array of them at one path, is a later feature: today
+  `_vord:<n>` and `_vvh:<n>` keep one value each. No format is frozen until the whole feature is ready for production,
+  so until then these two fields can still change in place. After the freeze the feature would get fields with names of
+  their own, only in the indexes that use it: a minor change of the format ([sections 14.2](07-SEARCH.md),
+  [19.4](09-OPERATIONS.md)).
 - **Hashes in terms are SHA-256** (sections 4.2 and 4.7), not a faster function such as XXH3 or Murmur3, whose
   collisions are easy to craft, also with a fixed seed. A negation subtracts a term as certain, so a crafted collision
   of two paths or containers would hide a row from it, and one of two cell values in `_ver` would make the index skip a

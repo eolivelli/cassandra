@@ -268,7 +268,7 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 | `max_count` | integer, 1 to 2147483647 | `json_index_count` | the answer is the lower of the count and this value, and each replica stops there ([section 11](06-READ-PATH.md)). An error with `sort`; no effect on any other statement | 4 |
 | `route` | string | `sort` on paths | `"new"`, or a value returned before ([section 10.4](06-READ-PATH.md)) | 4 |
 | `rerank_factor` | number, 0.5 to 10 | vector sort, `$hybrid` | multiplies the candidates that are scored exactly ([section 14.2](07-SEARCH.md)) | 6 |
-| `candidates` | integer, or object with one integer for each of the two paths; from 1 to `search_max_hybrid_candidates` (100) | `sort` with `$hybrid` | rows that each side gives, 50 by default ([section 14.3](07-SEARCH.md)) | 6 |
+| `candidates` | integer, or object with one integer for each of the two paths; from 1 to `search_max_hybrid_candidates` (100), or `search_max_limit` or `vector_max_limit` when lower | `sort` with `$hybrid` | rows that each side gives, 50 by default ([section 14.3](07-SEARCH.md)) | 6 |
 | `aggs`, `verify` | object, boolean | `json_index_aggs` | [section 11](06-READ-PATH.md) | 5 |
 
 `consistency` is reserved for a later version and is an error today.
@@ -2091,9 +2091,9 @@ document as one JSON column, with one document index, created with the option `'
 - **`countDocuments`** with a limit of n reads the keys of the filter with `LIMIT n + 1`: a row more than n means that
   there is more.
 - **`findAndRerank`** (phase 6) becomes one statement in place of two: `{"$hybrid": {"$lexical": <text>, "$vector":
-  <vector>}}` with the filter, `hybridLimits` as `candidates`, and their sum as `LIMIT`. It gets the documents of the
-  union, the rank on each side and the similarity, then calls the reranker, breaks its ties by the ranks, projects and
-  cuts. A collection without a lexical index, or a command without a text, is a plain vector sort.
+  <vector>}}` at `LOCAL_QUORUM`, with the filter, `hybridLimits` as `candidates`, and their sum as `LIMIT`. It gets the
+  documents of the union, the rank on each side and the similarity, then calls the reranker, breaks its ties by the
+  ranks, projects and cuts. A collection without a lexical index, or a command without a text, is a plain vector sort.
 - **Errors.** It recognises a refused document, a refused filter and a query that is too expensive by the beginnings of
   section 5.2. The last one is an error of its client, and it does not send the query again. It tells the causes apart
   by the name of the setting, a contract as well, and sorts the rows itself only for

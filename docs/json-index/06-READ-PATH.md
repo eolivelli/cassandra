@@ -558,16 +558,17 @@ such entry, and a count reads only the rows of the documents that the index cann
 - **A row on which the filter or the computation of its place fails** is left out and counted (`MatchFailures`), as in a
   query without a sort.
 - **By score.** Scores differ between replicas and refreshes, so a continuation of a BM25 or vector search asks the
-  replica again, from the start, for more entries, and the coordinator ignores the keys it has already seen. The largest
-  request is `search_max_limit` entries, up to which each one asks for four times as many, for a vector search
+  replica again, from the start, for more entries, and the coordinator ignores the keys it has already seen. It names
+  the views of the first answer, which the replica keeps for a while ([section 14.2](07-SEARCH.md)). The largest request
+  is `search_max_limit` entries, up to which each one asks for four times as many, for a vector search
   `vector_max_limit` plus its margin: when that is not enough the rows verified are returned, with a warning. A BM25 row
   is verified at the score of its entry, a vector row at its recomputed similarity ([section 14](07-SEARCH.md)). A
-  hybrid sort runs this merge once for each side, over the same requests ([section 14.3](07-SEARCH.md)). A
-  BM25 request may take 1 KiB for each entry; a replica whose entries need more, because of long keys, says so
-  (`ENTRIES_THAT_FIT`), and is asked again, when the page needs more of them, with half of the bytes that the statement
-  has left, divided among the replicas asked together; the other half is for the rows of the entries. If they do not
-  fit either the statement is refused as one that needs more than `search_merge_space`, since a new search from the
-  start would give the same entries.
+  hybrid sort runs this merge once for each side, over the same requests ([section 14.3](07-SEARCH.md)). A BM25 request
+  may take 1 KiB for each entry; a replica whose entries need more, because of long keys, says so (`ENTRIES_THAT_FIT`),
+  and is asked again, when the page needs more of them, with half of the bytes that the statement has left, divided
+  among the replicas asked together; the other half is for the rows of the entries. If they do not fit either the
+  statement is refused as one that needs more than `search_merge_space`, since a new search from the start would give
+  the same entries.
 - **There is no limit on the number of rounds, but one on the rows read**: `search_max_limit` and ten for each row
   wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there. The rows of documents
   that the index cannot decide on, such as those with a string longer than `max_exact_bytes`, are read beside them, up
@@ -635,6 +636,9 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | `JSON_INDEX_STALE_KEYS_REQ`, one way | table, up to 1,000 keys (with the vector id for a vector entry): the replica enqueues refresh entries, or drops the message when their share of the queue is full ([section 6.3](04-WRITE-PATH.md)) |
 | `JSON_INDEX_HELD_HINTS_REQ` / `_RSP` | no content; the answer is one byte: whether the replica holds hints for the sender, and whether it delivers them (section 10.6) |
 
+Nothing is delivered before the whole feature is ready, so the formats of these messages have no intermediate version,
+and no rule for a cluster where only some nodes know a field.
+
 `JSON_INDEX_SEARCH_REQ`:
 
 | Field | Content |
@@ -651,7 +655,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | max entries, max bytes | the limits of this answer. The replica lowers the bytes to its own `search_merge_space` and to half of `internode_max_message_size` |
 | accept incomplete | false: incomplete ranges are left out and listed; true: they are searched |
 | nowInSec | of the statement: replicas and matcher must agree on what is expired |
-| elapsed | time since the statement started, for `"refresh": "wait_for"` |
+| elapsed | time since the statement started, for `"refresh": "wait_for"`, and for how long the replica keeps the views of its answer: until the range timeout of the statement |
 
 `JSON_INDEX_SEARCH_RSP`. A failure is an ordinary failure answer with its reason:
 
@@ -664,7 +668,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | entries | for each side of the request, as are the bound and the notes, in order: sort key of each path or score; token; key; vector id for a vector search; for a sort, the mark **out of place**: the index of the replica has the document at another position, or without a sort key |
 | bound | "exhausted", or a position. It can lie **after** the last entry, when the replica examined and dropped the following ones. With the note "search stopped", "exhausted" means that the replica cannot find more, not that there is no more |
 | partial result | of a count or an aggregation (section 11), with the documents that could contribute only in part |
-| notes | code and count, turned into client warnings: documents without a usable sort key or score that were left out; "search stopped": a vector search ended by `vector_max_visits` or the deadline before it found the entries asked for ([section 14.2](07-SEARCH.md)) |
+| notes | code and count, turned into client warnings: documents without a usable sort key or score that were left out; "search stopped": a vector search ended by `vector_max_visits` or the deadline before it found the entries asked for; in a hybrid sort the deadline is a failure instead ([section 14.2](07-SEARCH.md)) |
 | counters | segments, documents visited, rows read, time queued, time searching: for tracing and metrics |
 
 | | |
