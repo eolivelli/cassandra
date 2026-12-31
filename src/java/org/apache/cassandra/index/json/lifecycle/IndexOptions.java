@@ -87,7 +87,8 @@ public final class IndexOptions
     public static final String SOURCE_MODEL = "source_model";
     public static final String MAXIMUM_NODE_CONNECTIONS = "maximum_node_connections";
     public static final String CONSTRUCTION_BEAM_WIDTH = "construction_beam_width";
-    public static final String PQ_CODE_BYTES = "pq_code_bytes";
+    public static final String CODE_TYPE = "code_type";
+    public static final String CODE_BYTES = "code_bytes";
     public static final String TRAVERSAL_CODES = "traversal_codes";
 
     /** A table has at most this many sort paths, those of path indexes included. */
@@ -104,11 +105,12 @@ public final class IndexOptions
     private static final Set<String> PATH_INDEX_OPTIONS = Set.of(PATH, INDEX_ANALYZER, QUERY_ANALYZER, SORTABLE,
                                                                  DIMENSION, SIMILARITY_FUNCTION, SOURCE_MODEL,
                                                                  MAXIMUM_NODE_CONNECTIONS, CONSTRUCTION_BEAM_WIDTH,
-                                                                 PQ_CODE_BYTES, TRAVERSAL_CODES);
+                                                                 CODE_TYPE, CODE_BYTES, TRAVERSAL_CODES);
     private static final Set<String> VECTOR_OPTIONS = Set.of(SIMILARITY_FUNCTION, SOURCE_MODEL,
                                                              MAXIMUM_NODE_CONNECTIONS, CONSTRUCTION_BEAM_WIDTH,
-                                                             PQ_CODE_BYTES, TRAVERSAL_CODES);
+                                                             CODE_TYPE, CODE_BYTES, TRAVERSAL_CODES);
     private static final Set<String> SIMILARITY_FUNCTIONS = Set.of("cosine", "dot_product", "euclidean");
+    private static final Set<String> CODE_TYPES = Set.of("pq");
     private static final Set<String> TRAVERSAL_CODES_VALUES = Set.of("memory", "disk");
 
     private static final SecureRandom NONCES = new SecureRandom();
@@ -477,12 +479,15 @@ public final class IndexOptions
             case SIMILARITY_FUNCTION:
                 checkOneOf(name, value, SIMILARITY_FUNCTIONS);
                 return value;
+            case CODE_TYPE:
+                checkOneOf(name, value, CODE_TYPES);
+                return value;
             case TRAVERSAL_CODES:
                 checkOneOf(name, value, TRAVERSAL_CODES_VALUES);
                 return value;
             case MAXIMUM_NODE_CONNECTIONS:
             case CONSTRUCTION_BEAM_WIDTH:
-            case PQ_CODE_BYTES:
+            case CODE_BYTES:
                 return String.valueOf(parseInt(name, value, new Range(0, 1, Integer.MAX_VALUE)));
             default:
                 if (value.isEmpty())

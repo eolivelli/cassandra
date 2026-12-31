@@ -256,7 +256,7 @@ public class IndexOptionsTest
                                                                    "traversal_codes", "disk",
                                                                    "maximum_node_connections", "16",
                                                                    "construction_beam_width", "100",
-                                                                   "pq_code_bytes", "8",
+                                                                   "code_bytes", "8",
                                                                    "source_model", "ada002"),
                                                            DEFAULTS);
         assertThat(vector).containsEntry("dimension", "3").containsEntry("source_model", "ada002");
@@ -266,7 +266,7 @@ public class IndexOptionsTest
                                                       "traversal_codes", "disk",
                                                       "maximum_node_connections", "016",
                                                       "construction_beam_width", "0100",
-                                                      "pq_code_bytes", "08",
+                                                      "code_bytes", "08",
                                                       "source_model", "ada002"),
                                               DEFAULTS);
         padded.remove("nonce");
@@ -315,8 +315,10 @@ public class IndexOptionsTest
                       "'manhattan'");
         assertRefused(options("path", "a", "dimension", "3", "traversal_codes", "ram"),
                       "The option traversal_codes must be one of [disk, memory], but is 'ram'");
-        assertRefused(options("path", "a", "dimension", "3", "pq_code_bytes", "0"),
-                      "The option pq_code_bytes must be from 1 to");
+        assertRefused(options("path", "a", "dimension", "3", "code_bytes", "0"),
+                      "The option code_bytes must be from 1 to");
+        assertRefused(options("path", "a", "dimension", "3", "pq_code_bytes", "8"),
+                      "Unknown option of a JSON index: pq_code_bytes");
         assertRefused(options("path", "a", "dimension", "3", "source_model", ""),
                       "The option source_model cannot be empty");
 
@@ -486,6 +488,27 @@ public class IndexOptionsTest
         assertThat(IndexOptions.validate(options).number("max_paths")).isEqualTo(5000);
         assertThatThrownBy(() -> complete(options, DEFAULTS))
         .hasMessage("Unknown option of a JSON index: max_something_new");
+    }
+
+    @Test
+    public void testCodeType()
+    {
+        Map<String, String> absent = complete(options("path", "a", "dimension", "3"), DEFAULTS);
+        assertThat(absent).doesNotContainKey("code_type");
+        assertThat(IndexOptions.validate(absent).isVectorIndex()).isTrue();
+
+        Map<String, String> pq = complete(options("path", "a", "dimension", "3", "code_type", "pq"), DEFAULTS);
+        assertThat(pq).containsEntry("code_type", "pq");
+        assertThat(IndexOptions.validate(pq).isVectorIndex()).isTrue();
+
+        for (String other : new String[]{ "ash", "PQ", "" })
+        {
+            assertRefused(options("path", "a", "dimension", "3", "code_type", other),
+                          "The option code_type must be one of [pq], but is '" + other + '\'');
+        }
+        assertRefused(options("path", "a", "sortable", "true", "code_type", "pq"),
+                      "The option code_type needs the option dimension");
+        assertRefused(options("code_type", "pq"), "The option code_type needs the option path");
     }
 
     private static void assertRefused(Map<String, String> options, String message)
