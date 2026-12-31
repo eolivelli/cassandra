@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -145,12 +146,17 @@ public final class ShardQueue
     /** The refresh entry of each key whose read has not started, queued or taken. Guarded by this. */
     private final Map<DecoratedKey, QueueEntry> pendingRefreshes = new HashMap<>();
     /**
-     * The refresh entries whose read was not started for a stalled data directory: queued, out of their lanes until a
-     * directory of the pool ends a stall after {@link #waitingSince}. Guarded by this.
+     * The refresh entries whose read was not started for the threads in a data directory: queued, out of their lanes
+     * until {@link IndexerPool#readResumes} changes. Guarded by this.
      */
-    private final List<QueueEntry> waitingReads = new ArrayList<>();
-    /** {@link IndexerPool#readResumes} when the first of {@link #waitingReads} was not started. Guarded by this. */
-    private long waitingSince;
+    private final ArrayDeque<QueueEntry> waitingReads = new ArrayDeque<>();
+    /**
+     * {@link IndexerPool#readResumes} when {@link #waitingReads} are not to be tried before it changes: none of them
+     * is left to try, or a batch of them started no read. Guarded by this.
+     */
+    private long triedAt = -1;
+    /** Whether base reads were not started, until a batch starts all of its reads and none waits. Guarded by this. */
+    private boolean hasRefusedReads;
     /** The indexer time served, by {@link Served}, decayed. Guarded by this. */
     private final long[] servedNanos = new long[Served.values().length];
     /** The barriers of {@link #drained}, whose sequence is an epoch. Guarded by this. */
@@ -1067,7 +1073,7 @@ public final class ShardQueue
         return entries;
     }
 
-    /** @return the refresh entries whose read was not started for a stall, which wait for its end */
+    /** @return the refresh entries whose read was not started, which wait for {@link IndexerPool#readResumes} */
     @VisibleForTesting
     synchronized int waitingReads()
     {
@@ -1116,18 +1122,7 @@ public final class ShardQueue
         signalled = false;
         if (failed || closed || truncating)
             return -1;
-        if (!waitingReads.isEmpty() && pool.readResumes() != waitingSince)
-        {
-            List<QueueEntry> resumed = new ArrayList<>(waitingReads);
-            waitingReads.clear();
-            for (QueueEntry entry : resumed)
-            {
-                pendingEpochs.add(entry.epoch());
-                heldEntries[servedOf(entry).ordinal()]++;
-            }
-            updateDrain();
-            reinsert(resumed);
-        }
+        resumeReads();
         if (takenParts == 0)
         {
             int wanted = shard.engine().role() == ShardRole.BUILDING ? Math.max(1, idleThreads)
@@ -1144,6 +1139,70 @@ public final class ShardQueue
             }
         }
         return -1;
+    }
+
+    /**
+     * Puts a batch of the refresh entries that wait back in their lanes, those that waited longest first, once their
+     * reads may start. Each is tried once for a value of {@link IndexerPool#readResumes}, and the others wait for the
+     * next one when a batch starts none: so threads that come and go in a directory do not have all of them tried
+     * each time. Guarded by this.
+     */
+    private void resumeReads()
+    {
+        if (waitingReads.isEmpty())
+            return;
+        long resumes = pool.readResumes();
+        if (resumes == triedAt)
+            return;
+        List<QueueEntry> resumed = new ArrayList<>();
+        Iterator<QueueEntry> waiting = waitingReads.iterator();
+        while (waiting.hasNext() && resumed.size() < IndexerPool.MAX_BATCH)
+        {
+            QueueEntry entry = waiting.next();
+            if (entry.notStartedAt == resumes)
+                continue;
+            waiting.remove();
+            resumed.add(entry);
+            pendingEpochs.add(entry.epoch());
+            heldEntries[servedOf(entry).ordinal()]++;
+        }
+        if (resumed.isEmpty())
+        {
+            triedAt = resumes;
+            return;
+        }
+        updateDrain();
+        reinsert(resumed);
+    }
+
+    /** @return whether base reads of the shard were not started, some of which may wait still */
+    synchronized boolean hasRefusedReads()
+    {
+        return hasRefusedReads;
+    }
+
+    /**
+     * After the base reads of a batch, before those not started wait. Guarded by this.
+     */
+    private void readsTried(List<QueueEntry> batch, List<QueueEntry> notStarted, List<QueueEntry> unread)
+    {
+        int reads = 0;
+        for (QueueEntry entry : batch)
+        {
+            if (entry.kind() == QueueEntry.Kind.REFRESH)
+                reads++;
+        }
+        boolean started = reads > notStarted.size() + unread.size();
+        if (notStarted.isEmpty())
+        {
+            if (started && waitingReads.isEmpty())
+                hasRefusedReads = false;
+            return;
+        }
+        hasRefusedReads = true;
+        // a thread that is stuck changes the counter no more: what waits for another directory is tried then. The first
+        // one was tried first: the counter may have changed since
+        triedAt = started || pool.hasStalled() ? -1 : notStarted.get(0).notStartedAt;
     }
 
     /** Guarded by this. */
@@ -1417,9 +1476,9 @@ public final class ShardQueue
 
     /**
      * As {@link #release(int, List)}, but for the refresh entries that {@link #apply} did not start, which stay queued,
-     * out of their lanes until a stall ends, or are dropped when the shard has failed, the queue is closed, a truncate
-     * runs or their epoch got a gap since they were taken. The barriers of {@link #barrier} wait for them, those of
-     * {@link #drained} do not (see {@link #park}).
+     * out of their lanes until {@link IndexerPool#readResumes} changes, or are dropped when the shard has failed, the
+     * queue is closed, a truncate runs or their epoch got a gap since they were taken. The barriers of {@link #barrier}
+     * wait for them, those of {@link #drained} do not (see {@link #park}).
      *
      * @param notStarted what {@link #apply} returned for the batch
      */
@@ -1447,6 +1506,7 @@ public final class ShardQueue
             inFlight -= batch.size();
             if (!batch.isEmpty())
                 lastMoveNanos = nanoTime();
+            readsTried(batch, notStarted, unread);
             if ((!notStarted.isEmpty() || !unread.isEmpty()) && !failed && !closed && !truncating)
             {
                 Set<QueueEntry> kept = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -1470,8 +1530,6 @@ public final class ShardQueue
                 }
                 if (!parked.isEmpty())
                 {
-                    long since = parked.get(0).notStartedAt;
-                    waitingSince = waitingReads.isEmpty() ? since : Math.min(waitingSince, since);
                     waitingReads.addAll(parked);
                     queuedCount += parked.size();
                     park(parked, dropped);
@@ -1502,7 +1560,7 @@ public final class ShardQueue
     }
 
     /**
-     * Refresh entries wait for a stalled directory, in {@link #waitingReads}: a flush does not wait for them, so the
+     * Refresh entries whose read was not started wait in {@link #waitingReads}: a flush does not wait for them, so the
      * shard gets a gap for each flushing epoch that one of them carries. They are no work for the shard until then.
      * Guarded by this.
      *
@@ -2356,7 +2414,7 @@ public final class ShardQueue
         return oldestWriteNanos(waitingReads, oldest);
     }
 
-    private static long oldestWriteNanos(List<QueueEntry> entries, long oldest)
+    private static long oldestWriteNanos(Collection<QueueEntry> entries, long oldest)
     {
         for (QueueEntry entry : entries)
         {
@@ -2905,7 +2963,7 @@ public final class ShardQueue
             }
         }
         leave(dropped);
-        leaveParked(waitingReads);
+        leaveParked(new ArrayList<>(waitingReads));
         dropped.addAll(waitingReads);
         waitingReads.clear();
         pendingRefreshes.clear();

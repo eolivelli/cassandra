@@ -37,6 +37,7 @@ final class TestRows implements BaseRows
     private final Map<DecoratedKey, Throwable> failures = new ConcurrentHashMap<>();
     private final Map<DecoratedKey, RuntimeException> directoryFailures = new ConcurrentHashMap<>();
     private final AtomicInteger reads = new AtomicInteger();
+    private final AtomicInteger lookups = new AtomicInteger();
     /** Runs at the start of each read, given its key. */
     volatile Consumer<DecoratedKey> onRead = key -> {};
     /** The time in seconds before which the table may have purged its deletions. */
@@ -84,9 +85,16 @@ final class TestRows implements BaseRows
         return reads.get();
     }
 
+    /** @return how many times the data directories of a key were asked for: before each read, started or not */
+    int lookups()
+    {
+        return lookups.get();
+    }
+
     @Override
     public Set<Path> directoriesOf(DecoratedKey key)
     {
+        lookups.incrementAndGet();
         RuntimeException failure = directoryFailures.get(key);
         if (failure != null)
             throw failure;

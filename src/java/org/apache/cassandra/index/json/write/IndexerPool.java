@@ -86,7 +86,9 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * before it takes its permit, and counts as a thread of each directory it reads; a stalled directory takes one read at
  * a time, the next one after a read that failed there only from the next tick of the detector, so a disk that fails
  * every read at once takes a probe a second; only a read that succeeds ends its stall. A read that is not started
- * waits out of its lane until a stall ends or a read leaves such a directory.
+ * waits out of its lane until {@link #readResumes()} changes. Batches that follow each other in a directory would
+ * always be back before such a read: when a thread leaves a directory where a read was refused, one of its places is
+ * kept from the batches until a batch with refused reads has been served, or until the next tick.
  * <p>
  * <b>An indexer thread never waits</b>, directly or through a task it waits for, for a flush of any table, the end of
  * an epoch, memtable space, a write barrier or the completion of a write. It waits only for work, for a permit, which
@@ -165,8 +167,10 @@ public final class IndexerPool implements IoListener
     /** Guarded by this. */
     private final List<Thread> started = new ArrayList<>();
     private final LongAdder replacedThreads = new LongAdder();
-    /** Counts the stalls that ended. */
+    /** See {@link #readResumes()}. */
     private final AtomicLong readResumes = new AtomicLong();
+    /** Whether a directory keeps a place for the base reads refused there. Guarded by this. */
+    private boolean keepsPlaces;
     /** What all the queues hold, as measured at the last tick. */
     private volatile Load load = Load.NONE;
     /** The effective backlog limit of the node, in segments; before the first measure, the most it can be. */
@@ -685,11 +689,19 @@ public final class IndexerPool implements IoListener
 
     /**
      * @return a counter that changes when a base read refused before may start: a stall has ended, or a thread has
-     * left a stalled directory or one at the limit of its threads, whether it read there or applied a batch
+     * left a stalled directory or one at the limit of its threads, whether it read there or applied a batch, or the
+     * tick after a probe that failed has come. It changes too when a directory stalls, as the reads refused for the
+     * threads in it do not end the wait of those of other directories any more.
      */
     long readResumes()
     {
         return readResumes.get();
+    }
+
+    /** @return whether a data directory is stalled now, without the lock of the pool */
+    boolean hasStalled()
+    {
+        return !stalledDirectories.isEmpty();
     }
 
     /** @see Settings#refreshShare */
@@ -779,7 +791,9 @@ public final class IndexerPool implements IoListener
     {
         long counted = lastTick == 0 ? 0 : Math.max(0, Math.min(now - lastTick, 2 * TICK_NANOS));
         lastTick = now;
-        boolean moved = false;
+        // the reads refused may have been dropped, or their queue held by a thread that is stuck
+        boolean moved = keepsPlaces;
+        keepNoPlaces();
         for (Directory directory : directories.values())
         {
             if (directory.probeFailed)
@@ -798,6 +812,11 @@ public final class IndexerPool implements IoListener
                 // also a probe that has not moved since it came in gives its permit back
                 if (directory.idleNanos >= STALL_NANOS)
                 {
+                    if (!directory.stalled)
+                    {
+                        readResumes.incrementAndGet();
+                        moved = true;
+                    }
                     directory.stall();
                     stalledDirectories.add(directory.path);
                 }
@@ -1267,6 +1286,52 @@ public final class IndexerPool implements IoListener
     @Nullable
     private Claim find()
     {
+        if (keepsPlaces)
+        {
+            Claim claim = find(true);
+            if (claim == null && busy == 0)
+            {
+                // the queues with refused reads are in the directories that keep a place: one of them goes
+                List<Directory> keeping = new ArrayList<>();
+                for (Directory directory : directories.values())
+                {
+                    if (directory.keepsPlace)
+                        keeping.add(directory);
+                }
+                keeping.forEach(directory -> directory.keepsPlace = false);
+                claim = find(true);
+                keeping.forEach(directory -> directory.keepsPlace = true);
+                if (claim == null)
+                {
+                    keepNoPlaces();
+                    notifyAll();
+                }
+            }
+            if (claim != null)
+            {
+                claim.takesPlace = true;
+                return claim;
+            }
+        }
+        return find(false);
+    }
+
+    /** Guarded by this. */
+    private void keepNoPlaces()
+    {
+        if (!keepsPlaces)
+            return;
+        keepsPlaces = false;
+        for (Directory directory : directories.values())
+            directory.keepsPlace = false;
+    }
+
+    /**
+     * @param refusedReads whether to look only at the queues that have had base reads refused
+     */
+    @Nullable
+    private Claim find(boolean refusedReads)
+    {
         int idle = threads - busy;
         int withShards = 0;
         for (Directory directory : directories.values())
@@ -1286,9 +1351,12 @@ public final class IndexerPool implements IoListener
             {
                 int s = (table.nextShard + j) % queues.size();
                 ShardQueue queue = queues.get(s);
+                if (refusedReads && !queue.hasRefusedReads())
+                    continue;
                 Directory directory = directories.get(queue.dataDirectory());
                 // a stalled directory takes one thread, a probe, once no thread is in it
-                if (directory.stalled ? directory.threads > 0 : spare && directory.threads >= threads - 1)
+                int most = directory.keepsPlace ? threads - 2 : threads - 1;
+                if (directory.stalled ? directory.threads > 0 : spare && directory.threads >= most)
                     continue;
                 int part = queue.claim(idle, target);
                 if (part >= 0)
@@ -1307,9 +1375,16 @@ public final class IndexerPool implements IoListener
         busy--;
         Directory directory = claim.directory;
         directory.threads--;
+        if (claim.takesPlace)
+        {
+            keepNoPlaces();
+            notifyAll();
+        }
         if (directory.hasRefusedRead)
         {
             directory.hasRefusedRead = false;
+            directory.keepsPlace = true;
+            keepsPlaces = true;
             readResumes.incrementAndGet();
             notifyAll();
         }
@@ -1334,6 +1409,8 @@ public final class IndexerPool implements IoListener
         final Directory directory;
         /** Whether the directory was stalled when the part was taken. */
         final boolean probe;
+        /** Whether it is of a queue with refused reads, taken while a directory keeps a place for them. */
+        boolean takesPlace;
         /** The permit of the batch that the thread applies. Guarded by the pool. */
         @Nullable
         ParseSpace.Permit permit;
@@ -1373,8 +1450,13 @@ public final class IndexerPool implements IoListener
         boolean stalled;
         /** Whether a base read that probed it while it was stalled failed: the next one waits for the next tick. */
         boolean probeFailed;
-        /** Whether a base read was refused for the threads in it since one of them left after a batch. */
+        /**
+         * Whether a base read was refused for the threads in it, and no indexer thread has released a part there
+         * since.
+         */
         boolean hasRefusedRead;
+        /** Whether the batches of its shards leave one more place free, for such a read. */
+        boolean keepsPlace;
         /** The open shards in it. */
         int shards;
         /** The threads that took a part of one of its shards. */

@@ -605,6 +605,133 @@ public class RefreshEntryTest
         assertThat(fixture.rows.reads()).isEqualTo(1);
     }
 
+    /** The reads start although batches follow each other in their directory, and few are tried in vain. */
+    @Test
+    public void testReadsOfADirectoryWithoutAPause() throws Exception
+    {
+        readsOfADirectoryWithoutAPause(false);
+    }
+
+    /** As above, while the thread that reads has batches to apply all the time too. */
+    @Test
+    public void testReadsOfTwoDirectoriesWithoutAPause() throws Exception
+    {
+        readsOfADirectoryWithoutAPause(true);
+    }
+
+    private void readsOfADirectoryWithoutAPause(boolean both) throws Exception
+    {
+        openTwoDirectories();
+        QueueFixture.Shard first = fixture.shards.get(0);
+        QueueFixture.Shard second = fixture.shards.get(1);
+        int count = 20 * IndexerPool.MAX_BATCH;
+        // each batch queues the next one, and goes on until every read left has been refused
+        AtomicBoolean ends = new AtomicBoolean();
+        AtomicLong batches = new AtomicLong();
+        fixture.rows.onRead = key -> batches.set(first.applied.size());
+        for (QueueFixture.Shard busy : both ? List.of(first, second) : List.of(first))
+        {
+            int live = busy.key(0);
+            busy.hook = updates -> {
+                if (!ends.get())
+                    fixture.write(live, "{}");
+                while (busy == first && second.queue.waitingReads() < count - fixture.rows.reads())
+                    Thread.yield();
+            };
+            fixture.write(live, "{}");
+        }
+        for (int i = 0, key = second.key(1); i < count; i++, key = second.key(key + 1))
+        {
+            fixture.rows.directories(decorated(key), Set.of(first.dataDirectory));
+            fixture.table.enqueueRefresh(decorated(key), 0);
+        }
+        fixture.pool.start();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.rows.reads() == count);
+        ends.set(true);
+        // nor do the batches wait for all the reads
+        assertThat(batches.get()).isGreaterThan(count / IndexerPool.MAX_BATCH / 4);
+        assertThat(fixture.rows.lookups()).isLessThanOrEqualTo(4 * count);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> first.queue.pending() == 0 && second.queue.pending() == 0);
+    }
+
+    /**
+     * The batches of a directory do not wait for more than a tick for a refused read, when the thread that could start
+     * it is stuck in another directory.
+     */
+    @Test
+    public void testPlaceKeptForAReadUntilATick() throws Exception
+    {
+        openTwoDirectories();
+        QueueFixture.Shard first = fixture.shards.get(0);
+        QueueFixture.Shard second = fixture.shards.get(1);
+        DecoratedKey waiting = decorated(second.key(0));
+        fixture.rows.directories(waiting, Set.of(first.dataDirectory));
+        CountDownLatch applying = CountDownLatch.newCountDownLatch(2);
+        CountDownLatch apply = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch stuck = CountDownLatch.newCountDownLatch(1);
+        gates.add(apply);
+        gates.add(stuck);
+        first.hook = updates -> {
+            applying.decrement();
+            apply.awaitUninterruptibly();
+        };
+        second.hook = updates -> {
+            applying.decrement();
+            stuck.awaitUninterruptibly();
+        };
+        fixture.pool.start();
+        fixture.write(first.key(0), "{}");
+        await().atMost(1, TimeUnit.MINUTES).until(() -> applying.count() == 1);
+        fixture.table.enqueueRefresh(waiting, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.waitingReads() == 1);
+        fixture.write(second.key(second.key(0) + 1), "{}");
+        assertThat(applying.await(1, TimeUnit.MINUTES)).isTrue();
+        fixture.write(first.key(0), "{}");
+        apply.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> {
+            fixture.pool.tick(now.addAndGet(TICK_NANOS));
+            return first.queue.pending() == 0;
+        });
+        assertThat(fixture.rows.reads()).isZero();
+        stuck.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.pending() == 0);
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+    }
+
+    /**
+     * Reads refused for a thread that is stuck in one directory do not hold for ever one that waits for another
+     * directory, although they are tried first and more than a batch.
+     */
+    @Test
+    public void testReadsRefusedForDifferentDirectories() throws Exception
+    {
+        openTwoDirectories();
+        QueueFixture.Shard second = fixture.shards.get(1);
+        ShardQueue queue = second.queue;
+        Path busy = folder.getRoot().toPath().resolve("busy");
+        Path left = folder.getRoot().toPath().resolve("left");
+        Path other = folder.getRoot().toPath().resolve("other");
+        assertThat(fixture.pool.startRead(Set.of(busy), other)).isTrue();
+        assertThat(fixture.pool.startRead(Set.of(left), other)).isTrue();
+        int count = 2 * IndexerPool.MAX_BATCH;
+        int key = second.key(0);
+        for (int i = 0; i <= count; i++, key = second.key(key + 1))
+        {
+            fixture.rows.directories(decorated(key), Set.of(i < count ? busy : left));
+            fixture.table.enqueueRefresh(decorated(key), 0);
+        }
+        fixture.pool.start();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> queue.waitingReads() == count + 1);
+        fixture.pool.endRead(Set.of(left), other, true);
+        // the thread in the other one is stuck
+        stall();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.rows.reads() == 1);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> queue.waitingReads() == count);
+        fixture.pool.endRead(Set.of(busy), other, true);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> queue.pending() == 0);
+        assertThat(fixture.rows.reads()).isEqualTo(count + 1);
+    }
+
     /** Two shards whose base rows are each in the directory of the other one do not wait for each other for ever. */
     @Test
     public void testReadsInTheDirectoriesOfEachOther() throws Exception
