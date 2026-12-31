@@ -532,10 +532,12 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
 - **Batches that follow each other do not hold back the reads refused in their directory.** With two indexer threads,
   one that applies batches there without a pause is always back before the read of another one starts. So once it has
   left, the batches leave one more place free in the directory, with two threads the only one, until one batch of a
-  shard with refused reads has been served, or for a second at most. Each time, a shard tries again as many of its
-  refused reads as a batch holds, and the others only once some of these have started. Measured with 1,040 reads of 200
-  us in a directory with batches of 1 ms all the time and two threads: 0.3 s and 3,000 tries, where trying them all
-  after each batch had 406 done after 30 s and 21 million tries.
+  shard with refused reads has been served or a thread starts a read elsewhere, which may take long, and for a second
+  at most. Each time, a shard tries again as many of its refused reads as a batch holds, and the others only once some
+  of these have started. Measured with 1,040 reads of 200 us in a directory with batches of 1 ms all the time and two
+  threads: 0.3 s and 3,000 tries, where trying them all after each batch had 406 done after 30 s and 21 million tries.
+  When the reads go by turns to that directory and to a disk that takes 20 ms, the place kept costs 40% of the batches:
+  5,400 in 10 s, beside 930 reads, where without it there are 9,200, beside 650 to 740 reads.
 - **The documents built at once are limited**, because a parsed tree takes several times its text, and the description
   of the document with the Lucene fields that the engine makes of it up to 470 times. The engine makes those fields
   while the description is still held, so both count. Measured on JDK 21 with references of 4 bytes (compressed oops)

@@ -835,6 +835,66 @@ public class RefreshEntryTest
     }
 
     /**
+     * While the thread that could start the refused reads reads another directory, the batches have the place kept for
+     * them: without a tick, they go on for as long as that read takes.
+     */
+    @Test
+    public void testPlaceKeptIsFreedByAReadElsewhere() throws Exception
+    {
+        openTwoDirectories();
+        QueueFixture.Shard first = fixture.shards.get(0);
+        QueueFixture.Shard second = fixture.shards.get(1);
+        DecoratedKey refused = decorated(second.key(0));
+        DecoratedKey before = decorated(second.key(second.key(0) + 1));
+        DecoratedKey slow = decorated(second.key(second.key(second.key(0) + 1) + 1));
+        Path disk = folder.getRoot().toPath().resolve("disk");
+        fixture.rows.directories(refused, Set.of(first.dataDirectory));
+        fixture.rows.directories(before, Set.of(disk));
+        fixture.rows.directories(slow, Set.of(disk));
+        CountDownLatch applying = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch apply = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch readBefore = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch readSlow = CountDownLatch.newCountDownLatch(1);
+        gates.add(apply);
+        gates.add(readBefore);
+        gates.add(readSlow);
+        AtomicBoolean ends = new AtomicBoolean();
+        int live = first.key(0);
+        // each batch queues the next one
+        first.hook = updates -> {
+            if (!ends.get())
+                fixture.write(live, "{}");
+            applying.decrement();
+            apply.awaitUninterruptibly();
+        };
+        fixture.rows.onRead = key -> {
+            if (key.equals(before))
+                readBefore.awaitUninterruptibly();
+            else if (key.equals(slow))
+                readSlow.awaitUninterruptibly();
+        };
+        fixture.pool.start();
+        fixture.write(live, "{}");
+        assertThat(applying.await(1, TimeUnit.MINUTES)).isTrue();
+        fixture.table.enqueueRefresh(refused, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.waitingReads() == 1);
+        fixture.table.enqueueRefresh(before, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.rows.reads() == 1);
+        // the batch ends during a read of the other thread, which has another one to do after it
+        fixture.table.enqueueRefresh(slow, 0);
+        apply.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> fixture.pool.busyThreads() == 1);
+        int batches = first.applied.size();
+        readBefore.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> first.applied.size() >= batches + 100);
+        assertThat(second.queue.pending()).isPositive();
+        ends.set(true);
+        readSlow.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> first.queue.pending() == 0 && second.queue.pending() == 0);
+        assertThat(fixture.rows.reads()).isEqualTo(3);
+    }
+
+    /**
      * Two shards whose base rows are each in the directory of the other one do not wait for each other for ever. A
      * stress test: whether the threads meet depends on their timing. {@link #testReadOfADirectoryWhereABatchIsApplied}
      * always has a read refused for a batch.

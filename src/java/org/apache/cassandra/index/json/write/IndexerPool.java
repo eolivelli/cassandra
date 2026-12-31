@@ -88,7 +88,7 @@ import static org.apache.cassandra.utils.Clock.Global.nanoTime;
  * every read at once takes a probe a second; only a read that succeeds ends its stall. A read that is not started
  * waits out of its lane until {@link #readResumes()} changes. Batches that follow each other in a directory would
  * always be back before such a read: when a thread leaves a directory where a read was refused, one of its places is
- * kept from the batches until a batch with refused reads has been served, or until the next tick.
+ * kept from the batches until a batch with refused reads has been served, a read starts elsewhere, or the next tick.
  * <p>
  * <b>An indexer thread never waits</b>, directly or through a task it waits for, for a flush of any table, the end of
  * an epoch, memtable space, a write barrier or the completion of a write. It waits only for work, for a permit, which
@@ -616,6 +616,8 @@ public final class IndexerPool implements IoListener
                 return false;
             }
         }
+        // this thread is busy elsewhere for as long as the read takes
+        keepNoPlacesBut(dataDirectories);
         for (Path path : dataDirectories)
         {
             Directory directory = directories.computeIfAbsent(path, Directory::new);
@@ -792,8 +794,8 @@ public final class IndexerPool implements IoListener
         long counted = lastTick == 0 ? 0 : Math.max(0, Math.min(now - lastTick, 2 * TICK_NANOS));
         lastTick = now;
         // the reads refused may have been dropped, or their queue held by a thread that is stuck
-        boolean moved = keepsPlaces;
         keepNoPlaces();
+        boolean moved = false;
         for (Directory directory : directories.values())
         {
             if (directory.probeFailed)
@@ -1304,10 +1306,7 @@ public final class IndexerPool implements IoListener
                 claim = find(true);
                 keeping.forEach(directory -> directory.keepsPlace = true);
                 if (claim == null)
-                {
                     keepNoPlaces();
-                    notifyAll();
-                }
             }
             if (claim != null)
             {
@@ -1321,11 +1320,34 @@ public final class IndexerPool implements IoListener
     /** Guarded by this. */
     private void keepNoPlaces()
     {
+        keepNoPlacesBut(Set.of());
+    }
+
+    /**
+     * Gives the places kept in the directories other than these back to the batches. Guarded by this.
+     */
+    private void keepNoPlacesBut(Set<Path> dataDirectories)
+    {
         if (!keepsPlaces)
             return;
         keepsPlaces = false;
+        boolean freed = false;
         for (Directory directory : directories.values())
-            directory.keepsPlace = false;
+        {
+            if (!directory.keepsPlace)
+                continue;
+            if (dataDirectories.contains(directory.path))
+            {
+                keepsPlaces = true;
+            }
+            else
+            {
+                directory.keepsPlace = false;
+                freed = true;
+            }
+        }
+        if (freed)
+            notifyAll();
     }
 
     /**
@@ -1378,10 +1400,7 @@ public final class IndexerPool implements IoListener
         Directory directory = claim.directory;
         directory.threads--;
         if (claim.takesPlace)
-        {
             keepNoPlaces();
-            notifyAll();
-        }
         if (directory.hasRefusedRead)
         {
             directory.hasRefusedRead = false;
