@@ -698,6 +698,78 @@ public class RefreshEntryTest
         assertThat(fixture.rows.reads()).isEqualTo(1);
     }
 
+    /** A read refused for a thread in its directory, which then stalls and fails, starts from the next tick. */
+    @Test
+    public void testReadRefusedBeforeAStall() throws Exception
+    {
+        openTwoDirectories();
+        QueueFixture.Shard second = fixture.shards.get(1);
+        Path dead = folder.getRoot().toPath().resolve("dead");
+        Path other = folder.getRoot().toPath().resolve("other");
+        DecoratedKey waiting = decorated(second.key(0));
+        fixture.rows.directories(waiting, Set.of(dead));
+        assertThat(fixture.pool.startRead(Set.of(dead), other)).isTrue();
+        fixture.pool.start();
+        fixture.table.enqueueRefresh(waiting, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.waitingReads() == 1);
+        stall();
+        assertThat(fixture.pool.isStalled(dead)).isTrue();
+
+        fixture.pool.endRead(Set.of(dead), other, false);
+        applyOne(second);
+        assertThat(fixture.rows.reads()).isZero();
+        fixture.pool.tick(now.addAndGet(TICK_NANOS));
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.pending() == 0);
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+        assertThat(fixture.pool.isStalled(dead)).isFalse();
+    }
+
+    /**
+     * A read refused after a probe that failed, and refused again at the next tick for another thread that is still
+     * there, is tried once each time, and starts at the tick after that thread has failed too.
+     */
+    @Test
+    public void testReadRefusedAfterAFailedProbeAndForAThread() throws Exception
+    {
+        openTwoDirectories(3);
+        QueueFixture.Shard second = fixture.shards.get(1);
+        Path dead = folder.getRoot().toPath().resolve("dead");
+        Path other = folder.getRoot().toPath().resolve("other");
+        DecoratedKey waiting = decorated(second.key(0));
+        fixture.rows.directories(waiting, Set.of(dead));
+        assertThat(fixture.pool.startRead(Set.of(dead), other)).isTrue();
+        assertThat(fixture.pool.startRead(Set.of(dead), other)).isTrue();
+        stall();
+        fixture.pool.endRead(Set.of(dead), other, false);
+        fixture.pool.start();
+        fixture.table.enqueueRefresh(waiting, 0);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.waitingReads() == 1);
+        applyOne(second);
+        assertThat(fixture.rows.lookups()).isEqualTo(1);
+
+        fixture.pool.tick(now.addAndGet(TICK_NANOS));
+        await().atMost(1, TimeUnit.MINUTES)
+               .until(() -> fixture.rows.lookups() == 2 && second.queue.waitingReads() == 1);
+        applyOne(second);
+        assertThat(fixture.rows.lookups()).isEqualTo(2);
+        fixture.pool.endRead(Set.of(dead), other, false);
+        fixture.pool.tick(now.addAndGet(TICK_NANOS));
+        await().atMost(1, TimeUnit.MINUTES).until(() -> second.queue.pending() == 0);
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+    }
+
+    /** Applies writes of the shard one after the other: a thread has looked at its queue in between. */
+    private void applyOne(QueueFixture.Shard shard)
+    {
+        int applied = shard.applied.size();
+        for (int i = 1; i <= 2; i++)
+        {
+            int count = applied + i;
+            fixture.write(shard.key(shard.key(0) + 1), "{}");
+            await().atMost(1, TimeUnit.MINUTES).until(() -> shard.applied.size() == count);
+        }
+    }
+
     /**
      * Reads refused for a thread that is stuck in one directory do not hold for ever one that waits for another
      * directory, although they are tried first and more than a batch.
@@ -732,7 +804,11 @@ public class RefreshEntryTest
         assertThat(fixture.rows.reads()).isEqualTo(count + 1);
     }
 
-    /** Two shards whose base rows are each in the directory of the other one do not wait for each other for ever. */
+    /**
+     * Two shards whose base rows are each in the directory of the other one do not wait for each other for ever. A
+     * stress test: whether the threads meet depends on their timing. {@link #testReadOfADirectoryWhereABatchIsApplied}
+     * always has a read refused for a batch.
+     */
     @Test
     public void testReadsInTheDirectoriesOfEachOther() throws Exception
     {
@@ -759,7 +835,12 @@ public class RefreshEntryTest
     /** With two indexer threads, so that one in a directory is all that it may have. */
     private void openTwoDirectories() throws Exception
     {
-        fixture = new QueueFixture(folder.getRoot().toPath(), 2, 1L << 30, NO_TARGET, 2);
+        openTwoDirectories(2);
+    }
+
+    private void openTwoDirectories(int threads) throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), threads, 1L << 30, NO_TARGET, 2);
         fixture.addShard("data1", ShardRole.SERVING, 10);
         fixture.addShard("data2", ShardRole.SERVING, 10);
         fixture.open();
