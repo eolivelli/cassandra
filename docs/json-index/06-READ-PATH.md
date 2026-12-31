@@ -1183,9 +1183,10 @@ contract ([section 5.2](03-CQL.md)). There is none when the read times out, nor 
 an error of its own. The failure comes without the warning that an answer can miss rows, but for a `SELECT count(*)` that
 gave it for a page it had read before the one that failed.
 
-The text of the error on the wire names the reason of each replica too, in both versions. **The Java driver 4 gives an
-application neither**: its `ReadFailureException` has a text of its own, and the `ExecutionInfo` of a request that failed
-has no warnings and no custom payload. An application needs access to the response itself.
+The text of the error on the wire names the reason of each replica too, in both versions: `<reason> from <endpoint>`,
+separated by commas. Clients on version 4 parse this text and that of the warning, so both are kept stable. **The Java
+driver 4 gives an application neither**: its `ReadFailureException` has a text of its own, and the `ExecutionInfo` of a
+request that failed has no warnings and no custom payload. An application needs access to the response itself.
 
 Other rules of the status:
 
