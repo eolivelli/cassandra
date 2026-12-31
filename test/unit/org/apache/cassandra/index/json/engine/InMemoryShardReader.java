@@ -125,6 +125,13 @@ class InMemoryShardReader implements ShardReader
     }
 
     @Override
+    public int segments()
+    {
+        checkOpen();
+        return documents.isEmpty() ? 0 : 1;
+    }
+
+    @Override
     public long estimateMatches(QueryDescription query)
     {
         checkOpen();

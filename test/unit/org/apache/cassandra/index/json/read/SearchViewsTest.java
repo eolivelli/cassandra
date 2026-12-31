@@ -190,7 +190,12 @@ public class SearchViewsTest
 
     private IndexShard shard(long id) throws IOException
     {
-        Path directory = ShardPaths.shardDirectory(folder.getRoot().toPath(), NONCE, 1, id);
+        return shard(folder.getRoot().toPath(), id);
+    }
+
+    private IndexShard shard(Path dataDirectory, long id) throws IOException
+    {
+        Path directory = ShardPaths.shardDirectory(dataDirectory, NONCE, 1, id);
         IndexShard shard = IndexShard.create(factory, directory, data(id, new Range<>(MIN, MIN)), PARTITIONER, 10);
         opened.add(shard);
         return shard;
@@ -247,6 +252,8 @@ public class SearchViewsTest
         assertThat(after.get().reader(two)).isSameAs(before.get().reader(two));
         assertThat(before.get().reader(one).documents()).isZero();
         assertThat(after.get().reader(one).documents()).isEqualTo(1);
+        assertThat(before.get().reader(one).segments()).isZero();
+        assertThat(after.get().reader(one).segments()).isEqualTo(1);
 
         // the reader of the older view closes with it, the one that both share does not
         assertThat(EngineProbe.openViews(one.engine())).isEqualTo(2);
@@ -402,6 +409,33 @@ public class SearchViewsTest
             assertThat(documents(before, source)).isEqualTo(1);
             before.close();
             second.replace(List.of(source), List.of());
+        }
+    }
+
+    /** The target of a relocation is another shard with the id of its source. */
+    @Test
+    public void testRelocationToAnotherShardWithTheId() throws IOException
+    {
+        IndexShard source = shard(1);
+        IndexShard target = shard(folder.newFolder().toPath(), 1);
+        add(target);
+        target.engine().refresh();
+        serving.add(source);
+        first.replace(List.of(), serving);
+        second.replace(List.of(), List.of());
+        second.replace(List.of(), List.of(target));
+        serving.set(0, target);
+        AtomicInteger attempts = new AtomicInteger();
+        assertThatThrownBy(() -> SearchViews.take(TABLE, shards, List.of(target),
+                                                  () -> attempts.incrementAndGet() == 3))
+        .isInstanceOf(OperationStoppedException.class);
+        assertThat(attempts).hasValue(3);
+        // the search was prepared before the relocation
+        first.replace(List.of(source), List.of());
+        try (SearchViews views = take(source, target))
+        {
+            assertThat(views.reader(source)).isNull();
+            assertThat(documents(views, target)).isEqualTo(1);
         }
     }
 

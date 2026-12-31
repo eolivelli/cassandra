@@ -267,7 +267,7 @@ final class SortSearch extends ReplicaSearch
 
     private void findBest(PartRead read) throws IOException
     {
-        searchesSegments(read.part);
+        searchesSegments(read.reader);
         QueryDescription sorted = QueryDescription.andNot(read.matches, sort.unsortedDocuments());
         try
         {

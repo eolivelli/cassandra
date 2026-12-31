@@ -341,9 +341,9 @@ abstract class ReplicaSearch implements AutoCloseable
         return QueryDescription.and(List.of(query.bindUndecided(part.shard.dedicatedPaths()), notExpired));
     }
 
-    final void searchesSegments(Part part)
+    final void searchesSegments(ShardReader reader)
     {
-        segments.add(part.shard.engine().statistics().segments());
+        segments.add(reader.segments());
     }
 
     final void visited(long documents)

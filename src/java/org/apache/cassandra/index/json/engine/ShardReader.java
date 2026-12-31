@@ -156,6 +156,11 @@ public interface ShardReader extends AutoCloseable
     long documents();
 
     /**
+     * @return the segments of the view
+     */
+    int segments();
+
+    /**
      * Finds where to cut a shard in two. It is the median of the middle tokens of the segments, weighted by their
      * documents, so at least about a quarter of the documents have a token up to it, and about a quarter have it or a
      * higher one. Tombstones are counted. Removed documents that still take space may be counted too, so this holds

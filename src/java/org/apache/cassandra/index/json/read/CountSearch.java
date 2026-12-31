@@ -120,7 +120,7 @@ final class CountSearch extends ReplicaSearch
             if (count > 0)
                 matches = QueryDescription.andNot(matches, others);
             decided.addAndGet(reader.count(matches, part.tokens, left, this::visited, stopped));
-            searchesSegments(part);
+            searchesSegments(reader);
             if (count > 0)
             {
                 undecided.put(part, new Undecided(reader, others, count));

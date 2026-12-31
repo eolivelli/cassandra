@@ -27,9 +27,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -74,6 +76,7 @@ import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.builds.UnbuiltRanges;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.engine.DocumentKey;
+import org.apache.cassandra.index.json.engine.EngineProbe;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.fault.Fault;
@@ -129,6 +132,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
                            condition = "$3.shard() == 1",
                            action = "org.apache.cassandra.index.json.fault.FaultPointRule.hit(\"" +
                                     LiveShardsFailureTest.SECOND_SHARD + "\")"),
+                   @BMRule(name = "a shard created",
+                           targetClass = "org.apache.cassandra.index.json.shard.IndexShard",
+                           targetMethod = "create",
+                           targetLocation = FaultPointRule.AT_EXIT,
+                           action = "org.apache.cassandra.index.json.lifecycle.LiveShardsFailureTest.created($!)"),
                    @BMRule(name = "opening of a journal",
                            targetClass = "org.apache.cassandra.index.json.journal.Journal",
                            targetMethod = "open",
@@ -470,12 +478,22 @@ public class LiveShardsFailureTest extends CQLTester
         testFailedOpening(CREATE_QUEUES);
     }
 
+    /** The shards that {@link #testFailedOpening} finds created. */
+    private static final Queue<IndexShard> created = new ConcurrentLinkedQueue<>();
+
+    /** Called by a rule. */
+    public static void created(IndexShard shard)
+    {
+        created.add(shard);
+    }
+
     private void testFailedOpening(String point) throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
         int open = NodeShards.node().openShards();
         Set<Journal> journals = NodeJournals.disks().journals();
         Set<Journal> opened = ConcurrentHashMap.newKeySet();
+        created.clear();
         JsonIndex index;
         try (Fault fault = FaultPoints.fail(point, () -> {
             opened.addAll(NodeJournals.disks().journals());
@@ -497,6 +515,9 @@ public class LiveShardsFailureTest extends CQLTester
         assertThat(opened).hasSize(point.equals(CREATE_QUEUES) ? 1 : 0);
         for (Journal journal : opened)
             assertThat(journal.awaitClosed(0)).as("The files of the journal are closed").isTrue();
+        assertThat(created).isNotEmpty();
+        for (IndexShard shard : created)
+            assertThat(EngineProbe.openViews(shard.engineBehindTheQueue())).as(shard.toString()).isZero();
         assertNoFiles(index);
     }
 

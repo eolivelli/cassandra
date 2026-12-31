@@ -793,6 +793,31 @@ public class TextSortTest extends CQLTester
         assertNoViewIsHeld();
     }
 
+    /** A shard that serves and is in no view, as after a change of the shards that stopped halfway. */
+    @Test
+    public void testShardThatStaysOutOfTheViews() throws Exception
+    {
+        writeRandomRows(new Random(11), 0, 100);
+        refresh();
+        LiveShards live = index.lifecycle().shards();
+        DirectoryViews views = Iterables.getOnlyElement(live.views());
+        IndexShard shard = live.shards().get(0);
+        SortRequest request = request(sort("red hat"), TokenIntervals.ALL, FBUtilities.nowInSeconds());
+        views.replace(List.of(shard), List.of());
+        try
+        {
+            // the deadline of the search is far: it fails long before, for another replica to be asked
+            assertThat(outcome(request, SearchSpace.node()).failure)
+            .isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        }
+        finally
+        {
+            views.replace(List.of(), List.of(shard));
+        }
+        assertNoViewIsHeld();
+        assertThat(answer(request)).isNotEmpty();
+    }
+
     /** The files are deleted at once, and the search that has their views can end. */
     @Test
     public void testDropBetweenTheTasks() throws Exception

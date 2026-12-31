@@ -279,7 +279,7 @@ final class ScoreSearch extends ReplicaSearch
         if (!leftOut.contains(part))
         {
             ShardReader reader = views.reader(part.shard);
-            searchesSegments(part);
+            searchesSegments(reader);
             visited(reader.findBest(matches(part), statistics, part.tokens, best, stopped));
             // the coordinator reads rows in vain, maybe for them; most searches are not continued
             if (request.continueAfter != null)

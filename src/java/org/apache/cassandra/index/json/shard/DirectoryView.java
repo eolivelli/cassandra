@@ -46,8 +46,8 @@ public final class DirectoryView
 
     /**
      * @param bootCounter of this opening of the index
-     * @return the ids of the views of a table, in all its data directories: no two views have the same one, also after
-     * a restart
+     * @return the ids of the views of an index, in all its data directories: no two views of it have the same one, also
+     * after a restart. An index with another nonce can have the same ones
      */
     public static LongSupplier ids(long bootCounter)
     {

@@ -35,7 +35,8 @@ import org.apache.cassandra.utils.concurrent.RefCounted;
  * each change of the shards that serve give a new one, in one swap under one lock. Two shards refreshed at once are so
  * both in the last view.
  * <p>
- * Thread-safe. The lock is not held during a refresh, a commit or a merge, nor while a view is released.
+ * Thread-safe. The lock is not held during a refresh, a commit or a merge, nor while a view is released;
+ * only the readers acquired for a view that then cannot be published are closed with it.
  */
 public final class DirectoryViews implements AutoCloseable
 {

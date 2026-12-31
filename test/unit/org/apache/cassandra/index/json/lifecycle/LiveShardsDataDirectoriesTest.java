@@ -44,6 +44,8 @@ import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.journal.Checkpoint;
 import org.apache.cassandra.index.json.journal.JournalState;
+import org.apache.cassandra.index.json.shard.DirectoryView;
+import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.ShardPaths;
 import org.apache.cassandra.index.json.shard.ShardSlices;
@@ -54,6 +56,7 @@ import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.concurrent.Ref;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -121,6 +124,15 @@ public class LiveShardsDataDirectoriesTest extends CQLTester
         int perDirectory = ShardSlices.initialCountPerDirectory(IndexerPool.node().threads(), 2);
         List<ShardSlices.Planned> planned = ShardSlices.plan(boundaries, table.getPartitioner(), perDirectory);
         assertThat(shards.shards()).hasSize(planned.size());
+        // the views of the two directories are not mistaken for each other
+        Set<Long> viewIds = new HashSet<>();
+        for (DirectoryViews directory : shards.views())
+        {
+            Ref<DirectoryView> view = directory.acquire();
+            viewIds.add(view.get().id());
+            view.release();
+        }
+        assertThat(viewIds).hasSize(2);
         Set<Path> used = new HashSet<>();
         for (int i = 0; i < planned.size(); i++)
         {

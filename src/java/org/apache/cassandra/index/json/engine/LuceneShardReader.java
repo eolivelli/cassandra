@@ -318,6 +318,13 @@ final class LuceneShardReader implements ShardReader
     }
 
     @Override
+    public int segments()
+    {
+        checkOpen();
+        return reader.leaves().size();
+    }
+
+    @Override
     public OptionalLong medianToken(TokenIntervals intervals) throws IOException
     {
         checkOpen();
