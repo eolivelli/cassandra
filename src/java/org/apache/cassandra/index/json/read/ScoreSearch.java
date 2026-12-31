@@ -60,7 +60,6 @@ import org.apache.cassandra.index.json.read.SortAnswer.Reason;
 import org.apache.cassandra.index.json.read.SortAnswer.Scope;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.space.SearchSpace;
-import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.utils.NoSpamLogger;
 
 /**
@@ -91,8 +90,9 @@ final class ScoreSearch extends ReplicaSearch
     private final SearchSpace space;
     private final int maxRows;
     private final long maxRowBytes;
-    /** Those that are not closed. */
-    private final Map<Part, ShardReader> readers = new ConcurrentHashMap<>();
+    /** What every task reads, so that all see the same documents. Taken by the first one, before {@link #best}. */
+    @Nullable
+    private SearchViews views;
     /** Of {@link #space}. Guarded by this. */
     private long reserved;
     /** Whether the node had less than the request allows. Written before {@link #best}. */
@@ -158,6 +158,7 @@ final class ScoreSearch extends ReplicaSearch
         List<Runnable> tasks = new ArrayList<>(counted.size());
         for (Part part : counted)
             tasks.add(() -> run(part, () -> {
+                start(counted);
                 addStatistics(part);
                 if (left.decrementAndGet() > 0)
                     return;
@@ -202,15 +203,12 @@ final class ScoreSearch extends ReplicaSearch
 
     private void addStatistics(Part part) throws IOException
     {
-        isStarting();
-        reserveSpace();
         if (part.tokens.intervals().isEmpty())
         {
             addStatisticsOfOthers(part.shard);
             return;
         }
-        ShardReader reader = acquireReader(part.shard);
-        readers.put(part, reader);
+        ShardReader reader = IndexReads.readerOf(table, expression, views, part.shard);
         reader.addStatistics(statistics, stopped);
         countWithoutText(part, reader);
     }
@@ -221,9 +219,9 @@ final class ScoreSearch extends ReplicaSearch
      */
     private void addStatisticsOfOthers(IndexShard shard)
     {
-        try (ShardReader reader = acquireReader(shard))
+        try
         {
-            reader.addStatistics(statistics, stopped);
+            IndexReads.readerOf(table, expression, views, shard).addStatistics(statistics, stopped);
         }
         catch (IOException | IndexExpressionUnavailableException e)
         {
@@ -234,12 +232,21 @@ final class ScoreSearch extends ReplicaSearch
     }
 
     /**
-     * For the first task that runs. The engine adds to the entries of the answer, so they are held once.
+     * The first task that runs takes the views and the memory, not the search that waits for a thread. The engine adds
+     * to the entries of the answer, so they are held once.
      */
-    private synchronized void reserveSpace()
+    private synchronized void start(List<Part> counted)
     {
+        isStarting();
         if (best != null)
             return;
+        if (views == null)
+        {
+            List<IndexShard> searched = new ArrayList<>(counted.size());
+            for (Part part : counted)
+                searched.add(part.shard);
+            views = SearchViews.take(table, shards, searched, stopped);
+        }
         long wanted = Math.min(SortSearch.maxBytes(request), space.maxPerStatement());
         reserved = SortSearch.reserve(space, wanted, 1);
         lacksSpace = reserved < wanted;
@@ -271,7 +278,7 @@ final class ScoreSearch extends ReplicaSearch
     {
         if (!leftOut.contains(part))
         {
-            ShardReader reader = readers.get(part);
+            ShardReader reader = views.reader(part.shard);
             searchesSegments(part);
             visited(reader.findBest(matches(part), statistics, part.tokens, best, stopped));
             // the coordinator reads rows in vain, maybe for them; most searches are not continued
@@ -321,7 +328,7 @@ final class ScoreSearch extends ReplicaSearch
         Set<Bytes> cut = new HashSet<>();
         for (Part part : parts)
         {
-            ShardReader reader = readers.get(part);
+            ShardReader reader = views.reader(part.shard);
             if (leftOut.contains(part) || reader.count(cutTexts, part.tokens, 1, documents -> {}, stopped) == 0)
                 continue;
             List<Bytes> terms = new ArrayList<>();
@@ -362,13 +369,6 @@ final class ScoreSearch extends ReplicaSearch
         return new SortAnswer(entries, bound, excluded, incomplete, notes, counters(submittedNanos, superseded));
     }
 
-    private void close(Part part)
-    {
-        ShardReader reader = readers.remove(part);
-        if (reader != null)
-            FileUtils.closeQuietly(reader);
-    }
-
     /**
      * Once no task runs.
      */
@@ -376,8 +376,8 @@ final class ScoreSearch extends ReplicaSearch
     public synchronized void close()
     {
         super.close();
-        for (Part part : List.copyOf(readers.keySet()))
-            close(part);
+        if (views != null)
+            views.close();
         space.release(reserved);
         reserved = 0;
     }

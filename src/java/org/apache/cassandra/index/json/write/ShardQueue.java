@@ -63,6 +63,7 @@ import org.apache.cassandra.index.json.engine.ShardStatistics;
 import org.apache.cassandra.index.json.engine.StoredDocument;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentVersion;
+import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.space.ParseBounds;
 import org.apache.cassandra.io.FSReadError;
@@ -133,6 +134,8 @@ public final class ShardQueue
     private volatile DocumentBuilder builder;
     private final Path shardDirectory;
     private final Path dataDirectory;
+    /** Of the data directory, which each refresh publishes. */
+    private final DirectoryViews views;
     private final DocumentLimits limits;
     private volatile int sortPaths;
     private final int buckets;
@@ -287,6 +290,7 @@ public final class ShardQueue
      * @param settings what the indexes of the table say about the documents
      * @param shardDirectory the directory of the shard, as given to its engine
      * @param dataDirectory the data directory that holds it
+     * @param views of this data directory
      * @param sortPaths the sort paths of the table
      */
     @SuppressWarnings("unchecked")
@@ -295,6 +299,7 @@ public final class ShardQueue
                       DocumentSettings settings,
                       Path shardDirectory,
                       Path dataDirectory,
+                      DirectoryViews views,
                       DocumentLimits limits,
                       int sortPaths)
     {
@@ -305,6 +310,7 @@ public final class ShardQueue
         this.builder = new DocumentBuilder(settings, shard.dedicatedPaths());
         this.shardDirectory = shardDirectory;
         this.dataDirectory = dataDirectory;
+        this.views = views;
         this.limits = limits;
         this.sortPaths = sortPaths;
         this.buckets = pool.threads();
@@ -2190,11 +2196,11 @@ public final class ShardQueue
     }
 
     /**
-     * Refreshes the shard: what was applied before is visible to the readers acquired afterwards, and the version map
-     * forgets it. One refresh at a time: a caller waits for the one that runs. Thread-safe.
+     * Refreshes the shard: what was applied before is visible to the readers and in the views acquired afterwards, and
+     * the version map forgets it. One refresh at a time: a caller waits for the one that runs. Thread-safe.
      * <p>
      * A shard behind a queue is refreshed only through its queue: a refresh of its engine alone is safe, but leaves the
-     * version map holding keys that the reader shows already.
+     * version map holding keys that the reader shows already, and is in no view.
      * <p>
      * It counts as work in the data directory of the shard, which stalls when nothing progresses there meanwhile.
      *
@@ -2301,6 +2307,9 @@ public final class ShardQueue
         long pending = pendingBytes.get();
         versions.beforeRefresh();
         boolean changed = shard.engine().refresh();
+        // also when nothing changed: the view of the refresh before can have failed
+        views.refreshed(shard);
+        // from here on, as the views show the keys: what a read waits for is visible, and the map forgets
         versions.afterRefresh();
         pendingBytes.addAndGet(-pending);
         appliedAtRefresh = applied;

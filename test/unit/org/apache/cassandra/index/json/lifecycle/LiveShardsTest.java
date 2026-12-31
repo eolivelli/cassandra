@@ -81,6 +81,7 @@ import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.document.QueryBuilder;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.DocumentKey;
+import org.apache.cassandra.index.json.engine.EngineProbe;
 import org.apache.cassandra.index.json.engine.FieldDescription;
 import org.apache.cassandra.index.json.engine.PinnedCommit;
 import org.apache.cassandra.index.json.engine.QueryDescription;
@@ -102,6 +103,7 @@ import org.apache.cassandra.index.json.query.IdType;
 import org.apache.cassandra.index.json.query.QueryExpression;
 import org.apache.cassandra.index.json.query.QueryExpressionParser;
 import org.apache.cassandra.index.json.query.TextIndexes;
+import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
@@ -708,6 +710,17 @@ public class LiveShardsTest extends CQLTester
         return index;
     }
 
+    private static void assertNoReaderIsOpen(LiveShards closed)
+    {
+        for (DirectoryViews directory : closed.views())
+            assertThat(directory.acquire()).isNull();
+        for (IndexShard shard : closed.shards())
+        {
+            assertThatThrownBy(() -> shard.engine().acquireReader()).isInstanceOf(IllegalStateException.class);
+            assertThat(EngineProbe.openViews(shard.engineBehindTheQueue())).isZero();
+        }
+    }
+
     /** The unload of the table closes the shards and stops their refreshes, and keeps their files. */
     @Test
     public void testUnloadKeepsTheFiles() throws Throwable
@@ -726,8 +739,7 @@ public class LiveShardsTest extends CQLTester
         assertThat(RefreshScheduler.node().tables()).doesNotContain(currentTableMetadata().toString());
         assertThat(NodeShards.node().openShards()).isZero();
         assertThat(QueueSpace.writes().used()).isZero();
-        for (IndexShard shard : shards.shards())
-            assertThatThrownBy(() -> shard.engine().acquireReader()).isInstanceOf(IllegalStateException.class);
+        assertNoReaderIsOpen(shards);
         assertThat(directory).isDirectory();
         assertThat(Files.list(directory.resolve(Long.toString(IndexJournal.FIRST_GENERATION))).count())
         .isEqualTo(shards.shards().size());
@@ -1297,8 +1309,7 @@ public class LiveShardsTest extends CQLTester
         assertThat(NodeShards.node().openShards()).isZero();
         assertThat(shards.flushes().close(0, TimeUnit.NANOSECONDS)).isTrue();
         assertThat(index.lifecycle().getBlockingFlushTask(memtable, () -> true)).isNull();
-        for (IndexShard shard : shards.shards())
-            assertThatThrownBy(() -> shard.engine().acquireReader()).isInstanceOf(IllegalStateException.class);
+        assertNoReaderIsOpen(shards);
         // the files of the index and the directory of the JSON indexes, now empty, are deleted
         for (Path directory : shards.indexDirectories())
             assertThat(directory).doesNotExist();

@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,6 +34,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.ToLongFunction;
 import javax.annotation.Nullable;
@@ -75,6 +77,8 @@ import org.apache.cassandra.index.json.metrics.JsonIndexTableMetrics;
 import org.apache.cassandra.index.json.read.IndexReads;
 import org.apache.cassandra.index.json.read.ReadShards;
 import org.apache.cassandra.index.json.read.UnbuiltTokens;
+import org.apache.cassandra.index.json.shard.DirectoryView;
+import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.NodeShards;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
@@ -138,6 +142,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     private final String nonce;
     private final List<IndexShard> shards;
     private final List<Path> shardDirectories;
+    private final List<DirectoryViews> views;
     private final List<Path> indexDirectories;
     private final IndexJournal journal;
     private final TableQueues queues;
@@ -171,6 +176,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                        String nonce,
                        List<IndexShard> shards,
                        List<Path> shardDirectories,
+                       List<DirectoryViews> views,
                        List<Path> indexDirectories,
                        IndexJournal journal,
                        TableQueues queues,
@@ -195,6 +201,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         // read by the threads of the reads
         this.shards = List.copyOf(shards);
         this.shardDirectories = shardDirectories;
+        this.views = views;
         this.indexDirectories = indexDirectories;
         this.journal = journal;
         this.queues = queues;
@@ -300,11 +307,14 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
         List<IndexShard> shards = new ArrayList<>();
         List<Path> shardDirectories = new ArrayList<>();
         List<ShardQueue> shardQueues = new ArrayList<>();
+        LongSupplier viewIds = DirectoryView.ids(bootCounter);
+        Map<Path, DirectoryViews> views = new LinkedHashMap<>();
         Consumer<OpenShard> opened = open -> {
             shards.add(open.shard);
             shardDirectories.add(open.directory);
+            DirectoryViews ofDirectory = views.computeIfAbsent(open.dataDirectory, data -> new DirectoryViews(viewIds));
             shardQueues.add(new ShardQueue(pool, open.shard, documents, open.directory, open.dataDirectory,
-                                           view.limits(), sortPaths.size()));
+                                           ofDirectory, view.limits(), sortPaths.size()));
         };
         ShardCreation creation = new ShardCreation(table, nonce, node, factory, declared, pathIndexesOfTable,
                                                    options.valuePaths().escaped(), partitioner, maxPaths,
@@ -340,6 +350,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 journal = IndexJournal.create(table, view, dataDirectories, recorded, bootCounter,
                                               stored.nextJournalFile(), journalChanged);
             }
+            // before the first refresh
+            for (Map.Entry<Path, DirectoryViews> directory : views.entrySet())
+                directory.getValue().replace(List.of(), shardsIn(directory.getKey(), shardQueues));
             queues = TableQueues.of(table, view, pool, journal.bootCounter(), writes.metrics());
             queues.open(shardQueues, partitioner);
             flushes = new TableFlushes(queues, NodeFlushes.node(), journal.bootCounter(), journal::durableSequence);
@@ -370,6 +383,7 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
                 records.close();
             if (sstables != null)
                 sstables.close();
+            failure = Throwables.close(failure, views.values());
             failure = closeShards(shards, shardDirectories, node, failure);
             if (journal != null)
                 journal.close(IndexJournal.MIN_CLOSE_NANOS, false);
@@ -391,10 +405,21 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             builds.hold();
             pathIndexes.hold();
         }
-        return new LiveShards(name, nonce, shards, shardDirectories, indexDirectories, journal, queues, refreshes,
-                              flushes, records, sstables, unrecorded, builds, gapBuilds, pathIndexes,
-                              new PlaceholderRefresh(queues, table.getPartitioner()), settings, documents, node, writes,
-                              isResumed, rebuilt);
+        return new LiveShards(name, nonce, shards, shardDirectories, List.copyOf(views.values()), indexDirectories,
+                              journal, queues, refreshes, flushes, records, sstables, unrecorded, builds, gapBuilds,
+                              pathIndexes, new PlaceholderRefresh(queues, table.getPartitioner()), settings, documents,
+                              node, writes, isResumed, rebuilt);
+    }
+
+    private static List<IndexShard> shardsIn(Path dataDirectory, List<ShardQueue> queues)
+    {
+        List<IndexShard> shards = new ArrayList<>();
+        for (ShardQueue queue : queues)
+        {
+            if (queue.dataDirectory().equals(dataDirectory))
+                shards.add(queue.shard());
+        }
+        return shards;
     }
 
     /** Creates the shards of one opening. */
@@ -696,7 +721,9 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
             for (ShardQueue queue : running)
                 queue.fail(new IllegalStateException("The shard is closed while it applies a batch"));
         }
-        Throwable failure = closeShards(shards, shardDirectories, node, null);
+        // the searches that hold a view go on, those that start fail
+        Throwable failure = Throwables.close(null, views);
+        failure = closeShards(shards, shardDirectories, node, failure);
         // before the deletion: its threads create no file afterwards
         journal.close(Math.max(IndexJournal.MIN_CLOSE_NANOS, deadline - nanoTime()), !deleteFiles);
         if (deleteFiles)
@@ -1171,6 +1198,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     public List<IndexShard> shards()
     {
         return shards;
+    }
+
+    @Override
+    public List<DirectoryViews> views()
+    {
+        return views;
     }
 
     /** @return what the queries find. What a test sets there lasts until the pending rows change. */

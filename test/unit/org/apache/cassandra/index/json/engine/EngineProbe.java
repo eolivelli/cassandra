@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.index.json.engine;
 
+import java.io.IOException;
+
 /**
  * What the tests of other packages look at in an engine of this package.
  */
@@ -31,5 +33,13 @@ public final class EngineProbe
     public static int openViews(ShardEngine engine)
     {
         return ((LuceneShardEngine) engine).openViews();
+    }
+
+    /**
+     * Has the engine fail, as after an I/O error of a write.
+     */
+    public static void fail(ShardEngine engine)
+    {
+        ((LuceneShardEngine) engine).fail(new IOException("test"));
     }
 }

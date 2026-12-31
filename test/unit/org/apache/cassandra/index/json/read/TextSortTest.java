@@ -15,7 +15,9 @@
  */
 package org.apache.cassandra.index.json.read;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -31,6 +33,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 import com.codahale.metrics.Meter;
@@ -39,6 +42,7 @@ import com.datastax.driver.core.Row;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.ReadFailureException;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Iterators;
 import com.google.common.primitives.Ints;
 import org.awaitility.Awaitility;
@@ -60,16 +64,28 @@ import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.PartitionIterator;
+import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.index.json.JsonIndex;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
+import org.apache.cassandra.index.json.engine.EngineProbe;
+import org.apache.cassandra.index.json.engine.LuceneShards;
 import org.apache.cassandra.index.json.engine.RankedText;
 import org.apache.cassandra.index.json.engine.ReferenceScores;
+import org.apache.cassandra.index.json.engine.ShardEngine;
+import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.SortPosition;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.lifecycle.LiveShards;
+import org.apache.cassandra.index.json.shard.DirectoryView;
+import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.shard.NodeShards;
+import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.index.json.space.SearchSpace;
 import org.apache.cassandra.index.json.write.RefreshScheduler;
 import org.apache.cassandra.index.json.write.ShardQueue;
@@ -80,6 +96,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
+import org.apache.cassandra.utils.concurrent.Ref;
 
 import static org.apache.cassandra.index.json.engine.ReferenceScores.word;
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
@@ -565,27 +582,237 @@ public class TextSortTest extends CQLTester
         writeRandomRows(new Random(5), 0, 200);
         refresh();
         long now = FBUtilities.nowInSeconds();
-        IndexShard closed = index.lifecycle().shards().shards().get(0);
+        IndexShard broken = index.lifecycle().shards().shards().get(0);
         Map<Integer, Float> all = answer(request(sort("red hat"), TokenIntervals.ALL, now));
         Map<Integer, Float> found = new LinkedHashMap<>();
         for (IndexShard shard : index.lifecycle().shards().shards())
         {
-            if (shard != closed)
+            if (shard != broken)
                 found.putAll(answer(request(sort("red hat"), tokensOf(shard), now)));
         }
         assertThat(found).isNotEmpty().hasSizeLessThan(all.size());
         assertThat(all).containsAllEntriesOf(found);
 
-        closed.engineBehindTheQueue().close();
+        EngineProbe.fail(broken.engineBehindTheQueue());
         Map<Integer, Float> without = new LinkedHashMap<>();
         for (IndexShard shard : index.lifecycle().shards().shards())
         {
-            if (shard != closed)
+            if (shard != broken)
                 without.putAll(answer(request(sort("red hat"), tokensOf(shard), now)));
         }
         assertThat(without).containsOnlyKeys(found.keySet()).isNotEqualTo(found);
-        assertThat(outcome(request(sort("red hat"), tokensOf(closed), now), SearchSpace.node()).failure)
+        assertThat(outcome(request(sort("red hat"), tokensOf(broken), now), SearchSpace.node()).failure)
         .isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+    }
+
+    /** Runs a step of a search between two of its tasks, then checks that it gives what it gave without the step. */
+    private void assertSameAnswer(Step beforeEachTask) throws Exception
+    {
+        SortRequest request = request(sort("red hat"), TokenIntervals.ALL, FBUtilities.nowInSeconds());
+        List<SortAnswer.Entry> expected = outcome(request, SearchSpace.node()).answer.entries;
+        assertThat(expected).isNotEmpty();
+        Deque<Runnable> started = new ArrayDeque<>();
+        Outcome outcome = startSearch(started);
+        int tasks = 0;
+        while (!started.isEmpty())
+        {
+            beforeEachTask.run();
+            started.poll().run();
+            tasks++;
+        }
+        assertThat(tasks).isGreaterThan(index.lifecycle().shards().shards().size());
+        assertThat(outcome.failure).isNull();
+        assertThat(outcome.answer.bound).isNull();
+        assertThat(positions(outcome.answer.entries)).isEqualTo(positions(expected)).doesNotHaveDuplicates();
+        assertNoViewIsHeld();
+    }
+
+    private interface Step
+    {
+        void run() throws Exception;
+    }
+
+    private static List<SortPosition> positions(List<SortAnswer.Entry> entries)
+    {
+        List<SortPosition> positions = new ArrayList<>();
+        for (SortAnswer.Entry entry : entries)
+            positions.add(entry.position);
+        return positions;
+    }
+
+    /** Runs the preparation of a search and its first task, which takes the views. */
+    private Outcome startSearch(Deque<Runnable> started)
+    {
+        Outcome outcome = new Outcome();
+        searches(started).search(request(sort("red hat"), TokenIntervals.ALL, FBUtilities.nowInSeconds()),
+                                 Long.MAX_VALUE, outcome);
+        started.poll().run();
+        started.poll().run();
+        assertThat(started).isNotEmpty();
+        return outcome;
+    }
+
+    private static void finish(Deque<Runnable> started)
+    {
+        while (!started.isEmpty())
+            started.poll().run();
+    }
+
+    /** Only the last view of each data directory is left, which has the reader that the engine keeps too. */
+    private void assertNoViewIsHeld()
+    {
+        for (IndexShard shard : index.lifecycle().shards().shards())
+            assertThat(EngineProbe.openViews(shard.engineBehindTheQueue())).isEqualTo(1);
+    }
+
+    /** All the tasks of a search read the documents of its start, with the statistics of that time. */
+    @Test
+    public void testRefreshBetweenTheTasks() throws Exception
+    {
+        Random random = new Random(6);
+        writeRandomRows(random, 0, 100);
+        refresh();
+        int[] next = { 100 };
+        assertSameAnswer(() -> {
+            for (int i = 0; i < 5; i++)
+            {
+                writeDocument(random.nextInt(100), "{\"title\": \"red red hat\"}");
+                executeNet("DELETE FROM %s WHERE k = ?", random.nextInt(100));
+                writeDocument(next[0]++, "{\"title\": \"hat\"}");
+            }
+            refresh();
+        });
+    }
+
+    /** A search goes on in the shard that was split after its first task. */
+    @Test
+    public void testSplitBetweenTheTasks() throws Exception
+    {
+        writeRandomRows(new Random(7), 0, 100);
+        refresh();
+        LiveShards live = index.lifecycle().shards();
+        DirectoryViews views = Iterables.getOnlyElement(live.views());
+        IndexShard parent = live.shards().get(0);
+        flush();
+        List<IndexShard> halves = split(parent);
+        try
+        {
+            AtomicInteger tasks = new AtomicInteger();
+            assertSameAnswer(() -> {
+                // before it, the preparation and the task that takes the views
+                if (tasks.getAndIncrement() == 0)
+                    views.replace(List.of(parent), halves);
+            });
+            Ref<DirectoryView> view = views.acquire();
+            assertThat(view.get().reader(parent)).isNull();
+            for (IndexShard half : halves)
+                assertThat(view.get().reader(half).documents()).isPositive();
+            view.release();
+        }
+        finally
+        {
+            views.replace(halves, List.of(parent));
+            for (IndexShard half : halves)
+                half.close();
+        }
+        for (IndexShard half : halves)
+            assertThat(EngineProbe.openViews(half.engine())).isZero();
+    }
+
+    private List<IndexShard> split(IndexShard parent) throws IOException
+    {
+        LiveShards live = index.lifecycle().shards();
+        ShardCommitData commit = parent.lastCommit();
+        TokenIntervals tokens = tokensOf(parent);
+        long middle;
+        try (ShardReader reader = parent.engine().acquireReader())
+        {
+            middle = reader.medianToken(tokens).getAsLong();
+        }
+        Token cut = new Murmur3Partitioner.LongToken(middle);
+        List<Range<Token>> slices = List.of(new Range<>(commit.slice().left, cut),
+                                            new Range<>(cut, commit.slice().right));
+        List<ShardEngine.Part> parts = new ArrayList<>();
+        for (int i = 0; i < 2; i++)
+        {
+            long id = 1000 + i;
+            ShardCommitData first = new ShardCommitData(commit.nonce(), commit.format(), commit.generation(),
+                                                        commit.pathIndexes(), commit.valuePaths(), id, List.of(),
+                                                        commit.state(), slices.get(i), commit.splitFactor(),
+                                                        parent.dedicatedPaths().paths(), commit.bootCounter(),
+                                                        commit.journalSequence());
+            List<TokenIntervals.Interval> kept = new ArrayList<>();
+            for (TokenIntervals part : ReadRanges.sliceParts(slices.get(i)))
+                kept.addAll(part.intervals());
+            parts.add(new ShardEngine.Part(live.indexDirectories().get(0).resolve("split-" + i),
+                                           TokenIntervals.of(kept),
+                                           first.toCommitData(DatabaseDescriptor.getPartitioner(), Set.of())));
+        }
+        for (ShardEngine part : parent.engine().split(parts))
+            part.close();
+        ShardEngine.Factory factory = new LuceneShards(live.settings(), path -> {}, NodeShards.node().merges());
+        List<IndexShard> halves = new ArrayList<>();
+        for (ShardEngine.Part part : parts)
+            halves.add(IndexShard.open(factory, part.directory(), DatabaseDescriptor.getPartitioner(), 1000));
+        return halves;
+    }
+
+    /** However the index of a search that runs changes or ends, its views are released with it. */
+    @Test
+    public void testViewsOfASearchThatEnds() throws Exception
+    {
+        writeRandomRows(new Random(8), 0, 100);
+        refresh();
+        int found = outcome(request(sort("red hat"), TokenIntervals.ALL, FBUtilities.nowInSeconds()),
+                            SearchSpace.node()).answer.entries.size();
+
+        Deque<Runnable> started = new ArrayDeque<>();
+        Outcome outcome = startSearch(started);
+        executeNet("TRUNCATE %s");
+        finish(started);
+        assertThat(outcome.answer.entries).hasSize(found);
+        assertNoViewIsHeld();
+        assertThat(answer(request(sort("red hat"), TokenIntervals.ALL, FBUtilities.nowInSeconds()))).isEmpty();
+
+        rows.clear();
+        writeRandomRows(new Random(9), 0, 100);
+        refresh();
+        outcome = startSearch(started);
+        index.lifecycle().disableReads();
+        finish(started);
+        assertThat(outcome.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertNoViewIsHeld();
+        index.lifecycle().enableReads();
+
+        // a task that fails
+        outcome = startSearch(started);
+        IndexShard broken = Iterables.getLast(index.lifecycle().shards().shards());
+        EngineProbe.fail(broken.engineBehindTheQueue());
+        finish(started);
+        assertThat(outcome.failure).isEqualTo(RequestFailureReason.INDEX_NOT_AVAILABLE);
+        assertNoViewIsHeld();
+    }
+
+    /** The files are deleted at once, and the search that has their views can end. */
+    @Test
+    public void testDropBetweenTheTasks() throws Exception
+    {
+        writeRandomRows(new Random(10), 0, 100);
+        refresh();
+        LiveShards live = index.lifecycle().shards();
+        Deque<Runnable> started = new ArrayDeque<>();
+        startSearch(started);
+        executeNet("DROP TABLE %s");
+        index.lifecycle().closing().get(1, TimeUnit.MINUTES);
+        for (DirectoryViews directory : live.views())
+            assertThat(directory.acquire()).isNull();
+        for (IndexShard shard : live.shards())
+            assertThat(EngineProbe.openViews(shard.engineBehindTheQueue())).isEqualTo(1);
+        for (Path directory : live.indexDirectories())
+            assertThat(directory).doesNotExist();
+        finish(started);
+        for (IndexShard shard : live.shards())
+            assertThat(EngineProbe.openViews(shard.engineBehindTheQueue())).isZero();
     }
 
     private static TokenIntervals tokensOf(IndexShard shard)
@@ -734,8 +961,9 @@ public class TextSortTest extends CQLTester
                      .apply(List.of(DocumentUpdate.replace(builder.placeholder(key, null, false,
                                                                                builder.withoutVectors()))));
             }
-            shard.engineBehindTheQueue().refresh();
         }
+        for (ShardQueue queue : index.lifecycle().shards().queues().queues())
+            queue.refresh();
     }
 
     @Test

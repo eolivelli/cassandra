@@ -33,6 +33,8 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexExpressionUnavailableException;
 import org.apache.cassandra.index.IndexStatusManager;
 import org.apache.cassandra.index.json.JsonIndex;
+import org.apache.cassandra.index.json.engine.EngineProbe;
+import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.write.ShardQueue;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
@@ -81,6 +83,8 @@ public class JsonIndexDrainTest extends CQLTester
         assertThat(shards.flushes().expiredWaits()).isZero();
         assertThat(shards.queues().queues()).noneMatch(ShardQueue::hasFailed);
         assertThat(shards.droppedEntries()).isZero();
+        for (IndexShard shard : shards.shards())
+            assertThat(EngineProbe.openViews(shard.engineBehindTheQueue())).isZero();
     }
 
     protected void writeAndDrain() throws Throwable

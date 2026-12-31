@@ -22,6 +22,7 @@ import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.utils.concurrent.Future;
 
@@ -39,8 +40,14 @@ public interface ReadShards
     List<IndexShard> shards();
 
     /**
+     * @return the views of each data directory with a shard that serves. A shard that goes to another directory can for
+     * a moment be in the views of none of them, or of both
+     */
+    List<DirectoryViews> views();
+
+    /**
      * @return the tokens for which the shards may lack rows that the table has. A read takes them once, before it
-     * acquires a reader of a shard
+     * acquires a reader of a shard or a view
      */
     UnbuiltTokens unbuilt();
 
@@ -50,8 +57,8 @@ public interface ReadShards
     DocumentSettings documentSettings();
 
     /**
-     * @return the keys written to a shard since its last refresh, whose document its readers do not show. The end of a
-     * refresh removes the keys that it shows, also when an older reader is still in use
+     * @return the keys written to a shard since its last refresh, whose document its readers and views do not show. The
+     * end of a refresh removes the keys that it shows, also when an older reader or view is still in use
      */
     WrittenKeys writtenSinceRefresh(IndexShard shard);
 
@@ -65,9 +72,9 @@ public interface ReadShards
      * @param read tells the shards that a read uses
      * @param sinceNanos a time of {@code Clock.Global.nanoTime()}, not after now
      * @param deadlineNanos of the read, in the same time: the future is done by then
-     * @return {@code null} when a reader of these shards acquired from now on shows every write that reached them
-     * before {@code sinceNanos}; otherwise a future that succeeds once it does, or fails with the reason why the read
-     * is refused
+     * @return {@code null} when a reader or a view of these shards acquired from now on shows every write that reached
+     * them before {@code sinceNanos}; otherwise a future that succeeds once it does, or fails with the reason why the
+     * read is refused
      * @throws RuntimeException which is an {@link org.apache.cassandra.exceptions.ExpectedReadFailure}, when the read
      * is refused at once
      */

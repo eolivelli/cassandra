@@ -66,6 +66,8 @@ import org.apache.cassandra.index.json.journal.FormatVersion;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.metrics.WriteMetrics;
 import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.shard.DirectoryView;
+import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.index.json.shard.ShardPaths;
@@ -109,6 +111,8 @@ final class QueueFixture implements AutoCloseable
         final Path directory;
         final IndexShard shard;
         final ShardQueue queue;
+        /** Without the shard until the test gives it: nothing is published then. */
+        final DirectoryViews views = new DirectoryViews(DirectoryView.ids(1));
         final List<DocumentUpdate> applied = Collections.synchronizedList(new ArrayList<>());
         final List<String> threads = Collections.synchronizedList(new ArrayList<>());
         volatile Hook hook = updates -> {};
@@ -123,6 +127,8 @@ final class QueueFixture implements AutoCloseable
         volatile Throwable statisticsFailure;
         /** What the engine says of its size when set, as a merge backlog that the test chooses. */
         volatile ShardStatistics statistics;
+        /** What the engine throws instead of giving a reader, when not null. */
+        volatile IOException readerFailure;
         /** The readers of the engine that are open. */
         final AtomicInteger openReaders = new AtomicInteger();
         /** Runs before each lookup of a reader of the engine, with its key. */
@@ -137,7 +143,7 @@ final class QueueFixture implements AutoCloseable
             this.shard = shard;
             this.queue = new ShardQueue(pool, shard,
                                         DocumentSettings.builder().limits(LIMITS).vectorIndexes(vectorIndexes).build(),
-                                        directory, dataDirectory, LIMITS, sortPaths);
+                                        directory, dataDirectory, views, LIMITS, sortPaths);
         }
 
         /** @return a key of this shard, the first from the given one on whose bucket is as asked */
@@ -413,6 +419,8 @@ final class QueueFixture implements AutoCloseable
                 return shard[0].statistics;
             if (method.getName().equals("acquireReader"))
             {
+                if (shard[0].readerFailure != null)
+                    throw shard[0].readerFailure;
                 ShardReader reader = engine.acquireReader();
                 shard[0].openReaders.incrementAndGet();
                 return lookingUp(reader, shard[0]);
@@ -479,7 +487,7 @@ final class QueueFixture implements AutoCloseable
                                                         List.of(), 0, 0);
             shard = IndexShard.create(factory(pool), directory, first, table.getPartitioner(), 10);
             queue = new ShardQueue(pool, shard, DocumentSettings.builder().limits(view.limits()).build(), directory,
-                                   data, view.limits(), 0);
+                                   data, new DirectoryViews(DirectoryView.ids(1)), view.limits(), 0);
             queues = TableQueues.of(table, view, pool, 1, new WriteMetrics());
             queues.open(List.of(queue), table.getPartitioner());
             index.writes().open(queues);
@@ -570,7 +578,10 @@ final class QueueFixture implements AutoCloseable
         if (table != null)
             table.close();
         for (Shard shard : shards)
+        {
+            shard.views.close();
             shard.shard.close();
+        }
     }
 
     /** @return a factory of Lucene shards, whose merges run at once */

@@ -126,6 +126,7 @@ import org.apache.cassandra.index.json.lifecycle.TableIndexes;
 import org.apache.cassandra.index.json.matcher.JsonMatcher;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.query.ReplicaExpression;
+import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.index.json.shard.ShardPaths;
@@ -265,6 +266,12 @@ public class IndexReadsTest extends CQLTester
             public List<IndexShard> shards()
             {
                 return shards;
+            }
+
+            @Override
+            public List<DirectoryViews> views()
+            {
+                throw new UnsupportedOperationException();
             }
 
             @Override
@@ -818,6 +825,12 @@ public class IndexReadsTest extends CQLTester
             public List<IndexShard> shards()
             {
                 return only;
+            }
+
+            @Override
+            public List<DirectoryViews> views()
+            {
+                throw new UnsupportedOperationException();
             }
 
             @Override

@@ -65,6 +65,7 @@ import org.apache.cassandra.index.IndexReadRequest;
 import org.apache.cassandra.index.IndexResultTooLargeException;
 import org.apache.cassandra.index.json.document.DocumentSort;
 import org.apache.cassandra.index.json.document.QueryBuilder;
+import org.apache.cassandra.index.json.engine.EngineFailedException;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.lifecycle.IndexOptions;
@@ -869,6 +870,23 @@ public final class IndexReads
             return reader;
         reader.close();
         throw failure;
+    }
+
+    /**
+     * As {@link #acquireReader}, from the views of a search, which close the reader.
+     */
+    static ShardReader readerOf(TableMetadata table, JsonExpression expression, SearchViews views, IndexShard shard)
+    throws IOException
+    {
+        ShardReader reader = views.reader(shard);
+        if (reader == null)
+            throw unavailable(table, "the shard " + shard + " does not serve any more");
+        // its views stay, but are not refreshed any more
+        EngineFailedException broken = shard.engine().failure();
+        if (broken != null)
+            throw broken;
+        checkDefinition(table, expression, shard, shard.lastCommit());
+        return reader;
     }
 
     /**

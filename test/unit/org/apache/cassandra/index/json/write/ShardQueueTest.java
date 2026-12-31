@@ -21,8 +21,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
+import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -32,13 +34,17 @@ import org.junit.rules.TemporaryFolder;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.index.json.document.Fields;
+import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.DocumentUpdate;
 import org.apache.cassandra.index.json.engine.FieldDescription;
 import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.IoListener;
 import org.apache.cassandra.index.json.engine.ShardEngine;
+import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
+import org.apache.cassandra.index.json.shard.DirectoryView;
 import org.apache.cassandra.index.json.shard.ShardCommitData;
+import org.apache.cassandra.utils.concurrent.Ref;
 
 import static org.apache.cassandra.index.json.write.QueueFixture.COLUMN;
 import static org.apache.cassandra.index.json.write.QueueFixture.decorated;
@@ -549,6 +555,95 @@ public class ShardQueueTest
                                                      .hasMessageContaining("rejected document");
         queue.release(part, write);
         assertThat(queue.rejectedDocuments()).isEqualTo(1);
+    }
+
+    private static long documentsOfTheView(QueueFixture.Shard shard)
+    {
+        Ref<DirectoryView> view = shard.views.acquire();
+        try
+        {
+            return view.get().reader(shard.shard).documents();
+        }
+        finally
+        {
+            view.release();
+        }
+    }
+
+    /**
+     * What a refresh shows counts as visible, which ends the waits for it, only once a view shows it; until then its
+     * keys count as written since the last refresh.
+     */
+    @Test
+    public void testViewIsPublishedBeforeTheWatermark() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        shard.views.replace(List.of(), List.of(shard.shard));
+        int k = shard.key(0);
+        fixture.write(k, "{\"a\":1}");
+        applyAll(queue);
+        DocumentKey key = shard.applied.get(0).key();
+        long written = nanoTime();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread refresh = new Thread(() -> {
+            try
+            {
+                queue.refresh();
+            }
+            catch (Throwable t)
+            {
+                failure.set(t);
+            }
+        });
+        // the lock of the swap
+        synchronized (shard.views)
+        {
+            refresh.start();
+            Awaitility.await().until(() -> {
+                try (ShardReader reader = shard.shard.engine().acquireReader())
+                {
+                    return reader.documents() == 1 && refresh.getState() == Thread.State.BLOCKED;
+                }
+            });
+            assertThat(documentsOfTheView(shard)).isZero();
+            assertThat(queue.isWrittenSinceRefresh(key.key(), key.token())).isTrue();
+            queue.advanceIdleWatermark();
+            assertThat(queue.visibleBefore() - written).isNegative();
+        }
+        refresh.join();
+        assertThat(failure).hasValue(null);
+        assertThat(documentsOfTheView(shard)).isEqualTo(1);
+        assertThat(queue.isWrittenSinceRefresh(key.key(), key.token())).isFalse();
+        assertThat(queue.visibleBefore() - written).isPositive();
+    }
+
+    /** The next refresh publishes what the engine showed already. */
+    @Test
+    public void testRefreshThatCannotPublish() throws Exception
+    {
+        ShardQueue queue = queue(ShardRole.SERVING, 1);
+        QueueFixture.Shard shard = fixture.shards.get(0);
+        shard.views.replace(List.of(), List.of(shard.shard));
+        fixture.write(shard.key(0), "{\"a\":1}");
+        applyAll(queue);
+        DocumentKey key = shard.applied.get(0).key();
+        long written = nanoTime();
+        shard.readerFailure = new IOException("test");
+        assertThatThrownBy(queue::refresh).isSameAs(shard.readerFailure);
+        shard.readerFailure = null;
+        assertThat(documentsOfTheView(shard)).isZero();
+        assertThat(queue.isWrittenSinceRefresh(key.key(), key.token())).isTrue();
+        assertThat(queue.visibleBefore() - written).isNegative();
+
+        assertThat(queue.refresh()).isFalse();
+        assertThat(documentsOfTheView(shard)).isEqualTo(1);
+        assertThat(queue.isWrittenSinceRefresh(key.key(), key.token())).isFalse();
+        assertThat(queue.visibleBefore() - written).isPositive();
+
+        fixture.truncate(1, TimeUnit.MINUTES);
+        assertThat(queue.hasFailed()).isFalse();
+        assertThat(documentsOfTheView(shard)).isZero();
     }
 
     /**
