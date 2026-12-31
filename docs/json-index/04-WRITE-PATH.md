@@ -522,13 +522,22 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
 - **A refresh entry may read another disk**: shards do not move when the disk boundaries change. The base reads of a
   batch are done before its permit is taken, so the permit counts the documents they read and no permit is held in a
   read. The batch is cut to its bound with the rows read: once one more would pass it, the read stops, and the refresh
-  entries left out go back to their places in their lanes. A thread in a base read counts as a thread of each directory of the sstables it reads, beside the one of its
-  shard, and with several directories the reads of one never take the last thread. A stalled directory takes one
-  read at a time, a probe, and after a probe that failed the next one waits a second; only a read that succeeds ends
-  the stall, and a directory without shards is kept while it
-  is stalled. A refresh entry that is not started stays queued, out of its lane, until a stall ends or a thread leaves
-  such a directory, after a read or a batch, then goes back to its place; when it carries an epoch, the flush does not wait for it and leaves
-  a gap.
+  entries left out go back to their places in their lanes. A thread in a base read counts as a thread of each directory
+  of the sstables it reads, beside the one of its shard, and with several directories the reads of one never take the
+  last thread. A stalled directory takes one read at a time, a probe, and after a probe that failed the next one waits
+  a second; only a read that succeeds ends the stall, and a directory without shards is kept while it is stalled. A
+  refresh entry that is not started stays queued, out of its lane, until a stall starts or ends, a thread leaves such a
+  directory, after a read or a batch, or, after a probe that failed, until the next tick; then it goes back to its
+  place. When it carries an epoch, the flush does not wait for it and leaves a gap.
+- **Batches that follow each other do not hold back the reads refused in their directory.** With two indexer threads,
+  one that applies batches there without a pause is always back before the read of another one starts. So once it has
+  left, the batches leave one more place free in the directory, with two threads the only one, until one batch of a
+  shard with refused reads has been served or a thread starts a read elsewhere, which may take long, and for a second
+  at most. Each time, a shard tries again as many of its refused reads as a batch holds, and the others only once some
+  of these have started. Measured with 1,040 reads of 200 us in a directory with batches of 1 ms all the time and two
+  threads: 0.3 s and 3,000 tries, where trying them all after each batch had 406 done after 30 s and 21 million tries.
+  When the reads go by turns to that directory and to a disk that takes 20 ms, the place kept costs 40% of the batches:
+  5,400 in 10 s, beside 930 reads, where without it there are 9,200, beside 650 to 740 reads.
 - **The documents built at once are limited**, because a parsed tree takes several times its text, and the description
   of the document with the Lucene fields that the engine makes of it up to 470 times. The engine makes those fields
   while the description is still held, so both count. Measured on JDK 21 with references of 4 bytes (compressed oops)
