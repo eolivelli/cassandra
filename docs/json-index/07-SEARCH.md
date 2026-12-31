@@ -1259,7 +1259,7 @@ A refused statement is an `InvalidRequestException` whose message starts with `T
 | a `$hybrid` whose value is not an object | `$hybrid` needs an object with one text and one vector |
 | the two sides on one path | a key given twice, an error for every object of the expression ([section 5.2](03-CQL.md)). So `candidates` can name a side by its path |
 | one side only, more than two, two texts or two vectors, a value that is neither, such as `1` | `$hybrid` needs one text and one vector |
-| `$search` as a side, in a release without it | `$search` is not supported |
+| `$search` as a side, until it is built | `$search` is not supported |
 | a text on a path without an analyzer; a vector on a path without a vector index | as in the single sort |
 | a text with more than `search_max_sort_words` tokens; a vector of another length, or with a value that a stored vector cannot have | as in the single sort |
 | `candidates` without `$hybrid`; not an integer, or out of its range; an object that does not name exactly the two paths | the position in the JSON, and the range with the setting |

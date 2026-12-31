@@ -60,16 +60,15 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   to one without it. The name can change until the format is frozen.
 - **Which release accepts what.** The first release accepts the document index, with its `sort_paths`, and path indexes
   with `sortable` or with an analyzer. A `path` with any other feature (`wildcard`, `values`, vector options) is
-  rejected with an `InvalidRequestException` that names the feature. Each feature is enabled when the minimum version of
-  the cluster is a release that ships it; an unknown release is a rejection. Every HCD 2 build gossips the same release,
-  so this check refuses older releases but cannot tell an HCD 2 build without the index from one with it:
-  `json_index.allow_create` stays false until every node runs a release with the index, and a node without it is
-  recovered as [section 21](09-OPERATIONS.md) says (K160). A table gets further sort paths later through path indexes
-  with `sortable`. The documents have the fields of the sort paths from the creation of the index, whether or not the
-  release executes sorted queries: one that does not refuses the query, not the option. A path index already in the
-  schema whose feature the release does not have (a node rolled back from a later release) is registered as not
-  queryable, with a log line; it never fails the table. When it has `dimension`, its path stays a vector path for
-  validation and for the walk ([section 14.2](07-SEARCH.md)).
+  rejected with an `InvalidRequestException` that names the feature. No release has only a part of the features, so none
+  is tested node by node. The index as a whole is: every node of the cluster must run a release that has it, and an
+  unknown release is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but
+  cannot tell an HCD 2 build without the index from one with it: `json_index.allow_create` stays false until every node
+  runs a release with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A
+  table gets further sort paths later through path indexes with `sortable`. The documents have the fields of the sort
+  paths from the creation of the index. A path index already in the schema whose feature the release does not have (a
+  node rolled back from a later release) is registered as not queryable, with a log line; it never fails the table. When
+  it has `dimension`, its path stays a vector path for validation and for the walk ([section 14.2](07-SEARCH.md)).
 - **Table restrictions** are in [section 2](01-ARCHITECTURE.md). Among them: a table with materialized views or a masked
   JSON column is rejected, and so are a view or a mask added while a JSON index exists.
 - **Cost of changing it later.** Adding a sort path, with `sortable`, writes the documents of the table again in the
@@ -313,7 +312,7 @@ extended    = { "$date": n } | { "$uuid": "s" } | { "$objectId": "s" }
 Everything else is an error, with the JSON path that failed. In particular there is no `$nor` or `$regex` (the operator
 is `$regexp`, section 5.7). `$wildcard` and `$hasValue` are in the first release. `$elemMatch`, `$fuzzy` and `$regexp`
 come at the end of phase 2, `$match`, `$phrase` and `$word` are phase 3, `json_index_count` phase 4, `json_index_aggs`
-phase 5; an earlier release rejects them with an error that names the feature, as it does the keys of later phases.
+phase 5; until each is built it is rejected with an error that names the feature, as are the keys of later phases.
 
 **Not built yet**: `$elemMatch` (rows 7.17a to 7.17c of the [plan](IMPLEMENTATION-PLAN.md)), `$fuzzy`, `$regexp`,
 `$phrase` and `$word`. The parser refuses them, `$elemMatch` as an "Unknown operator".
@@ -397,8 +396,8 @@ at most 1E17 in absolute value and, with `cosine`, not effectively zero (a compo
 A BM25 or vector key, `$search` and `$hybrid` included, must be the only key. `{}` and `[]` mean no sort. Anything else
 is an error.
 
-**Ranking over several paths** (designed, not built: phase 6, after the BM25 sort on one path). A release without it
-refuses the key `$search`.
+**Ranking over several paths** (designed, not built: phase 6, after the BM25 sort on one path). Until it is
+built the key `$search` is refused.
 
 ```
 search = "$search" ":" "{" "query" ":" string ","
@@ -1368,8 +1367,7 @@ CREATE CUSTOM INDEX doc_names_idx ON ks.t (doc) USING 'JsonIndex'
   beside 143 MB of `s:p`). Writes pay the grams of each new value: for a string of n code points, n − 1 terms beside the
   one of `s:p`.
 - It is built and dropped as every path index ([section 9.4](05-BUILDS-LIFECYCLE.md)). `g:<n>:p` is part of format 1.0,
-  as `x:<n>` is: the first release refuses the option and writes no such field, and the release that has wildcard
-  indexes adds them without a change of format.
+  as `x:<n>` is: until wildcard indexes are built the option is refused and nothing writes the field.
 
 ### 5.7 Phrases, words, fuzzy matches and regular expressions
 
@@ -1412,8 +1410,6 @@ analyzed path are indexed with their positions, and the strings of every path as
   `$phrase` and `$word` the values that the key covers are one text, with a gap between two values (section 5.5).
 - **Missing paths and negation**: a positive operator matches no row without the path, and a negated one matches them
   all, as everywhere (section 5.3). All these operators can be negated through `$not`, and so can `$match`.
-- **A release that does not know an operator** cannot read the expression. A coordinator of such a release rejects it,
-  and a replica of an older release counts as down for the query, as in section 5.2.
 
 **Phrases.** The operand is a string, or an object:
 
