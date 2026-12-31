@@ -526,8 +526,8 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
   shard, and with several directories the reads of one never take the last thread. A stalled directory takes one
   read at a time, a probe, and after a probe that failed the next one waits a second; only a read that succeeds ends
   the stall, and a directory without shards is kept while it
-  is stalled. A refresh entry that is not started stays queued, out of its lane, until a stall ends or a read leaves
-  such a directory, then goes back to its place; when it carries an epoch, the flush does not wait for it and leaves
+  is stalled. A refresh entry that is not started stays queued, out of its lane, until a stall ends or a thread leaves
+  such a directory, after a read or a batch, then goes back to its place; when it carries an epoch, the flush does not wait for it and leaves
   a gap.
 - **The documents built at once are limited**, because a parsed tree takes several times its text, and the description
   of the document with the Lucene fields that the engine makes of it up to 470 times. The engine makes those fields
