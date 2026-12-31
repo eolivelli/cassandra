@@ -30,6 +30,13 @@ import org.apache.cassandra.service.ClientWarn;
  */
 final class FailureWarning
 {
+    /**
+     * Clients on version 4 of the native protocol find the warning by {@link #START} and read the names of the reasons
+     * after {@link #FAILED}: neither may change without telling them.
+     */
+    private static final String START = "The read of the JSON index ";
+    private static final String FAILED = " failed: ";
+
     /** Not {@code INDEX_RESULT_TOO_LARGE}, for which the client gets the error of {@link ExpensiveQuery}. */
     private static final Set<RequestFailureReason> INDEX_REASONS =
         EnumSet.of(RequestFailureReason.INDEX_NOT_AVAILABLE,
@@ -57,7 +64,6 @@ final class FailureWarning
             names.add(reason.name());
         }
         if (isOfIndex)
-            ClientWarn.instance.warn("The read of the JSON index " + expression.getTargetIndex().name + " failed: " +
-                                     String.join(", ", names));
+            ClientWarn.instance.warn(START + expression.getTargetIndex().name + FAILED + String.join(", ", names));
     }
 }
