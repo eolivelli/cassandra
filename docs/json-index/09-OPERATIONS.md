@@ -238,7 +238,7 @@ Every limit and budget is configurable, except the constants listed near the end
 | `sort_key_bytes` | 256; 16 to 1,024 |
 | `max_document_bytes`, `max_depth`, `max_properties`, `max_array_length`, `max_path_length`, `max_number_length`, `max_indexed_values`, `max_parsed_values`, `max_analyzed_tokens` | [section 4.5](02-DOCUMENT-MODEL.md), with their ranges. A text over `max_analyzed_tokens` is accepted and cut; the others reject the document |
 | path index: `path`, `index_analyzer`, `query_analyzer`, `sortable`, `wildcard`, `values` | sections [5.1](03-CQL.md), [5.6](03-CQL.md) |
-| vector index: `dimension`, `similarity_function`, `source_model`, `maximum_node_connections`, `construction_beam_width`, `pq_code_bytes`, `traversal_codes` (`memory` by default, or `disk`) | [section 14.2](07-SEARCH.md) |
+| vector index: `dimension`, `similarity_function`, `source_model`, `maximum_node_connections`, `construction_beam_width`, `code_type` (`pq`, the only value), `code_bytes`, `traversal_codes` (`memory` by default, or `disk`) | [section 14.2](07-SEARCH.md) |
 
 **Node-wide: shards and write path**
 
@@ -356,8 +356,8 @@ Every limit and budget is configurable, except the constants listed near the end
 | `vector_codes_space` | half of (physical memory − maximum heap) | restart | code and id files locked in memory, off heap; beyond it files are mapped without a lock and an alert is raised; 0 disables locking |
 | `vector_insert_queue` | 5,000 vectors | restart | per store. It holds positions in the vector log, 32 bytes each, inside `vector_recent_space`; what limits it is the cost of scoring it in every search |
 | `vector_compaction_space` | 1/16 of the heap | restart | graph compaction by rebuild, bulk segments of builds, codebook training; a quarter reserved for small tiers |
-| `vector_max_segment_vectors` | what `vector_compaction_space` allows: 3/4 of it / (387 bytes + `pq_code_bytes`) | restart | the setting can only lower it. 2.0 million at 1,536 dimensions with a 31 GB heap |
-| `vector_pq_training_vectors` | 64,000 | restart | |
+| `vector_max_segment_vectors` | what `vector_compaction_space` allows: 3/4 of it / (387 bytes + `code_bytes`) | restart | the setting can only lower it. 2.0 million at 1,536 dimensions with a 31 GB heap |
+| `vector_code_training_vectors` | 64,000 | restart | |
 | `vector_compaction_dead_percent` | 20 | runtime | at 20, about 500 to 1,000 changed vectors per second and node with 8 build threads; a higher value costs fewer rebuilds and more segments, locked codes and disk ([section 14.2](07-SEARCH.md)) |
 | `vector_build_threads` | cores / 2, at least 2, at most 16 | runtime | graph insertion and compaction, at a lower priority than indexing |
 | `vector_search_threads` | 4 × cores, at most 128 | restart | sized for I/O; when nothing is cached these threads, not the CPU, set the maximum query rate |

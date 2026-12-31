@@ -50,7 +50,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   index with `'values': 'true'`, phase 3, which builds a new generation. A value path is declared once: a second
   declaration, in either form, is rejected. The limit of **32** for a table, a constant, counts both kinds.
 - **Vector index options**: `dimension`, which makes the index a vector index; `similarity_function`, `source_model`,
-  `maximum_node_connections`, `construction_beam_width`; `pq_code_bytes`; `traversal_codes`, `memory` or `disk`.
+  `maximum_node_connections`, `construction_beam_width`; `code_type`, only `pq`; `code_bytes`; `traversal_codes`,
+  `memory` or `disk`.
   [Section 14.2](07-SEARCH.md) defines them, and the client warnings of its `CREATE INDEX`: racks different from the
   replication factor, `dot_product` for vectors that are not unit length.
 - **`id_format`** says what the partition key holds, for the order of `_id`. Absent, a value of the CQL type of the

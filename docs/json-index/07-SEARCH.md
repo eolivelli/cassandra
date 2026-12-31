@@ -203,8 +203,8 @@ cost model.
   for production**, so until then these two fields can still change in place. Later, the array would need fields with
   names of their own.
 - **Options**, all frozen at creation. `similarity_function`, `source_model`, `maximum_node_connections` and
-  `construction_beam_width` as SAI's vector index; `pq_code_bytes` (below); and `traversal_codes`, `memory` (default)
-  or `disk`: where a search finds the compressed codes (below).
+  `construction_beam_width` as SAI's vector index; `code_type` and `code_bytes`, the kind and the size of the compressed
+  codes (below); and `traversal_codes`, `memory` (default) or `disk`: where a search finds these codes (below).
 - **Values.** An array of exactly `dimension` numbers, or `{"$binary": "<base64 of big-endian float32>"}`, the byte
   order of the Data API and its clients, in documents and in queries. `$binary` is the recommended form (a
   1,536-dimension vector is about 8 KB instead of 20 to 30 KB as text). `null` and a missing path mean "no vector".
@@ -296,14 +296,17 @@ never reset it.
 
 | File | Content |
 | :--- | :--- |
-| Manifest | the set of segments with the checksum of each file (one more, with the offset and the length, for the full vectors inside the graph file), node counts and dimension, the open logs, the codebooks, the backfill files with their recorded lengths, the format version of the store, nonce and incarnation, the boot counter, a version number. Self-sufficient: written to a new file, synced, renamed, directory synced. The two newest are kept |
+| Manifest | the set of segments with the checksum of each file (one more, with the offset and the length, for the full vectors inside the graph file), node counts and dimension, the open logs, the codebooks, each with the kind of its codes, the version of the encoding of that kind and the code size, the backfill files with their recorded lengths, the format version of the store, nonce and incarnation, the boot counter, a version number. Self-sufficient: written to a new file, synced, renamed, directory synced. The two newest are kept |
 | Vector log | one file per recent graph: every vector added to it (id, key, token, vector), a checksum per record |
 | Bulk log | the same records, written by builds, relocations and rebuilds; one file holds at most the vectors of a full segment |
 | Graph segment | an immutable jvector graph file (below) and the files by ordinal |
-| By ordinal, per segment, immutable | vector id; token; key; and, with `traversal_codes: memory`, the **PQ code** |
-| Codebook | the product quantization, one file per codebook version, shared by the segments |
+| By ordinal, per segment, immutable | vector id; token; key; and, with `traversal_codes: memory`, the **compressed code**, of the kind of the segment's codebook |
+| Codebook | what the training of a kind of code gives, now only a product quantization (`pq`); one file per codebook version, shared by the segments |
 | Backfill file | for documents that existed before the index: key → (vector id, vector hash, value hash of the row) sorted by token, one file per shard slice scanned, with a fixed-width (token, offset) index searched by interpolation |
 
+- **Codebooks are typed**, so another kind of code needs no change of the format. A store with a codebook of a kind, or
+  of a version of its encoding, that the release does not know is not opened: the error names the store, the kind and
+  the version.
 - **Ordinals follow id order** inside a segment: the ordinal of a vector is the rank of its id. The id array is
   sorted, so id → ordinal is a search in the same array, and codes are scanned in ascending position. There is no
   second array. **Finding an id in a store** is one such search in every segment whose lowest and highest id enclose
@@ -500,9 +503,9 @@ its sides, and is refused when they are gone.
 
 #### Segment layout and traversal codes
 
-A search walks the graph comparing the query with compressed **PQ codes**, and re-scores the best candidates with
-better vectors. The index option `traversal_codes` decides where the codes are. Heap is the same in both modes; the
-difference is page cache against disk. A store never has both.
+A search walks the graph comparing the query with **compressed codes**, now always product quantization (PQ), and
+re-scores the best candidates with better vectors. The index option `traversal_codes` decides where the codes are. Heap
+is the same in both modes; the difference is page cache against disk. A store never has both.
 
 | | `memory` (default) | `disk` |
 | :--- | :--- | :--- |
@@ -548,16 +551,21 @@ Bytes per vector, degree 32, sixteenth-size codes, keys of about 30 bytes:
 | 1,536 | 6.1 KB | 1.6 KB | 2.0 KB: 2 per page | 384 bytes | 8.6 KB | 14.0 KB: 4.4 pages on average | 20 KB |
 | 3,072 | 12.3 KB | 3.1 KB | 4.1 KB: 1 per page | 768 bytes | 17 KB | 28.7 KB: 7 pages | 41 KB |
 
-**Codebook.** One per vector index and node, with 256 clusters. It is trained when the node holds
-`vector_pq_training_vectors` vectors (default 64,000) and retrained when the index has grown tenfold; segments with
+**Codebook.** One per vector index and node; for PQ, with 256 clusters. It is trained when the node holds
+`vector_code_training_vectors` vectors (default 64,000) and retrained when the index has grown tenfold; segments with
 different codebooks coexist, each records its own (every store has a copy of the files it uses), and compaction
 re-encodes to the newest from the full vectors. Segments frozen before the first training have no codes: they are
 traversed with exact scores from their NVQ vectors, are small, and are the first candidates of compaction once a
 codebook exists.
 
-- **Code size** is the index option `pq_code_bytes`, by default the source model's value as in SAI, else a sixteenth
-  of the raw vector (384 bytes at 1,536 dimensions, 768 at 3,072). It is not capped low: a small code loses recall
-  that a rerank does not give back, because compaction also builds the graph from the codes. Halving it halves the
+- **Kind of code** is the index option `code_type`: `pq`, the default and the only value; `CREATE INDEX` refuses any
+  other. jvector's ASH is not used now: it is experimental in the version shipped, its training took tens of seconds
+  against seconds for PQ, its model is larger (28 MB of heap against 2 at 1,536 dimensions), and jvector's compactor
+  refuses graphs with fused ASH codes.
+- **Code size** is the index option `code_bytes`, the bytes of the code of one vector, by default the source model's
+  value as in SAI, else a sixteenth of the raw vector (384 bytes at 1,536 dimensions, 768 at 3,072). It is not capped
+  low: a small code loses recall that a rerank does not give back, because compaction also builds the graph from the
+  codes; the prototype (row 7.12 of the [plan](IMPLEMENTATION-PLAN.md)) measures this loss. Halving it halves the
   resident memory.
 
 **Hierarchy: off.** The setting is part of a segment and all the sources of a jvector compaction must agree on it.
@@ -667,8 +675,9 @@ of disk is the final size of the store plus one bulk log per segment being built
   stream therefore creates no segment. Where the document does not change, as at the creation of an index, the key
   enters the map of the recently written keys, and the bit is set at the next refresh ("The rule of the live bits",
   above).
-- **Open point of the vector phase.** When a build ends with fewer vectors on the node than `vector_pq_training_vectors`
-  there is no codebook, and how bulk logs larger than one freeze are then converted is not defined yet.
+- **Open point of the vector phase.** When a build ends with fewer vectors on the node than
+  `vector_code_training_vectors` there is no codebook, and how bulk logs larger than one freeze are then
+  converted is not defined yet.
 - Vectors in a bulk log are not searched. Until its last bulk log is converted, a range keeps, **for this vector index
   only**, the report its build gave it: not indexed (a change of ownership, `nodetool rebuild` included, a gap, a
   large import or repair, the rebuild of a shard) or incomplete (a small import or repair): the levels of
@@ -1009,7 +1018,7 @@ threads. A tenant or category that is always filtered on is better served by its
   graph and codes on heap, then written with NVQ and full vectors read sequentially from the sources, which are all in
   id order. The size of a segment follows from the heap:
 
-  `max segment vectors = vector_compaction_space × 3/4 / (387 + pq_code_bytes)`, degree 32
+  `max segment vectors = vector_compaction_space × 3/4 / (387 + code_bytes)`, degree 32
 
   387 bytes of heap per node is measured. A quarter of the budget is reserved for small compactions, so that a large
   one does not block them. With 1/16 of a 31 GB heap: 2.7 million vectors with 192-byte codes, **2.0 million with
@@ -1026,8 +1035,9 @@ threads. A tenant or category that is always filtered on is better served by its
   builds. At the default threads it is below 100 MB/s, read and written: CPU is the limit.
 - **Threads.** Graphs are built with the `GraphIndexBuilder` constructor that takes the hierarchy and refine settings
   and two explicit executors, deprecated in 4.1.0-rc.2, because the hierarchy setting has no other per-graph form; the
-  codebook with the `ProductQuantization.compute` overload that takes two executors. No jvector call uses its shared
-  pools.
+  codebook with the `ProductQuantization.compute` overload that takes two executors. None of these calls, which are
+  those for PQ, uses the shared pools of jvector. The training of ASH with 2 or more bits per dimension does, even when
+  it is given a pool.
 - **jvector's compactor is not used in the first version.** It merges on-disk graphs without holding them on heap, and
   would allow segments of tens of millions. In 4.1.0-rc.2 it is marked experimental, and:
   - its working memory cannot be set from outside (`withCellWalkBudgets` is package-private): on a 31 GB heap the
@@ -1100,7 +1110,7 @@ Everything the vector stores keep on heap, with a 31 GB heap and vectors of 1,53
 | Ids set aside | 1 million per store | at most 16 MB per store |
 | Ids replaced since the last commit of their shard, 16 bytes each | 1/64 of `vector_recent_space`, for the node; beyond it the longest list becomes a held range (durability rule 2) | at most 16 MB: 1 million ids |
 | Ids that wait for a refresh, and those that they replace | the maps of the recently written keys, in `version_map_space` ([section 6.3](04-WRITE-PATH.md)) | |
-| Codebooks | one per version (`memory`), one per open segment (`disk`), 2 MB each | a few MB; 180 MB for 90 segments |
+| Codebooks | one per version (`memory`), one per open segment (`disk`), 2 MB each with PQ | a few MB; 180 MB for 90 segments |
 | Filters: runs of ids, lists of ordinals, bitmaps of 1 bit per stored vector; the runs of a liveness pass | `vector_filter_space`, 1/64 of the heap, node-wide | 0.5 GB: 25 bitmaps over a whole node of 125 million vectors, or 13 while they are built |
 | Per search: score tables per codebook, buffers, candidates | the queries admitted | about 0.5 MB per query |
 | Searchers: one per search thread, similarity function and graph kind, moved between graphs with `setView` | jvector keeps the capacity of its largest search; a pooled searcher whose `ramBytesUsed()` passes 1 MiB is dropped after the search | at most 1 MiB per thread |
