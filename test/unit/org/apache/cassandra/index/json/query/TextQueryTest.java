@@ -236,14 +236,46 @@ public class TextQueryTest
             .hasMessageEndingWith("other'");
         assertInvalidSort("{\"other\":1,\"$lexical\":\"x\"}",
                           "A sort by the score of a text has no other key, at path 'sort.$lexical'");
-        assertInvalidSort("{\"$lexical\":\"" + "x ".repeat(513) + "\"}",
-                          "Text of more than 512 tokens, at path 'sort.$lexical'");
         for (String page : List.of("skip\":0", "after\":[0.5,\"k\"]"))
             assertThatThrownBy(() -> parseExpression("{\"sort\":{\"$lexical\":\"x\"},\"" + page + '}'))
             .hasMessage("Not accepted with a sort by the score of a text, which has one page, at path '" +
                         page.substring(0, page.indexOf('"')) + '\'');
         assertThatThrownBy(() -> parseExpression("{\"sort\":{\"$search\":{\"query\":\"x\",\"path\":\"$lexical\"}}}"))
         .isInstanceOf(InvalidExpressionException.class);
+    }
+
+    private static QueryExpression parseSort(int words, int maxWords) throws InvalidExpressionException
+    {
+        ByteBuffer text = utf8("{\"sort\":{\"$lexical\":\"" + "x ".repeat(words) + "\"}}");
+        FilterLimits limits = FilterLimits.builder().maxSortWords(maxWords).build();
+        return QueryExpressionParser.parseStatement(text, 100, PathTree.EMPTY, IndexedPaths.EVERYTHING, INDEXES,
+                                                    limits);
+    }
+
+    private static QueryExpression parseReplicaSort(int words) throws InvalidExpressionException
+    {
+        ByteBuffer text = utf8("{\"sort\":{\"$lexical\":\"" + "x ".repeat(words) + "\"}}");
+        ByteBuffer encoded = ReplicaExpression.encode(LEXICAL, List.of(), text);
+        return QueryExpressionParser.parseReplica(ReplicaExpression.decode(encoded), 100, IndexedPaths.EVERYTHING,
+                                                  INDEXES);
+    }
+
+    /** The coordinator applies its setting, with repeated words, and a replica the largest value of the setting. */
+    @Test
+    public void testMaxWordsOfASort() throws Exception
+    {
+        for (int max : new int[]{ 1, 64, 512 })
+        {
+            assertThat(parseSort(max, max).sort().keys.get(0).text.occurrences()).containsExactly(max);
+            assertThatThrownBy(() -> parseSort(max + 1, max))
+            .isInstanceOf(InvalidExpressionException.class)
+            .hasMessage("Text of more than " + max + " tokens, the limit json_index.search_max_sort_words, " +
+                        "at path 'sort.$lexical'");
+        }
+        assertThat(parseReplicaSort(512).sort().keys.get(0).text.occurrences()).containsExactly(512);
+        assertThatThrownBy(() -> parseReplicaSort(513)).isInstanceOf(InvalidExpressionException.class);
+        for (int max : new int[]{ 0, 513 })
+            assertThatThrownBy(() -> parseSort(1, max)).isInstanceOf(IllegalArgumentException.class);
     }
 
     private static void assertInvalid(TextIndexes indexes, String text, String message)

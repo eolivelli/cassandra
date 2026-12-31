@@ -59,7 +59,7 @@ public class JsonIndexOptionsTest
     /** Documented settings that this release does not have. */
     private static final Pattern NOT_IN_THIS_RELEASE =
         Pattern.compile("generation_build_.*|search_(?!space$|merge_space$|max_moved$|move_after$|queue_timeout$|" +
-                        "returning_node_after$|threads$|max_concurrent$|max_limit$|max_statements$).*|" +
+                        "returning_node_after$|threads$|max_concurrent$|max_limit$|max_sort_words$|max_statements$).*|" +
                         "fetch_margin|fetch_min_time|" +
                         "aggregation_(?!timeout$|max_statements$|max_concurrent$|max_queued$).*|" +
                         "verify_max_rows|vector_.*");
@@ -379,6 +379,10 @@ public class JsonIndexOptionsTest
         assertInvalid("search_threads", 0, "json_index.search_threads must be at least 1, but was 0");
         assertInvalid("search_max_concurrent", 0, "json_index.search_max_concurrent must be at least 1, but was 0");
         assertInvalid("search_max_limit", 0, "json_index.search_max_limit must be at least 1, but was 0");
+        assertInvalid("search_max_sort_words", 0,
+                      "json_index.search_max_sort_words must be between 1 and 512, but was 0");
+        assertInvalid("search_max_sort_words", 513,
+                      "json_index.search_max_sort_words must be between 1 and 512, but was 513");
         assertInvalid("search_max_statements", 0, "json_index.search_max_statements must be at least 1, but was 0");
         assertInvalid("aggregation_timeout", "0s", "json_index.aggregation_timeout must be at least 1ms, but was 0s");
         assertInvalid("aggregation_max_statements", 0,

@@ -348,6 +348,13 @@ public class JsonIndexOptions
     public volatile int search_max_limit = 10_000;
 
     /**
+     * Most words of the text of a sort by score, repeated ones included, as its analyzer gives them; the time of the
+     * search grows with them. The value of the coordinator counts: the replicas accept 512, the most that it can be,
+     * for which the memory of a search is planned.
+     */
+    public volatile int search_max_sort_words = 64;
+
+    /**
      * Sorted queries that this node coordinates at once; each holds a thread of the client requests. Default: a quarter
      * of {@link Config#native_transport_max_threads}. With {@link #aggregation_max_statements} at most half of them.
      */
@@ -623,6 +630,7 @@ public class JsonIndexOptions
         checkRange("search_threads", search_threads, 1, Integer.MAX_VALUE);
         checkRange("search_max_concurrent", search_max_concurrent, 1, Integer.MAX_VALUE);
         checkRange("search_max_limit", search_max_limit, 1, Integer.MAX_VALUE);
+        checkRange("search_max_sort_words", search_max_sort_words, 1, 512);
         checkRange("search_max_statements", search_max_statements, 1, Integer.MAX_VALUE);
         checkPositive("aggregation_timeout", aggregation_timeout);
         checkRange("aggregation_max_statements", aggregation_max_statements, 1, Integer.MAX_VALUE);

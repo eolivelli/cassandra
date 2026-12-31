@@ -385,7 +385,7 @@ Each object of the array has one member.
 | Value of the key | Sort |
 | :--- | :--- |
 | `1` or `-1` | by a sort path, in the order listed; a path appears once |
-| string | BM25 on a path with an analyzer (section 5.5); an error on any other path. It returns the rows with **any** word of the string; a `$match` in the filter requires all of them ([section 14.1](07-SEARCH.md)) |
+| string | BM25 on a path with an analyzer (section 5.5); an error on any other path. It returns the rows with **any** word of the string; a `$match` in the filter requires all of them ([section 14.1](07-SEARCH.md)). At most `search_max_sort_words` tokens, 64 by default, repeated ones included; the error names the setting |
 | object, under the key `$search` | BM25 over one or more paths with analyzers, with a weight for each (below). Designed, not built: phase 6 |
 | array of numbers, or `{"$binary": "<base64 of big-endian float32>"}` | vector search on the path of a vector index |
 
@@ -1021,7 +1021,7 @@ SELECT * FROM ks.t
 - **A word is a position of the analyzed query**, as for `$match`; the tokens at one position are alternatives. With
   different query analyzers the positions can differ from path to path, so `"all"` and an integer are then an error.
   With `"any"` the tokens at the same position count as one word.
-- **Limit**: 512 tokens over all the paths together, the limit that a query of one path has. A query that analyzes to no
+- **Limit**: 512 tokens over all the paths together, the limit that a `$match` has. A query that analyzes to no
   token matches nothing.
 - **What `$search` does not have**: the beginning of the last word while a user types, typing mistakes, a tie breaker
   between paths, and BM25F, which adds frequencies and lengths of the paths before scoring. A `$word` in the filter

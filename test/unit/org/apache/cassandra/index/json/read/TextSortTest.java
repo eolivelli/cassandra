@@ -101,6 +101,7 @@ public class TextSortTest extends CQLTester
     private StorageCompatibilityMode mode;
     private boolean allowCreate;
     private int maxLimit;
+    private int maxSortWords;
     private int maxRecheckRows;
     private JsonIndex index;
 
@@ -130,6 +131,7 @@ public class TextSortTest extends CQLTester
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
         allowCreate = settings().allow_create;
         maxLimit = settings().search_max_limit;
+        maxSortWords = settings().search_max_sort_words;
         maxRecheckRows = settings().max_recheck_rows;
         settings().allow_create = true;
         createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text, c int)");
@@ -146,6 +148,7 @@ public class TextSortTest extends CQLTester
         settings().allow_create = allowCreate;
         settings().skip_validation = false;
         settings().search_max_limit = maxLimit;
+        settings().search_max_sort_words = maxSortWords;
         settings().max_recheck_rows = maxRecheckRows;
         DatabaseDescriptor.setStorageCompatibilityMode(mode);
         assertThat(NodeSearches.node().size()).isZero();
@@ -796,15 +799,40 @@ public class TextSortTest extends CQLTester
         for (String page : List.of("\"after\": [1, 1]", "\"skip\": 0"))
             assertRefused("{\"sort\": {\"" + LIST + "\": \"red\"}, " + page + '}', " LIMIT 5",
                           "Not accepted with a sort by the score of a text, which has one page");
-        assertRefused(sort("red ".repeat(513)), " LIMIT 5", "Text of more than 512 tokens");
         assertThatThrownBy(() -> executeNet("SELECT k FROM %s WHERE k = 1 AND expr(" + name("docs") + ", '" +
                                             sort("red") + "') LIMIT 5")).isInstanceOf(InvalidQueryException.class);
     }
 
-    /** As many words as a text can have, each of them in many documents. */
+    /** The setting of the coordinator counts, whatever that of the replica is. */
+    @Test
+    public void testMaxWords() throws Exception
+    {
+        write(1, 0, "red");
+        write(2, 0, "blue");
+        refresh();
+        assertThat(maxSortWords).isEqualTo(64);
+        for (int max : new int[]{ 64, 512, 3 })
+        {
+            settings().search_max_sort_words = max;
+            assertThat(keys(sort("red ".repeat(max)), 5)).containsExactly(1);
+            assertRefused(sort("red ".repeat(max + 1)), " LIMIT 5",
+                          "Text of more than " + max + " tokens, the limit json_index.search_max_sort_words");
+        }
+        // a filter has a limit of its own
+        assertThat(keys(sort("{\"" + LIST + "\": {\"$match\": \"" + "red ".repeat(512) + "\"}}", "red"), 5))
+        .containsExactly(1);
+
+        settings().search_max_sort_words = 512;
+        SortRequest request = request(sort("red ".repeat(512)), TokenIntervals.ALL, FBUtilities.nowInSeconds());
+        settings().search_max_sort_words = 1;
+        assertThat(answer(request)).containsOnlyKeys(1);
+    }
+
+    /** As many words as a text can have, each of them in many documents: more than the search skips documents by. */
     @Test
     public void testLongText() throws Exception
     {
+        settings().search_max_sort_words = 512;
         for (int k = 0; k < 40; k++)
         {
             StringBuilder title = new StringBuilder();

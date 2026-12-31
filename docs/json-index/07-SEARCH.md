@@ -28,9 +28,13 @@ document. This document holds section 14; section numbers are shared by all the 
   their places, and `$word` tests one word ([section 5.7](03-CQL.md)): all three filter and give no score. The BM25 sort
   returns the documents that contain **any** of its tokens, as a Lucene query does, and no other; it does not require
   all of them, as `ORDER BY ... BM25 OF` of SAI does ([COMPARISON-SAI.md](COMPARISON-SAI.md)). To require all the
-  words, add a `$match` on the same path to the filter. A query text of more than 512 tokens is an error in both
-  ([section 5.5](03-CQL.md)). A word that the query has twice counts twice in the score. Alternatives of one word,
-  tokens that the query analyzer puts at the same place, count as the best of them, as over the paths of `$search`.
+  words, add a `$match` on the same path to the filter. The text of the sort has at most `search_max_sort_words`
+  tokens, 64 by default and 512 at most ([section 20](09-OPERATIONS.md)), that of a `$match` 512
+  ([section 5.5](03-CQL.md)); more are an error. The setting of the coordinator counts. A replica accepts 512 whatever
+  its own value is, as with the limits on a filter: it could refuse only with a reason code, without the name of the
+  setting, and a change of the setting node by node would fail queries that their coordinators accept. A word that the
+  query has twice counts twice in the score. Alternatives of one word, tokens that the query analyzer puts at the same
+  place, count as the best of them, as over the paths of `$search`.
 - BM25 is Lucene's default similarity. A BM25 sort runs as [section 10.4](06-READ-PATH.md): the entries carry the
   **score** computed by the replica, the coordinator orders by it and fetches the rows. The score cannot be recomputed
   from the row, so:
@@ -69,13 +73,15 @@ document. This document holds section 14; section numbers are shared by all the 
   | skipping, ms | 0.8 | 6 | 44 | 81 | 188 | 423 | 863 |
   | every document scored, ms | 1.6 | 51 | 170 | 258 | 406 | 586 | 791 |
 
-  Above 128 different words the search scores every document that has one: to look for those to skip costs more by then.
-  Words that are all equally frequent are the worst case, since hardly a block of documents can be skipped: 512 of them
-  take 0.9 s on 200,000 documents of 60 words in one segment, and more with many segments. The time grows with the
-  documents that have a word, so the statement timeout is what bounds a long query on a large shard.
-- **Memory.** A search holds about 12 KiB for each token of the query, 6 MiB at most, beside its entries. They count
-  against `filter_read_space` ([section 20](09-OPERATIONS.md)): with less room the filter of the query gives up its own
-  part first, but the words are never refused, so a long text alone can pass that setting.
+  Above 128 different words, which only a higher `search_max_sort_words` allows, the search scores every document that
+  has one: to look for those to skip costs more by then. Words that are all equally frequent are the worst case, since
+  hardly a block of documents can be skipped: 512 of them take 0.9 s on 200,000 documents of 60 words in one segment,
+  and more with many segments. The time grows with the documents that have a word, so the statement timeout is what
+  bounds a long query on a large shard.
+- **Memory.** A search holds about 12 KiB for each token of the query, 768 KiB with the default of
+  `search_max_sort_words` and 6 MiB at most, beside its entries. They count against `filter_read_space`
+  ([section 20](09-OPERATIONS.md)): with less room the filter of the query gives up its own part first, but the words
+  are never refused, so a long text alone can pass that setting.
 - **BM25 statistics are those of one node.** Before it scores, the replica sums the document frequency of each query
   term, the number of documents and the field length over **all its shards of the serving generation**, and scores
   every shard with the sums (`IndexSearcher.termStatistics` and `collectionStatistics` are overridden). It opens every

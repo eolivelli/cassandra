@@ -139,8 +139,8 @@ public final class QueryExpressionParser
 
     /**
      * Parses an expression that a coordinator sent. What depends on the settings or on the other indexes of the table
-     * is not checked, since the coordinator has done it: only the maxima of the limits on the filter apply, and the
-     * path of a vector index is an ordinary path, whose documents the matcher tests.
+     * is not checked, since the coordinator has done it: only the maxima of the limits on the filter and on the text
+     * of the sort apply, and the path of a vector index is an ordinary path, whose documents the matcher tests.
      * <p>
      * To be called once the nonces of the expression are those of the indexes of this node, which then have the same
      * frozen options as on the coordinator.
@@ -287,7 +287,7 @@ public final class QueryExpressionParser
             if (target.path != TextIndex.EVERY_PATH)
                 throw new IllegalArgumentException("The score is that of a whole path index, " +
                                                    target.index.quotedPaths() + ", not of one of its paths");
-            query = TextQuery.of(target, text, TextQuery.MAX_SORT_TOKENS);
+            query = TextQuery.of(target, text, limits.maxSortWords, "search_max_sort_words");
         }
         catch (IllegalArgumentException e)
         {
@@ -630,7 +630,7 @@ public final class QueryExpressionParser
         TextQuery text;
         try
         {
-            text = TextQuery.of(textIndexes.find(paths), ((TextValue) value).text(), TextQuery.MAX_TOKENS);
+            text = TextQuery.of(textIndexes.find(paths), ((TextValue) value).text(), TextQuery.MAX_TOKENS, null);
         }
         catch (IllegalArgumentException e)
         {

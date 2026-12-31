@@ -38,9 +38,6 @@ public final class TextQuery
     /** The tokens of an operand, those of all its positions together. */
     public static final int MAX_TOKENS = 512;
 
-    /** As {@link #MAX_TOKENS}, for the text of a sort: its time grows with them, up to seconds on a large shard. */
-    static final int MAX_SORT_TOKENS = MAX_TOKENS;
-
     /** Of what the analysis of an operand takes, see {@link TextAnalyzer.Visitor#progress}. */
     private static final int MAX_CHARACTERS = 1 << 20;
 
@@ -63,10 +60,11 @@ public final class TextQuery
 
     /**
      * @param maxTokens the most tokens of the text, at least 1
+     * @param setting the name of this limit, null for a constant
      * @throws IllegalArgumentException if the text has too many tokens or gives a graph of them; the message is that
      * of the error
      */
-    static TextQuery of(TextIndexes.Target target, String text, int maxTokens)
+    static TextQuery of(TextIndexes.Target target, String text, int maxTokens, @Nullable String setting)
     {
         Words words = new Words(maxTokens);
         try
@@ -84,7 +82,8 @@ public final class TextQuery
                                                "several words of the text, which is not supported: set " +
                                                "query_analyzer to a chain without the filter wordDelimiterGraph");
         if (words.tokens > maxTokens)
-            throw new IllegalArgumentException("Text of more than " + maxTokens + " tokens");
+            throw new IllegalArgumentException("Text of more than " + maxTokens + " tokens" +
+                                               (setting == null ? "" : ", the limit json_index." + setting));
         if (words.characters > MAX_CHARACTERS)
             throw new IllegalArgumentException("Text that is too long to analyze");
         return new TextQuery(target.index, target.path, words.positions);

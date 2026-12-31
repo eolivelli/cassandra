@@ -291,6 +291,7 @@ public final class IndexReads
                            .maxDepth(settings.max_filter_depth)
                            .maxPatterns(settings.max_filter_patterns)
                            .maxPatternBytes(settings.max_pattern_bytes)
+                           .maxSortWords(settings.search_max_sort_words)
                            .build();
     }
 

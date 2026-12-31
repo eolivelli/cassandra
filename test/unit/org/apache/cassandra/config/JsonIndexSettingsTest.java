@@ -149,6 +149,9 @@ public class JsonIndexSettingsTest
         assertRefused("skip_validation", "perhaps", "json_index.skip_validation");
         assertRefused("skip_validation", "", "json_index.skip_validation");
         assertRefused("shard_target_size", "64", "json_index.shard_target_size cannot be '64'");
+        for (String words : new String[]{ "0", "513" })
+            assertRefused("search_max_sort_words", words,
+                          "json_index.search_max_sort_words must be between 1 and 512, but was " + words);
         assertRefused("build_share", "101", "json_index.build_share must be between 0 and 100, but was 101");
     }
 

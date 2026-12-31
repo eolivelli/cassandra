@@ -1986,6 +1986,9 @@ transparent_data_encryption_options:
   # search_max_concurrent: 8
   ## Largest sum of the LIMIT and the skip of a sorted query, and largest request to a replica.
   # search_max_limit: 10000
+  ## Most words of the text of a sort by score, repeated ones included, as its analyzer gives them: from 1 to 512. The
+  ## time of the search grows with them. The value of the coordinator counts.
+  # search_max_sort_words: 64
   ## Sorted queries that this node coordinates at once; each holds a thread of the client requests. Default: a quarter
   ## of native_transport_max_threads. With aggregation_max_statements at most half of them.
   # search_max_statements: 32

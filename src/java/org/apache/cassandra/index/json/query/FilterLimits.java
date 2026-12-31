@@ -17,8 +17,8 @@
 package org.apache.cassandra.index.json.query;
 
 /**
- * The limits on the filter of one expression, as it is written. They are settings of a node, below maxima that are the
- * same on every node.
+ * The limits on the filter of one expression, as it is written, and on the text of its sort. They are settings of a
+ * node, below maxima that are the same on every node.
  */
 public final class FilterLimits
 {
@@ -27,6 +27,7 @@ public final class FilterLimits
     private static final int MAX_OBJECTS = 1_000;
     private static final int MAX_PATTERNS = 16;
     private static final int MAX_PATTERN_BYTES = 1_000;
+    private static final int MAX_SORT_WORDS = TextQuery.MAX_TOKENS;
 
     /**
      * For an expression that another node has checked with its own settings. Each {@code $and}, {@code $or} and
@@ -38,6 +39,7 @@ public final class FilterLimits
                                                 .maxDepth(MAX_OBJECTS)
                                                 .maxPatterns(MAX_PATTERNS)
                                                 .maxPatternBytes(MAX_PATTERN_BYTES)
+                                                .maxSortWords(MAX_SORT_WORDS)
                                                 .build();
 
     public final int maxInValues;
@@ -46,6 +48,7 @@ public final class FilterLimits
     public final int maxDepth;
     public final int maxPatterns;
     public final int maxPatternBytes;
+    public final int maxSortWords;
 
     private FilterLimits(Builder builder)
     {
@@ -55,6 +58,7 @@ public final class FilterLimits
         maxDepth = builder.maxDepth;
         maxPatterns = builder.maxPatterns;
         maxPatternBytes = builder.maxPatternBytes;
+        maxSortWords = builder.maxSortWords;
     }
 
     /**
@@ -73,6 +77,7 @@ public final class FilterLimits
         private int maxDepth = 16;
         private int maxPatterns = 4;
         private int maxPatternBytes = 256;
+        private int maxSortWords = 64;
 
         private Builder()
         {
@@ -123,6 +128,13 @@ public final class FilterLimits
             return this;
         }
 
+        /** Words of the text of a sort by score, as its analyzer gives them: at most 512. */
+        public Builder maxSortWords(int limit)
+        {
+            maxSortWords = limit;
+            return this;
+        }
+
         /**
          * @throws IllegalArgumentException if a limit is not positive or is above its maximum
          */
@@ -134,6 +146,7 @@ public final class FilterLimits
             checkRange("maxDepth", maxDepth, Integer.MAX_VALUE);
             checkRange("maxPatterns", maxPatterns, MAX_PATTERNS);
             checkRange("maxPatternBytes", maxPatternBytes, MAX_PATTERN_BYTES);
+            checkRange("maxSortWords", maxSortWords, MAX_SORT_WORDS);
             return new FilterLimits(this);
         }
 
