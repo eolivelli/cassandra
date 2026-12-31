@@ -458,8 +458,8 @@ After a second of that it fails on this replica, with a log line that names the 
 When a shard of the request stopped serving before the views were taken, the search is prepared again, once, over the
 shards that serve now, and only then fails on this replica. The same for a shard that gives only its statistics: its
 parts have them now, and without them the scores of the answer would differ. This comes with the first change of the
-shards of an open index (rows 5.8, 6.5 and 6.7 of the plan). Until then the search fails at once, and the statistics of
-such a shard are left out with a warning.
+shards of an open index (the first of the rows 5.3, 5.8, 6.5, 6.7 and 8.4 of the plan). Until then the search fails at
+once, and the statistics of such a shard are left out with a warning.
 
 The search holds its views until its answer is made. It never takes a reader from the engine of a shard, which between
 steps 2 and 4 shows more than the view. Range reads, counts and sorts by a path do not need a view and go on with the

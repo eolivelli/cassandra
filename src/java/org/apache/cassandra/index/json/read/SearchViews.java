@@ -105,10 +105,12 @@ final class SearchViews implements AutoCloseable
                 throw new OperationStoppedException();
             if (nanoTime() - start >= MAX_WAIT_NANOS)
             {
+                // in one view by its id, it is not the shard that the view has
+                String place = found == 1 ? "another shard with its id is in the views of the data directories"
+                                          : "it is in " + found + " of the views of the data directories";
                 NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
-                                 "Searches of {} fail: {} serves, but is in {} of the views of the data directories",
-                                 table, misplaced, found);
-                throw IndexReads.unavailable(table, "the shard " + misplaced + " is in " + found + " views");
+                                 "Searches of {} fail: {} serves, but {}", table, misplaced, place);
+                throw IndexReads.unavailable(table, misplaced + " serves, but " + place);
             }
             LockSupport.parkNanos(RETRY_NANOS);
         }
