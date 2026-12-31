@@ -758,6 +758,36 @@ public class RefreshEntryTest
         assertThat(fixture.rows.reads()).isEqualTo(1);
     }
 
+    /**
+     * After a probe of the directory of a shard that failed, the thread that has a read of the shard refused there does
+     * not resume it as it leaves, or it would try it again without a pause: the next tick does.
+     */
+    @Test
+    public void testReadRefusedInTheDirectoryOfTheShardAfterAFailedProbe() throws Exception
+    {
+        openTwoDirectories();
+        QueueFixture.Shard first = fixture.shards.get(0);
+        Path other = folder.getRoot().toPath().resolve("other");
+        DecoratedKey waiting = decorated(first.key(0));
+        fixture.rows.directories(waiting, Set.of(first.dataDirectory));
+        assertThat(fixture.pool.startRead(Set.of(first.dataDirectory), other)).isTrue();
+        stall();
+        fixture.pool.endRead(Set.of(first.dataDirectory), other, false);
+        assertThat(fixture.pool.isStalled(first.dataDirectory)).isTrue();
+        long resumes = fixture.pool.readResumes();
+        fixture.pool.start();
+        fixture.table.enqueueRefresh(waiting, 0);
+        await().atMost(1, TimeUnit.MINUTES)
+               .until(() -> fixture.rows.lookups() > 0 && fixture.pool.busyThreads() == 0);
+        assertThat(fixture.pool.readResumes()).isEqualTo(resumes);
+        assertThat(fixture.rows.lookups()).isEqualTo(1);
+
+        fixture.pool.tick(now.addAndGet(TICK_NANOS));
+        await().atMost(1, TimeUnit.MINUTES).until(() -> first.queue.pending() == 0);
+        assertThat(fixture.rows.reads()).isEqualTo(1);
+        assertThat(fixture.pool.isStalled(first.dataDirectory)).isFalse();
+    }
+
     /** Applies writes of the shard one after the other: a thread has looked at its queue in between. */
     private void applyOne(QueueFixture.Shard shard)
     {

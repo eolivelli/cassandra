@@ -1106,7 +1106,9 @@ public final class IndexerPool implements IoListener
                 try
                 {
                     queue.apply(batch, reads);
-                    claim.directory.progress.incrementAndGet();
+                    // a batch of reads that were not started has done nothing in the directory
+                    if (batch.size() > notStarted.size() + unread.size())
+                        claim.directory.progress.incrementAndGet();
                     applied = true;
                 }
                 catch (Throwable t)
