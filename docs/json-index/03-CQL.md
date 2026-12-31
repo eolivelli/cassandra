@@ -267,7 +267,8 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"address.city": "Rome", "age
 | `skip` | integer | `sort` on paths | [section 10.4](06-READ-PATH.md) | 4 |
 | `max_count` | integer, 1 to 2147483647 | `json_index_count` | the answer is the lower of the count and this value, and each replica stops there ([section 11](06-READ-PATH.md)). An error with `sort`; no effect on any other statement | 4 |
 | `route` | string | `sort` on paths | `"new"`, or a value returned before ([section 10.4](06-READ-PATH.md)) | 4 |
-| `rerank_factor` | number, 0.5 to 10 | vector sort | multiplies the candidates that are scored exactly ([section 14.2](07-SEARCH.md)) | 6 |
+| `rerank_factor` | number, 0.5 to 10 | vector sort, `$hybrid` | multiplies the candidates that are scored exactly ([section 14.2](07-SEARCH.md)) | 6 |
+| `candidates` | integer, or object with one integer for each of the two paths; from 1 to `search_max_hybrid_candidates` (100) | `sort` with `$hybrid` | rows that each side gives, 50 by default ([section 14.3](07-SEARCH.md)) | 6 |
 | `aggs`, `verify` | object, boolean | `json_index_aggs` | [section 11](06-READ-PATH.md) | 5 |
 
 `consistency` is reserved for a later version and is an error today.
@@ -387,12 +388,14 @@ Each object of the array has one member.
 | `1` or `-1` | by a sort path, in the order listed; a path appears once |
 | string | BM25 on a path with an analyzer (section 5.5); an error on any other path. It returns the rows with **any** word of the string; a `$match` in the filter requires all of them ([section 14.1](07-SEARCH.md)). At most `search_max_sort_words` tokens, 64 by default, repeated ones included; the error names the setting |
 | object, under the key `$search` | BM25 over one or more paths with analyzers, with a weight for each (below). Designed, not built: phase 6 |
-| array of numbers, or `{"$binary": "<base64 of big-endian float32>"}` | vector search on the path of a vector index |
+| array of numbers, or `{"$binary": "<base64 of big-endian float32>"}` | vector search on the path of a vector index. The path chooses the index when the table has several |
+| object, under the key `$hybrid` | a text and a vector together: `{"$hybrid": {"<text path>": "<text>", "<vector path>": <vector>}}`. Exactly one of each, on any two paths, in the form that each has as a sort of its own. The rows of both are ordered by their places in the two lists ([section 14.3](07-SEARCH.md), with all the refusals). Designed, not built: phase 6 |
 
 The query vector follows the rules of a stored vector ([section 14.2](07-SEARCH.md)): exact length, finite components of
 at most 1E17 in absolute value and, with `cosine`, not effectively zero (a component above 1E-6 in absolute value).
 
-A BM25 or vector key, `$search` included, must be the only key. `{}` and `[]` mean no sort. Anything else is an error.
+A BM25 or vector key, `$search` and `$hybrid` included, must be the only key. `{}` and `[]` mean no sort. Anything else
+is an error.
 
 **Ranking over several paths** (designed, not built: phase 6, after the BM25 sort on one path). A release without it
 refuses the key `$search`.
@@ -445,6 +448,8 @@ beginnings of the messages below; a test pins each whole sentence. `<name>` is t
 A read that fails for a reason of the index has another one, `The read of the JSON index <name> failed: <reasons>`, also
 a contract, pinned by a test ([section 10.6](06-READ-PATH.md)). `<name>` is that of the index in `expr(...)`, also when
 the index that is not ready is a path index that the expression uses.
+
+A sort with `$hybrid` has the warnings of a BM25 sort and those of a vector sort.
 
 A read by key has no warning: it does not use the index. The warnings of `CREATE INDEX` and `ALTER TABLE` are not
 about an answer and have their own texts.
@@ -510,15 +515,16 @@ too few are left for the level. The search verb is never sent to a node that doe
 | part of a composite partition key | rejected with `expr`: restrict the whole key or none |
 | `token()` range | intersected with `_token` |
 | restrictions on columns outside the primary key, with `ALLOW FILTERING` | accepted at `ONE` and `LOCAL_ONE`, as a filter after the matcher. **Rejected at every other level**, point reads included, and with `sort` |
-| `LIMIT` | page or top-K size; required with `sort`, where `LIMIT + skip` is at most `search_max_limit` |
+| `LIMIT` | page or top-K size; required with `sort`, where `LIMIT + skip` is at most `search_max_limit`; with `$hybrid` at most the sum of the candidates |
 | page size without `sort` | native paging. The paging state holds the last key and what is left of `LIMIT`, nothing of the index or of the coordinator: the next page can be asked of another node, with the same statement and values. A row that starts to match behind that key is not returned |
-| page size with `sort` | the rows of a page, in rows only; the paging state of the driver continues after its last row ([section 10.4](06-READ-PATH.md)). Without one all `LIMIT` rows return in one page. BM25 and vector sorts have one page, whatever its size, and refuse a paging state |
+| page size with `sort` | the rows of a page, in rows only; the paging state of the driver continues after its last row ([section 10.4](06-READ-PATH.md)). Without one all `LIMIT` rows return in one page. BM25, vector and hybrid sorts have one page, whatever its size, and refuse a paging state |
 | `PER PARTITION LIMIT` | no effect |
 | `SELECT DISTINCT` | rejected with `expr` |
 | `expr` under a CQL `OR`, at any depth and at every consistency level; CQL `ORDER BY` with `expr` | rejected: the index would select the rows of one branch only. `$or` in the filter is the way to write it |
 | `SELECT count(*)` and every other aggregate, `GROUP BY`, user-defined aggregates | computed on the row path over at most `count_max_rows` (default 1000) matching rows, in the whole statement; for a paged `GROUP BY` without `OFFSET`, on each client page, so smaller pages get past the bound. The read asks for one more, and the query fails beyond it; the message points to `json_index_count` ([section 11](06-READ-PATH.md)) in place of `count(*)`, and to smaller pages for a `GROUP BY`. Rejected with `sort`. Point reads, the reads of the keys of `_id` included, are not bounded |
 | `json_index_count(doc)`, `json_index_aggs(doc)` | [section 11](06-READ-PATH.md). Approximate; [section 10.5](06-READ-PATH.md) says how a count can differ. An exact count is `SELECT count(*)` with the expression: the rows are checked, at most `count_max_rows` of them. `"verify"` is not accepted with `json_index_count` yet. A user function `json_index_count(text)` of the keyspace is used in its place for a column; with a literal as argument the call is ambiguous |
-| `json_index_similarity(doc)`, `json_index_score(doc)` | a `float` per row, beside any other selected column: the similarity of a vector sort, the score of a BM25 sort ([section 14](07-SEARCH.md)). An error with any other query, with `DISTINCT`, and on any column but the indexed one. `json_index_score` is built, `json_index_similarity` comes with the vectors in phase 6 |
+| `json_index_similarity(doc)`, `json_index_score(doc)` | a `float` per row, beside any other selected column: the similarity of a vector sort, the score of a BM25 sort, both with `$hybrid` ([section 14](07-SEARCH.md)). An error with any other query, with `DISTINCT`, and on any column but the indexed one. `json_index_score` is built, `json_index_similarity` comes with the vectors in phase 6 |
+| `json_index_lexical_rank(doc)`, `json_index_vector_rank(doc)` | an `int` per row: its place, from 1, in the list of that side of a sort with `$hybrid`, null when it is not in the list ([section 14.3](07-SEARCH.md)). An error with any other query, with `DISTINCT`, and on any column but the indexed one. Phase 6 |
 | any projection | allowed: the expression adds the JSON column to the columns the replicas read |
 
 **Why other columns are rejected above `ONE`.** The JSON that matches may be on replica A only and `other = 1` on
@@ -755,7 +761,7 @@ generation is written, every operand type and every negation.
 - **With `sort`, `skip`, a vector sort, a count or an aggregation**, the keys are all read without the limit, the
   matcher is applied, and the coordinator computes the sort keys or the similarity from the rows, sorts and cuts;
   counts and aggregations are computed from those rows. The same holds for `pk IN (...)` in CQL. A BM25 sort
-  with a key restriction is rejected: the score cannot be computed from a row.
+  with a key restriction is rejected: the score cannot be computed from a row. So is a sort with `$hybrid`.
 - Other uses of `_id` (ranges, `$ne`, `$nin`, `_id` under `$or`) are index queries.
 - Composite key: `_id` is not accepted in the expression; the key columns are restricted in CQL.
 - **A tuple is one key column**: with `frozen<tuple<tinyint, text>>`, the key of the Data API, `$eq`, `$in`, `$ne` and
@@ -1969,9 +1975,10 @@ Lucene 9.8, one shared machine):
 | `countDocuments` with `upperBound` | `json_index_count` with `"max_count"` one above the bound, approximate; or `SELECT count(*)`, bounded by `count_max_rows`: it fails past the bound. The answer of the Data API, 1,000 with `moreData`, is obtained with a `SELECT` of the key and `LIMIT 1001`: with 1,001 rows the count is 1,000 and there is more |
 | `estimatedDocumentCount` | `json_index_count` without a filter ([section 11](06-READ-PATH.md)); later read from per-segment statistics |
 | `$lexical`, `$match`, `$vector` with `$binary` | [section 14](07-SEARCH.md) |
-| `includeSimilarity`, `includeScores`, `includeSortVector` | `json_index_similarity(doc)`, `json_index_score(doc)` (section 5.2), phase 6; the sort vector is the one the client sent |
+| `findAndRerank` (hybrid search) | the sort `$hybrid`, with `hybridLimits` as `candidates` and their sum as `LIMIT` ([section 14.3](07-SEARCH.md)), phase 6: the rows of both sides with their ranks. The reranker stays outside |
+| `includeSimilarity`, `includeScores`, `includeSortVector` | `json_index_similarity(doc)`, `json_index_score(doc)`, and for the ranks `json_index_lexical_rank(doc)`, `json_index_vector_rank(doc)` (section 5.2), phase 6; the sort vector is the one the client sent |
 | document limits | rejected at validation ([section 4.5](02-DOCUMENT-MODEL.md)), with the definitions and the defaults of the Data API but for the size of a document, in bytes, and the limits that only the index has; differences below |
-| hybrid search (`findAndRerank`), projection, update operators, `findOneAnd*`, `$vectorize` | not index features: coordinator or client |
+| external rerankers, projection, update operators, `findOneAnd*`, `$vectorize` | not index features: coordinator or client |
 
 Differences from the Data API:
 
@@ -2020,7 +2027,10 @@ Differences from the Data API:
     sort by UTF-8 bytes of their first 256 bytes; those of the Data API by all their UTF-16 units, which puts the
     characters above U+FFFF before those from U+E000 on. Ties are broken by token and key; those of the Data API by
     `_id`;
-  - BM25 scores use the statistics of the node that is searched.
+  - BM25 scores use the statistics of the node that is searched;
+  - a table can have several vector indexes, on any paths, each with its own dimension, similarity and options, and a
+    vector or hybrid sort names the one it uses; the Data API has one vector per document, `$vector`. A hybrid sort
+    takes any analyzed path too.
 - **Values**
   - `_id` is the partition key with its CQL type;
   - numbers are `long` or `double`; the Data API compares exact decimals. Two decimals that differ beyond the
@@ -2080,6 +2090,10 @@ document as one JSON column, with one document index, created with the option `'
   the index does; `_id` with `$eq` or `$in` is accepted by both also when it is not in the list.
 - **`countDocuments`** with a limit of n reads the keys of the filter with `LIMIT n + 1`: a row more than n means that
   there is more.
+- **`findAndRerank`** (phase 6) becomes one statement in place of two: `{"$hybrid": {"$lexical": <text>, "$vector":
+  <vector>}}` with the filter, `hybridLimits` as `candidates`, and their sum as `LIMIT`. It gets the documents of the
+  union, the rank on each side and the similarity, then calls the reranker, breaks its ties by the ranks, projects and
+  cuts. A collection without a lexical index, or a command without a text, is a plain vector sort.
 - **Errors.** It recognises a refused document, a refused filter and a query that is too expensive by the beginnings of
   section 5.2. The last one is an error of its client, and it does not send the query again. It tells the causes apart
   by the name of the setting, a contract as well, and sorts the rows itself only for

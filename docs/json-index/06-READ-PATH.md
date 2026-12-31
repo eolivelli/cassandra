@@ -440,7 +440,8 @@ sequenceDiagram
 ```
 
 **Position.** The place of an entry in the result order: its sort key for each path (or its score), then its token,
-then its key bytes. Positions are total: two entries never tie.
+then its key bytes. Positions are total: two entries never tie. A score can be negative in a vector sort by
+`dot_product`: its bytes are the sortable form of the `float`, whose order is that of the numbers.
 
 **The invariants.** Everything below about routing is an optimization on top of them.
 
@@ -561,6 +562,7 @@ such entry, and a count reads only the rows of the documents that the index cann
   request is `search_max_limit` entries, up to which each one asks for four times as many, for a vector search
   `vector_max_limit` plus its margin: when that is not enough the rows verified are returned, with a warning. A BM25 row
   is verified at the score of its entry, a vector row at its recomputed similarity ([section 14](07-SEARCH.md)). A
+  hybrid sort runs this merge once for each side, over the same requests ([section 14.3](07-SEARCH.md)). A
   BM25 request may take 1 KiB for each entry; a replica whose entries need more, because of long keys, says so
   (`ENTRIES_THAT_FIT`), and is asked again, when the page needs more of them, with half of the bytes that the statement
   has left, divided among the replicas asked together; the other half is for the rows of the entries. If they do not
@@ -618,7 +620,7 @@ filter does (section 10.3):
   not select it. When the verified rows alone exceed the space the query fails with `INDEX_RESULT_TOO_LARGE`. For both
   causes of this error the client reads the same message, that of a query that is too expensive ([section
   5.2](03-CQL.md)), which names the setting and asks for a lower `LIMIT`. For a vector sort the verified rows count in
-  `search_space` only ([section 14.2](07-SEARCH.md)).
+  `search_space` only ([section 14.2](07-SEARCH.md)); those of a hybrid sort count here as those of any other.
 
 **Verbs.** Six constants of `Verb`, with ids that Cassandra does not use ([section 13](10-PROJECT.md)), sent only to
 nodes whose gossiped release has them. A node that does not know an id closes the connection, at each such message. The
@@ -640,7 +642,9 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | version | of this payload, one byte |
 | search id | a UUID per request, not per attempt: the replica also drops a request that comes after its cancellation |
 | table id, expression | the bytes of the custom expression, with the fingerprint (section 10.1) |
-| kind | sort, vector, count, aggregation; the expression says whether a sort is by paths or by score |
+| kind | sort, vector, hybrid, count, aggregation; the expression says whether a sort is by paths or by score |
+| sides | what the answer must have a list of entries for: one side, or for a hybrid sort the lexical one, the vector one or both. "Continue after", "max entries" and "max bytes" are given for each side. With the vector phase |
+| view id | absent, or the id that an earlier answer named: the request searches the same views, or fails when they are gone ([section 14.2](07-SEARCH.md)). By score only |
 | ranges | the exact token ranges of the attempt |
 | page start | absent, a position, or a cursor (sort keys, token, key or its hash): only entries whose **current** position is after it are wanted. Sort only |
 | continue after | absent in the first request to an attempt, then its bound: only entries whose position **in the index** is after it are examined. The documents without a usable sort key are read again, and those after it are sent again. In a BM25 sort it only says that the request continues another: the search starts from the first entry. Sort only |
@@ -654,9 +658,10 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | Field | Content |
 | :--- | :--- |
 | version | one byte |
-| excluded ranges | (range, reason, scope) for each sub-range **not** searched. The scope is all queries, sorts by path, or one vector index (section 10.6). Reasons: `NOT_INDEXED`, `INCOMPLETE` (only when incomplete ranges are not accepted), `NOT_OWNED` (the node does not replicate it, or no longer), `AWAITS_HINTS` (as `INCOMPLETE`: the node was down and waits for its hints) |
+| excluded ranges | (range, reason, scope) for each sub-range **not** searched. The scope is all queries, sorts by path, or one vector index (section 10.6); for a hybrid sort a range that either index lacks is excluded for both sides. Reasons: `NOT_INDEXED`, `INCOMPLETE` (only when incomplete ranges are not accepted), `NOT_OWNED` (the node does not replicate it, or no longer), `AWAITS_HINTS` (as `INCOMPLETE`: the node was down and waits for its hints) |
 | incomplete ranges | the sub-ranges searched although incomplete, with the scope as above |
-| entries | in order: sort key of each path or score; token; key; vector id for a vector search; for a sort, the mark **out of place**: the index of the replica has the document at another position, or without a sort key |
+| view id | the views that were searched, for a sort by score ([section 14.2](07-SEARCH.md)) |
+| entries | for each side of the request, as are the bound and the notes, in order: sort key of each path or score; token; key; vector id for a vector search; for a sort, the mark **out of place**: the index of the replica has the document at another position, or without a sort key |
 | bound | "exhausted", or a position. It can lie **after** the last entry, when the replica examined and dropped the following ones. With the note "search stopped", "exhausted" means that the replica cannot find more, not that there is no more |
 | partial result | of a count or an aggregation (section 11), with the documents that could contribute only in part |
 | notes | code and count, turned into client warnings: documents without a usable sort key or score that were left out; "search stopped": a vector search ended by `vector_max_visits` or the deadline before it found the entries asked for ([section 14.2](07-SEARCH.md)) |
@@ -665,9 +670,9 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | | |
 | :--- | :--- |
 | Threads | never the read stage. The verb handler only admits the request; its segments run on the search executor (`search_threads`, half of the cores by default), and the last one sends the answer. Segments of different requests take turns, and one request holds at most half of the threads. Segments of a vector search run on their own executor (`vector_search_threads`) |
-| Admission on the replica | `search_max_concurrent` slots; a request costs the part of the node's ranges it covers, at least an eighth of a slot. A request without a slot or a thread `search_queue_timeout` (default 250 ms) after it came is answered with `INDEX_OVERLOADED`. A vector request takes no slot: it is admitted by its estimated cost ([section 14.2](07-SEARCH.md)) |
+| Admission on the replica | `search_max_concurrent` slots; a request costs the part of the node's ranges it covers, at least an eighth of a slot. A request without a slot or a thread `search_queue_timeout` (default 250 ms) after it came is answered with `INDEX_OVERLOADED`. A vector request takes no slot: it is admitted by its estimated cost ([section 14.2](07-SEARCH.md)). A hybrid request passes both tests before any work |
 | Overload at the coordinator | the ranges of overloaded attempts are given to other replicas **once**: when a replica that took such a range is overloaded too, only one that left the range out as incomplete, or because it waits for hints, is still asked, and without one the statement fails with a read failure of reason `INDEX_OVERLOADED`. It is not the protocol's overloaded error, which a driver retries on another coordinator when the statement is marked idempotent. A filter or a sort whose coordinator cannot make its first reservation in `search_space`, and a statement refused by the limits below, get that error instead: another coordinator may have room (section 10.3) |
-| Admission at the coordinator | a statement holds a thread of the native request stage until it ends, so their number is limited: `search_max_statements` (default a quarter of `native_transport_max_threads`, 32) sorted, BM25 and vector statements, and `aggregation_max_statements` (default 8, at most an eighth of those threads and at least 1) counts and aggregations. Beyond, the statement fails at once with the protocol's overloaded error, which names the setting. The sum of the two is at most half of `native_transport_max_threads`: at startup larger values are lowered to fit, neither below 1, with a warning; `nodetool json_index set`, once built ([section 20](09-OPERATIONS.md)), refuses them |
+| Admission at the coordinator | a statement holds a thread of the native request stage until it ends, so their number is limited: `search_max_statements` (default a quarter of `native_transport_max_threads`, 32) sorted, BM25, vector and hybrid statements, and `aggregation_max_statements` (default 8, at most an eighth of those threads and at least 1) counts and aggregations. Beyond, the statement fails at once with the protocol's overloaded error, which names the setting. The sum of the two is at most half of `native_transport_max_threads`: at startup larger values are lowered to fit, neither below 1, with a warning; `nodetool json_index set`, once built ([section 20](09-OPERATIONS.md)), refuses them |
 | Slow attempts | the rule of section 10.3, with the same `search_max_moved`; the first replica of a range is also slow after `search_move_after` (default 3 s) when no replica has answered the statement yet and a third of its timeout is longer; whatever the answers took, a replica is slow at the latest after a third of the time that the statement had left when it sent the requests, so that another one still has time (its own work is not given up for that); the unit of choice is the whole attempt: either its own answer or those of all its substitutes, whichever is complete first |
 | Not supported | `NODE_LOCAL`, `SERIAL` and `LOCAL_SERIAL`, transient replicas: rejected |
 | Metrics | per kind: statements, attempts, continuations, moved attempts, overloaded answers, entries received and dropped, rows fetched, incomplete ranges used, latency of search and fetch, time queued, stale entries of a supplier that read repair will not correct |
@@ -711,6 +716,9 @@ after reconciliation, so replica filtering protection is not involved.
 
 **Search on the replica.** The replica returns entries, never rows, but reads some rows of its own:
 
+- **One view for a sort by score.** A BM25, vector or hybrid search reads each data directory at one moment, in a view
+  that has the readers of its shards and, with vector indexes, the live vectors that these readers name ([section
+  14.2](07-SEARCH.md)).
 - **Entries superseded since the last refresh.** For each entry the replica probes the shard's version maps
   ([section 6.3](04-WRITE-PATH.md)), which hold the keys written since the last refresh. When the key is there it
   reads its local base row, applies the matcher and gives the entry its current position, or drops it. A work queue
@@ -1281,7 +1289,7 @@ round trip, not included below.
 | `count(*)` | as its filter, at most `count_max_rows` rows | |
 | `json_index_count` without a filter | per-segment statistics | milliseconds |
 | `json_index_count` with a filter, aggregations | the matches, and for a count at most `max_recheck_rows` rows of a replica, on `aggregation_threads`; `aggregation_timeout` | 1 billion matches: at least 15 s of CPU, 2 s on 8 threads; reading values costs more |
-| BM25, vector | [section 14](07-SEARCH.md) | |
+| BM25, vector, hybrid | [section 14](07-SEARCH.md) | |
 
 Above that density only the shapes bounded by the page, the keys or a selective filter keep these costs.
 

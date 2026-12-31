@@ -654,7 +654,8 @@ the path are **one atomic step** ([section 4.5](02-DOCUMENT-MODEL.md)).
 between the two steps):
 
 1. the in-memory map of the keys written since the last refresh of the shard (two maps swapped at refresh). It holds
-   the version, the epoch, the marks, and the vector id and hash per vector index. Search threads read it too
+   the version, the epoch, the marks, and per vector index the vector id, its hash and the id that it replaced, from
+   which the refresh changes the live vectors ([section 14.2](07-SEARCH.md)). Search threads read it too
    ([section 10.4](06-READ-PATH.md)): it is a concurrent map. A key enters it once its document is applied, so the
    refresh that removes it shows the document. A shard's share of `version_map_space` is an equal part for each open
    shard of the node; when the keys entered since the last refresh reach it, the indexer thread that applied them
