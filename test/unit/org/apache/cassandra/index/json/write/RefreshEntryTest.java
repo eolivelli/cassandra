@@ -944,6 +944,83 @@ public class RefreshEntryTest
         queue.release(part, batch, reads.notStarted, reads.unread);
     }
 
+    /** The place kept goes to the reads refused, before the batch of another shard. */
+    @Test
+    public void testPlaceKeptIsForTheShardWithRefusedReads() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 2, 1L << 30, NO_TARGET, 4);
+        QueueFixture.Shard busy = fixture.addShard("data1", ShardRole.SERVING, 10);
+        QueueFixture.Shard other = fixture.addShard("data2", ShardRole.SERVING, 10);
+        QueueFixture.Shard reading = fixture.addShard("data2", ShardRole.SERVING, 10);
+        QueueFixture.Shard last = fixture.addShard("data3", ShardRole.SERVING, 10);
+        fixture.open();
+        CountDownLatch applying = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch apply = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch lastApplying = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch lastApply = CountDownLatch.newCountDownLatch(1);
+        gates.add(apply);
+        gates.add(lastApply);
+        busy.hook = updates -> {
+            applying.decrement();
+            apply.awaitUninterruptibly();
+        };
+        last.hook = updates -> {
+            lastApplying.decrement();
+            lastApply.awaitUninterruptibly();
+        };
+        DecoratedKey waiting = decorated(reading.key(0));
+        fixture.rows.directories(waiting, Set.of(busy.dataDirectory));
+        AtomicLong appliedBefore = new AtomicLong(-1);
+        fixture.rows.onRead = key -> appliedBefore.set(other.applied.size());
+        fixture.pool.start();
+        fixture.write(busy.key(0), "{}");
+        assertThat(applying.await(1, TimeUnit.MINUTES)).isTrue();
+        fixture.table.enqueueRefresh(waiting, 0);
+        await().atMost(1, TimeUnit.MINUTES)
+               .until(() -> reading.queue.waitingReads() == 1 && fixture.pool.busyThreads() == 1);
+        // the other thread is held in the last shard, so the search starts again at the first one
+        fixture.write(last.key(0), "{}");
+        assertThat(lastApplying.await(1, TimeUnit.MINUTES)).isTrue();
+        fixture.write(other.key(0), "{}");
+        apply.decrement();
+        await().atMost(1, TimeUnit.MINUTES)
+               .until(() -> reading.queue.pending() == 0 && other.queue.pending() == 0);
+        assertThat(appliedBefore.get()).isZero();
+        lastApply.decrement();
+    }
+
+    /** A place kept for a read that was dropped since does not hold the batches when no thread is busy. */
+    @Test
+    public void testPlaceKeptForADroppedRead() throws Exception
+    {
+        openTwoDirectories();
+        QueueFixture.Shard first = fixture.shards.get(0);
+        QueueFixture.Shard second = fixture.shards.get(1);
+        CountDownLatch applying = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch apply = CountDownLatch.newCountDownLatch(1);
+        gates.add(apply);
+        first.hook = updates -> {
+            applying.decrement();
+            apply.awaitUninterruptibly();
+        };
+        DecoratedKey waiting = decorated(second.key(0));
+        fixture.rows.directories(waiting, Set.of(first.dataDirectory));
+        fixture.pool.start();
+        fixture.write(first.key(0), "{}");
+        assertThat(applying.await(1, TimeUnit.MINUTES)).isTrue();
+        fixture.table.enqueueRefresh(waiting, 3);
+        await().atMost(1, TimeUnit.MINUTES)
+               .until(() -> second.queue.waitingReads() == 1 && fixture.pool.busyThreads() == 1);
+        // the gap of the epoch drops the entry
+        second.queue.flushing(3);
+        assertThat(second.queue.waitingReads()).isZero();
+        fixture.write(first.key(0), "{}");
+        apply.decrement();
+        // no tick comes here
+        await().atMost(10, TimeUnit.SECONDS).until(() -> first.queue.pending() == 0);
+        assertThat(fixture.rows.reads()).isZero();
+    }
+
     /**
      * Two shards whose base rows are each in the directory of the other one do not wait for each other for ever. A
      * stress test: whether the threads meet depends on their timing. {@link #testReadOfADirectoryWhereABatchIsApplied}
@@ -970,6 +1047,7 @@ public class RefreshEntryTest
         await().atMost(1, TimeUnit.MINUTES)
                .until(() -> fixture.shards.stream().allMatch(one -> one.queue.pending() == 0));
         assertThat(fixture.rows.reads()).isEqualTo(count);
+        assertThat(fixture.rows.lookups()).isLessThanOrEqualTo(5 * count);
     }
 
     /** With two indexer threads, so that one in a directory is all that it may have. */
