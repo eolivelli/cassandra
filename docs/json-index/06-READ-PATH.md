@@ -557,18 +557,20 @@ such entry, and a count reads only the rows of the documents that the index cann
   received the write.
 - **A row on which the filter or the computation of its place fails** is left out and counted (`MatchFailures`), as in a
   query without a sort.
-- **By score.** Scores differ between replicas and refreshes, so a continuation of a BM25 or vector search asks the
-  replica again, from the start, for more entries, and the coordinator ignores the keys it has already seen. It names
-  the views of the first answer, which the replica keeps for a while ([section 14.2](07-SEARCH.md)). The largest request
-  is `search_max_limit` entries, up to which each one asks for four times as many, for a vector search
+- **By score.** Scores differ between replicas and refreshes, so a continuation names the views of the first answer,
+  which the replica keeps for a while ([section 14.2](07-SEARCH.md)). That of a vector search asks the replica again,
+  from the start, for more entries, and the coordinator ignores the keys it has already seen. That of a BM25 search goes
+  on after the last entry, up to the limit on the rows read below. Until row 11.10c of the plan is built, and when the
+  replica had no place to keep its views, a BM25 search is continued from the start too. For a search from the start the
+  largest request is `search_max_limit` entries, up to which each one asks for four times as many, for a vector search
   `vector_max_limit` plus its margin: when that is not enough the rows verified are returned, with a warning. A BM25 row
   is verified at the score of its entry, a vector row at its recomputed similarity ([section 14](07-SEARCH.md)). A
   hybrid sort runs this merge once for each side, over the same requests ([section 14.3](07-SEARCH.md)). A BM25 request
   may take 1 KiB for each entry; a replica whose entries need more, because of long keys, says so (`ENTRIES_THAT_FIT`),
   and is asked again, when the page needs more of them, with half of the bytes that the statement has left, divided
-  among the replicas asked together; the other half is for the rows of the entries. If they do not fit either the
-  statement is refused as one that needs more than `search_merge_space`, since a new search from the start would give
-  the same entries.
+  among the replicas asked together; the other half is for the rows of the entries. If they do not fit either, a search
+  that is continued from the start is refused as one that needs more than `search_merge_space`, since a new one would
+  give the same entries.
 - **There is no limit on the number of rounds, but one on the rows read**: `search_max_limit` and ten for each row
   wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there. The rows of documents
   that the index cannot decide on, such as those with a string longer than `max_exact_bytes`, are read beside them, up
@@ -1278,7 +1280,7 @@ round trip, not included below.
 | Broad clauses with few common rows | the matches of the lead clause, in steps of `max_docs_visited` | a lead clause of 5%, 50 million documents, with 16 tokens per node: 4 steps, 0.5 s, at `ONE`; 6 steps, 0.8 s, at `QUORUM`; one thread per replica. With 4 tokens 0.8 and 1.2 s |
 | Negations only, few rows qualify | the documents of the ranges | 14 s of one thread for a full pass; with 16 tokens per node 10 s at `ONE` and 17 s at `QUORUM`, in 70 and 120 steps, where the default range timeout is 10 s. Add a positive clause or raise the timeout |
 | Ranges and large `$in` on catch-all paths | the matches of the clause in whole segments, repeated by each request, and by each buffer of matches read ahead when the sets do not fit in `filter_read_space` | hundreds of milliseconds per 10 million matches: declare the path |
-| `$wildcard` and `$regexp` without a literal start | the distinct strings of the path in the segments searched, about 0.1 µs each when cached, **repeated by each request**; `max_pattern_terms` per shard, beyond which a request reads doc values or rows in its place, or fails (in the first release it only leaves the pattern to the matcher behind few rows, or fails, [section 5.6](03-CQL.md)). On a dedicated path a frequent pattern costs the values until the page is full | 1 s per 10 million distinct strings, the default bound for one shard. Add a selective condition or a wildcard index ([sections 5.6, 5.7](03-CQL.md)) |
+| `$wildcard` and `$regexp` without a literal start | the distinct strings of the path in the segments searched, about 0.1 µs each when cached, **repeated by each request**; `max_pattern_terms` per shard, beyond which a request reads doc values or rows in its place, or fails (as built first, it only leaves the pattern to the matcher behind few rows, or fails, [section 5.6](03-CQL.md)). On a dedicated path a frequent pattern costs the values until the page is full | 1 s per 10 million distinct strings, the default bound for one shard. Add a selective condition or a wildcard index ([sections 5.6, 5.7](03-CQL.md)) |
 | `$fuzzy` | 200 to 400 seeks per segment at distance 1 and about 6,000 at distance 2, on 5 million distinct words (up to 13,000 on another set of words), each counting as 10 in `max_pattern_terms` | at distance 2, with 50 segments, 0.3 to 0.4 s per shard when cached (up to 0.9 s on the other set). A `prefix_length` of 1 or 2 takes off 27% or 50%. On the second set 13,000 seeks × 10 × 50 segments are 6.5 million terms: one `$fuzzy` at distance 2 fits in the default budget of a shard, **two do not**. A range read then leaves one to the matcher or reads doc values, where [section 5.6](03-CQL.md) allows it, and is slower; otherwise, and always for a count, an aggregation or a sort on a catch-all path, the client gets a read failure with the reason `INDEX_RESULT_TOO_LARGE` that names `max_pattern_terms` and the paths. The way out is a `prefix_length`, or a selective condition |
 | `$hasValue` on a path that is not a value path | the rows that have the path, read and rejected; `max_rejected_candidates` | 1 s per 10,000 rows. Declare it in `value_paths`, or add a selective condition ([section 5.3](03-CQL.md)) |
 | `$elemMatch` with an equality inside | one seek per condition and segment, then the terms of its positions and the documents they share; `max_pattern_terms` | 0.26 ms per segment of 80,000 documents with two selective conditions, arrays of 20 and a few of 1,000 (measured, one machine); about 8 pages of 4 KiB per segment, 0.8 ms with a cold cache (scaled) ([section 5.8](03-CQL.md)) |
@@ -1314,7 +1316,7 @@ These are on a dedicated path. On a catch-all path the pages and counts that rea
 count beside the selective condition took 70 to 150 ms, as it read half of the strings. So a term costs 0.06 to 0.17
 µs, the 0.1 µs assumed above, and a search of a shard reaches the default budget after about one second, at 10 million
 distinct strings. A count reads the strings twice, and three times when some rows must be read; a sort twice, and up
-to five times when some matches have no sort key ([section 5.6](03-CQL.md), first release). To read them once, the
+to five times when some matches have no sort key ([section 5.6](03-CQL.md), as built first). To read them once, the
 searches of a request would have to share what they found and hold it, within `filter_read_space`, from the first
 search of a shard to the last: not done, as the engine takes one budget for each search. Only the condition with few
 matches makes a pattern without a literal start cheap: behind the broader one the terms of the pattern are read all
@@ -1398,7 +1400,7 @@ tokens, which is that of a hash of the keys. The answer gives their number, and 
 by which the count can be off at most, either way; none when `max_count` is reached without them. No range is reported
 as not indexed, unlike for a sort: the count does not look for a replica without placeholders.
 
-**First release of the count.** It needs `expr`: `expr(idx, '{}')` counts every valid document. It refuses a `token()`
+**The count as built first.** It needs `expr`: `expr(idx, '{}')` counts every valid document. It refuses a `token()`
 range, a restriction on the partition key or `_id`, `"verify"`, `SERIAL`, `LOCAL_SERIAL` and `NODE_LOCAL`. A count
 without a filter is a pass over the matches as any other, with the same answer. There is no `aggregation_threads` yet: a
 count uses at most half of `search_threads`, as every request.

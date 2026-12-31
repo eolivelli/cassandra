@@ -88,10 +88,10 @@ Non-goals: clustering columns, static columns, counters, indexing other columns,
 
 ## What it looks like
 
-The syntax is defined in [03-CQL.md](03-CQL.md); vector and lexical search in [07-SEARCH.md](07-SEARCH.md),
-counts and aggregations in [06-READ-PATH.md](06-READ-PATH.md). The examples show the complete design: the first release
-has the document index, with its `sort_paths`, and filters; the rest comes with the later phases
-([section 16](10-PROJECT.md)).
+The syntax is defined in [03-CQL.md](03-CQL.md); vector and lexical search in [07-SEARCH.md](07-SEARCH.md), counts and
+aggregations in [06-READ-PATH.md](06-READ-PATH.md). The examples show the complete design, which the release that
+introduces the index has: phases 1 and 2 build the document index, with its `sort_paths`, and filters; the later phases
+build the rest ([section 16](10-PROJECT.md)).
 
 **A table and its indexes.** One row per partition, one JSON `text` column. The first index is the document
 index; the others bind an analyzer, a wildcard index or a vector index to paths of the same column.
@@ -356,10 +356,10 @@ those with a fixed cost per node. A node should hold what keeps its keys in memo
 cache per document, and at most 1 billion documents when every query shape is needed.
 
 **Running it** ([09](09-OPERATIONS.md)). The index uses the Lucene 9.8 of this fork, the same as SAI, behind an engine
-interface. The first release has one on-disk format; a later one is written only after the operator confirms the
-upgrade. A kill switch stops indexing on a node without touching the base table; write validation has a switch of its
-own, `skip_validation`. Indexing uses half of the cores by default (`indexer_threads`), a value the first measurements
-must confirm.
+interface. The release that introduces the index has one on-disk format; a later one is written only after the operator
+confirms the upgrade. A kill switch stops indexing on a node without touching the base table; write validation has a
+switch of its own, `skip_validation`. Indexing uses half of the cores by default (`indexer_threads`), a value the first
+measurements must confirm.
 
 ## How the parts depend on each other
 

@@ -42,13 +42,14 @@ document. This document holds section 14; section numbers are shared by all the 
     row is dropped. With `$search` it checks `matchCriteria` over all the paths ("Ranking over several paths", below);
   - there is no stable cursor: `after` and `skip` are rejected. The bound of an answer is the position (score, token,
     key) of its last entry, and, until row 11.10c of the plan is built, a continuation is a new search from the start
-    with a larger K, as [section 10.4](06-READ-PATH.md) defines. When a replica has given `search_max_limit` entries and
-    too few of their rows still match, the answer has the rows found and a client warning. All the entries from the best
-    one on, those of rows that no longer match included, must fit in half of the memory that the statement has left, for
-    all the replicas of a round together. Otherwise the query is refused with the error of `search_merge_space`, also
-    where a sort by path answers, since that one goes on after the entries that did not fit. With 4,000-byte keys and 64
-    MiB this is about 8,000 entries. Many of the best rows deleted or changed since the last refresh can thus refuse
-    even a low LIMIT, until the refresh;
+    with a larger K, as [section 10.4](06-READ-PATH.md) defines. Until then, or when the replica had no place to keep
+    its views, two limits hold. When a replica has given `search_max_limit` entries and too few of their rows still
+    match, the answer has the rows found and a client warning. And all the entries from the best one on, those of rows
+    that no longer match included, must fit in half of the memory that the statement has left, for all the replicas of a
+    round together. Otherwise the query is refused with the error of `search_merge_space`, also where a sort by path
+    answers, since that one goes on after the entries that did not fit. With 4,000-byte keys and 64 MiB this is about
+    8,000 entries. Many of the best rows deleted or changed since the last refresh can thus refuse even a low LIMIT,
+    until the refresh;
   - a row **written since the last refresh** has the score of its indexed version. The replica reads the rows of such
     entries, `max_recheck_rows` of them at most, and leaves out those that do not match any more; the coordinator tests
     all of them;
@@ -458,20 +459,24 @@ shows more than the view. Range reads and counts do not need a view and go on wi
 **The view id.** The answer of a replica names the views it used with one id, made of the boot counter and a sequence. A
 later request can ask for the same views, for all its sides, and is refused when they are gone.
 
-- **When a view is kept.** Only for an answer that can be continued: it was not "exhausted", has no note "search
-  stopped", and was not the largest request. The replica keeps its views under the search id until the coordinator
-  releases them: **when the statement ends**, in success too, it sends `JSON_INDEX_CANCEL_REQ` to every replica whose
-  answer named a view. If that message is lost they go at the deadline of the statement, which the request tells. A
-  search that was cancelled keeps none, and after a restart there are none.
+- **When a view is kept.** Only for an answer that can be continued: it was not "exhausted" and has no note "search
+  stopped". A **vector** answer is not kept either when it was the largest request, since a continuation cannot ask for
+  more. A BM25 answer is: its continuation goes on after the last entry. For a hybrid sort one side that can be
+  continued is enough. The replica keeps its views under the search id until the coordinator releases them: **when the
+  statement ends**, in success too, it sends `JSON_INDEX_CANCEL_REQ` to every replica whose answer named a view. If that
+  message is lost they go at the deadline of the statement, which the request tells. A search that was cancelled keeps
+  none, and after a restart there are none.
 - **How many.** A place is for one set of views: answers that name the same one share it. The node has places for two
   seconds of requests: twice the sets of views used in the busiest of the last ten seconds, at least 64 and at most 256,
-  all constants. There can be no more sets than new views: at 100 refreshes per second, the worst case above, 200
+  all constants. There can be about as many sets as new views: at 100 refreshes per second, the worst case above, 200
   places. A statement ends well within two seconds, but when it waits for a slow replica. 256 sets of that worst case
   hold about 92 MB of old tables of the live sets (calculated, to be measured).
 - **When there is no place** the search is answered all the same, without a view id, and the views of other statements
   stay. If the coordinator needs more from that replica, it sends a new search from the start with 4 times the K,
   without a view, and passes over the keys that it has, as before views were kept. For a hybrid sort the new search is
-  for both sides. The metric of the refused places tells the operator.
+  for both sides. A BM25 sort can then still be refused, or have fewer rows than asked, as when no view was ever kept
+  ([section 14.1](07-SEARCH.md)): the error or the warning names the limit, and the metric of the refused places tells
+  the cause.
 - **Memory.** A view holds the recent graph that it was made with. A frozen graph therefore counts in
   `vector_recent_space` until its last view is released, and a freeze that waits for space first releases all the views
   kept for continuations.
@@ -1080,7 +1085,7 @@ Everything the vector stores keep on heap, with a 31 GB heap and vectors of 1,53
 | Bulk path | nothing per queued vector: the log is a file | |
 | Graph construction for compaction and bulk segments: graph, codes and id order of the output | `vector_compaction_space`, 1/16 of the heap; a task that does not fit waits | 2 GB |
 | Training of a codebook: the sample as full vectors, counted twice | `vector_compaction_space`; the sample is reduced when it would take more than half of it | 0.8 GB for 64,000 vectors, during the training |
-| Live set | 1 bit per stored vector, that is live vectors / (1 − dead fraction), twice that during a liveness pass, a copy for the inputs of a running compaction, and the changed pages of older versions that a search still uses. No budget: it is counted with the live-document bitsets of Lucene ([section 6.7](04-WRITE-PATH.md)), in their metric and in the startup check | 20 MB for 125 million live vectors with 20% dead, 40 MB during a pass |
+| Live set | 1 bit per stored vector, that is live vectors / (1 − dead fraction), twice that during a liveness pass, a copy for the inputs of a running compaction, and the changed pages of older versions that a search or a kept view still uses. No budget: it is counted with the live-document bitsets of Lucene ([section 6.7](04-WRITE-PATH.md)), in their metric and in the startup check | 20 MB for 125 million live vectors with 20% dead, 40 MB during a pass |
 | Ids set aside | 1 million per store | at most 16 MB per store |
 | Ids replaced since the last commit of their shard, 16 bytes each | 1/64 of `vector_recent_space`, for the node; beyond it the longest list becomes a held range (durability rule 2) | at most 16 MB: 1 million ids |
 | Ids that wait for a refresh, and those that they replace | the maps of the recently written keys, in `version_map_space` ([section 6.3](04-WRITE-PATH.md)) | |

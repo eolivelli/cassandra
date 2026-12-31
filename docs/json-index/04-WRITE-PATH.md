@@ -1580,7 +1580,7 @@ What happens in the base table without telling the index:
 | `forcemerge <table>` | expunges deletions shard by shard (`forceMergeDeletes`); needs room for one shard |
 | `verify <table>` | checks the checksums of every segment, those of the vector stores included, and repeats the liveness pass of [section 14.2](07-SEARCH.md) |
 
-- `upgrade_format` comes with the first release that has a second format ([section 19.4](09-OPERATIONS.md)).
+- `upgrade_format` comes with the release that brings a second format ([section 19.4](09-OPERATIONS.md)).
 - `nodetool rebuild_index` does the same as `nodetool json_index rebuild` without a range. The index answers false to
   `shouldBuildBlocking()`, otherwise the index manager would build it on every stream and import; the manager
   therefore hands the request to the index ([section 13](10-PROJECT.md)) instead of doing nothing.

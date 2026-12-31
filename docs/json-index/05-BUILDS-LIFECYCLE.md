@@ -970,7 +970,7 @@ always covers them, with no separate record. Nothing about vector ids or stores 
 - After the record that switches a new shard in, the shard commits once more, without documents, with the state
   "serving"; the directories of the shards it replaced are deleted after that commit.
 - A commit writes the list of vector indexes of its **writer**, never the one of the commit that was opened. A merged
-  shard has what both sources have.
+  shard has what both sources have. Nothing depends on this list ([K183](10-PROJECT.md)).
 - The names and nonces of the path indexes tell whether every document of the shard has the fields of a **wildcard
   index** ([section 5.6](03-CQL.md)) and of one with `values` ([section 5.1](03-CQL.md)). They are those that the writer
   maintains and, for a shard that was opened, only those that the opened commit has too. Once a commit does not name an

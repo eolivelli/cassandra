@@ -46,7 +46,7 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   (`wildcard`, section 5.6), makes its paths value paths (`values`), or is a vector index ([section 14](07-SEARCH.md)).
   One index does one of the five.
 - **Value paths** are objects whose members can be asked for by value, whatever their names, with `$hasValue` (section
-  5.3). They are listed in `value_paths` when the index is created, from the first release, or added later by a path
+  5.3). They are listed in `value_paths` when the index is created, or added later by a path
   index with `'values': 'true'`, phase 3, which builds a new generation. A value path is declared once: a second
   declaration, in either form, is rejected. The limit of **32** for a table, a constant, counts both kinds.
 - **Vector index options**: `dimension`, which makes the index a vector index; `similarity_function`, `source_model`,
@@ -58,16 +58,16 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   a text in a `tuple<tinyint, text>`, and has the order of section 5.4. `CREATE INDEX` refuses it unless this is the
   type of the only partition key column. It is part of the definition, like a path list: an index with it is not equal
   to one without it. The name can change until the format is frozen.
-- **Which release accepts what.** The first release accepts the document index, with its `sort_paths`, and path indexes
-  with `sortable` or with an analyzer. A `path` with any other feature (`wildcard`, `values`, vector options) is
-  rejected with an `InvalidRequestException` that names the feature. No release has only a part of the features, so none
-  is tested node by node. The index as a whole is: every node of the cluster must run a release that has it, and an
+- **What is built.** The release that introduces the index has every feature of this section. While the work goes on, a
+  `path` with `wildcard`, `values` or vector options is rejected until its rows of the [plan](IMPLEMENTATION-PLAN.md)
+  are built, with an `InvalidRequestException` that names the feature. No release has only a part of the features, so
+  none is tested node by node. The index as a whole is: every node of the cluster must run a release that has it, and an
   unknown release is a rejection. Every HCD 2 build gossips the same release, so this check refuses older releases but
   cannot tell an HCD 2 build without the index from one with it: `json_index.allow_create` stays false until every node
   runs a release with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A
   table gets further sort paths later through path indexes with `sortable`. The documents have the fields of the sort
-  paths from the creation of the index. The path of an index with `dimension` is a
-  vector path for validation and for the walk ([section 14.2](07-SEARCH.md)).
+  paths from the creation of the index. The path of an index with `dimension` is a vector path for validation and for
+  the walk ([section 14.2](07-SEARCH.md)).
 - **Table restrictions** are in [section 2](01-ARCHITECTURE.md). Among them: a table with materialized views or a masked
   JSON column is rejected, and so are a view or a mask added while a JSON index exists.
 - **Cost of changing it later.** Adding a sort path, with `sortable`, writes the documents of the table again in the
@@ -309,7 +309,7 @@ extended    = { "$date": n } | { "$uuid": "s" } | { "$objectId": "s" }
 ```
 
 Everything else is an error, with the JSON path that failed. In particular there is no `$nor` or `$regex` (the operator
-is `$regexp`, section 5.7). `$wildcard` and `$hasValue` are in the first release. `$elemMatch`, `$fuzzy` and `$regexp`
+is `$regexp`, section 5.7). `$wildcard` and `$hasValue` are part of phase 1. `$elemMatch`, `$fuzzy` and `$regexp`
 come at the end of phase 2, `$match`, `$phrase` and `$word` are phase 3, `json_index_count` phase 4, `json_index_aggs`
 phase 5; until each is built it is rejected with an error that names the feature, as are the keys of later phases.
 
@@ -1035,11 +1035,11 @@ SELECT * FROM ks.t
 index, not on one of several entries; it scores a document over `max_analyzed_tokens` on the tokens that were indexed
 ([section 14.1](07-SEARCH.md)).
 
-**Analyzer version.** Tokenizers and stemmers can change with the Lucene version, so the analyzer implementation
-is part of a generation ([section 19](09-OPERATIONS.md)): the index and the queries of a generation use the same one.
-The first release has one version; once there is a second, the coordinator's matcher uses the one the cluster agreed on
-([section 19.4](09-OPERATIONS.md)). The tokens also depend on the version of Unicode of the JVM ([section
-4.5](02-DOCUMENT-MODEL.md)).
+**Analyzer version.** Tokenizers and stemmers can change with the Lucene version, so the analyzer implementation is part
+of a generation ([section 19](09-OPERATIONS.md)): the index and the queries of a generation use the same one. The
+release that introduces the index has one version; once there is a second, the coordinator's matcher uses the one the
+cluster agreed on ([section 19.4](09-OPERATIONS.md)). The tokens also depend on the version of Unicode of the JVM
+([section 4.5](02-DOCUMENT-MODEL.md)).
 
 ### 5.6 Wildcard patterns
 
@@ -1283,8 +1283,8 @@ value and element. The rewrites follow the same rule:
 traced request, and a line of the index in the log for a request that lasts longer than `slow_query_log_timeout`: the
 name of the index and the terms read, never the expression.
 
-**First release of the patterns.** The operator, its limits, its candidates and its negations are those above. What is
-simpler, for a later release where the rest of this section says more:
+**The patterns as built first.** The operator, its limits, its candidates and its negations are those above. What is
+simpler, until the rows of the plan for the rest of this section are built:
 
 - **Every pattern but `*`, `lit*` and one without wildcards reads the terms of the range of `lit`**, on dedicated paths
   too: no doc values, no sample, no table of answers, no automaton for a head with a `?`. `*` alone reads the string
@@ -2071,7 +2071,7 @@ document as one JSON column, with one document index, created with the option `'
 - **Sort paths.** `createCollection` takes an optional list `options.sort.paths`, which becomes the option `sort_paths`.
   A sort whose every path is in the list goes to the index, at `LOCAL_QUORUM`, the level of the Data API. A sort on
   another path is always done in memory by the Data API, over the rows of the filter, as with super shredding. The list
-  cannot change after the creation in the first release. The text of the expression must be the same on every page of the
+  cannot change after the creation. The text of the expression must be the same on every page of the
   driver: a paging state is refused with another text, one that only formats the JSON differently included.
 - **`options.indexing`** of `createCollection` is passed as it is: the paths of `allow`, separated by commas, are the
   option `indexed_paths`, those of `deny` are `excluded_paths`, `["*"]` is `*`. An empty `allow` or
