@@ -145,7 +145,7 @@ flowchart LR
 - **The engine.** Everything that touches Lucene types (documents, queries, collectors, merge policy and scheduler,
   analyzers, per-field formats) sits behind a Lucene-free interface, `ShardEngine`: apply a batch, commit, refresh,
   search an expression, count, aggregate, merge, split. It uses the same Lucene 9.8 jars as SAI
-  ([section 19](09-OPERATIONS.md)). From the first release it also has what vector search will need
+  ([section 19](09-OPERATIONS.md)). It also has what vector search will need
   ([section 14.2](07-SEARCH.md)): a commit takes and returns its user data
   ([section 9.3](05-BUILDS-LIFECYCLE.md)), the list of the vector indexes maintained included; a document accepts named
   `long` doc values; a placeholder copies `_vord:*` and `_vvh:*`; one doc value of every document of a commit,
@@ -221,7 +221,8 @@ of tokens** and gives one shard more than the list has; "half" below stands for 
    are aborted (commit, then `rollback()`: `close()` would wait for them).
 2. Every file of the commit except `write.lock` is hard-linked into a new directory for each half.
 3. Each half opens its writer, deletes the tokens of the other half by query (one range delete, the shard is
-   sorted by token; a delete by query also reaches tombstone documents) and **commits**.
+   sorted by token; a delete by query also reaches tombstone documents) and **commits**. This is
+   no deleted range for the vectors: the other half still has them ([section 14.2](07-SEARCH.md)).
 4. The journal record switches to the halves, then the barrier is released: queued entries are **routed by token
    when they are dequeued**, so none targets a shard that no longer exists. Queries in flight keep the old reader
    until they finish; every search restricts by the slice of its shard.
@@ -238,7 +239,8 @@ the target or more, so a merged shard has to triple before it splits: the two ca
 indexes created by different Lucene majors: such shards are not merged, which is reported, until the older one has
 been rebuilt ([section 19](09-OPERATIONS.md)).
 
-1. A barrier in both queues; both writers commit and close.
+1. A barrier in both queues; both shards refresh, with all the steps of [section 14.2](07-SEARCH.md), which empties
+   their version maps and changes the bits of their vectors; then both writers commit and close.
 2. The commits are added to a new shard with `IndexWriter.addIndexes(Directory...)`. Lucene copies every file
    through `Directory.copyFrom`; the target directory implements it with a **hard link** for every file except the
    segment's `.si`, which Lucene rewrites. The merge is thus a metadata operation: with a real copy, two shards of

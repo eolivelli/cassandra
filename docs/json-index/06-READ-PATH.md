@@ -632,7 +632,7 @@ index, is treated as one that answers `INDEX_NOT_AVAILABLE`: its ranges go to an
 | Verb | Use |
 | :--- | :--- |
 | `JSON_INDEX_SEARCH_REQ` / `_RSP` | the search, below. The message expires at the statement's deadline, not at the verb's default |
-| `JSON_INDEX_CANCEL_REQ`, one way | a search id: the replica stops the search and frees its slot. Sent when the statement ends, or the attempt was replaced. If it is lost the deadline does the same |
+| `JSON_INDEX_CANCEL_REQ`, one way | a search id: the replica stops the search and frees its slot, or releases the views that it keeps for that search ([section 14.2](07-SEARCH.md)). Sent when the statement ends, in success too to every replica whose answer named a view, or when the attempt was replaced. If it is lost the deadline does the same |
 | `JSON_INDEX_STALE_KEYS_REQ`, one way | table, up to 1,000 keys (with the vector id for a vector entry): the replica enqueues refresh entries, or drops the message when their share of the queue is full ([section 6.3](04-WRITE-PATH.md)) |
 | `JSON_INDEX_HELD_HINTS_REQ` / `_RSP` | no content; the answer is one byte: whether the replica holds hints for the sender, and whether it delivers them (section 10.6) |
 
@@ -664,7 +664,7 @@ and no rule for a cluster where only some nodes know a field.
 | version | one byte |
 | excluded ranges | (range, reason, scope) for each sub-range **not** searched. The scope is all queries, sorts by path, or one vector index (section 10.6); for a hybrid sort a range that either index lacks is excluded for both sides. Reasons: `NOT_INDEXED`, `INCOMPLETE` (only when incomplete ranges are not accepted), `NOT_OWNED` (the node does not replicate it, or no longer), `AWAITS_HINTS` (as `INCOMPLETE`: the node was down and waits for its hints) |
 | incomplete ranges | the sub-ranges searched although incomplete, with the scope as above |
-| view id | the views that were searched, for a sort by score ([section 14.2](07-SEARCH.md)) |
+| view id | the views that were searched, for a sort by score that can be continued; absent when the replica keeps none ([section 14.2](07-SEARCH.md)) |
 | entries | for each side of the request, as are the bound and the notes, in order: sort key of each path or score; token; key; vector id for a vector search; for a sort, the mark **out of place**: the index of the replica has the document at another position, or without a sort key |
 | bound | "exhausted", or a position. It can lie **after** the last entry, when the replica examined and dropped the following ones. With the note "search stopped", "exhausted" means that the replica cannot find more, not that there is no more |
 | partial result | of a count or an aggregation (section 11), with the documents that could contribute only in part |
@@ -1361,7 +1361,8 @@ it, every valid document), an optional `token()` range. Rejected: other selected
 
 - A search checks its deadline and the cancel flag between batches of documents. The coordinator sends
   `JSON_INDEX_CANCEL_REQ` to every unanswered attempt when the statement fails or times out, so no replica keeps
-  computing for nobody.
+  computing for nobody. When a sort by score ends, in success too, it sends it to every replica whose answer named a
+  view, which releases that view ([section 14.2](07-SEARCH.md)).
 - A partial result covers all the ranges of its attempt except the excluded ones it lists, and cannot be split. An
   attempt that fails gives its **whole** set of ranges to other replicas, and its late answer is discarded.
 - An attempt is moved for slowness only under the rule of section 10.3 (at most `search_max_moved` replicas owe an

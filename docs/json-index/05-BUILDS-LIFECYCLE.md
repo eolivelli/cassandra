@@ -956,33 +956,27 @@ it cannot tell an index from one dropped and created again.
      before this step is over is the case of the table being opened;
   3. steps 2 to 4 of section 9.1: the write-order barrier, the flush, the build.
 - A path index that is in the schema but, by nonce, not in the serving generation, or for a sort path not in the
-  commit data of every shard, is handled as a new one (section 9.4). A vector store with an unknown nonce is deleted,
-  by a release that supports vector indexes; an earlier one leaves `vectors/` alone.
+  commit data of every shard, is handled as a new one (section 9.4). A vector store with an unknown nonce is deleted.
 
 **Commit user data.** Every Lucene commit carries: nonce, format version, generation id with the names and nonces of its
 path indexes, shard id, the ids of the shards it was made from or will replace, state (building, serving), token slice,
 split factor, the dedicated paths of the shard with their marks "declared" and "both" ([section
-4.5](02-DOCUMENT-MODEL.md)), the nonces of the **vector indexes the writer maintains** (an empty list in the first
-release), the boot counter, and the **last journal sequence durable when the commit began**. A path enters the set
-before its first document goes to Lucene, and Lucene evaluates the set after it has flushed the documents of the commit,
-so it always covers them, with no separate record. Nothing about vector ids or stores is in it.
+4.5](02-DOCUMENT-MODEL.md)), the nonces of the **vector indexes the writer maintains** (an empty list until there are
+some), the boot counter, and the **last journal sequence durable when the commit began**. A path enters the set before
+its first document goes to Lucene, and Lucene evaluates the set after it has flushed the documents of the commit, so it
+always covers them, with no separate record. Nothing about vector ids or stores is in it.
 
 - The declared paths of a new shard come from the definition of its generation in the journal, never from the schema.
 - After the record that switches a new shard in, the shard commits once more, without documents, with the state
   "serving"; the directories of the shards it replaced are deleted after that commit.
-- The list of vector indexes shows a **rollback**: a release without vector search writes documents that carry no vector
-  id. When a later release opens a shard whose commit lacks the nonce of a vector index of the schema, the slice is
-  scanned again, and is not indexed for this vector index meanwhile ([section 14.2](07-SEARCH.md)).
-  - A commit writes the list of its **writer**, never the one of the commit that was opened. A merged shard has what
-    both sources have.
-  - The manifest of the store records the slice as not scanned **before** such a shard commits again: that commit names
-    the vector index, so a crash after it would otherwise hide the hole.
-- The names and nonces of the path indexes show it for a **wildcard index** ([section 5.6](03-CQL.md)) and for one with
-  `values` ([section 5.1](03-CQL.md)). They are those that the writer maintains and, for a shard that was opened, only
-  those that the opened commit has too. A release that does not support the index has it in no generation (section 9.4),
-  so the commits it writes do not name it, and no later commit of the shard names it again. A merged shard has what both
-  sources have. The generation of such a shard counts as one without the index: a new one is built, and patterns are
-  answered from the terms, and `$hasValue` by the matcher, meanwhile.
+- A commit writes the list of vector indexes of its **writer**, never the one of the commit that was opened. A merged
+  shard has what both sources have.
+- The names and nonces of the path indexes tell whether every document of the shard has the fields of a **wildcard
+  index** ([section 5.6](03-CQL.md)) and of one with `values` ([section 5.1](03-CQL.md)). They are those that the writer
+  maintains and, for a shard that was opened, only those that the opened commit has too. Once a commit does not name an
+  index, no later commit of the shard names it again. A merged shard has what both sources have. The generation of such
+  a shard counts as one without the index: a new one is built, and patterns are answered from the terms, and `$hasValue`
+  by the matcher, meanwhile.
 
 **Startup.** In this order, before commit log replay:
 
@@ -1157,9 +1151,6 @@ them. Three rules make this safe:
 
 A `generation` record that removes a generation removes its shards, and the entries and gap marks of the generation and
 of its shards.
-
-**A path index that the release does not support**, found in the schema after a rollback, is registered as not
-queryable, with a log line. It is in no generation and never fails the table.
 
 When the table has a vector index, the shards of the new generation are cut inside the token slices that the data
 directories of the serving one hold, because a shard and its vectors share a directory.

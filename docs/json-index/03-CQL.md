@@ -66,9 +66,8 @@ CREATE CUSTOM INDEX doc_vector_idx ON ks.t (doc) USING 'JsonIndex'
   cannot tell an HCD 2 build without the index from one with it: `json_index.allow_create` stays false until every node
   runs a release with the index, and a node without it is recovered as [section 21](09-OPERATIONS.md) says (K160). A
   table gets further sort paths later through path indexes with `sortable`. The documents have the fields of the sort
-  paths from the creation of the index. A path index already in the schema whose feature the release does not have (a
-  node rolled back from a later release) is registered as not queryable, with a log line; it never fails the table. When
-  it has `dimension`, its path stays a vector path for validation and for the walk ([section 14.2](07-SEARCH.md)).
+  paths from the creation of the index. The path of an index with `dimension` is a
+  vector path for validation and for the walk ([section 14.2](07-SEARCH.md)).
 - **Table restrictions** are in [section 2](01-ARCHITECTURE.md). Among them: a table with materialized views or a masked
   JSON column is rejected, and so are a view or a mask added while a JSON index exists.
 - **Cost of changing it later.** Adding a sort path, with `sortable`, writes the documents of the table again in the
@@ -1357,9 +1356,6 @@ CREATE CUSTOM INDEX doc_names_idx ON ks.t (doc) USING 'JsonIndex'
     drops a nonce before it writes the first document without its grams, as for the set of dedicated paths ([section
     10.3](06-READ-PATH.md)). A query that looked at the schema before a drop and took its reader after it would
     otherwise miss the documents written in between.
-  - A release that does not support wildcard indexes writes documents without grams, and its commits do not name the
-    index. After such a rollback the shard uses the terms until it is built again ([section
-    9.3](05-BUILDS-LIFECYCLE.md)).
   - The index changes the cost of a query, never its result, so it is **not** one of the indexes that an expression uses
     ([section 10.1](06-READ-PATH.md)): its nonce is not in the fingerprint and no replica is excluded for its status.
     Each replica decides by its shards.
@@ -1384,9 +1380,9 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"sku": {"$regexp": "AB-[0-9]
 SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"brand": {"$fuzzy": "adidsa"}}}');
 ```
 
-`$fuzzy` and `$regexp` on exact strings come at the end of phase 2, `$fuzzy` first; the first release does not wait for
-them. `$phrase` and `$word` are phase 3, with the analyzers. Nothing here needs a change of the format: the words of an
-analyzed path are indexed with their positions, and the strings of every path as they are.
+`$fuzzy` and `$regexp` on exact strings come at the end of phase 2, `$fuzzy` first. `$phrase` and `$word` are phase 3,
+with the analyzers. Nothing here needs a change of the format: the words of an analyzed path are indexed with their
+positions, and the strings of every path as they are.
 
 | Operator | Tests | Paths |
 | :--- | :--- | :--- |
@@ -1681,7 +1677,7 @@ SELECT * FROM ks.t WHERE expr(doc_idx, '{"filter": {"$not": {"addr": {"$elemMatc
 ```
 
 **`$elemMatch` is not built yet** (rows 7.17a to 7.17c of the [plan](IMPLEMENTATION-PLAN.md)): the parser refuses it. It
-comes at the end of phase 2; the first release does not wait for it. It needs no option and no declared path: it works
+comes at the end of phase 2. It needs no option and no declared path: it works
 on every array of every table. What it needs of the format is in format 1.0: the position of an element is at the end of
 the terms of `_any` ([section 4.7](02-DOCUMENT-MODEL.md)).
 

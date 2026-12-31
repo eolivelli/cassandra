@@ -657,12 +657,14 @@ between the two steps):
    version, the epoch, the marks, and per vector index the vector id, its hash and the id that the document names in the
    last view, from which the refresh changes the live vectors ([section 14.2](07-SEARCH.md)). Search threads read it too
    ([section 10.4](06-READ-PATH.md)): it is a concurrent map. A key enters it once its document is applied, so the
-   refresh that removes it shows the document. A shard's share of `version_map_space` is an equal part for each open
-   shard of the node; when the keys entered since the last refresh reach it, the indexer thread that applied them
-   refreshes the shard, after waiting for a refresh that runs. The share bounds the keys entered since the last refresh:
-   those entered before it are held too until it returns, so a shard holds up to twice its share. The heap of an entry
-   is counted from the measured sizes of its objects, each copy of the key included, and its node in the map at the
-   fullest table (a resize in progress and bins of colliding hashes are not counted);
+   refresh that removes it shows the document. With a vector index the indexer thread also makes the keys and the vector
+   ids of a batch known to the refresh **before** it applies the batch (section 14.2). A shard's share of
+   `version_map_space` is an equal part for each open shard of the node; when the keys entered since the last refresh
+   reach it, the indexer thread that applied them refreshes the shard, after waiting for a refresh that runs. The share
+   bounds the keys entered since the last refresh: those entered before it are held too until it returns, so a shard
+   holds up to twice its share. The heap of an entry is counted from the measured sizes of its objects, each copy of the
+   key included, and its node in the map at the fullest table (a resize in progress and bins of colliding hashes are not
+   counted);
 2. per segment of the shard's reader: the `_pk` bloom filter, then a term seek only where the bloom answers "maybe".
    The reader shows tombstone documents (hard live documents, not the soft-delete view). It is acquired after the
    map is read, and again when a refresh has returned since it was acquired.
@@ -1656,14 +1658,15 @@ What happens in the base table without telling the index:
 
 ### 8.3 Cleanup
 
-The per-key cleanup callbacks are ignored. A new hook, `Index.Group.onCleanup(ranges)`, is called when
-`nodetool cleanup` of the table has finished **successfully** (`AllSSTableOpStatus.SUCCESSFUL`), also when every
-sstable was skipped, with the ranges the cleanup used. A cleanup that was aborted, stopped or partly failed does not
-call it. Then: a barrier in the queues; the ranges to keep are the **union** of the ranges the cleanup used and those
-the node owns or is receiving now, computed after the barrier, so that neither a range that starts arriving nor one
-that was given away after the cleanup started is deleted; every document outside them is deleted by query, the map
-entries removed, the pending set is cut to the kept ranges, and the shard is refreshed before the barrier is released.
-That refresh gets the deleted ranges and clears the bits of their vectors ([section 14.2](07-SEARCH.md)).
+The per-key cleanup callbacks are ignored. A new hook, `Index.Group.onCleanup(ranges)`, is called when `nodetool
+cleanup` of the table has finished **successfully** (`AllSSTableOpStatus.SUCCESSFUL`), also when every sstable was
+skipped, with the ranges the cleanup used. A cleanup that was aborted, stopped or partly failed does not call it. Then:
+a barrier in the queues; the ranges to keep are the **union** of the ranges the cleanup used and those the node owns or
+is receiving now, computed after the barrier, so that neither a range that starts arriving nor one that was given away
+after the cleanup started is deleted; every document outside them is deleted by query, the map entries removed, the
+pending set is cut to the kept ranges, and the shard is refreshed before the barrier is released. That refresh gets the
+deleted ranges, each with the highest vector id allocated when it was deleted, and clears the bits of their vectors
+([section 14.2](07-SEARCH.md)).
 
 Until cleanup runs, documents of ranges the node no longer owns stay in the shards; the size metrics report them
 separately, and they count toward neither splitting nor merging shards.

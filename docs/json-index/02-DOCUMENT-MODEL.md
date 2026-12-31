@@ -73,7 +73,7 @@ joined by `.`.
 | `_exists`, `_null` | paths present, paths holding `null` |
 | `_any`, `_anyn` | catch-all terms, catch-all numbers and dates (section 4.5) |
 | `s:_id`, `d:_id`, `l:_id`, `b:_id`, `t:_id`, `o:_id` | partition key column, single-column keys only ([section 5.4](03-CQL.md)). With the option `id_format`, the typed field is that of the value in the key, which changes from document to document. No JSON path can have these names: a top-level `_id` is not indexed |
-| `_vord:<n>`, `_vvh:<n>` | vector id and vector hash, written with the document. **Every** document written while the vector index exists has `_vord`, whatever its kind; without a vector it is −1. The one exception is a placeholder during the backfill (below). A document without the field was written before the vector index, or by a release that does not maintain it ([section 14.2](07-SEARCH.md)) |
+| `_vord:<n>`, `_vvh:<n>` | vector id and vector hash, written with the document. **Every** document written while the vector index exists has `_vord`, whatever its kind; without a vector it is −1. The one exception is a placeholder during the backfill (below). A document without the field was written before the vector index ([section 14.2](07-SEARCH.md)) |
 
 Which fields a document has:
 
@@ -353,16 +353,14 @@ the index options at creation, with the Data API's definitions and defaults wher
   cut by one of these limits. A *character* is a UTF-16 unit, as in `String.length()`.
 - The value at the path of a vector index and that of a reserved field are each one property and one scalar; nothing
   inside them is counted. `Index.validate` and the walk therefore need the list of vector paths of the table: the
-  paths of all the path indexes with `dimension` in the schema, **those that the release does not support included**,
-  but for one that lost to a sort path (below)
-  ([section 14.2](07-SEARCH.md)). Without them, a node rolled back would reject a vector of more than
-  `max_array_length` components as a long array. `$vector` is always reserved.
+  paths of all the path indexes with `dimension` in the schema, but for one that lost to a sort path (below)
+  ([section 14.2](07-SEARCH.md)). Without them a vector of more than `max_array_length` components would be
+  rejected as a long array. `$vector` is always reserved.
 - **A path is not both a sort path and the path of a vector index**: `CREATE INDEX` rejects the second of the two
   ([section 5.1](03-CQL.md)). Each component of the vector would be an aggregation value. Of two created at once, the
-  losing index counts for neither list: when it is the vector index, a vector of more than `max_array_length`
-  components at its path is rejected as a long array. Every release applies this rule, to the options that it does not
-  support too. A sort path below the path of a vector index is accepted: its sort key is read
-  from the parsed tree.
+  losing index counts for neither list: when it is the vector index, a vector of more than `max_array_length` components
+  at its path is rejected as a long array. A sort path below the path of a vector index is accepted: its sort key is
+  read from the parsed tree.
 - **`max_parsed_values`** bounds the memory of a parsed tree, which the other limits do not: they are tested on the
   tree, and do not count what is inside `_id`, a reserved field or a vector. The parser stops when it has read
   the token of the value that is one too many: all of a number, `true`, `false` or `null`, but only the start of a
