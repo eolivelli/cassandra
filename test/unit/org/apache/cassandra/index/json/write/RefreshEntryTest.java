@@ -19,6 +19,7 @@ package org.apache.cassandra.index.json.write;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -1019,6 +1020,55 @@ public class RefreshEntryTest
         // no tick comes here
         await().atMost(10, TimeUnit.SECONDS).until(() -> first.queue.pending() == 0);
         assertThat(fixture.rows.reads()).isZero();
+    }
+
+    /**
+     * When no thread is busy, a shard with refused reads goes before the others of the directory that keeps a place,
+     * its own.
+     */
+    @Test
+    public void testPlaceKeptInTheDirectoryOfTheShardWithRefusedReads() throws Exception
+    {
+        fixture = new QueueFixture(folder.getRoot().toPath(), 2, 1L << 30, NO_TARGET, 3);
+        QueueFixture.Shard other = fixture.addShard("data1", ShardRole.SERVING, 10);
+        QueueFixture.Shard reading = fixture.addShard("data1", ShardRole.SERVING, 10);
+        QueueFixture.Shard dropping = fixture.addShard("data2", ShardRole.SERVING, 10);
+        fixture.open();
+        Path held = folder.getRoot().toPath().resolve("held");
+        Path elsewhere = folder.getRoot().toPath().resolve("elsewhere");
+        DecoratedKey waiting = decorated(reading.key(0));
+        DecoratedKey dropped = decorated(dropping.key(0));
+        int live = reading.key(reading.key(0) + 1);
+        fixture.rows.directories(waiting, Set.of(held));
+        fixture.rows.directories(dropped, Set.of(reading.dataDirectory));
+        CountDownLatch applying = CountDownLatch.newCountDownLatch(1);
+        CountDownLatch apply = CountDownLatch.newCountDownLatch(1);
+        gates.add(apply);
+        List<Integer> otherApplied = Collections.synchronizedList(new ArrayList<>());
+        reading.hook = updates -> {
+            otherApplied.add(other.applied.size());
+            applying.decrement();
+            apply.awaitUninterruptibly();
+        };
+        assertThat(fixture.pool.startRead(Set.of(held), elsewhere)).isTrue();
+        fixture.pool.start();
+        fixture.table.enqueueRefresh(waiting, 0);
+        await().atMost(1, TimeUnit.MINUTES)
+               .until(() -> reading.queue.waitingReads() == 1 && fixture.pool.busyThreads() == 0);
+        fixture.write(live, "{}");
+        assertThat(applying.await(1, TimeUnit.MINUTES)).isTrue();
+        // refused for that batch, so its directory keeps a place, which nobody needs once the read is dropped
+        fixture.table.enqueueRefresh(dropped, 3);
+        await().atMost(1, TimeUnit.MINUTES)
+               .until(() -> dropping.queue.waitingReads() == 1 && fixture.pool.busyThreads() == 1);
+        dropping.queue.flushing(3);
+        fixture.write(other.key(0), "{}");
+        fixture.write(live, "{}");
+        apply.decrement();
+        await().atMost(1, TimeUnit.MINUTES).until(() -> other.applied.size() == 1 && reading.applied.size() == 2);
+        assertThat(otherApplied).containsExactly(0, 0);
+        fixture.pool.endRead(Set.of(held), elsewhere, true);
+        await().atMost(1, TimeUnit.MINUTES).until(() -> reading.queue.pending() == 0);
     }
 
     /**

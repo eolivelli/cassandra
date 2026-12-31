@@ -446,6 +446,12 @@ compactions. Builds, merges and graph construction run at a lower priority than 
 mostly wait for reads. The queues of a 128-core node hold a few seconds of writes with a 31 GB heap: raise the heap or
 `queue_space` before adding indexer threads.
 
+**With several data directories, prefer at least 3 `indexer_threads`**; the default is 2 on a node with up to 5 cores.
+With 2 threads, while a build or a refresh reads rows from a slow directory and live writes fill another one, the place
+kept in the second one for those reads costs the live writes there up to about 40% of their indexing throughput, until
+the reads end ([section 6.3](04-WRITE-PATH.md)). With 3 threads or more no loss was measured: raise the setting on a
+node that suffers from it, which takes a restart.
+
 ## 21. Operations
 
 What an operator has to know, in one place; the runbook is written with the first release.
