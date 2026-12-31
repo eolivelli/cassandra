@@ -35,7 +35,7 @@ document. This document holds sections 2, 3; section numbers are shared by all t
 | every node of the cluster runs a release that has the index, and `storage_compatibility_mode` of the coordinator is not before 5. A node whose release gossip does not know is a rejection | statement |
 | the operator has set `json_index.allow_create` on the coordinator of the statement | statement |
 | an index without `path`: the table has no document index yet. A path index: the table has a document index, on the same column | statement |
-| every feature the options use is in the releases of all the nodes ([section 5.1](03-CQL.md)). The first release accepts the document index only | statement |
+| every feature the options use is built ([section 5.1](03-CQL.md)) | statement |
 
 **Where the rules are checked.**
 
@@ -145,7 +145,7 @@ flowchart LR
 - **The engine.** Everything that touches Lucene types (documents, queries, collectors, merge policy and scheduler,
   analyzers, per-field formats) sits behind a Lucene-free interface, `ShardEngine`: apply a batch, commit, refresh,
   search an expression, count, aggregate, merge, split. It uses the same Lucene 9.8 jars as SAI
-  ([section 19](09-OPERATIONS.md)). From the first release it also has what vector search will need
+  ([section 19](09-OPERATIONS.md)). It also has what vector search will need
   ([section 14.2](07-SEARCH.md)): a commit takes and returns its user data
   ([section 9.3](05-BUILDS-LIFECYCLE.md)), the list of the vector indexes maintained included; a document accepts named
   `long` doc values; a placeholder copies `_vord:*` and `_vvh:*`; one doc value of every document of a commit,
@@ -221,7 +221,8 @@ of tokens** and gives one shard more than the list has; "half" below stands for 
    are aborted (commit, then `rollback()`: `close()` would wait for them).
 2. Every file of the commit except `write.lock` is hard-linked into a new directory for each half.
 3. Each half opens its writer, deletes the tokens of the other half by query (one range delete, the shard is
-   sorted by token; a delete by query also reaches tombstone documents) and **commits**.
+   sorted by token; a delete by query also reaches tombstone documents) and **commits**. This is
+   no deleted range for the vectors: the other half still has them ([section 14.2](07-SEARCH.md)).
 4. The journal record switches to the halves, then the barrier is released: queued entries are **routed by token
    when they are dequeued**, so none targets a shard that no longer exists. Queries in flight keep the old reader
    until they finish; every search restricts by the slice of its shard.
@@ -238,7 +239,8 @@ the target or more, so a merged shard has to triple before it splits: the two ca
 indexes created by different Lucene majors: such shards are not merged, which is reported, until the older one has
 been rebuilt ([section 19](09-OPERATIONS.md)).
 
-1. A barrier in both queues; both writers commit and close.
+1. A barrier in both queues; both shards refresh, with all the steps of [section 14.2](07-SEARCH.md), which empties
+   their version maps and changes the bits of their vectors; then both writers commit and close.
 2. The commits are added to a new shard with `IndexWriter.addIndexes(Directory...)`. Lucene copies every file
    through `Directory.copyFrom`; the target directory implements it with a **hard link** for every file except the
    segment's `.si`, which Lucene rewrites. The merge is thus a metadata operation: with a real copy, two shards of
@@ -291,7 +293,7 @@ pending entries, by token range, with a report level ([section 9.3](05-BUILDS-LI
   expression.
 
 Both can hold for **one vector index only**, whose vectors are built after the documents: only queries sorted by that
-vector use the report.
+vector, hybrid ones included, use the report.
 
 **Rows missed.** A matching row can be missed by one replica's index only in these cases:
 
@@ -326,6 +328,7 @@ vector use the report.
 | Sorted query | also when more than `max_recheck_rows` documents without a sort key, or more than `max_recheck_bytes` of them, lie in the ranges of a replica (cut at the root because they bypassed `max_document_bytes`, `max_parsed_values` or, with more than 100 cuts, the other limits; or rejected by Lucene, [section 6.6](04-WRITE-PATH.md)): the range is incomplete for that query, on every replica, until they are rewritten |
 | BM25 | also when the document is a placeholder ([section 6.5](04-WRITE-PATH.md)), with a client warning. A text cut at `max_analyzed_tokens` is found by its indexed tokens only, and ranked on them ([section 14.1](07-SEARCH.md)) |
 | Vector | also when the graph search does not reach it (recall below 1 is inherent), when the document is a placeholder whose vector has changed, or when its vector changed, between the write and the refresh that shows the new document ([section 14.2](07-SEARCH.md)) |
+| Hybrid | a row that one side misses, for a reason of the two rows above, comes with the rank of the other side only, or not at all when that side does not have it among its candidates. When one side cannot be searched the query fails ([section 14.3](07-SEARCH.md)) |
 
 - A guardrail, a size limit or a deadline never shortens a result silently: every answer of a replica states the
   position up to which it is complete, and the query continues from there or fails with its reason.
@@ -343,6 +346,7 @@ vector use the report.
 | Sorted query | never in a page. Across pages, when the row's sort value moved past the cursor after it was returned | never in a page: the order is computed from the rows fetched. A row whose indexed value is stale can appear on a later page than its value deserves, or not at all. Strings that share their first `sort_key_bytes` bytes are ordered by token, then key |
 | BM25 | never: one page | scores use the statistics of the node that is searched ([section 14.1](07-SEARCH.md)) and the indexed version of the document, so the order of close scores differs between replicas and runs |
 | Vector | never: duplicates of a key are removed | the similarity is recomputed from the fetched row; only the choice of the K rows is approximate |
+| Hybrid | never: a row in both lists is returned once | the order is that of the ranks, which move with the two reasons above ([section 14.3](07-SEARCH.md)) |
 | `json_index_count`, aggregations | never: each range is counted by one attempt on one replica | they are approximate: stale and late entries count until corrected, and a count estimates the documents that its index cannot decide on beyond `max_recheck_rows`, with a warning; expired rows do not count ([section 11](06-READ-PATH.md)) |
 
 Pages are not a snapshot. Filter queries do no read repair, because their range reads are grouped by replica

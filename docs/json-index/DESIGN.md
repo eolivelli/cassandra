@@ -41,7 +41,7 @@ shared by all of them.
 | [04-WRITE-PATH.md](04-WRITE-PATH.md) | 6 Write path, 7 TTL and tombstones, 8 Index compaction | queues, refresh entries, durability, failures, cost, purge, `nodetool json_index` |
 | [05-BUILDS-LIFECYCLE.md](05-BUILDS-LIFECYCLE.md) | 9 Build, rebuild, streaming, 12 Lifecycle | builds, repair and bootstrap, the journal, generations, truncate, snapshots |
 | [06-READ-PATH.md](06-READ-PATH.md) | 10 Read path, 11 Counts and aggregations | range reads, the search verb, routing, consistency levels, index status |
-| [07-SEARCH.md](07-SEARCH.md) | 14 Lexical and vector search | BM25, vector stores with jvector, their cost model |
+| [07-SEARCH.md](07-SEARCH.md) | 14 Lexical and vector search | BM25, vector stores with jvector, their cost model, hybrid search |
 | [08-SCALABILITY.md](08-SCALABILITY.md) | 18 Scalability | reference deployments, adding nodes, larger machines |
 | [09-OPERATIONS.md](09-OPERATIONS.md) | 19 Format versions and upgrades, 20 Settings, 21 Operations | upgrades, every setting and default, operator rules |
 | [10-PROJECT.md](10-PROJECT.md) | 13 Changes outside the index, 16 Phases, 17 Decisions | what the fork must change, the delivery plan, every decision taken |
@@ -88,10 +88,10 @@ Non-goals: clustering columns, static columns, counters, indexing other columns,
 
 ## What it looks like
 
-The syntax is defined in [03-CQL.md](03-CQL.md); vector and lexical search in [07-SEARCH.md](07-SEARCH.md),
-counts and aggregations in [06-READ-PATH.md](06-READ-PATH.md). The examples show the complete design: the first release
-has the document index, with its `sort_paths`, and filters; the rest comes with the later phases
-([section 16](10-PROJECT.md)).
+The syntax is defined in [03-CQL.md](03-CQL.md); vector and lexical search in [07-SEARCH.md](07-SEARCH.md), counts and
+aggregations in [06-READ-PATH.md](06-READ-PATH.md). The examples show the complete design, which the release that
+introduces the index has: phases 1 and 2 build the document index, with its `sort_paths`, and filters; the later phases
+build the rest ([section 16](10-PROJECT.md)).
 
 **A table and its indexes.** One row per partition, one JSON `text` column. The first index is the document
 index; the others bind an analyzer, a wildcard index or a vector index to paths of the same column.
@@ -233,6 +233,17 @@ CREATE CUSTOM INDEX products_summary_idx ON shop.products (doc) USING 'JsonIndex
                    'traversal_codes': 'disk' };
 ```
 
+**Hybrid search.** A text and a vector in one sort, each on a path of its own. Each side gives its best rows, 50 by
+default, and the rows are ordered by their places in the two lists. With this `LIMIT` the client gets all of them, with
+their ranks, for a reranker of its own ([section 14.3](07-SEARCH.md)).
+
+```sql
+SELECT id, doc, json_index_lexical_rank(doc), json_index_vector_rank(doc) FROM shop.products
+ WHERE expr(products_idx, '{"filter": {"status": "active"},
+                            "sort": {"$hybrid": {"title": "light trail shoes", "$vector": [0.11, 0.09, ...]}},
+                            "candidates": 50}') LIMIT 100;
+```
+
 **Counts and aggregations.** `count(*)` is checked on the rows and fails beyond `count_max_rows` (1,000) matches. The
 index-only functions are approximate and have no limit on the documents they cover: `aggregation_timeout` (60 s) bounds
 them, one at a time per node. Aggregations work on sort paths; the body of `aggs` and the result follow OpenSearch
@@ -335,7 +346,8 @@ that do not verify may include them, with no bound on the time.
 are not in Lucene: jvector graphs live in vector stores beside the shards, one per vector index and data directory.
 A search walks a graph on disk with compressed (PQ) codes that are **resident in memory by default**, outside the
 heap; the option `traversal_codes: disk` puts them in the graph file instead, for cold data. Which vectors are live is
-derived from the Lucene documents and held as one bit per stored vector. The replica ranks the best candidates again on
+derived from the Lucene documents and held as one bit per stored vector, which changes at a refresh, with the documents:
+a search by text and one by vector see the same rows. The replica ranks the best candidates again on
 the full vectors.
 
 **What bounds it** ([08](08-SCALABILITY.md)). Writes, point reads and index size scale with nodes. A ring-wide
@@ -344,10 +356,10 @@ those with a fixed cost per node. A node should hold what keeps its keys in memo
 cache per document, and at most 1 billion documents when every query shape is needed.
 
 **Running it** ([09](09-OPERATIONS.md)). The index uses the Lucene 9.8 of this fork, the same as SAI, behind an engine
-interface. The first release has one on-disk format; a later one is written only after the operator confirms the
-upgrade. A kill switch stops indexing on a node without touching the base table; write validation has a switch of its
-own, `skip_validation`. Indexing uses half of the cores by default (`indexer_threads`), a value the first measurements
-must confirm.
+interface. The release that introduces the index has one on-disk format; a later one is written only after the operator
+confirms the upgrade. A kill switch stops indexing on a node without touching the base table; write validation has a
+switch of its own, `skip_validation`. Indexing uses half of the cores by default (`indexer_threads`), a value the first
+measurements must confirm.
 
 ## How the parts depend on each other
 
@@ -390,6 +402,7 @@ A few mechanisms carry most of the design; each is defined once and used in seve
 | Fingerprint of the definitions in every expression | [5.2](03-CQL.md) | filters and point reads ([10.1](06-READ-PATH.md)), the search verb ([10.4](06-READ-PATH.md)): a replica with another definition fails the read instead of answering |
 | One stop position per replica, bound of an answer; the rules for discards, substitutes and double failures | [10.3](06-READ-PATH.md), [10.4](06-READ-PATH.md) | memory limits and guardrails of every query that uses the index, without lost rows |
 | Search verb and whole-node routing | [10.4](06-READ-PATH.md) | sorts, `json_index_count`, aggregations ([11](06-READ-PATH.md)), BM25 and vectors ([14](07-SEARCH.md)) |
+| View of a data directory: the readers of its shards and one version of the live vectors | [14.2](07-SEARCH.md) | BM25, vector and hybrid sorts, their continuation; freezes and graph compaction, which publish into it |
 | Live set of the vectors, by position in their segment | [14.2](07-SEARCH.md) | vector searches and their filters, graph compaction, relocation of a shard ([3.1](01-ARCHITECTURE.md)) |
 | Generations and the build record | [9.4](05-BUILDS-LIFECYCLE.md) | added analyzers, sort paths and wildcard indexes; format changes that alter the fields ([19](09-OPERATIONS.md)) |
 

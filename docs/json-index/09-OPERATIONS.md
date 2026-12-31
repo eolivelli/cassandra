@@ -54,15 +54,15 @@ needs the same step as a Lucene upgrade.
 
 ### 19.2 The format version
 
-`major.minor`, starting at `1.0` at the first release. It covers the journal, the document model, the Lucene codec
-and the index's own per-field format, and the analyzer implementations. The codec is `Lucene95`; the index's own format
-is a per-field format found by its name. The version of a per-field format's files is part of the format version: a
-newer one is refused with `UNSUPPORTED_FORMAT`, a damaged one is corruption.
+`major.minor`, starting at `1.0` in the release that introduces the index. It covers the journal, the document model,
+the Lucene codec and the index's own per-field format, and the analyzer implementations. The codec is `Lucene95`; the
+index's own format is a per-field format found by its name. The version of a per-field format's files is part of the
+format version: a newer one is refused with `UNSUPPORTED_FORMAT`, a damaged one is corruption.
 
 **The vector stores are not part of it.** They have a `major.minor` version of their own, which covers their files and
-the jvector file version, is recorded in the manifest of each store ([section 14.2](07-SEARCH.md)) and is frozen at the
-release that ships vector search. Format `1.0` of the index only reserves the fields that documents need for vectors
-([section 4.6](02-DOCUMENT-MODEL.md)).
+the jvector file version, and is recorded in the manifest of each store ([section 14.2](07-SEARCH.md)). Format `1.0` of
+the index only reserves the fields that documents need for vectors ([section 4.6](02-DOCUMENT-MODEL.md)). The two are
+frozen together, last, when the whole feature is ready for production.
 
 - **Recorded** in the header of the journal, which any release can read: the format the node **writes** for the table;
   and with each generation and each shard's commit: the format it was written in. The journal also records the Lucene
@@ -93,10 +93,10 @@ release that ships vector search. Format `1.0` of the index only reserves the fi
   one of the three lists beside it would not start. A name can leave a default of these settings, which acts on new
   indexes only.
 
-### 19.3 The first release
+### 19.3 The release that introduces the index
 
-There is one format, `1.0`, and no command to change it. The first release contains what a later format needs from
-it: the version header, the format recorded per node, generation and shard, and this check:
+There is one format, `1.0`, and no command to change it. This release contains what a later format needs from it: the
+version header, the format recorded per node, generation and shard, and this check:
 
 - **A node that finds a format it cannot read starts**, with its base tables serving and its JSON indexes disabled
   as by the kill switch, an error in the log and a metric (`UnreadableFormat`). It does not write to that journal or
@@ -108,12 +108,8 @@ it: the version header, the format recorded per node, generation and shard, and 
 - Sstables written or compacted meanwhile are unknown to the journal when a release that reads it is back: they
   are pending ([section 9.3](05-BUILDS-LIFECYCLE.md)), and after a compaction of the large sstables that is close to
   a full build.
-- The release that ships vector search makes the same check on each store: one it cannot read disables its vector index
-  on the node, and nothing else.
-- **A node rolled back to the first release after a path or vector index was created** loads a schema with an index it
-  does not support. It registers that index as not queryable, with a log line, and never fails the table; the document
-  index goes on. Each shard commit names the vector indexes it maintains (none in the first release), so after the roll
-  forward the slices written meanwhile are found and scanned again ([section 9.3](05-BUILDS-LIFECYCLE.md)).
+- The same check is made on each vector store: one that cannot be read disables its vector index on the node, and
+  nothing else.
 - `storage_compatibility_mode` plays no part in the format: it separates the 4.x and 5.x lines only. The one rule that
   uses it is that a JSON index cannot be created before 5: with the shipped `cassandra.yaml` (`HCD_1`) `CREATE INDEX` is
   rejected (section 21).
@@ -123,8 +119,8 @@ it: the version header, the format recorded per node, generation and shard, and 
 
 ### 19.4 A later format
 
-The first release with a second format, or with a newer Lucene, brings the command `upgrade_format` and the rules
-below. None of it is in the first release.
+The release that brings a second format, or a newer Lucene, also brings the command `upgrade_format` and the rules
+below. None of it is in the release that introduces the index.
 
 | Change | What a node does when the new format is enabled |
 | :--- | :--- |
@@ -315,7 +311,7 @@ Every limit and budget is configurable, except the constants listed near the end
 | :--- | :--- | :--- | :--- |
 | `max_in_values`, `max_filter_properties`, `max_filter_objects`, `max_filter_depth` | 100, 64, 256, 16 | runtime | coordinator. At most 1,000 for the first and the third, 100 for the second; a replica applies these maxima to the expressions it receives, and they bound the depth too. What each one counts: [section 5.2](03-CQL.md) |
 | `max_pattern_bytes`, `max_filter_patterns` | 256, 4 | runtime | coordinator. Bytes of one pattern or `$fuzzy` value, and the number of `$wildcard`, `$regexp` and `$fuzzy` of a filter. At most 1,000 and 16, which a replica applies: [sections 5.6, 5.7](03-CQL.md) |
-| `max_pattern_terms` | 10 million | runtime | replica, from 1 million to 100 million. The terms that the patterns of one request (`$wildcard`, `$regexp`, `$fuzzy`, on exact strings and on words) may read, and those of its `$elemMatch`, with 10 for each lookup and one for each 10 documents read ([section 5.8](03-CQL.md)), **per shard**: a request that reaches it after a finished shard ends there and is continued. About 0.1 µs each when cached: about 1 s at the default and 10 s, the default `range_request_timeout`, at the maximum. The work is repeated by each page, continuation and round. When one shard alone needs more, the request reads doc values, or leaves the operator to the matcher behind another clause, in bounded steps; it fails with `INDEX_RESULT_TOO_LARGE`, not tried on another replica, when it can do neither, or accepts no row and has more than ten steps to go. Before raising it, add a literal start, a selective condition or a wildcard index ([section 5.6](03-CQL.md)). The first release has a simpler rule, at the end of the same section before the wildcard index: no doc values and no steps |
+| `max_pattern_terms` | 10 million | runtime | replica, from 1 million to 100 million. The terms that the patterns of one request (`$wildcard`, `$regexp`, `$fuzzy`, on exact strings and on words) may read, and those of its `$elemMatch`, with 10 for each lookup and one for each 10 documents read ([section 5.8](03-CQL.md)), **per shard**: a request that reaches it after a finished shard ends there and is continued. About 0.1 µs each when cached: about 1 s at the default and 10 s, the default `range_request_timeout`, at the maximum. The work is repeated by each page, continuation and round. When one shard alone needs more, the request reads doc values, or leaves the operator to the matcher behind another clause, in bounded steps; it fails with `INDEX_RESULT_TOO_LARGE`, not tried on another replica, when it can do neither, or accepts no row and has more than ten steps to go. Before raising it, add a literal start, a selective condition or a wildcard index ([section 5.6](03-CQL.md)). What is built first has a simpler rule, at the end of the same section before the wildcard index: no doc values and no steps |
 | `logged_expression_max_bytes` | 1,024 | runtime | an `expr` value longer than this is cut in the audit log and in the virtual table of running queries: it can carry filter values and vectors |
 | `filter_max_concurrent` | half of `concurrent_reads` | runtime | range reads with a JSON plan that run at once on the read stage; the next ones are parked without a thread ([section 10.3](06-READ-PATH.md)). Together they hold at most `filter_max_concurrent` × `filter_read_space` of heap, 1 GiB with 32 read threads and a 31 GB heap, 256 MiB with a 4 GB heap |
 | `filter_read_space` | 64 MiB, at most 1/256 of the heap | runtime | heap that one range read with a JSON plan holds in the shard it searches; it searches its shards one after the other. It counts 2 KiB per segment, the plans and iterators of the segments, the sets of documents they build and the matches held or read ahead. Beyond it the read releases segments and closes iterators, and is slower, never refused, but for a pattern whose set of documents does not fit and has no other way ([section 5.6](03-CQL.md)), or whose automaton does not fit ([section 5.7](03-CQL.md)): when the iterators along one path of its filter do not fit, it runs in reduced mode, counted by `ReadsInReducedMode` and logged at most once a minute, and may reach the read timeout. Exceptions: the matches of one token, and the internal deletions of purges and cleanups ([section 10.3](06-READ-PATH.md)) |
@@ -329,11 +325,12 @@ Every limit and budget is configurable, except the constants listed near the end
 | `search_max_concurrent` | 2 × `search_threads` | restart | slots; a request costs the part of the node's ranges it covers, at least 1/8 slot. Vector requests are admitted by estimated cost instead ([section 14.2](07-SEARCH.md)) |
 | `search_returning_node_after` | 1 hour | runtime | sorted queries and counts: how long they search other replicas than this node, when they can, after it was down and until its hints are delivered ([section 10.6](06-READ-PATH.md)); 0 searches it at once |
 | `search_queue_timeout` | 250 ms | runtime | wait for a slot before the replica answers overloaded; also how long a statement of the coordinator waits for its first reservation in `search_space`; a filter or a sort that waits longer fails with the protocol's overloaded error, which names `search_space` and which a driver retries on another coordinator when the statement is marked idempotent |
-| `search_max_statements` | a quarter of `native_transport_max_threads` (32), at least 1 | runtime | sorted, BM25 and vector statements a coordinator runs at once; each holds a native request thread. Beyond, the protocol's overloaded error at once, naming the setting |
+| `search_max_statements` | a quarter of `native_transport_max_threads` (32), at least 1 | runtime | sorted, BM25, vector and hybrid statements a coordinator runs at once; each holds a native request thread. Beyond, the protocol's overloaded error at once, naming the setting |
 | `aggregation_max_statements` | 8, at most an eighth of `native_transport_max_threads`, at least 1 | runtime | the same for `json_index_count` and `json_index_aggs`, which can last `aggregation_timeout`. The sum of the two is at most half of `native_transport_max_threads`. At startup larger values are lowered to fit, neither below 1, with a warning: the node never refuses to start for them. `set` refuses a value that breaks the rule |
 | `search_threads` | cores / 2, at least 2, at most 32 | restart | the only threads that run search-verb requests; one request holds at most half |
 | `search_max_limit` | 10,000 | runtime | largest `LIMIT + skip` of a sorted query, largest single request to a replica |
 | `search_max_sort_words` | 64 | runtime | coordinator. Tokens of the text of a BM25 sort as the query analyzer gives them, repeated ones included. From 1 to 512; a replica applies this maximum, for which the memory of a search is planned, to the expressions it receives. The time of the search grows with them ([section 14.1](07-SEARCH.md)) |
+| `search_max_hybrid_candidates` | 100 | runtime | coordinator. Largest `candidates` of each side of a hybrid sort, 50 by default in the expression. `search_max_limit`, and `vector_max_limit` for the vector side, hold too when they are lower. From 1 to 1,000; a replica applies this maximum to the expressions it receives. Up to twice as many rows are read by key and held in `search_merge_space`, whatever the `LIMIT` ([section 14.3](07-SEARCH.md)) |
 | `sort_searches_quorum` | false | runtime | coordinator. Searches for a sorted query as many replicas of each range as the consistency level reads, for about that many times the search work. With the default one is searched: a sorted find at a quorum level can miss a row acknowledged at quorum until the searched replica has it indexed, and `"refresh": "wait_for"` gives read-your-writes on one node only ([sections 10.4, 10.5](06-READ-PATH.md)) |
 | `fetch_margin`, `fetch_window`, `fetch_min_time` | 10% (at least 10), 128, 500 ms | runtime | [section 10.4](06-READ-PATH.md); `fetch_window`, up to 32, also bounds the batches of completion reads, to which the thresholds of `replica_filtering_protection` in the yaml do not apply: they are bounded by `search_merge_space`, and their rows are in the metric `ReplicaFilteringProtectionRowsCachedPerQuery`, updated each time that rows are merged, so several times for one query |
 | `search_space` | 1/32 of the heap | restart | all coordinator requests of the node, unsorted filters included, and the entries of the sorted searches that the node runs as a replica: 1 KiB per entry asked for, at most the byte limit of the request, once for the answer and once for each shard searched at the same time, at most `search_merge_space` in all, or 64 KiB for each of these shares if that is more. Such a search takes what is free when it starts, and gives fewer entries for less; without 64 KiB for each share (or what it asks for, if less) it fails with `INDEX_OVERLOADED` at once: it does not wait for `search_queue_timeout`. The positions of the rows read apart, at most twice `max_recheck_rows`, are not reserved. A filter sent to N replicas at once needs N × 64 KiB for its first requests: with 48 replicas 3 MiB, so on a 4 GB heap (128 MB) about 42 such filters run at full width at once, and the others send fewer requests at a time ([section 10.3](06-READ-PATH.md)) |
@@ -354,8 +351,8 @@ Every limit and budget is configurable, except the constants listed near the end
 | :--- | :--- | :--- | :--- |
 | `vector_max_dimension` | 8,192 | runtime | guardrail |
 | `vector_max_indexes_per_table` | 4 | runtime | guardrail |
-| `vector_max_limit` | 1,000 | runtime | largest `LIMIT` of a vector sort |
-| `vector_recent_space` | 1/32 of the heap | restart | recent graphs, those being frozen included, of all vector indexes. The largest is frozen when they pass half of it |
+| `vector_max_limit` | 1,000 | runtime | largest `LIMIT` of a vector sort, and largest `candidates` of the vector side of a hybrid sort when it is below `search_max_hybrid_candidates` |
+| `vector_recent_space` | 1/32 of the heap | restart | recent graphs of all vector indexes. A frozen one counts until the last view that has it is released; a freeze that waits for space releases the views kept for continuations. The largest is frozen when they pass half of it. 1/64 of it is for the ids replaced since the last commit of their shard ([section 14.2](07-SEARCH.md)) |
 | `vector_codes_space` | half of (physical memory − maximum heap) | restart | code and id files locked in memory, off heap; beyond it files are mapped without a lock and an alert is raised; 0 disables locking |
 | `vector_insert_queue` | 5,000 vectors | restart | per store. It holds positions in the vector log, 32 bytes each, inside `vector_recent_space`; what limits it is the cost of scoring it in every search |
 | `vector_compaction_space` | 1/16 of the heap | restart | graph compaction by rebuild, bulk segments of builds, codebook training; a quarter reserved for small tiers |
@@ -388,7 +385,8 @@ becomes a setting; adding one is not a change of format unless the last row name
 | Search protocol ([10.4](06-READ-PATH.md)) | 1.5 × the share with a floor of 32 entries, growth by 4; a term walk is abandoned at 4 × its estimate; 1,000 keys per stale-keys message; half of `search_merge_space` for the entries out of place of a sort; 1 KiB as the row size assumed by a coordinator without data of the table |
 | Remembered ranges ([10.6](06-READ-PATH.md)) | 10,000 per table |
 | Index options ([5.1](03-CQL.md)) | 64 sort paths per table: the bounds of `parse_space` were compared with documents of at most 64 sort paths ([6.3](04-WRITE-PATH.md)) |
-| Vector stores ([14.2](07-SEARCH.md)) | compaction tiers of 4, segments 75% full; exact rerank reads in groups of 16; a pooled searcher is dropped above 1 MiB; runs of 2 million ids in filters and liveness passes; 1 million ids set aside per store; graph records kept per segment search, 1.25 × the beam; a bitmap instead of a list of ordinals above 1 match in 32; codebooks trained again at ten times the size; a search repeated with 4 times the K |
+| Vector stores ([14.2](07-SEARCH.md)) | compaction tiers of 4, segments 75% full; exact rerank reads in groups of 16; a pooled searcher is dropped above 1 MiB; runs of 2 million ids in filters and liveness passes; 1 million ids set aside per store; graph records kept per segment search, 1.25 × the beam; a bitmap instead of a list of ordinals above 1 match in 32; codebooks trained again at ten times the size; a search repeated with 4 times the K; pages of 512 bytes in the versions of the live set; 1/64 of `vector_recent_space` for the ids replaced since the last commit; places for the views kept for the continuations of sorts by score: twice the sets of views used in the busiest of the last ten seconds, from 64 to 256, each until its statement ends |
+| Hybrid sort ([14.3](07-SEARCH.md)) | 50 candidates for each side by default; 60 in the fused value `1 / (60 + rank)` |
 | JSON ([4.3, 4.5](02-DOCUMENT-MODEL.md)) | 100 `_trunc` terms per document from the limits, besides one per path index; 1,000 levels of nesting in any JSON the index reads |
 | Part of the format ([4.7](02-DOCUMENT-MODEL.md), [5.5](03-CQL.md)) | the position gap of 100 between the elements of an analyzed array; the 8,192 bytes beyond which an analyzed token is dropped; the 255 characters beyond which a word is not stemmed; the 64 bytes up to which `_exists`, `_null` and `_trunc` hold the path |
 
@@ -455,7 +453,7 @@ node that suffers from it, which takes a restart.
 
 ## 21. Operations
 
-What an operator has to know, in one place; the runbook is written with the first release.
+What an operator has to know, in one place; the runbook is written with the release that introduces the index.
 
 | Topic | Rule |
 | :--- | :--- |
@@ -480,8 +478,8 @@ What an operator has to know, in one place; the runbook is written with the firs
 | An index that dropped writes | after an overload the node refuses the index queries of the token slices of the shards that dropped writes, and answers the others: `SlicesBeingHealed` is over 0, and `json_index_status` has the reason, `writes of the table were dropped without being indexed`. The reason counts those dropped because `an older write of their shard had waited as long as a flush waits`: the node is too slow for the write rate, or a disk of the index did not answer for 25 seconds. **It heals by itself**: once the shard is under `admission_high_mark` the node flushes their memtable, once per `gap_flush_min_interval` at most, builds the sstables that hold them once the pressure of the shard is under 50% (or under `admission_high_mark` less 10, when that is lower), and serves the slice again. The log has a line when a slice is refused, and one when it is served again, with the rows built and the time. While the write rate stays too high the shards go on dropping writes and the slices stay refused: lower it. **What needs you**: *A slice that stays refused* below |
 | A slice that stays refused | `SlicesBeingHealed` over 0 with a low `Pressure`. See `json_index_status`: (1) the reason ends with `nodetool rebuild_index`: some rows can only be built from the whole table, as the sstable that held them was compacted before its build (one over `build_window_bytes`, or beyond `build_threads` × `build_window_bytes` in all). `nodetool rebuild_index <keyspace> <table> <index>` empties the shards and builds the whole table, and the node refuses every index query meanwhile; a restart, or a truncate, ends it too. While a disk is slow do not run it: a batch or a commit that lasts longer than `flush_wait_timeout` while the shards are emptied makes them fail. (2) The state is `built` and the reason says that the build was stopped, by `nodetool stop`: `nodetool rebuild_index` builds the table without emptying the shards, and the other slices are answered meanwhile. (3) The log has a failed flush of the table: correct the disk and restart the node. (4) The state is `failed`, with `failed and takes no entry any more` and the cause: a shard has failed, and the command is refused. Correct the cause and restart the node. The command also fails, at once, when a shard drops writes again while it runs: the node goes on building those by itself |
 | `rebuild_index` refused by the journal | the message is `its journal cannot record that its shards are emptied`. Nothing was emptied, and the index goes on as before. When the disk of the journal was only slow (`a disk does not answer in time`), the record can still reach it, and the next start then builds every shard again: correct the disk, and give the command again before a restart |
-| Upgrade | binaries, one node at a time. The first release has one format and nothing to confirm; later formats: section 19.4 |
-| Rollback to an earlier release with the index | same format: the binaries, one node at a time, after removing the `json_index` settings that release does not know from `cassandra.yaml`. A path or vector index it does not support is registered as not queryable there and keeps its files. After the upgrade is repeated each node scans the slices again for its vector indexes, which are not indexed on it meanwhile; unchanged rows cost no graph work (section 19.3). The path of a vector index stays a vector path there: vectors are accepted, and their type and dimension are not checked ([section 14.2](07-SEARCH.md)) |
+| Upgrade | binaries, one node at a time. The release that introduces the index has one format and nothing to confirm; later formats: section 19.4 |
+| Rollback to an earlier release with the index, same format | the binaries, one node at a time, after removing from `cassandra.yaml` the `json_index` settings that release does not know: an unknown key stops the start. Nothing is rebuilt |
 | Rollback to a release without the index | with all nodes up: drop the JSON indexes; check that the schema agrees and that no node lists them; **remove the `json_index` section from every `cassandra.yaml`** (an older release refuses to start with it); then the binaries, one node at a time. A node that was down during the drop still has the index in its schema: start it on the new release first, or on the older one with the system property that ignores unknown index classes (`cassandra.index.unknown_custom_class.ignore`). That node then answers that the index is queryable; coordinators of this release do not route index queries to it, because of its version ([section 5.2](03-CQL.md)) |
 | Whole-table counts and aggregations | one at a time per node; set the driver's request timeout to `aggregation_timeout` |
 | Moving the index | `nodetool json_index relocate` |

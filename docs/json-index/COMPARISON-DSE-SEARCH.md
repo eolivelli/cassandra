@@ -30,7 +30,7 @@ sections of the design.
 | Status | Meaning |
 | :--- | :--- |
 | done | in the code of this branch, reached by a query with `expr`. It is released with phases 1 and 2 |
-| designed, phase N | in the design, not in the code. Phase N of [section 16](10-PROJECT.md); phases 1 and 2 are the first release |
+| designed, phase N | in the design, not in the code. Phase N of [section 16](10-PROJECT.md); no phase is delivered alone |
 | to be designed | the design has nothing for it, or refuses it; the row says what is needed |
 | out of scope | decided: not covered |
 | different on purpose | the need is met in another way, which the row describes |

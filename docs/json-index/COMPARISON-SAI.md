@@ -52,10 +52,12 @@ record per commit, no index work.
 | Durability | that of the sstable: replay rebuilds the memtable index, and an sstable whose index files are incomplete is indexed again at startup | its own commits and a journal; the commit log and the base table repair what a crash lost ([6.5](04-WRITE-PATH.md)) |
 | Streaming, repair, import | the index files travel with an sstable streamed whole (zero-copy) and with an import; for a partial stream they are built on the receiver as it writes the sstable | indexed after arrival, in the background; the ranges are reported not indexed or incomplete until then ([9.2](05-BUILDS-LIFECYCLE.md)) |
 | A query on one node | the sstable indexes whose token and term ranges may match, then the union and the read of the rows | the shards of the token range, each sorted by token ([10](06-READ-PATH.md)) |
-| Sort | by one indexed column, top-K | by several declared paths, top-K with `skip` and an `after` cursor, without reading the skipped rows ([10.4](06-READ-PATH.md)); not in the first release |
+| Sort | by one indexed column, top-K | by several declared paths, top-K with `skip` and an `after` cursor, without reading the skipped rows ([10.4](06-READ-PATH.md)); later phase |
 | Full text | analyzers on a column; BM25 on recent formats | analyzers per path, BM25; phrases, fuzzy matches and patterns on words ([14.1](07-SEARCH.md), later phase) |
 | Rows of a BM25 sort | only the rows that contain **all** the words of the query: `ORDER BY ... BM25 OF` is also a filter | the rows that contain **any** word of the query, as Lucene does; those with more words, and rarer ones, come first. A `$match` on the same path in the filter requires all of them ([14.1](07-SEARCH.md)) |
 | Vectors | a jvector graph per sstable segment, built again by every compaction; the PQ codebook of an existing sstable index is reused and refined | one jvector store per vector index and data directory, in graph segments bounded by vector count, untouched by merges and sstable compaction; up to 4 vector paths per table by default ([14.2](07-SEARCH.md), later phase) |
+| Several vectors per row | one index per vector column, each with its own dimension and options; a statement orders by one of them | one index per path, each with its own dimension, similarity and options; a query uses one of them ([14.2](07-SEARCH.md), later phase) |
+| Hybrid search | none in one statement: `ORDER BY` accepts one ordering by an index, `ANN OF` or `BM25 OF`, so the client runs two statements and merges them | one statement with a text and a vector: both lists from one moment of the index, fused by rank, with ranks and scores for a reranker ([14.3](07-SEARCH.md), later phase) |
 | Counts and aggregations | by reading the rows | from the index, approximate ([11](06-READ-PATH.md), later phases) |
 | Snapshots, backups | with the sstable | in a snapshot only on request (`nodetool snapshot --with-json-index`), never in incremental backups; a restore without them needs a build ([12](05-BUILDS-LIFECYCLE.md)) |
 | Format | versions per sstable, mixed on one node | one format per table on a node, recorded with each shard; it changes only by a command (`upgrade_format`) of a later release ([19](09-OPERATIONS.md)) |
@@ -82,8 +84,8 @@ Sort paths, full text, vectors, counts and aggregations of the JSON index are la
 - **Snapshots and backups always hold the index.**
 - **Any table layout.** The JSON index needs one row per partition: that is what lets it keep one version per key and
   a whole document in one index document.
-- **Shipped and in production**: full text, BM25, vectors and `ORDER BY` are available today; in the JSON index sort
-  paths, full text, vectors, counts and aggregations come after the first release ([section 16](10-PROJECT.md)).
+- **Shipped and in production**: full text, BM25, vectors and `ORDER BY` are available today; the JSON index is
+  delivered when all its phases are ready, and some of these are not built yet ([section 16](10-PROJECT.md)).
 
 ## What the JSON index does better
 

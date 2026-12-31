@@ -131,7 +131,7 @@ In both, a filter that names no partition key is a scatter-gather over the ring:
 | :--- | :--- | :--- |
 | Vector | SAI vector index on `query_vector_value`; `ORDER BY ... ANN OF`, limit 1,000, at `LOCAL_ONE` | planned: jvector graphs in one vector store per vector index and data directory, compressed codes in memory by default, limit 1,000, about 1 billion vectors per table on tens of nodes in the first version; an update that does not change the vector does not touch the graph; one replica per range is searched. Graphs are rebuilt on the receiving node after a bootstrap (4 to 9 hours for 125 million vectors of 1,536 dimensions), where SAI's travel with their sstables. In both, a query searches every graph segment of a node |
 | Lexical | SAI analyzed index on `query_lexical_value`; `BM25 OF`, limit 1,000 | planned: Lucene BM25 on analyzed paths, with the statistics of the node searched |
-| Hybrid | `findAndRerank` in the API: one read per source, merged and reranked | the same, in the API |
+| Hybrid | `findAndRerank` in the API: one read per source, merged and reranked | planned: one statement returns the rows of both sides with their ranks and scores ([14.3](07-SEARCH.md)); the reranker stays in the API |
 
 ## 5. Consistency and freshness
 
