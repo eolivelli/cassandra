@@ -894,6 +894,56 @@ public class RefreshEntryTest
         assertThat(fixture.rows.reads()).isEqualTo(3);
     }
 
+    /** A shard has no refused reads any more once a gap or a truncate has dropped them, waiting or taken. */
+    @Test
+    public void testRefusedReadsThatAreDropped() throws Exception
+    {
+        openTwoDirectories();
+        QueueFixture.Shard first = fixture.shards.get(0);
+        ShardQueue queue = fixture.shards.get(1).queue;
+        DecoratedKey key = decorated(fixture.shards.get(1).key(0));
+        fixture.rows.directories(key, Set.of(first.dataDirectory));
+        Path other = folder.getRoot().toPath().resolve("other");
+        assertThat(fixture.pool.startRead(Set.of(first.dataDirectory), other)).isTrue();
+
+        fixture.table.enqueueRefresh(key, 3);
+        refuse(queue, () -> {});
+        assertThat(queue.hasRefusedReads()).isTrue();
+        queue.flushing(3);
+        assertThat(queue.waitingReads()).isZero();
+        assertThat(queue.hasRefusedReads()).isFalse();
+
+        fixture.table.enqueueRefresh(key, 4);
+        refuse(queue, () -> queue.gap(4));
+        assertThat(queue.waitingReads()).isZero();
+        assertThat(queue.hasRefusedReads()).isFalse();
+
+        fixture.table.enqueueRefresh(key, 0);
+        refuse(queue, () -> {});
+        assertThat(queue.hasRefusedReads()).isTrue();
+        queue.truncating();
+        assertThat(queue.hasRefusedReads()).isFalse();
+        queue.truncate(1, 0);
+
+        fixture.table.enqueueRefresh(key, 0);
+        refuse(queue, queue::truncating);
+        assertThat(queue.hasRefusedReads()).isFalse();
+        queue.truncate(1, 1);
+        assertThat(queue.hasRefusedReads()).isFalse();
+        fixture.pool.endRead(Set.of(first.dataDirectory), other, true);
+    }
+
+    /** Takes a batch whose only read is refused, and releases it after the action. */
+    private static void refuse(ShardQueue queue, Runnable beforeRelease) throws Exception
+    {
+        int part = queue.claim(1, NO_TARGET);
+        List<QueueEntry> batch = queue.take(part, 10, Long.MAX_VALUE);
+        ShardQueue.BaseReads reads = queue.readBase(batch, Long.MAX_VALUE);
+        assertThat(reads.notStarted).hasSize(1);
+        beforeRelease.run();
+        queue.release(part, batch, reads.notStarted, reads.unread);
+    }
+
     /**
      * Two shards whose base rows are each in the directory of the other one do not wait for each other for ever. A
      * stress test: whether the threads meet depends on their timing. {@link #testReadOfADirectoryWhereABatchIsApplied}

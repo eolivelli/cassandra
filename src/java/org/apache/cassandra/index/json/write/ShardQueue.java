@@ -501,7 +501,7 @@ public final class ShardQueue
      * Makes the refresh entry of the key whose read has not started stand for one more request too: it keeps its
      * enqueue time, and the lowest and the highest epoch of the writes among the requests. A request without a write
      * changes neither. An entry whose lowest epoch becomes that of a memtable being flushed moves to its lane; one
-     * that waits for a stalled directory leaves a gap for that epoch instead, as the flush does not wait for it.
+     * whose read was not started leaves a gap for that epoch instead, as the flush does not wait for it.
      *
      * @param epoch of the write of the request, 0 when none
      * @return false when the key has no such entry, the queue takes no entry any more or the shard has a gap for the
@@ -798,7 +798,7 @@ public final class ShardQueue
     }
 
     /**
-     * @return whether the shard holds entries, other than refresh entries that wait for a stalled directory, and no
+     * @return whether the shard holds entries, other than refresh entries whose read was not started, and no
      * batch has left it for the given time
      */
     synchronized boolean hasStopped(long now, long nanos)
@@ -857,6 +857,8 @@ public final class ShardQueue
                 parked.add(entry);
             }
         }
+        if (waitingReads.isEmpty())
+            hasRefusedReads = false;
         queuedCount -= fromLanes.size() + parked.size();
         forget(fromLanes);
         forget(parked);
@@ -1199,7 +1201,6 @@ public final class ShardQueue
                 hasRefusedReads = false;
             return;
         }
-        hasRefusedReads = true;
         // a thread that is stuck changes the counter no more: what waits for another directory is tried then. The first
         // one was tried first: the counter may have changed since
         triedAt = started || pool.hasStalled() ? -1 : notStarted.get(0).notStartedAt;
@@ -1534,6 +1535,8 @@ public final class ShardQueue
                     queuedCount += parked.size();
                     park(parked, dropped);
                 }
+                if (!notStarted.isEmpty())
+                    hasRefusedReads = !waitingReads.isEmpty();
                 // the row read for one of them was dropped: requests coalesce into it again, unless a gap drops it
                 List<QueueEntry> requeued = new ArrayList<>(unread.size());
                 for (QueueEntry entry : unread)
@@ -2966,6 +2969,7 @@ public final class ShardQueue
         leaveParked(new ArrayList<>(waitingReads));
         dropped.addAll(waitingReads);
         waitingReads.clear();
+        hasRefusedReads = false;
         pendingRefreshes.clear();
         queuedCount = 0;
         return dropped;
