@@ -1449,6 +1449,12 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     }
 
     @Override
+    public long vectorNativeBytes()
+    {
+        return sumOfStores(VectorStore::nativeBytes);
+    }
+
+    @Override
     public long vectorFreezes()
     {
         return sumOfStores(VectorStore::freezes);

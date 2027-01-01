@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import org.agrona.collections.IntArrayQueue;
@@ -47,10 +48,14 @@ import org.apache.cassandra.utils.ObjectSizes;
  * place in the queue go by it. Now each vector gets a node of its own, whose number is its position.
  * <p>
  * The queue holds positions: a vector comes to the heap when it is inserted. The graph never loses a node, as searches
- * in old views go on in it.
+ * in old views go on in it. It compares the full vectors; a vector whose record in the log has the stored one only is
+ * compared as it is {@linkplain StoredVectors#decode decoded}.
+ * <p>
+ * The {@linkplain #stored stored vector} of a position is made once, when it is inserted or when a search needs it
+ * before, and kept outside the heap. Searches compare with it, and the segment gets it.
  * <p>
  * Thread-safe. It lives as long as somebody has a reference: the store, each view, and each thread that inserts. Its
- * heap counts in the {@link RecentSpace} until the last one is released.
+ * heap counts in the {@link RecentSpace}, and the stored vectors exist, until the last one is released.
  */
 public final class RecentGraph
 {
@@ -61,10 +66,15 @@ public final class RecentGraph
 
     private static final int CHUNK_SHIFT = 10;
     private static final int CHUNK_SIZE = 1 << CHUNK_SHIFT;
-    /** The id, token, record and references of a vector, its slots in the map of the ids, and its place in the queue. */
-    private static final long POSITION_BYTES = 3 * Long.BYTES + 2 * Integer.BYTES + 4 * Long.BYTES + 32;
+    /**
+     * The id, token, record, references, flags and number of a vector, its slots in the map of the ids, and its place in
+     * the queue.
+     */
+    private static final long POSITION_BYTES = 3 * Long.BYTES + 3 * Integer.BYTES + 1 + 4 * Long.BYTES + 32;
     private static final long KEY_BYTES = ObjectSizes.measure(Bytes.wrap());
     private static final int MISSING = -1;
+    private static final int IS_STORED = 1;
+    private static final int IS_UNIT_LENGTH = 2;
 
     /** The vectors of 1,024 positions in a row. An element is written once, before its position is told to anybody. */
     private static final class Chunk
@@ -76,6 +86,9 @@ public final class RecentGraph
         final long[] records = new long[CHUNK_SIZE];
         /** Set before the node is made. */
         final AtomicReferenceArray<VectorFloat<?>> vectors = new AtomicReferenceArray<>(CHUNK_SIZE);
+        final byte[] flags = new byte[CHUNK_SIZE];
+        /** One more than the number of the stored vector, 0 until it is made. */
+        final AtomicIntegerArray stored = new AtomicIntegerArray(CHUNK_SIZE);
     }
 
     /** The vectors by node. */
@@ -120,6 +133,8 @@ public final class RecentGraph
     private final BuildScoreProvider scores;
     private final GraphIndexBuilder builder;
     private final OnHeapGraphIndex graph;
+    private final StoredVectors encoding;
+    private final NativeVectors storedVectors;
     private final AtomicInteger references = new AtomicInteger(1);
 
     private volatile Chunk[] chunks = new Chunk[0];
@@ -143,6 +158,8 @@ public final class RecentGraph
         this.space = space;
         this.pool = pool;
         this.log = log;
+        this.encoding = log.directory.vectors;
+        this.storedVectors = new NativeVectors(encoding.bytes(), log.directory.nativeBytes);
         this.scores = BuildScoreProvider.randomAccessScoreProvider(new Values(), similarity);
         this.builder = builder(scores);
         this.graph = (OnHeapGraphIndex) builder.getGraph();
@@ -177,6 +194,7 @@ public final class RecentGraph
         if (left > 0)
             return;
         SharedFiles.close(builder);
+        storedVectors.close();
         log.release();
         space.giveBack(bytes());
     }
@@ -246,20 +264,67 @@ public final class RecentGraph
         return chunk(position).vectors.get(index(position));
     }
 
-    /** @return the vector of any position, which a position in the queue has in the log only */
+    private boolean has(int position, int flag)
+    {
+        return (chunk(position).flags[index(position)] & flag) != 0;
+    }
+
+    /** @return whether the length of the full vector is 1, but for rounding */
+    boolean isUnitLength(int position)
+    {
+        return has(position, IS_UNIT_LENGTH);
+    }
+
+    private long record(int position)
+    {
+        return chunk(position).records[index(position)];
+    }
+
+    /**
+     * @return the vector of any position, which a position in the queue has in the log only: the full one, or what the
+     * stored one gives when the record has no other
+     */
     public VectorFloat<?> vector(int position) throws IOException
     {
         VectorFloat<?> vector = vectorOnHeap(position);
-        return vector != null ? vector : log.newReader().vector(chunk(position).records[index(position)]);
+        if (vector != null)
+            return vector;
+        return has(position, IS_STORED) ? encoding.decode(stored(position)) : log.newReader().vector(record(position));
+    }
+
+    /** @return the stored vector of any position, outside the heap: valid while the caller has its reference */
+    public ByteBuffer stored(int position) throws IOException
+    {
+        AtomicIntegerArray numbers = chunk(position).stored;
+        int index = index(position);
+        int number = numbers.get(index);
+        if (number == 0)
+        {
+            // two threads can encode it, and get the same bytes
+            ByteBuffer stored = has(position, IS_STORED) ? log.newReader().stored(record(position))
+                                                         : encoding.encode(vector(position));
+            synchronized (storedVectors)
+            {
+                number = numbers.get(index);
+                if (number == 0)
+                {
+                    number = storedVectors.add(stored) + 1;
+                    numbers.set(index, number);
+                }
+            }
+        }
+        return storedVectors.get(number - 1);
     }
 
     /**
      * Queues a vector of the log.
      *
+     * @param isStored whether the record has the stored vector, not the full one
+     * @param isUnitLength whether the length of the full vector is 1, but for rounding
      * @param record the position of the record in the log
      * @return whether it was queued: an id that is here already stays where it is
      */
-    synchronized boolean add(long id, long token, Bytes key, long record)
+    synchronized boolean add(long id, long token, Bytes key, boolean isStored, boolean isUnitLength, long record)
     {
         int position = size;
         if (positions.putIfAbsent(id, position) != MISSING)
@@ -276,6 +341,7 @@ public final class RecentGraph
         chunk.tokens[index] = token;
         chunk.keys[index] = key;
         chunk.records[index] = record;
+        chunk.flags[index] = (byte) ((isStored ? IS_STORED : 0) | (isUnitLength ? IS_UNIT_LENGTH : 0));
         size = position + 1;
         queue.addInt(position);
         take(POSITION_BYTES + KEY_BYTES + ObjectSizes.sizeOfArray(key.array()));
@@ -339,11 +405,13 @@ public final class RecentGraph
         {
             if (vectorOnHeap(position) == null)
             {
-                VectorFloat<?> vector = log.newReader().vector(chunk(position).records[index(position)]).copy();
+                VectorFloat<?> vector = vector(position);
                 // stays after a failure: a neighbour can have an edge to the node, which a search then scores
                 chunk(position).vectors.set(index(position), vector);
                 take(vector.ramBytesUsed());
             }
+            // no search has to encode a candidate of the graph
+            stored(position);
             take(builder.addGraphNode(position, vectorOnHeap(position)));
             isInserted = true;
         }

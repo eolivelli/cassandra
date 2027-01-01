@@ -106,13 +106,14 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "UnindexedRanges",
                                                             "VectorDeadPercent", "VectorFreezeMillis",
                                                             "VectorFreezes", "VectorQueue",
-                                                            "VectorRecentBytes", "VectorWaitMillis",
+                                                            "VectorNativeBytes", "VectorRecentBytes", "VectorWaitMillis",
                                                             "WritesRefusedByCoordinator");
 
     /** Delivered ahead of the operations document. */
     private static final Set<String> VECTOR_METRICS = Set.of("VectorQueue",
                                                              "VectorDeadPercent",
                                                              "VectorRecentBytes",
+                                                             "VectorNativeBytes",
                                                              "VectorFreezes",
                                                              "VectorFreezeMillis",
                                                              "VectorWaitMillis",
@@ -449,6 +450,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("VectorQueue", 22L),
                                                      Map.entry("VectorDeadPercent", 23L),
                                                      Map.entry("VectorRecentBytes", 24L),
+                                                     Map.entry("VectorNativeBytes", 29L),
                                                      Map.entry("VectorFreezes", 25L),
                                                      Map.entry("VectorFreezeMillis", 26L),
                                                      Map.entry("VectorWaitMillis", 27L),
@@ -549,6 +551,12 @@ public class JsonIndexMetricsTest extends CQLTester
         public long vectorRecentBytes()
         {
             return 24;
+        }
+
+        @Override
+        public long vectorNativeBytes()
+        {
+            return 29;
         }
 
         @Override

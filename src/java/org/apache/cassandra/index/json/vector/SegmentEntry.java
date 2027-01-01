@@ -64,13 +64,14 @@ final class SegmentEntry
     final CodePlacement codePlacement;
     /** {@link #NO_CODEBOOK} without codes. */
     final long codebook;
+    /** The length of the graph file, and its checksum without the stored vectors: each of these has one beside its id. */
     final FileSum graph;
-    /** The checksum of the graph file without its records and its full vectors: what jvector loads. */
+    /** The checksum of the graph file without its records: what jvector loads. */
     final int graphHeaderChecksum;
-    final long fullVectorsOffset;
-    final int fullVectorsChecksum;
     final RecordLayout layout;
     final FileSum ids;
+    /** That of the files of the tokens and the keys: another than {@link #number} when they were made again. */
+    final long namesNumber;
     final FileSum tokens;
     final FileSum keys;
     /** That of the code file: another than {@link #number} when the codes were made again. */
@@ -79,11 +80,15 @@ final class SegmentEntry
     final FileSum codes;
     @Nullable
     final FileSum sharedNodes;
+    /** The vectors whose stored bytes are damaged. */
+    final OrdinalSet damaged;
+    /** The vectors that no document named when the tokens and the keys were made again: they have none. */
+    final OrdinalSet unnamed;
 
     SegmentEntry(long number, int vectors, int nodes, boolean areUnitLength, CodePlacement codePlacement, long codebook,
-                 FileSum graph, int graphHeaderChecksum, long fullVectorsOffset, int fullVectorsChecksum,
-                 RecordLayout layout, FileSum ids, FileSum tokens, FileSum keys, long codesNumber,
-                 @Nullable FileSum codes, @Nullable FileSum sharedNodes)
+                 FileSum graph, int graphHeaderChecksum, RecordLayout layout, FileSum ids, long namesNumber,
+                 FileSum tokens, FileSum keys, long codesNumber, @Nullable FileSum codes, @Nullable FileSum sharedNodes,
+                 OrdinalSet damaged, OrdinalSet unnamed)
     {
         this.number = number;
         this.vectors = vectors;
@@ -93,28 +98,39 @@ final class SegmentEntry
         this.codebook = codebook;
         this.graph = graph;
         this.graphHeaderChecksum = graphHeaderChecksum;
-        this.fullVectorsOffset = fullVectorsOffset;
-        this.fullVectorsChecksum = fullVectorsChecksum;
         this.layout = layout;
         this.ids = ids;
+        this.namesNumber = namesNumber;
         this.tokens = tokens;
         this.keys = keys;
         this.codesNumber = codesNumber;
         this.codes = codes;
         this.sharedNodes = sharedNodes;
+        this.damaged = damaged;
+        this.unnamed = unnamed;
     }
 
     /** @return the entry of the same segment with other codes, in a file of their own */
     SegmentEntry withCodes(long codebook, long codesNumber, FileSum codes)
     {
         return new SegmentEntry(number, vectors, nodes, areUnitLength, CodePlacement.FILE, codebook, graph,
-                                graphHeaderChecksum, fullVectorsOffset, fullVectorsChecksum, layout, ids, tokens, keys,
-                                codesNumber, codes, sharedNodes);
+                                graphHeaderChecksum, layout, ids, namesNumber, tokens, keys, codesNumber, codes, sharedNodes,
+                                damaged, unnamed);
     }
 
-    long fullVectorsLength(int dimension)
+    /** @return the entry of the same segment with other files of tokens and keys */
+    SegmentEntry withNames(long namesNumber, FileSum tokens, FileSum keys, OrdinalSet unnamed)
     {
-        return vectors * (long) dimension * Float.BYTES;
+        return new SegmentEntry(number, vectors, nodes, areUnitLength, codePlacement, codebook, graph, graphHeaderChecksum,
+                                layout, ids, namesNumber, tokens, keys, codesNumber, codes, sharedNodes, damaged, unnamed);
+    }
+
+    /** @return the entry of the same segment with more damaged vectors */
+    SegmentEntry withDamaged(OrdinalSet others)
+    {
+        return new SegmentEntry(number, vectors, nodes, areUnitLength, codePlacement, codebook, graph, graphHeaderChecksum,
+                                layout, ids, namesNumber, tokens, keys, codesNumber, codes, sharedNodes,
+                                damaged.with(others), unnamed);
     }
 
     void write(DataOutputPlus out) throws IOException
@@ -127,13 +143,12 @@ final class SegmentEntry
         out.writeLong(codebook);
         write(out, graph);
         out.writeInt(graphHeaderChecksum);
-        out.writeLong(fullVectorsOffset);
-        out.writeInt(fullVectorsChecksum);
         out.writeLong(layout.firstRecord);
         out.writeInt(layout.recordBytes);
         out.writeInt(layout.recordsPerGroup);
         out.writeInt(layout.groupBytes);
         write(out, ids);
+        out.writeLong(namesNumber);
         write(out, tokens);
         write(out, keys);
         out.writeLong(codesNumber);
@@ -143,6 +158,8 @@ final class SegmentEntry
         out.writeBoolean(sharedNodes != null);
         if (sharedNodes != null)
             write(out, sharedNodes);
+        damaged.write(out);
+        unnamed.write(out);
     }
 
     static SegmentEntry read(DataInputPlus in, int dimension) throws IOException
@@ -155,29 +172,28 @@ final class SegmentEntry
         long codebook = in.readLong();
         FileSum graph = readSum(in);
         int graphHeaderChecksum = in.readInt();
-        long fullVectorsOffset = in.readLong();
-        int fullVectorsChecksum = in.readInt();
         RecordLayout layout = new RecordLayout(in.readLong(), in.readInt(), in.readInt(), in.readInt(), vectors);
         SegmentEntry entry = new SegmentEntry(number, vectors, nodes, areUnitLength, placement, codebook, graph,
-                                              graphHeaderChecksum, fullVectorsOffset, fullVectorsChecksum, layout,
-                                              readSum(in), readSum(in), readSum(in), in.readLong(),
-                                              in.readBoolean() ? readSum(in) : null,
-                                              in.readBoolean() ? readSum(in) : null);
+                                              graphHeaderChecksum, layout, readSum(in), in.readLong(), readSum(in),
+                                              readSum(in), in.readLong(), in.readBoolean() ? readSum(in) : null,
+                                              in.readBoolean() ? readSum(in) : null, OrdinalSet.read(in, vectors),
+                                              OrdinalSet.read(in, vectors));
         entry.check(dimension);
         return entry;
     }
 
     private void check(int dimension) throws CorruptVectorFileException
     {
-        boolean isLayoutValid = layout.firstRecord >= VectorFileHeader.BYTES && layout.recordBytes > 0
+        boolean isLayoutValid = layout.firstRecord >= VectorFileHeader.BYTES
+                                && layout.recordBytes > Integer.BYTES + new StoredVectors(dimension).bytes()
                                 && layout.recordsPerGroup > 0
                                 && layout.groupBytes >= layout.recordsPerGroup * (long) layout.recordBytes;
-        if (vectors <= 0 || nodes <= 0 || nodes > vectors || !isLayoutValid
-            || fullVectorsOffset < layout.start(vectors - 1) + layout.recordBytes
-            || fullVectorsLength(dimension) > graph.length - fullVectorsOffset
+        if (vectors <= 0 || nodes <= 0 || nodes > vectors || !isLayoutValid || layout.end() > graph.length
+            || damaged.size() >= vectors
             || (codebook == NO_CODEBOOK) != (codePlacement == CodePlacement.NONE)
             || (codes != null) != (codePlacement == CodePlacement.FILE)
             || codes == null && codesNumber != number
+            || namesNumber == number && !unnamed.isEmpty()
             || (sharedNodes != null) != (nodes < vectors))
             throw new CorruptVectorFileException("The entry of segment " + number + " contradicts itself");
     }

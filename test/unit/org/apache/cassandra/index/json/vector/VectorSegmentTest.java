@@ -27,7 +27,6 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.IntStream;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
@@ -196,7 +195,8 @@ public class VectorSegmentTest
             }
             SearchResult result = searcher.search(new DefaultSearchScoreProvider(approximate, exact), 32, Bits.ALL);
             int found = result.getNodes()[0].node;
-            assertThat(segment.fullVectors().read(found)).isEqualTo(query);
+            assertThat(segment.newVectorReader().read(found)).isEqualTo(source.stored(ordinal));
+            assertThat(reader.storedVector(found)).isEqualTo(source.stored(ordinal));
             assertThat(reader.reads()).isPositive();
         }
     }
@@ -220,7 +220,7 @@ public class VectorSegmentTest
         segment.release();
     }
 
-    /** An ordinal without a node has an empty record, and its vector is in its place: with codes in the records too. */
+    /** The record of an ordinal without a node has its stored vector in the same place, with codes in the records too. */
     @Test
     public void testOrdinalsWithoutNode() throws IOException
     {
@@ -255,6 +255,9 @@ public class VectorSegmentTest
                 reader.seek(segment.entry.layout.start(copies - 1));
                 assertThatThrownBy(() -> reader.seek(segment.entry.layout.start(0)))
                 .isInstanceOf(CorruptVectorFileException.class).hasMessageContaining("node 0 is that of -1");
+                for (int ordinal : new int[]{ 0, 1, copies - 1, copies, VECTORS - 2, VECTORS - 1 })
+                    assertThat(reader.storedVector(ordinal)).isEqualTo(source.stored(ordinal));
+                assertThatThrownBy(() -> reader.storedVector(VECTORS)).isInstanceOf(IndexOutOfBoundsException.class);
             }
             segment.release();
         }
@@ -310,6 +313,31 @@ public class VectorSegmentTest
         VectorSegment segment = writer(source, graph(source)).write();
         assertThat(segment.areUnitLength()).isFalse();
         segment.release();
+    }
+
+    /** One vector just outside the unit length is enough for the codes to be compared by the dot product. */
+    @Test
+    public void testSimilarityOfCodes() throws IOException
+    {
+        for (float length : new float[]{ 1, 1.0005f, 1.002f })
+        {
+            Source source = source(VECTORS, NVQ_DIMENSION, FIRST_ID);
+            for (int i = 0; i < NVQ_DIMENSION; i++)
+                source.vectors[8].set(i, source.vectors[8].get(i) * length);
+            StoreDirectory directory = StoreTester.directory(path, NVQ_DIMENSION, VectorSimilarityFunction.DOT_PRODUCT);
+            Codebook codebook = Codebook.write(directory, nextNumber++, StoreTester.quantization(source, false), 1, VECTORS);
+            PQVectors encoded = codebook.encodeAll(source);
+            VectorSegment segment = new SegmentWriter(directory, nextNumber++, source,
+                                                      graph(source, VectorSimilarityFunction.DOT_PRODUCT, ordinals(0, VECTORS)))
+                                    .codes(codebook, encoded::get).write();
+            VectorSimilarityFunction expected = length == 1.002f ? VectorSimilarityFunction.DOT_PRODUCT : VectorSimilarityFunction.COSINE;
+            assertThat(segment.codeSimilarity()).isEqualTo(expected);
+            VectorFloat<?> query = source.vectors[20];
+            assertThat(segment.codes().scoreFunction(query).similarityTo(8))
+            .isEqualTo(encoded.precomputedScoreFunctionFor(query, expected).similarityTo(8), offset(1e-6f));
+            segment.release();
+            codebook.release();
+        }
     }
 
     @Test
@@ -426,7 +454,7 @@ public class VectorSegmentTest
         Source source = source(20, NVQ_DIMENSION, FIRST_ID);
         String before = openResources(path);
         // the last one only when everything is read
-        for (int failing : new int[]{ 5, 25, Integer.MAX_VALUE })
+        for (int failing : new int[]{ 0, 15, Integer.MAX_VALUE })
         {
             int[] calls = new int[1];
             VectorSource broken = new VectorSource()
@@ -456,11 +484,17 @@ public class VectorSegmentTest
                 }
 
                 @Override
-                public VectorFloat<?> vector(int ordinal) throws IOException
+                public boolean areUnitLength()
+                {
+                    return source.areUnitLength();
+                }
+
+                @Override
+                public ByteBuffer stored(int ordinal) throws IOException
                 {
                     if (calls[0]++ == failing)
                         throw new IOException("broken");
-                    return source.vector(ordinal);
+                    return source.stored(ordinal);
                 }
 
                 @Override
@@ -493,56 +527,97 @@ public class VectorSegmentTest
         closed(written);
         String before = openResources(path);
 
-        long vectorsEnd = entry.fullVectorsOffset + entry.fullVectorsLength(NVQ_DIMENSION);
-        Map<Kind, FileState> whenDamaged = Map.of(Kind.IDS, FileState.LOST, Kind.TOKENS, FileState.LOST, Kind.KEYS, FileState.LOST,
-                                              Kind.GRAPH, FileState.REBUILDABLE, Kind.CODES, FileState.REBUILDABLE,
-                                              Kind.SHARED_NODES, FileState.REBUILDABLE);
-        for (Map.Entry<Kind, FileState> expected : whenDamaged.entrySet())
+        int firstNode;
+        VectorSegment intact = open(entry, codebook);
+        try (OnDiskGraphIndex.View view = intact.graph().getView())
         {
-            Kind kind = expected.getKey();
-            Path file = directory(NVQ_DIMENSION).file(kind, entry.number);
+            firstNode = view.entryNode().node;
+        }
+        intact.release();
+        StoreDirectory directory = directory(NVQ_DIMENSION);
+        List<Kind> kinds = List.of(Kind.TOKENS, Kind.KEYS, Kind.GRAPH, Kind.CODES, Kind.SHARED_NODES);
+        for (Kind kind : kinds)
+        {
+            Path file = directory.file(kind, entry.number);
             long length = Files.size(file);
             long step = Math.max(1, length / 97);
             for (long position = 0; position < length; position = position < 200 ? position + 4 : position + step)
-                assertDamage(file, entry, codebook, position, position >= entry.fullVectorsOffset && position < vectorsEnd && kind == Kind.GRAPH
-                                                              ? FileState.LOST : expected.getValue());
-            assertDamage(file, entry, codebook, length - 1, expected.getValue());
+            {
+                int ordinal = kind == Kind.GRAPH ? vectorAt(entry.layout, position) : -1;
+                if (ordinal < 0 || ordinal == firstNode)
+                    assertDamage(file, entry, codebook, position, FileState.REBUILDABLE);
+                else
+                    assertOnlyVectorIsDamaged(file, entry, codebook, position, ordinal);
+            }
+            assertDamage(file, entry, codebook, length - 1, FileState.REBUILDABLE);
 
             byte[] content = Files.readAllBytes(file);
             for (int cut : new int[]{ 0, 1, 63, 64, content.length - 1 })
             {
                 Files.write(file, Arrays.copyOf(content, cut));
                 // without its last byte the graph file still has the vectors
-                FileState state = kind == Kind.GRAPH && cut < content.length - 1 ? FileState.LOST : expected.getValue();
-                assertState(entry, codebook, state, true);
+                boolean isLost = kind == Kind.GRAPH && cut < content.length - 1;
+                assertState(entry, codebook, isLost ? FileState.LOST : FileState.REBUILDABLE, !isLost);
             }
             Files.delete(file);
-            assertState(entry, codebook, kind == Kind.GRAPH ? FileState.LOST : expected.getValue(), true);
+            assertState(entry, codebook, kind == Kind.GRAPH ? FileState.LOST : FileState.REBUILDABLE, true);
             Files.write(file, content);
         }
 
-        // every kind of record: the first, an empty one, one in the middle and the last
-        Path graph = directory(NVQ_DIMENSION).file(Kind.GRAPH, entry.number);
+        // every kind of record: the first, one without a node, one in the middle and the last
+        Path graph = directory.file(Kind.GRAPH, entry.number);
         for (int ordinal : new int[]{ 0, 1, 150, VECTORS - 1 })
+        {
             assertDamage(graph, entry, codebook, entry.layout.start(ordinal), FileState.REBUILDABLE);
+            if (ordinal == firstNode)
+                continue;
+            long vector = entry.layout.storedVector(ordinal);
+            for (long position : new long[]{ vector, vector + directory.vectors.bytes() - 1 })
+                assertOnlyVectorIsDamaged(graph, entry, codebook, position, ordinal);
+        }
         assertThat(records).isGreaterThan(VectorFileHeader.BYTES);
 
         // the same file of another segment has a good checksum, and another number in its header
         VectorSegment other = writer(source, graph(source, COSINE, ordinals(39, VECTORS))).sharedNodes(lists)
                                                                                        .codes(codebook, encoded::get).write();
         closed(other);
-        for (Kind kind : whenDamaged.keySet())
+        for (Kind kind : kinds)
         {
-            Path file = directory(NVQ_DIMENSION).file(kind, entry.number);
+            Path file = directory.file(kind, entry.number);
             byte[] content = Files.readAllBytes(file);
-            Files.copy(directory(NVQ_DIMENSION).file(kind, other.number()), file, StandardCopyOption.REPLACE_EXISTING);
-            assertState(entry, codebook, whenDamaged.get(kind), true);
+            Files.copy(directory.file(kind, other.number()), file, StandardCopyOption.REPLACE_EXISTING);
+            assertState(entry, codebook, FileState.REBUILDABLE, true);
             Files.write(file, content);
         }
 
         assertState(entry, null, FileState.REBUILDABLE, true);
         assertState(entry, codebook, FileState.READY, true);
         assertThat(openResources(path)).isEqualTo(before);
+    }
+
+    /** @return the ordinal whose stored vector has the position, -1 for none */
+    private int vectorAt(RecordLayout layout, long position)
+    {
+        int ordinal = (int) layout.ordinalAt(position);
+        return ordinal >= 0 && position >= layout.storedVector(ordinal)
+               && position < layout.storedVector(ordinal) + directory(NVQ_DIMENSION).vectors.bytes() ? ordinal : -1;
+    }
+
+    private void assertOnlyVectorIsDamaged(Path file, SegmentEntry entry, Codebook codebook, long position, int ordinal)
+    throws IOException
+    {
+        FileDamage.flip(file, position, 1);
+        VectorSegment segment = open(entry, codebook);
+        try
+        {
+            assertThat(segment.verify()).isEqualTo(FileState.READY);
+            assertThat(segment.newlyDamaged()).isEqualTo(OrdinalSet.of(ordinal));
+        }
+        finally
+        {
+            segment.release();
+        }
+        FileDamage.flip(file, position, 1);
     }
 
     private void assertDamage(Path file, SegmentEntry entry, Codebook codebook, long position, FileState expected) throws IOException
@@ -565,9 +640,11 @@ public class VectorSegmentTest
             assertThat(segment.verify()).isEqualTo(expected);
             assertThat(segment.state()).isEqualTo(expected);
             assertThat(segment.failure() == null).isEqualTo(expected == FileState.READY);
-            assertThat(segment.damagedParts().isEmpty()).isEqualTo(expected != FileState.REBUILDABLE);
+            if (expected != FileState.LOST)
+                assertThat(segment.damagedParts().isEmpty()).isEqualTo(expected == FileState.READY);
+            assertThat(segment.hasNewDamage()).isFalse();
             if (segment.state() == FileState.REBUILDABLE)
-                assertThat(segment.newSource().vector(VECTORS - 1)).isNotNull();
+                assertThat(segment.newVectorReader().read(VECTORS - 1)).isNotNull();
         }
         finally
         {
@@ -575,7 +652,7 @@ public class VectorSegmentTest
         }
     }
 
-    /** One byte that no read notices is changed: no segment is made from it, whether its vector is taken or not. */
+    /** One byte that no read notices is changed: no segment is made with it, and the others can be copied. */
     @Test
     public void testDamageIsNotCopied() throws IOException
     {
@@ -585,23 +662,32 @@ public class VectorSegmentTest
         SegmentEntry entry = closed(writer(source, graph).write());
         StoreDirectory directory = directory(NVQ_DIMENSION);
         Path vectors = directory.file(Kind.GRAPH, entry.number);
-        long vectorBytes = NVQ_DIMENSION * Float.BYTES;
-        for (long position : new long[]{ entry.fullVectorsOffset + 3, entry.fullVectorsOffset + 7 * vectorBytes + 3,
-                                         entry.fullVectorsOffset + VECTORS * vectorBytes - 1 })
+        for (int ordinal : new int[]{ 0, 7, VECTORS - 1 })
         {
+            long position = entry.layout.storedVector(ordinal) + 40;
             FileDamage.flip(vectors, position, 1);
-            assertNotCopied(entry, graph, codebook);
+            assertNotCopied(entry, graph, codebook, ordinal);
             FileDamage.flip(vectors, position, 1);
         }
         for (Kind kind : List.of(Kind.TOKENS, Kind.KEYS))
         {
-            FileDamage.flip(directory.file(kind, entry.number), 70, 1);
+            Path file = directory.file(kind, entry.number);
             VectorSegment segment = open(entry, null);
-            assertThat(segment.state()).isEqualTo(FileState.READY);
-            assertThatThrownBy(segment::newSource).isInstanceOf(CorruptVectorFileException.class);
-            assertThat(segment.state()).isEqualTo(FileState.LOST);
+            VectorSource copied = segment.newSource();
+            FileDamage.flip(file, 70, 1);
+            // after it was verified for the first time
+            assertThatThrownBy(copied::finish).isInstanceOf(CorruptVectorFileException.class);
+            assertThat(segment.damagedParts()).containsExactly(Part.NAMES);
             segment.release();
-            FileDamage.flip(directory.file(kind, entry.number), 70, 1);
+
+            VectorSegment damaged = open(entry, null);
+            assertThat(damaged.state()).isEqualTo(FileState.READY);
+            assertThatThrownBy(() -> SegmentWriter.withCodes(directory(NVQ_DIMENSION), damaged, codebook, nextNumber++))
+            .isInstanceOf(CorruptVectorFileException.class);
+            assertThat(damaged.damagedParts()).containsExactly(Part.NAMES);
+            assertThatThrownBy(damaged::newSource).isInstanceOf(CorruptVectorFileException.class);
+            damaged.release();
+            FileDamage.flip(file, 70, 1);
         }
         VectorSegment intact = open(entry, null);
         VectorSegment copy = writer(intact.newSource(), graph).write();
@@ -610,53 +696,46 @@ public class VectorSegmentTest
         intact.release();
     }
 
-    private void assertNotCopied(SegmentEntry entry, ImmutableGraphIndex graph, Codebook codebook) throws IOException
+    private void assertNotCopied(SegmentEntry entry, ImmutableGraphIndex graph, Codebook codebook, int ordinal) throws IOException
     {
         List<String> before = files();
         VectorSegment segment = open(entry, null);
         SegmentWriter writer = writer(segment.newSource(), graph);
-        assertThat(segment.state()).isEqualTo(FileState.READY);
-        assertThatThrownBy(writer::write).isInstanceOf(CorruptVectorFileException.class).hasMessageContaining("do not match");
-        assertThat(segment.state()).isEqualTo(FileState.LOST);
+        assertThat(segment.hasNewDamage()).isFalse();
+        assertThatThrownBy(writer::write).isInstanceOf(CorruptVectorFileException.class)
+                                         .hasMessageContaining("The stored vector " + ordinal + " in");
+        assertThat(segment.newlyDamaged()).isEqualTo(OrdinalSet.of(ordinal));
         // whoever uses it goes on
         assertThat(segment.ids().get(0)).isEqualTo(FIRST_ID);
+        StoredVectorReader reader = segment.newVectorReader();
+        for (int i = 0; i < VECTORS; i++)
+        {
+            if (i != ordinal)
+                assertThat(reader.read(i).remaining()).isEqualTo(NVQ_DIMENSION + 32);
+        }
         segment.release();
 
         VectorSegment encoded = open(entry, null);
         assertThatThrownBy(() -> SegmentWriter.withCodes(directory(NVQ_DIMENSION), encoded, codebook, nextNumber++))
         .isInstanceOf(CorruptVectorFileException.class);
+        assertThat(encoded.newlyDamaged()).isEqualTo(OrdinalSet.of(ordinal));
         encoded.release();
-
-        // a compaction that leaves out all but one
-        VectorSegment compacted = open(entry, null);
-        VectorSource some = compacted.newSource();
-        try
-        {
-            some.vector(100);
-            some.finish();
-            throw new AssertionError("The damage was not seen");
-        }
-        catch (CorruptVectorFileException e)
-        {
-            assertThat(compacted.state()).isEqualTo(FileState.LOST);
-        }
-        compacted.release();
         assertThat(files()).containsExactlyInAnyOrderElementsOf(before);
     }
 
     @Test
-    public void testSourceStartsAgain() throws IOException
+    public void testVectorsAreReadInAnyOrder() throws IOException
     {
         Source source = source(20, NVQ_DIMENSION, FIRST_ID);
         VectorSegment segment = writer(source, graph(source)).write();
         VectorSource read = segment.newSource();
         for (int ordinal : new int[]{ 3, 3, 7, 19, 0, 1, 1, 15, 2, 19, 19, 18 })
-            assertThat(read.vector(ordinal)).isEqualTo(source.vectors[ordinal]);
+            assertThat(read.stored(ordinal)).isEqualTo(source.stored(ordinal));
         read.finish();
         read.finish();
-        assertThat(read.vector(4)).isEqualTo(source.vectors[4]);
-        assertThatThrownBy(() -> read.vector(20)).isInstanceOf(IndexOutOfBoundsException.class);
-        assertThatThrownBy(() -> segment.fullVectors().read(-1)).isInstanceOf(IndexOutOfBoundsException.class);
+        assertThat(read.stored(4)).isEqualTo(source.stored(4));
+        for (int outside : new int[]{ -1, 20 })
+            assertThatThrownBy(() -> read.stored(outside)).isInstanceOf(IndexOutOfBoundsException.class);
         segment.release();
     }
 
@@ -708,10 +787,11 @@ public class VectorSegmentTest
     {
         Source source = source(20, NVQ_DIMENSION, FIRST_ID);
         SegmentEntry entry = closed(writer(source, graph(source)).write());
-        Files.delete(directory(NVQ_DIMENSION).file(Kind.IDS, entry.number));
+        for (Path copy : directory(NVQ_DIMENSION).copies(Kind.IDS, entry.number))
+            Files.delete(copy);
         VectorSegment segment = open(entry, null);
         List<ThrowingCallable> calls = List.of(segment::ids, segment::tokens, segment::keys, segment::graph, segment::newSource,
-                                               segment::fullVectors, () -> segment.newRecordReader(1));
+                                               segment::newVectorReader, () -> segment.newRecordReader(1));
         for (ThrowingCallable call : calls)
             assertThatThrownBy(call).isInstanceOf(IllegalStateException.class).hasMessageContaining("is LOST");
         assertThat(segment.lockedBytes()).isZero();
@@ -725,7 +805,7 @@ public class VectorSegmentTest
         SegmentWriter writer = writer(source, graph(source));
         VectorSegment segment = writer.write();
         assertThatThrownBy(writer::write).isInstanceOf(IllegalStateException.class).hasMessageContaining("written already");
-        assertThat(files()).hasSize(4);
+        assertThat(files()).hasSize(5);
         assertHolds(segment, source);
         segment.release();
         assertThat(files()).isEmpty();
@@ -747,7 +827,7 @@ public class VectorSegmentTest
         StoreTester.makeCopies(source, 40);
         source.keys[7] = Bytes.wrap(new byte[]{ (byte) 200 });
         source.vectors[8] = source.vectors[0].copy();
-        source.vectors[8].set(3, Math.nextUp(source.vectors[0].get(3)));
+        source.vectors[8].set(3, source.vectors[0].get(3) + 0.1f);
         assertRefused(writer(source, graph).sharedNodes(lists), "Vector 8 is in a run and has other bytes");
 
         // a run of its own in the same list, whatever its order
@@ -779,9 +859,9 @@ public class VectorSegmentTest
         try (WithProperties ignored = FaultyFileSystem.properties())
         {
             path = FaultyFileSystem.create(FileSystems.getDefault(), faults).getPath(real.toString());
-            VectorSegment segment = null;
             int failed = 0;
-            while (segment == null)
+            boolean isEachDone = false;
+            while (!isEachDone)
             {
                 int[] left = { failed };
                 StoreDirectory directory = directory(NVQ_DIMENSION);
@@ -790,18 +870,23 @@ public class VectorSegmentTest
                         throw new IOException("Operation fails");
                 }))
                 {
-                    segment = new SegmentWriter(directory, 1, source, graph).sharedNodes(lists).codes(codebook, encoded::get).write();
+                    // one copy of the ids that is not read is written again, or the whole fails
+                    VectorSegment segment = new SegmentWriter(directory, 1, source, graph).sharedNodes(lists)
+                                                                                          .codes(codebook, encoded::get).write();
+                    isEachDone = left[0] >= 0;
+                    left[0] = Integer.MAX_VALUE;
+                    assertThat(segment.areIdsTwice()).isTrue();
+                    segment.release();
                 }
                 catch (IOException e)
                 {
-                    assertThat(files()).as("After operation %s", failed).containsExactlyInAnyOrderElementsOf(before);
-                    assertThat(openResources(real)).doesNotContain(real.toString());
-                    failed++;
+                    assertThat(left[0]).isNegative();
                 }
+                assertThat(files()).as("After operation %s", failed).containsExactlyInAnyOrderElementsOf(before);
+                assertThat(openResources(real)).doesNotContain(real.toString());
+                failed++;
             }
             assertThat(failed).isGreaterThan(50);
-            segment.release();
-            assertThat(files()).containsExactlyInAnyOrderElementsOf(before);
         }
     }
 
@@ -815,20 +900,33 @@ public class VectorSegmentTest
         SegmentEntry entry = written.entry;
         closed(written);
         StoreDirectory directory = directory(NVQ_DIMENSION);
-        Map<Path, FileState> whole = Map.of(directory.file(Kind.IDS, entry.number), FileState.LOST,
-                                        directory.file(Kind.SHARED_NODES, entry.number), FileState.REBUILDABLE);
-        for (Map.Entry<Path, FileState> file : whole.entrySet())
+        Path shared = directory.file(Kind.SHARED_NODES, entry.number);
+        for (long position = 64; position < Files.size(shared); position += 4)
         {
-            for (long position = 64; position < Files.size(file.getKey()); position += 4)
+            FileDamage.flip(shared, position, 1);
+            assertState(entry, null, FileState.REBUILDABLE, true);
+            FileDamage.flip(shared, position, 1);
+        }
+        List<Path> ids = directory.copies(Kind.IDS, entry.number);
+        byte[] intact = Files.readAllBytes(ids.get(0));
+        for (int position = 0; position < intact.length; position += 12)
+        {
+            // the first copy is repaired from the other at once, and the other way round when both are read whole
+            for (Path copy : ids)
             {
-                FileDamage.flip(file.getKey(), position, 1);
-                assertState(entry, null, file.getValue(), true);
-                FileDamage.flip(file.getKey(), position, 1);
+                FileDamage.flip(copy, position, 1);
+                assertState(entry, null, FileState.READY, true);
+                assertThat(Files.readAllBytes(copy)).isEqualTo(intact);
             }
+            for (Path copy : ids)
+                FileDamage.flip(copy, position, 1);
+            assertState(entry, null, FileState.LOST, true);
+            for (Path copy : ids)
+                FileDamage.flip(copy, position, 1);
         }
         Path graph = directory.file(Kind.GRAPH, entry.number);
         long end = Files.size(graph);
-        for (long position : new long[]{ 64, 70, entry.layout.firstRecord - 1, entry.fullVectorsOffset + entry.fullVectorsLength(NVQ_DIMENSION), end - 9, end - 1 })
+        for (long position : new long[]{ 64, 70, entry.layout.firstRecord - 1, entry.layout.end(), end - 9, end - 1 })
         {
             FileDamage.flip(graph, position, 1);
             assertState(entry, null, FileState.REBUILDABLE, true);
@@ -858,11 +956,11 @@ public class VectorSegmentTest
             try (ReadFile file = directory(NVQ_DIMENSION).open(Kind.GRAPH, entry.number))
             {
                 // so that the layout is what does not match
-                header = VectorSegment.headerChecksum(file, wrong, entry.fullVectorsOffset, entry.fullVectorsLength(NVQ_DIMENSION));
+                header = VectorSegment.headerChecksum(file, wrong);
             }
             SegmentEntry changed = new SegmentEntry(entry.number, entry.vectors, entry.nodes, true, entry.codePlacement, entry.codebook,
-                                                    entry.graph, header, entry.fullVectorsOffset, entry.fullVectorsChecksum, wrong,
-                                                    entry.ids, entry.tokens, entry.keys, entry.number, null, null);
+                                                    entry.graph, header, wrong, entry.ids, entry.number, entry.tokens, entry.keys,
+                                                    entry.number, null, null, OrdinalSet.EMPTY, OrdinalSet.EMPTY);
             VectorSegment segment = open(changed, null);
             assertThat(segment.state()).isEqualTo(FileState.REBUILDABLE);
             assertThat(segment.failure()).hasMessageContaining(wrong.toString());

@@ -51,22 +51,36 @@ public final class SegmentKeys
         return (size + BLOCK - 1L) / BLOCK * Long.BYTES;
     }
 
-    static void write(VectorFileWriter out, VectorSource vectors) throws IOException
+    interface Keys
     {
-        int size = vectors.size();
-        long[] blocks = new long[(int) (tableBytes(size) / Long.BYTES)];
+        Bytes key(int ordinal) throws IOException;
+    }
+
+    static void write(VectorFileWriter out, int size, Keys keys) throws IOException
+    {
+        // by block, its bytes
+        IntPieces blocks = new IntPieces();
+        long start = out.position();
         for (int i = 0; i < size; i++)
         {
-            if (i % BLOCK == 0)
-                blocks[i / BLOCK] = out.position();
-            byte[] key = vectors.key(i).array();
+            if (i > 0 && i % BLOCK == 0)
+            {
+                blocks.add((int) (out.position() - start));
+                start = out.position();
+            }
+            byte[] key = keys.key(i).array();
             if (key.length > MAX_KEY_BYTES)
                 throw new IllegalArgumentException("The key of vector " + i + " has " + key.length + " bytes");
             out.writeShort(key.length);
             out.write(key);
         }
-        for (long block : blocks)
+        long block = VectorFileHeader.BYTES;
+        out.writeLong(block);
+        for (int i = 0; i < blocks.size(); i++)
+        {
+            block += blocks.get(i);
             out.writeLong(block);
+        }
     }
 
     static SegmentKeys open(ReadFile file, int size) throws IOException

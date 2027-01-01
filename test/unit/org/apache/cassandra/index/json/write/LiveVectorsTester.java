@@ -469,7 +469,7 @@ final class LiveVectorsTester implements AutoCloseable
         Map<Integer, VectorTester.Found> live = assertRule(view, index);
         assertThat(live.keySet()).isEqualTo(expected.keySet());
         for (Map.Entry<Integer, float[]> entry : expected.entrySet())
-            assertThat(live.get(entry.getKey()).vector).isEqualTo(vector(entry.getValue()));
+            assertThat(live.get(entry.getKey()).stored).isEqualTo(VectorTester.stored(vector(entry.getValue())));
     }
 
     void assertFound(DirectoryView view, int index) throws IOException
@@ -479,7 +479,7 @@ final class LiveVectorsTester implements AutoCloseable
         for (VectorTester.Found each : live.values())
         {
             List<Long> found = new ArrayList<>();
-            for (VectorTester.Found result : VectorTester.search(vectors, each.vector, Math.max(10, live.size())))
+            for (VectorTester.Found result : VectorTester.search(vectors, VectorTester.decoded(each.stored, DIMENSION), Math.max(10, live.size())))
                 found.add(result.id);
             assertThat(live.keySet()).containsAll(found);
             assertThat(found).contains(each.id);

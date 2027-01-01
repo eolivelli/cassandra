@@ -29,6 +29,7 @@ import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.IntStream;
 import java.util.zip.CRC32C;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
@@ -314,6 +315,71 @@ public class VectorLogTest
         // and it is reported, as it may have been synced
         assertThat(replay.damagedTailRecords).isOne();
         assertThat(replayed(source, 2).damagedTailRecords).isZero();
+    }
+
+    /** A log with full and stored vectors, whose records have different lengths: each byte is changed, and the end cut. */
+    @Test
+    public void testDamageAmongBothKindsOfRecords() throws IOException
+    {
+        int dimension = 24;
+        Source source = source(6, dimension, 1);
+        source.vectors[2].set(0, 3);
+        StoreDirectory directory = StoreTester.directory(root, dimension, VectorData.COSINE);
+        VectorLog log = VectorLog.create(directory, ENTRY);
+        log.setListing(Listing.LISTED);
+        long[] starts = new long[7];
+        for (int i = 0; i < 6; i++)
+        {
+            starts[i] = log.length();
+            if (i % 2 == 0)
+                log.append(source.ids[i], source.tokens[i], source.keys[i], source.stored(i), i != 2);
+            else
+                log.append(source.ids[i], source.tokens[i], source.keys[i], source.vectors[i]);
+        }
+        starts[6] = log.length();
+        log.release();
+        byte[] content = Files.readAllBytes(path);
+        for (int position = VectorFileHeader.BYTES; position < content.length; position++)
+        {
+            byte[] damaged = content.clone();
+            damaged[position] ^= 1;
+            int record = 0;
+            while (position >= starts[record + 1])
+                record++;
+            assertRecords(directory, source, damaged, record);
+            int whole = record;
+            assertThat(assertRecords(directory, source, Arrays.copyOf(content, position), IntStream.range(whole, 6).toArray())
+                       .tailBytes).isEqualTo(position - starts[whole]);
+        }
+        assertRecords(directory, source, content);
+    }
+
+    /** Replays the content, which has every vector of the source but the missing ones. */
+    private VectorLog.Scan assertRecords(StoreDirectory directory, Source source, byte[] content, int... missing) throws IOException
+    {
+        Files.write(path, content);
+        List<Integer> expected = new ArrayList<>();
+        for (int i = 0; i < source.size(); i++)
+        {
+            int ordinal = i;
+            if (Arrays.stream(missing).noneMatch(other -> other == ordinal))
+                expected.add(i);
+        }
+        List<Integer> found = new ArrayList<>();
+        List<Long> positions = new ArrayList<>();
+        VectorLog log = VectorLog.open(directory, ENTRY, Listing.LISTED);
+        VectorLog.Scan scan = log.replay((record, position) -> {
+            int ordinal = source.ordinal(record.id);
+            assertThat(record.stored != null).isEqualTo(ordinal % 2 == 0);
+            StoreTester.assertIs(record, source, ordinal);
+            found.add(ordinal);
+            positions.add(position);
+        });
+        for (int i = 0; i < found.size(); i++)
+            StoreTester.assertIs(log.read(positions.get(i)), source, found.get(i));
+        log.release();
+        assertThat(found).isEqualTo(expected);
+        return scan;
     }
 
     /** The next intact record is far behind: after the longest key, damaged records and the end of a buffer. */

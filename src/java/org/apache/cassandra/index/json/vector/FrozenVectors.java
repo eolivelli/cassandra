@@ -16,12 +16,12 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.function.BooleanSupplier;
 
 import io.github.jbellis.jvector.graph.disk.OrdinalMapper;
-import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
@@ -117,11 +117,22 @@ final class FrozenVectors implements VectorSource, OrdinalMapper
     }
 
     @Override
-    public VectorFloat<?> vector(int ordinal) throws IOException
+    public ByteBuffer stored(int ordinal) throws IOException
     {
         if (isStopped.getAsBoolean())
             throw new OperationStoppedException();
-        return graph.vector(positions[ordinal]);
+        return graph.stored(positions[ordinal]);
+    }
+
+    @Override
+    public boolean areUnitLength()
+    {
+        for (int position : positions)
+        {
+            if (!graph.isUnitLength(position))
+                return false;
+        }
+        return true;
     }
 
     @Override

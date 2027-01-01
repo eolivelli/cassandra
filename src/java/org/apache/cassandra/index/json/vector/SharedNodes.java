@@ -63,24 +63,24 @@ public final class SharedNodes
         out.writeInt(lists);
         out.writeInt(entries);
         for (int i = 0; i < lists; i++)
-            out.writeInt(shared.nodes.getInt(i));
+            out.writeInt(shared.nodes.get(i));
         for (int i = 0; i < lists; i++)
-            out.writeInt(shared.ends.getInt(i));
-        int[] listOf = new int[shared.highest() + 1];
+            out.writeInt(shared.ends.get(i));
+        IntPieces listOf = new IntPieces(shared.highest() + 1);
         int list = 0;
         for (int i = 0; i < entries; i++)
         {
-            if (i == shared.ends.getInt(list))
+            if (i == shared.ends.get(list))
                 list++;
-            int entry = shared.entries.getInt(i);
+            int entry = shared.entries.get(i);
             out.writeInt(entry);
-            listOf[entry & ~SharedNodeLists.RUN] = list;
+            listOf.set(entry & ~SharedNodeLists.RUN, list);
         }
         BitSet withoutNode = shared.withoutNode();
         for (int i = withoutNode.nextSetBit(0); i >= 0; i = withoutNode.nextSetBit(i + 1))
             out.writeInt(i);
         for (int i = withoutNode.nextSetBit(0); i >= 0; i = withoutNode.nextSetBit(i + 1))
-            out.writeInt(listOf[i]);
+            out.writeInt(listOf.get(i));
     }
 
     /** The checksum of the file must have been checked. */

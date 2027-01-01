@@ -56,10 +56,10 @@ public final class VectorView
         {
             for (int i = 0; i < segments.size(); i++)
             {
-                LongColumn ids = segments.get(i).ids();
+                SegmentIds ids = segments.get(i).ids();
                 if (Long.compareUnsigned(id, ids.get(0)) < 0 || Long.compareUnsigned(id, ids.get(ids.size() - 1)) > 0)
                     continue;
-                int ordinal = ids.find(id);
+                int ordinal = segments.get(i).find(id);
                 if (ordinal >= 0)
                     return place(i, ordinal);
             }

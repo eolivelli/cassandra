@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 
 import org.junit.AfterClass;
@@ -431,7 +432,7 @@ public class GraphSearchTest
              FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE))
         {
             channel.write(ByteBuffer.allocate(Integer.BYTES).putInt(0, 7), damaged.layout.start(5));
-            RecordReader reader = new RecordReader(damaged.file, damaged.layout, damaged.graph.getDegree(0), 2);
+            RecordReader reader = reader(damaged, damaged.layout, 2);
             reader.seek(damaged.layout.start(4));
             assertThat(reader.readInt()).isEqualTo(4);
             for (int i = 0; i < 2; i++)
@@ -462,7 +463,7 @@ public class GraphSearchTest
             for (int i = 0; i < used; i++)
             {
                 channel.write(ByteBuffer.wrap(new byte[]{ (byte) ~content.get(i) }), count + i);
-                RecordReader reader = new RecordReader(damaged.file, layout, degree, 1);
+                RecordReader reader = reader(damaged, layout, 1);
                 int number = content.getInt(i / 4 * 4) ^ 0xFF << 8 * (3 - i % 4);
                 boolean isValid = number >= 0 && (i < 4 ? number <= degree : number < layout.size);
                 if (isValid)
@@ -478,8 +479,8 @@ public class GraphSearchTest
                 channel.write(ByteBuffer.wrap(new byte[]{ content.get(i) }), count + i);
             }
             assertThat(refused).isGreaterThan(used / 2);
-            assertThatThrownBy(() -> new RecordReader(damaged.file, layout, degree, 0)).isInstanceOf(IllegalArgumentException.class);
-            RecordReader reader = new RecordReader(damaged.file, layout, degree, 1);
+            assertThatThrownBy(() -> reader(damaged, layout, 0)).isInstanceOf(IllegalArgumentException.class);
+            RecordReader reader = reader(damaged, layout, 1);
             assertThatThrownBy(() -> reader.seek(layout.firstRecord - 1)).isInstanceOf(CorruptVectorFileException.class);
         }
     }
@@ -586,5 +587,10 @@ public class GraphSearchTest
     {
         for (int i = 1; i < result.getNodes().length; i++)
             assertThat(result.getNodes()[i].score).isLessThanOrEqualTo(result.getNodes()[i - 1].score);
+    }
+
+    private static RecordReader reader(GraphFile file, RecordLayout layout, int kept)
+    {
+        return new RecordReader(file.file, layout, new StoredVectors(file.graph.getDimension()).bytes(), file.graph.getDegree(0), kept, OrdinalSet.EMPTY, new AtomicLong());
     }
 }

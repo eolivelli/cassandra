@@ -25,7 +25,10 @@ import java.util.zip.CRC32C;
 import javax.annotation.Nullable;
 
 import io.github.jbellis.jvector.disk.ByteBufferReader;
+import io.github.jbellis.jvector.quantization.MutablePQVectors;
+import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.quantization.ProductQuantization;
+import io.github.jbellis.jvector.vector.types.ByteSequence;
 
 import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
 
@@ -112,6 +115,26 @@ public final class Codebook extends SharedFiles
         if (quantization == null)
             throw new IllegalStateException("The codebook " + entry.number + " of " + directory.path + " is " + state());
         return quantization;
+    }
+
+    /** @return the code of a stored vector. The same bytes always get the same code */
+    ByteSequence<?> encode(ByteBuffer stored) throws IOException
+    {
+        return quantization().encode(directory.vectors.decode(stored));
+    }
+
+    /**
+     * Encodes stored vectors for the construction of a graph, in pieces: one array for the codes of a large segment would
+     * need more room in one place than the heap often has.
+     *
+     * @return the codes by ordinal
+     */
+    public PQVectors encodeAll(VectorSource vectors) throws IOException
+    {
+        MutablePQVectors codes = new MutablePQVectors(quantization());
+        for (int i = 0; i < vectors.size(); i++)
+            codes.encodeAndSet(i, directory.vectors.decode(vectors.stored(i)));
+        return codes;
     }
 
     /** Writes and syncs both copies. After a failure no file is left. */

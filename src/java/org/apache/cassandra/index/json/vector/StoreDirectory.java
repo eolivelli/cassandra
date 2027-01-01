@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,11 +53,15 @@ final class StoreDirectory
     final StoreId id;
     final int dimension;
     final VectorSimilarityFunction similarity;
+    final StoredVectors vectors;
     final MemoryLocker locker;
     /** Closes, unlocks and deletes what searches have used, which can take long. */
     final Executor cleaner;
     /** Reads the files of an opened store into memory, which takes longer. */
     final Executor loader;
+
+    /** What searches and recent graphs of the store have allocated outside the heap. */
+    final AtomicLong nativeBytes = new AtomicLong();
 
     /** How many objects have each file open. */
     private final Map<Path, Integer> users = new HashMap<>();
@@ -73,6 +78,7 @@ final class StoreDirectory
         this.id = id;
         this.dimension = dimension;
         this.similarity = similarity;
+        this.vectors = new StoredVectors(dimension);
         this.locker = locker;
         this.cleaner = cleaner;
         this.loader = loader;

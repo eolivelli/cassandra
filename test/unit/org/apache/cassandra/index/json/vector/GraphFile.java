@@ -24,6 +24,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.function.IntFunction;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 import com.sun.nio.file.ExtendedOpenOption;
@@ -156,7 +157,7 @@ final class GraphFile implements AutoCloseable
 
         DirectReader(int kept)
         {
-            super(file, layout, graph.getDegree(0), kept);
+            super(file, layout, new StoredVectors(graph.getDimension()).bytes(), graph.getDegree(0), kept, OrdinalSet.EMPTY, new AtomicLong());
             // a record can begin at the end of a page
             pages = ByteBuffer.allocateDirect((layout.recordBytes / PAGE_BYTES + 3) * PAGE_BYTES).alignedSlice(PAGE_BYTES);
         }
@@ -197,7 +198,9 @@ final class GraphFile implements AutoCloseable
         Searcher(int beam, LongSupplier clock, GraphSearcher pooled)
         {
             int kept = beam + beam / 4;
-            reader = uncached == null ? new RecordReader(file, layout, graph.getDegree(0), kept) : new DirectReader(kept);
+            reader = uncached == null ? new RecordReader(file, layout, new StoredVectors(graph.getDimension()).bytes(), graph.getDegree(0), kept,
+                                                         OrdinalSet.EMPTY, new AtomicLong())
+                                      : new DirectReader(kept);
             graphView = graph.new View(reader);
             view = new BoundedView(graphView, clock);
             searcher = pooled == null ? new ViewSearcher(view) : pooled;

@@ -17,8 +17,6 @@ package org.apache.cassandra.index.json.vector;
 
 import java.util.BitSet;
 
-import org.agrona.collections.IntArrayList;
-
 /**
  * The lists of the vectors that share a graph node, before they are written. The lists come in ascending order of their
  * nodes. In a list the vectors with the same bytes stand together, in the order of token then key bytes: a run. The
@@ -30,11 +28,11 @@ public final class SharedNodeLists
     /** The bit of an entry that begins a run. */
     static final int RUN = 1 << 31;
 
-    final IntArrayList nodes = new IntArrayList();
+    final IntPieces nodes = new IntPieces();
     /** By list, the end of its entries. */
-    final IntArrayList ends = new IntArrayList();
+    final IntPieces ends = new IntPieces();
     /** The ordinals of the vectors. */
-    final IntArrayList entries = new IntArrayList();
+    final IntPieces entries = new IntPieces();
     private final BitSet listed = new BitSet();
     private boolean isOpen;
 
@@ -44,9 +42,9 @@ public final class SharedNodeLists
     public void startList(int node)
     {
         finish();
-        if (node < 0 || !nodes.isEmpty() && node <= nodes.getInt(nodes.size() - 1))
+        if (node < 0 || !nodes.isEmpty() && node <= nodes.get(nodes.size() - 1))
             throw new IllegalArgumentException("Node " + node + " does not follow the nodes of the other lists");
-        nodes.addInt(node);
+        nodes.add(node);
         isOpen = true;
     }
 
@@ -61,12 +59,12 @@ public final class SharedNodeLists
             throw new IllegalArgumentException("Vector " + ordinal + " cannot be in a list, or is in one already");
         boolean isFirst = entries.size() == lastEnd();
         listed.set(ordinal);
-        entries.addInt(isFirst || startsRun ? ordinal | RUN : ordinal);
+        entries.add(isFirst || startsRun ? ordinal | RUN : ordinal);
     }
 
     private int lastEnd()
     {
-        return ends.isEmpty() ? 0 : ends.getInt(ends.size() - 1);
+        return ends.isEmpty() ? 0 : ends.get(ends.size() - 1);
     }
 
     /** Ends the last list. */
@@ -74,13 +72,13 @@ public final class SharedNodeLists
     {
         if (!isOpen)
             return;
-        int node = nodes.getInt(nodes.size() - 1);
+        int node = nodes.get(nodes.size() - 1);
         boolean hasNode = false;
         for (int i = lastEnd(); i < entries.size(); i++)
-            hasNode |= (entries.getInt(i) & ~RUN) == node;
+            hasNode |= (entries.get(i) & ~RUN) == node;
         if (!hasNode || entries.size() - lastEnd() < 2)
             throw new IllegalStateException("The list of node " + node + " needs the vector of the node and another one");
-        ends.addInt(entries.size());
+        ends.add(entries.size());
         isOpen = false;
     }
 
@@ -100,7 +98,7 @@ public final class SharedNodeLists
     {
         BitSet without = (BitSet) listed.clone();
         for (int i = 0; i < nodes.size(); i++)
-            without.clear(nodes.getInt(i));
+            without.clear(nodes.get(i));
         return without;
     }
 }

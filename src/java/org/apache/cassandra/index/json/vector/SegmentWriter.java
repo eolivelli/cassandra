@@ -30,6 +30,9 @@ import java.util.Set;
 import java.util.function.IntFunction;
 import javax.annotation.Nullable;
 
+import org.agrona.collections.Int2IntHashMap;
+import org.agrona.collections.IntArrayList;
+
 import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
 import io.github.jbellis.jvector.graph.disk.OnDiskSequentialGraphIndexWriter;
@@ -37,14 +40,8 @@ import io.github.jbellis.jvector.graph.disk.OrdinalMapper;
 import io.github.jbellis.jvector.graph.disk.feature.Feature;
 import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
 import io.github.jbellis.jvector.graph.disk.feature.FusedPQ;
-import io.github.jbellis.jvector.graph.disk.feature.InlineVectors;
-import io.github.jbellis.jvector.graph.disk.feature.NVQ;
-import io.github.jbellis.jvector.graph.disk.feature.SeparatedVectors;
-import io.github.jbellis.jvector.quantization.NVQuantization;
-import io.github.jbellis.jvector.vector.VectorUtil;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.ByteSequence;
-import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 
 import org.apache.cassandra.index.json.vector.SegmentEntry.CodePlacement;
@@ -52,18 +49,16 @@ import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
 
 /**
  * Writes the files of one segment. The graph file is the header of the store, then a graph as jvector writes it, with
- * its records aligned to pages when that pays: in each record the NVQ vector, or the full one when that is not larger,
- * and the full vectors apart, by ordinal.
+ * its records aligned to pages when that pays: in each record the {@link StoredVectors stored vector}, as the source
+ * gives it.
  * <p>
- * An ordinal without a node is in a list of shared nodes. It has an empty record, and its full vector is in its place as
- * that of any other.
+ * An ordinal without a node is in a list of shared nodes. Its record has its stored vector at the place where every other
+ * one has it, no node and no neighbours.
  */
 public final class SegmentWriter
 {
     private static final VectorTypeSupport TYPES = VectorizationProvider.getInstance().getVectorTypeSupport();
     private static final int PAGE_BYTES = 4096;
-    /** How far from 1 the length of a vector can be for it to count as 1. */
-    private static final double UNIT_LENGTH_TOLERANCE = 1e-3;
 
     private final StoreDirectory directory;
     private final long number;
@@ -77,7 +72,6 @@ public final class SegmentWriter
     private Codebook codebook;
     private IntFunction<ByteSequence<?>> codes;
 
-    private boolean areUnitLength = true;
     private boolean isUsed;
     private final List<Path> created = new ArrayList<>();
 
@@ -174,7 +168,12 @@ public final class SegmentWriter
                 throw ((UncheckedIOException) e).getCause();
             throw e;
         }
-        return openWritten(directory, entry, codebook, null, this::checkRuns);
+        return openWritten(directory, entry, codebook, null, segment -> {
+            if (segment.verify() != FileState.READY || segment.hasNewDamage() || !segment.areIdsTwice())
+                throw new IOException("Segment " + number + " of " + directory.path + " is not what was written",
+                                      segment.failure());
+            checkRuns(segment);
+        });
     }
 
     private interface Check
@@ -189,9 +188,6 @@ public final class SegmentWriter
         VectorSegment segment = VectorSegment.open(directory, entry, codebook, SharedFiles.Listing.NEW, ownPaths);
         try
         {
-            if (segment.verify() != FileState.READY)
-                throw new IOException("Segment " + entry.number + " of " + directory.path + " is not what was written",
-                                      segment.failure());
             check.check(segment);
             segment.loadInMemory();
             directory.checkUsable();
@@ -205,7 +201,7 @@ public final class SegmentWriter
     }
 
     /**
-     * Encodes the vectors of a segment with a codebook, into a new file. Everything else stays that of the segment.
+     * Encodes the stored vectors of a segment with a codebook, into a new file. Everything else stays that of the segment.
      *
      * @param codesNumber that of the new file
      * @return the segment with the new codes, which replaces the other one in a change
@@ -217,18 +213,131 @@ public final class SegmentWriter
         damaged.remove(VectorSegment.Part.CODES);
         if (segment.entry.codePlacement == CodePlacement.RECORDS || !damaged.isEmpty())
             throw new IllegalArgumentException("Segment " + segment.number() + " of " + directory.path
-                                               + " cannot get new codes: they are in the records, or its graph is damaged");
-        VectorSource vectors = segment.newSource();
-        Path path = directory.file(Kind.CODES, codesNumber);
-        List<Path> created = new ArrayList<>();
-        FileSum codes;
-        try (VectorFileWriter out = new VectorFileWriter(path, Kind.CODES, directory.id, codesNumber))
+                                               + " cannot get new codes: they are in the records, or its " + damaged
+                                               + " are damaged");
+        // the new entry vouches for them again
+        segment.checkNames();
+        if (segment.entry.sharedNodes != null)
+            segment.check(Kind.SHARED_NODES, segment.entry.sharedNodes);
+        StoredVectorReader vectors = segment.newVectorReader();
+        ByteSequence<?> noCode = TYPES.createByteSequence(codebook.codeBytes());
+        return withNewFiles(directory, files -> {
+            FileSum codes = files.write(Kind.CODES, codesNumber, out -> {
+                for (int i = 0; i < segment.size(); i++)
+                    TYPES.writeByteSequence(out, segment.entry.damaged.contains(i) ? noCode
+                                                                                   : codebook.encode(vectors.read(i)));
+            });
+            return segment.entry.withCodes(codebook.number(), codesNumber, codes);
+        }, codebook, segment);
+    }
+
+    /**
+     * Writes the tokens and the keys of a segment again, as the documents say. The vectors that no document names get
+     * none.
+     *
+     * @param namesNumber that of the new files
+     * @return the segment with the new files, which replaces the other one in a change
+     */
+    static VectorSegment withNames(StoreDirectory directory, VectorSegment segment, VectorNames names, long namesNumber)
+    throws IOException
+    {
+        SegmentIds ids = segment.ids();
+        Int2IntHashMap inRuns = new Int2IntHashMap(-1);
+        if (segment.entry.sharedNodes != null && !segment.damagedParts().contains(VectorSegment.Part.SHARED_NODES))
+            namesInRuns(segment.sharedNodes(), ids, names, inRuns);
+        IntArrayList unnamed = new IntArrayList();
+        return withNewFiles(directory, files -> {
+            FileSum tokens = files.write(Kind.TOKENS, namesNumber, out -> {
+                for (int i = 0; i < ids.size(); i++)
+                {
+                    VectorNames.Name name = names.find(ids.get(i));
+                    if (name == null)
+                        unnamed.addInt(i);
+                    out.writeLong(nameOf(i, name, ids, names, inRuns).token);
+                }
+            });
+            FileSum keys = files.write(Kind.KEYS, namesNumber, out -> SegmentKeys.write(out, ids.size(), i ->
+                nameOf(i, names.find(ids.get(i)), ids, names, inRuns).key));
+            return segment.entry.withNames(namesNumber, tokens, keys, OrdinalSet.of(unnamed.toIntArray()));
+        }, segment.codebook(), segment);
+    }
+
+    private static VectorNames.Name nameOf(int ordinal, @Nullable VectorNames.Name name, SegmentIds ids, VectorNames names,
+                                           Int2IntHashMap inRuns) throws IOException
+    {
+        if (name != null)
+            return name;
+        int other = inRuns.get(ordinal);
+        return other < 0 ? VectorNames.NONE : names.find(ids.get(other));
+    }
+
+    /**
+     * A run is searched by token and key, so a vector without a name gets that of one beside it.
+     *
+     * @param inRuns gets, by vector without a name, the other one
+     */
+    private static void namesInRuns(SharedNodes shared, SegmentIds ids, VectorNames names, Int2IntHashMap inRuns)
+    throws IOException
+    {
+        for (int list = 0; list < shared.lists(); list++)
         {
-            created.add(path);
-            for (int i = 0; i < vectors.size(); i++)
-                TYPES.writeByteSequence(out, codebook.quantization().encode(vectors.vector(i)));
-            vectors.finish();
-            codes = out.finish();
+            int named = -1;
+            for (int entry = shared.end(list) - 1; entry >= shared.start(list); entry--)
+            {
+                int ordinal = shared.ordinal(entry);
+                if (names.find(ids.get(ordinal)) != null)
+                    named = ordinal;
+                else if (named >= 0)
+                    inRuns.put(ordinal, named);
+                if (shared.startsRun(entry))
+                    named = -1;
+            }
+            // those after the last one with a name
+            for (int entry = shared.start(list); entry < shared.end(list); entry++)
+            {
+                int ordinal = shared.ordinal(entry);
+                if (shared.startsRun(entry))
+                    named = -1;
+                if (names.find(ids.get(ordinal)) != null)
+                    named = ordinal;
+                else if (named >= 0 && !inRuns.containsKey(ordinal))
+                    inRuns.put(ordinal, named);
+            }
+        }
+    }
+
+    /** @return the segment without the vectors that were found damaged since its entry was made */
+    static VectorSegment withoutDamaged(StoreDirectory directory, VectorSegment segment) throws IOException
+    {
+        return openWritten(directory, segment.entry.withDamaged(segment.newlyDamaged()), segment.codebook(), List.of(),
+                           written -> written.inheritDamage(segment, null));
+    }
+
+    private interface NewFiles
+    {
+        /** @return the entry with the files */
+        SegmentEntry write(FileWriter files) throws IOException;
+    }
+
+    private interface FileWriter
+    {
+        FileSum write(Kind kind, long number, Content content) throws IOException;
+    }
+
+    /** Writes some files of a segment again. They are read back, and not the others. After a failure none is left. */
+    private static VectorSegment withNewFiles(StoreDirectory directory, NewFiles content, @Nullable Codebook codebook,
+                                              VectorSegment segment) throws IOException
+    {
+        Map<Kind, FileSum> sums = new EnumMap<>(Kind.class);
+        List<Path> created = new ArrayList<>();
+        SegmentEntry entry;
+        try
+        {
+            entry = content.write((kind, number, bytes) -> {
+                FileSum sum = write(directory, kind, number, bytes, created);
+                sums.put(kind, sum);
+                return sum;
+            });
             VectorFiles.syncDirectory(directory.path);
         }
         catch (IOException | RuntimeException | Error e)
@@ -236,8 +345,13 @@ public final class SegmentWriter
             directory.deleteNew(created);
             throw e;
         }
-        return openWritten(directory, segment.entry.withCodes(codebook.number(), codesNumber, codes), codebook,
-                           List.of(path), written -> {});
+        return openWritten(directory, entry, codebook, created, written -> {
+            for (Map.Entry<Kind, FileSum> file : sums.entrySet())
+                written.check(file.getKey(), file.getValue());
+            written.inheritDamage(segment, sums.containsKey(Kind.CODES) ? VectorSegment.Part.CODES : VectorSegment.Part.NAMES);
+            if (entry.sharedNodes != null && !written.damagedParts().contains(VectorSegment.Part.SHARED_NODES))
+                checkOrderOfRuns(written);
+        });
     }
 
     /**
@@ -248,23 +362,38 @@ public final class SegmentWriter
         SharedNodes shared = segment.sharedNodes();
         if (shared == null)
             return;
-        FullVectors written = segment.fullVectors();
+        StoredVectorReader written = segment.newVectorReader();
+        ByteBuffer first = ByteBuffer.allocate(directory.vectors.bytes());
         for (int list = 0; list < shared.lists(); list++)
         {
-            ByteBuffer first = null;
             for (int entry = shared.start(list); entry < shared.end(list); entry++)
             {
                 int ordinal = shared.ordinal(entry);
-                written.read(ordinal);
+                ByteBuffer stored = written.read(ordinal);
                 if (shared.startsRun(entry))
                 {
-                    first = ByteBuffer.allocate(written.bytes().remaining()).put(written.bytes());
-                    first.flip();
+                    first.clear();
+                    first.put(stored).flip();
                     continue;
                 }
-                int previous = shared.ordinal(entry - 1);
-                if (!first.equals(written.bytes()))
+                if (!first.equals(stored))
                     throw new IllegalArgumentException("Vector " + ordinal + " is in a run and has other bytes");
+            }
+        }
+        checkOrderOfRuns(segment);
+    }
+
+    private static void checkOrderOfRuns(VectorSegment segment) throws IOException
+    {
+        SharedNodes shared = segment.sharedNodes();
+        for (int list = 0; list < shared.lists(); list++)
+        {
+            for (int entry = shared.start(list); entry < shared.end(list); entry++)
+            {
+                if (shared.startsRun(entry))
+                    continue;
+                int ordinal = shared.ordinal(entry);
+                int previous = shared.ordinal(entry - 1);
                 int order = Long.compare(segment.tokens().get(previous), segment.tokens().get(ordinal));
                 if (order == 0)
                     order = Arrays.compareUnsigned(segment.keys().get(previous).array(), segment.keys().get(ordinal).array());
@@ -316,6 +445,12 @@ public final class SegmentWriter
 
     private FileSum write(Kind kind, Content content) throws IOException
     {
+        return write(directory, kind, number, content, created);
+    }
+
+    private static FileSum write(StoreDirectory directory, Kind kind, long number, Content content, List<Path> created)
+    throws IOException
+    {
         directory.checkUsable();
         Path path = directory.file(kind, number);
         try (VectorFileWriter out = new VectorFileWriter(path, kind, directory.id, number))
@@ -328,30 +463,55 @@ public final class SegmentWriter
 
     private SegmentEntry writeFiles() throws IOException
     {
-        FileSum ids = write(Kind.IDS, out -> {
-            for (int i = 0; i < size; i++)
-                out.writeLong(vectors.id(i));
-        });
         FileSum tokens = write(Kind.TOKENS, out -> {
             for (int i = 0; i < size; i++)
                 out.writeLong(vectors.token(i));
         });
-        FileSum keys = write(Kind.KEYS, out -> SegmentKeys.write(out, vectors));
+        FileSum keys = write(Kind.KEYS, out -> SegmentKeys.write(out, size, vectors::key));
         FileSum codeFile = placement == CodePlacement.FILE ? write(Kind.CODES, this::writeCodes) : null;
         FileSum sharedFile = sharedNodes.isEmpty() ? null
                                                    : write(Kind.SHARED_NODES, out -> SharedNodes.write(out, sharedNodes));
 
-        FullVectorsFeature full = new FullVectorsFeature();
-        FileSum graphFile = write(Kind.GRAPH, out -> writeGraph(out, full));
+        // the checksums of the stored vectors go to the file of the ids while the records are written
+        FileSum[] sums = new FileSum[2];
+        directory.checkUsable();
+        List<Path> copies = directory.copies(Kind.IDS, number);
+        try (VectorFileWriter first = newIds(copies.get(0));
+             VectorFileWriter second = newIds(copies.get(1)))
+        {
+            sums[0] = writeGraph(checksum -> {
+                first.writeInt(checksum);
+                second.writeInt(checksum);
+            });
+            sums[1] = first.finish();
+            second.finish();
+        }
         try (ReadFile file = directory.open(Kind.GRAPH, number);
              OnDiskGraphIndex written = VectorSegment.loadGraph(file, directory.similarity))
         {
             RecordLayout layout = RecordLayout.of(written);
-            int header = VectorSegment.headerChecksum(file, layout, full.getOffset(), full.length());
-            return new SegmentEntry(number, size, graph.size(0), areUnitLength, placement,
-                                    codebook == null ? SegmentEntry.NO_CODEBOOK : codebook.number(), graphFile, header,
-                                    full.getOffset(), full.checksum, layout, ids, tokens, keys, number, codeFile,
-                                    sharedFile);
+            return new SegmentEntry(number, size, graph.size(0), vectors.areUnitLength(), placement,
+                                    codebook == null ? SegmentEntry.NO_CODEBOOK : codebook.number(), sums[0],
+                                    VectorSegment.headerChecksum(file, layout), layout, sums[1], number, tokens, keys,
+                                    number, codeFile, sharedFile, OrdinalSet.EMPTY, OrdinalSet.EMPTY);
+        }
+    }
+
+    /** @return the file with its first part */
+    private VectorFileWriter newIds(Path path) throws IOException
+    {
+        VectorFileWriter out = new VectorFileWriter(path, Kind.IDS, directory.id, number);
+        try
+        {
+            created.add(path);
+            for (int i = 0; i < size; i++)
+                out.writeLong(vectors.id(i));
+            return out;
+        }
+        catch (IOException | RuntimeException | Error e)
+        {
+            SharedFiles.close(out);
+            throw e;
         }
     }
 
@@ -367,31 +527,33 @@ public final class SegmentWriter
         }
     }
 
-    private void writeGraph(VectorFileWriter out, FullVectorsFeature full) throws IOException
+    private interface Checksums
     {
-        full.out = out;
-        int dimension = directory.dimension;
+        /** Called for each stored vector, in the order of the ordinals. */
+        void accept(int checksum) throws IOException;
+    }
+
+    private FileSum writeGraph(Checksums checksums) throws IOException
+    {
+        Path path = directory.file(Kind.GRAPH, number);
+        try (RecordWriter out = new RecordWriter(path, checksums))
+        {
+            created.add(path);
+            writeGraph(out);
+            return out.finish();
+        }
+    }
+
+    private void writeGraph(RecordWriter out) throws IOException
+    {
         OnDiskSequentialGraphIndexWriter.Builder builder = new OnDiskSequentialGraphIndexWriter.Builder(graph, out);
-        builder.withMapper(new Ordinals(full));
+        builder.withMapper(new Ordinals(out));
         builder.withSimilarity(directory.similarity);
         builder.withPageAlignment(PAGE_BYTES);
         Map<FeatureId, IntFunction<Feature.State>> states = new EnumMap<>(FeatureId.class);
-
-        // the mean of the vectors would need a pass over them, and NVQ keeps the bounds of each vector anyway
-        NVQuantization nvq = NVQuantization.create(TYPES.createFloatVector(dimension), 1);
-        if (nvq.compressedVectorSize() < dimension * Float.BYTES)
-        {
-            builder.with(new NVQ(nvq));
-            states.put(FeatureId.NVQ_VECTORS, node -> new NVQ.State(nvq.encode(vector(nodes.oldToNew(node)))));
-        }
-        else
-        {
-            builder.with(new InlineVectors(dimension));
-            states.put(FeatureId.INLINE_VECTORS, node -> new InlineVectors.State(vector(nodes.oldToNew(node))));
-        }
-        builder.with(full);
-        states.put(FeatureId.SEPARATED_VECTORS, ordinal -> new InlineVectors.State(fullVector(ordinal)));
-
+        Feature stored = directory.vectors.newFeature();
+        builder.with(stored);
+        states.put(stored.id(), node -> (StoredVectors.Record) () -> out.writeStored(nodes.oldToNew(node)));
         try (ImmutableGraphIndex.View view = graph.getView())
         {
             if (placement == CodePlacement.RECORDS)
@@ -405,74 +567,66 @@ public final class SegmentWriter
                 writer.write(states);
             }
         }
-        full.checksum = out.sectionChecksum();
-    }
-
-    private VectorFloat<?> vector(int ordinal)
-    {
-        try
-        {
-            return vectors.vector(ordinal);
-        }
-        catch (IOException e)
-        {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private VectorFloat<?> fullVector(int ordinal)
-    {
-        VectorFloat<?> vector = vector(ordinal);
-        areUnitLength &= Math.abs(Math.sqrt(VectorUtil.dotProduct(vector, vector)) - 1) <= UNIT_LENGTH_TOLERANCE;
-        return vector;
     }
 
     /**
-     * jvector sets the offset of the feature right before it writes the vectors, all of them one after the other.
+     * The file of the graph, with the stored vectors apart from its checksum. jvector writes zeros where an ordinal without
+     * a node has its stored vector: these are replaced.
      */
-    private final class FullVectorsFeature extends SeparatedVectors
+    private final class RecordWriter extends VectorFileWriter
     {
-        private VectorFileWriter out;
-        private boolean isBeingWritten;
-        private int checksum;
+        private final Checksums checksums;
+        /** The ordinal whose stored vector comes next. */
+        private int next;
+        /** Where that of {@link #next} begins when it has no node, -1 when it has one. */
+        private long zerosStart = -1;
 
-        private FullVectorsFeature()
+        private RecordWriter(Path path, Checksums checksums) throws IOException
         {
-            super(directory.dimension, 0);
+            super(path, Kind.GRAPH, directory.id, number);
+            this.checksums = checksums;
         }
 
-        private long length()
+        private ByteBuffer writeStored(int ordinal) throws IOException
         {
-            return size * (long) directory.dimension * Float.BYTES;
+            if (ordinal != next)
+                throw new IllegalStateException("The record of vector " + ordinal + " is written in the place of that of "
+                                                + next);
+            next++;
+            zerosStart = -1;
+            ByteBuffer stored = vectors.stored(ordinal);
+            if (stored.remaining() != directory.vectors.bytes())
+                throw new IllegalArgumentException("The stored vector " + ordinal + " has " + stored.remaining() + " bytes, not "
+                                                   + directory.vectors.bytes());
+            writeApart(stored);
+            checksums.accept(StoredVectors.checksum(stored));
+            return stored;
+        }
+
+        /** Called at the start of the record of an ordinal without a node. */
+        private void startWithoutNode()
+        {
+            zerosStart = position() + Integer.BYTES;
         }
 
         @Override
-        public void setOffset(long offset)
+        public void write(byte[] bytes) throws IOException
         {
-            super.setOffset(offset);
-            isBeingWritten = true;
-            try
-            {
-                out.startSection(length());
-            }
-            catch (IOException e)
-            {
-                throw new UncheckedIOException(e);
-            }
+            if (position() == zerosStart)
+                writeStored(next);
+            else
+                super.write(bytes);
         }
     }
 
-    /**
-     * For the records an ordinal without a node is omitted. For the full vectors no ordinal is, and they are asked for
-     * by ordinal and not by node: jvector would write zeros for those without one.
-     */
+    /** That of the caller. jvector asks for the node of an ordinal right before it writes the record. */
     private final class Ordinals implements OrdinalMapper
     {
-        private final FullVectorsFeature full;
+        private final RecordWriter out;
 
-        private Ordinals(FullVectorsFeature full)
+        private Ordinals(RecordWriter out)
         {
-            this.full = full;
+            this.out = out;
         }
 
         @Override
@@ -490,7 +644,10 @@ public final class SegmentWriter
         @Override
         public int newToOld(int ordinal)
         {
-            return full.isBeingWritten ? ordinal : nodes.newToOld(ordinal);
+            int node = nodes.newToOld(ordinal);
+            if (node == OMITTED)
+                out.startWithoutNode();
+            return node;
         }
     }
 }

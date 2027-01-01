@@ -41,6 +41,8 @@ import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.vector.StoreTester.Source;
 import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.utils.INativeLibrary.MlockResult;
 
 import static org.apache.cassandra.index.json.vector.StoreTester.openResources;
@@ -130,7 +132,7 @@ public class VectorFilesTest
     }
 
     @Test
-    public void testWriterComputesBothChecksums() throws IOException
+    public void testBytesApartAreNotInTheChecksum() throws IOException
     {
         // the parts are longer than the buffer of the writer, and begin and end inside of it
         int before = 1000;
@@ -139,36 +141,39 @@ public class VectorFilesTest
         float[] floats = new float[section / Float.BYTES];
         for (int i = 0; i < floats.length; i++)
             floats[i] = i * 0.37f;
+        ByteBuffer apart = ByteBuffer.allocate(section);
+        apart.asFloatBuffer().put(floats);
         FileSum sum;
-        int sectionSum;
         try (VectorFileWriter out = new VectorFileWriter(path, Kind.GRAPH, STORE, 5))
         {
             assertThat(out.position()).isEqualTo(VectorFileHeader.BYTES);
             out.write(new byte[before]);
-            out.startSection(section);
-            out.writeInt(Float.floatToIntBits(floats[0]));
-            assertThatThrownBy(out::sectionChecksum).isInstanceOf(IllegalStateException.class);
-            out.writeFloats(floats, 1, floats.length - 1);
+            out.writeApart(apart);
+            assertThat(apart.position()).isEqualTo(0);
             assertThat(out.position()).isEqualTo(VectorFileHeader.BYTES + before + section);
             byte[] rest = new byte[after];
             rest[0] = 1;
             out.write(rest);
-            sectionSum = out.sectionChecksum();
+            // a short one, within the buffer
+            out.writeApart(ByteBuffer.wrap(new byte[]{ 1, 2, 3 }));
             sum = out.finish();
         }
         byte[] content = Files.readAllBytes(path);
-        assertThat(sum.length).isEqualTo(content.length).isEqualTo(VectorFileHeader.BYTES + before + section + after);
-        assertThat(sum.checksum).isEqualTo(checksum(content, 0, content.length));
-        assertThat(sectionSum).isEqualTo(checksum(content, VectorFileHeader.BYTES + before, section));
+        assertThat(sum.length).isEqualTo(content.length).isEqualTo(VectorFileHeader.BYTES + before + section + after + 3);
+        CRC32C whole = new CRC32C();
+        whole.update(content, 0, VectorFileHeader.BYTES + before);
+        whole.update(content, VectorFileHeader.BYTES + before + section, after);
+        assertThat(sum.checksum).isEqualTo((int) whole.getValue());
         ByteBuffer read = ByteBuffer.wrap(content).position(VectorFileHeader.BYTES + before);
         for (float value : floats)
             assertThat(read.getFloat()).isEqualTo(value);
         try (FileChannel file = open(); ReadFile input = read())
         {
-            VectorFiles.checkSum(input, sum);
-            assertThatThrownBy(() -> VectorFiles.checkSum(input, new FileSum(sum.length, sum.checksum + 1)))
+            FileSum all = new FileSum(content.length, checksum(content, 0, content.length));
+            VectorFiles.checkSum(input, all);
+            assertThatThrownBy(() -> VectorFiles.checkSum(input, new FileSum(all.length, all.checksum + 1)))
             .isInstanceOf(CorruptVectorFileException.class).hasMessageContaining("does not match its checksum");
-            assertThatThrownBy(() -> VectorFiles.checkSum(input, new FileSum(sum.length + 1, sum.checksum)))
+            assertThatThrownBy(() -> VectorFiles.checkSum(input, new FileSum(all.length + 1, all.checksum)))
             .isInstanceOf(CorruptVectorFileException.class).hasMessageContaining(" bytes, not ");
         }
         assertThatThrownBy(() -> new VectorFileWriter(path, Kind.GRAPH, STORE, 5)).isInstanceOf(IOException.class);
@@ -357,20 +362,26 @@ public class VectorFilesTest
     @Test
     public void testFileLongerThanOneMappingCanBe() throws IOException
     {
-        int numbers = 280_000_000;
+        int size = 280_000_000;
         try (FileChannel file = create(); ReadFile input = read())
         {
-            long length = LongColumn.fileBytes(numbers);
+            long length = SegmentIds.fileBytes(size);
             assertThat(length).isGreaterThan(Integer.MAX_VALUE);
-            long[] ordinals = { 0, (1L << 30) / 8 - 9, (1L << 30) / 8 - 8, (1L << 30) / 8, (1L << 31) / 8 - 8, numbers - 1 };
+            long[] ordinals = { 0, (1L << 30) / 8 - 9, (1L << 30) / 8 - 8, (1L << 30) / 8, (1L << 31) / 8 - 8, size - 1 };
             for (long ordinal : ordinals)
+            {
                 file.write(ByteBuffer.allocate(8).putLong(0, ordinal + 100), VectorFileHeader.BYTES + 8 * ordinal);
+                file.write(ByteBuffer.allocate(4).putInt(0, (int) ordinal - 7), VectorFileHeader.BYTES + 8L * size + 4 * ordinal);
+            }
             assertThat(file.size()).isEqualTo(length);
-            LongColumn column = LongColumn.open(input, numbers);
+            SegmentIds ids = SegmentIds.open(input, size);
             for (long ordinal : ordinals)
-                assertThat(column.get((int) ordinal)).isEqualTo(ordinal + 100);
-            assertThat(column.find(numbers + 99L)).isEqualTo(numbers - 1);
-            column.file().close();
+            {
+                assertThat(ids.get((int) ordinal)).isEqualTo(ordinal + 100);
+                assertThat(ids.checksum((int) ordinal)).isEqualTo((int) ordinal - 7);
+            }
+            assertThat(ids.find(size + 99L)).isEqualTo(size - 1);
+            ids.file().close();
         }
     }
 
@@ -380,19 +391,78 @@ public class VectorFilesTest
         long[] ids = { 0, 1, Long.MAX_VALUE, Long.MIN_VALUE, -2 };
         try (FileChannel file = create(); ReadFile input = read())
         {
-            ByteBuffer content = ByteBuffer.allocate((int) LongColumn.fileBytes(ids.length)).position(VectorFileHeader.BYTES);
+            ByteBuffer content = ByteBuffer.allocate((int) SegmentIds.fileBytes(ids.length)).position(VectorFileHeader.BYTES);
             for (long id : ids)
                 content.putLong(id);
-            file.write(content.flip());
-            LongColumn column = LongColumn.open(input, ids.length);
             for (int i = 0; i < ids.length; i++)
-                assertThat(column.find(ids[i])).isEqualTo(i);
-            assertThat(column.find(2)).isEqualTo(-3);
-            assertThat(column.find(-1)).isEqualTo(-6);
-            assertThatThrownBy(() -> column.get(-1)).isInstanceOf(IndexOutOfBoundsException.class);
-            assertThatThrownBy(() -> column.get(ids.length)).isInstanceOf(IndexOutOfBoundsException.class);
-            column.file().close();
-            assertThatThrownBy(() -> LongColumn.open(input, 4)).isInstanceOf(CorruptVectorFileException.class);
+                content.putInt(-i);
+            file.write(content.flip());
+            SegmentIds read = SegmentIds.open(input, ids.length);
+            for (int i = 0; i < ids.length; i++)
+            {
+                assertThat(read.find(ids[i])).isEqualTo(i);
+                assertThat(read.checksum(i)).isEqualTo(-i);
+            }
+            assertThat(read.find(2)).isEqualTo(-3);
+            assertThat(read.find(-1)).isEqualTo(-6);
+            for (int outside : new int[]{ -1, ids.length })
+            {
+                assertThatThrownBy(() -> read.get(outside)).isInstanceOf(IndexOutOfBoundsException.class);
+                assertThatThrownBy(() -> read.checksum(outside)).isInstanceOf(IndexOutOfBoundsException.class);
+            }
+            read.file().close();
+            assertThatThrownBy(() -> SegmentIds.open(input, 4)).isInstanceOf(CorruptVectorFileException.class);
+        }
+    }
+
+    @Test
+    public void testSmallCollections() throws IOException
+    {
+        // the numbers of several pieces, and those of an empty list
+        IntPieces grown = new IntPieces();
+        assertThat(grown.isEmpty()).isTrue();
+        assertThatThrownBy(() -> grown.get(0)).isInstanceOf(IndexOutOfBoundsException.class);
+        int count = (1 << 18) * 2 + 5;
+        IntPieces fixed = new IntPieces(count);
+        for (int i = 0; i < count; i++)
+        {
+            grown.add(i * 3);
+            fixed.set(count - 1 - i, i);
+        }
+        assertThat(grown.size()).isEqualTo(fixed.size()).isEqualTo(count);
+        for (int i = 0; i < count; i++)
+        {
+            if (grown.get(i) != i * 3 || fixed.get(i) != count - 1 - i)
+                throw new AssertionError("Wrong number at " + i);
+        }
+        assertThatThrownBy(() -> fixed.set(count, 1)).isInstanceOf(IndexOutOfBoundsException.class);
+        assertThat(new IntPieces(0).size()).isZero();
+
+        OrdinalSet set = OrdinalSet.of(9, 3, 0, 9, 200);
+        assertThat(set.size()).isEqualTo(4);
+        assertThat(set.contains(3)).isTrue();
+        assertThat(set.contains(4)).isFalse();
+        assertThat(set.with(OrdinalSet.of(4, 3))).isEqualTo(OrdinalSet.of(0, 3, 4, 9, 200));
+        assertThat(set.with(OrdinalSet.EMPTY)).isEqualTo(set);
+        assertThat(set.containsAll(OrdinalSet.of(200, 0))).isTrue();
+        assertThat(set.containsAll(OrdinalSet.of(200, 1))).isFalse();
+        for (OrdinalSet written : List.of(set, OrdinalSet.EMPTY, OrdinalSet.of(0)))
+        {
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                written.write(out);
+                assertThat(OrdinalSet.read(new DataInputBuffer(out.toByteArray()), 201)).isEqualTo(written);
+            }
+        }
+        // one that the segment does not have, and one twice
+        for (int[] numbers : new int[][]{ { 1, 201 }, { 2, 5, 0 }, { 2, 5, Integer.MAX_VALUE } })
+        {
+            try (DataOutputBuffer out = new DataOutputBuffer())
+            {
+                for (int number : numbers)
+                    out.writeUnsignedVInt32(number);
+                assertThatThrownBy(() -> OrdinalSet.read(new DataInputBuffer(out.toByteArray()), 201)).isInstanceOf(CorruptVectorFileException.class);
+            }
         }
     }
 
@@ -406,7 +476,7 @@ public class VectorFilesTest
             Files.deleteIfExists(path);
             try (VectorFileWriter out = new VectorFileWriter(path, Kind.KEYS, STORE, 5))
             {
-                SegmentKeys.write(out, source);
+                SegmentKeys.write(out, count, source::key);
                 out.finish();
             }
             byte[] content = Files.readAllBytes(path);

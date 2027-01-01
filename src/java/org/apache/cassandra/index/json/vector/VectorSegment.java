@@ -16,22 +16,25 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
+import java.util.function.IntConsumer;
 import java.util.function.IntPredicate;
 import java.util.zip.CRC32C;
 import javax.annotation.Nullable;
 
+import org.agrona.collections.IntArrayList;
+
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
 import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
-import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
@@ -41,26 +44,49 @@ import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
 /**
  * An immutable part of a store: its vectors by ordinal, which is the rank of their id, and a graph to search them. The
  * files of the graph, the ids, the tokens and the keys always exist; that of the codes only when the records do not
- * have them, and that of the shared nodes only when a node is shared.
+ * have them, and that of the shared nodes only when a node is shared. The graph file has the stored vector of each
+ * ordinal, and there is no other copy of the vectors in a store.
+ * <p>
+ * A vector can be absent although the segment has its ordinal: its stored bytes are damaged, or no document named it
+ * when the keys were written again. Its id is not found, and no walk goes on from a damaged one. The segment stays
+ * in use without these.
  * <p>
  * The accessors are for whoever holds a reference. Those that return a reader, or a source, give one thread its own.
  * They throw an {@link IllegalStateException} for what is damaged or was not read.
  */
 public final class VectorSegment extends SharedFiles
 {
-    /** What can be made again from the vectors. */
+    /** What can be made again. */
     public enum Part
     {
-        GRAPH, CODES, SHARED_NODES
+        /** The neighbours, or where a walk begins: another segment is made from the stored vectors. */
+        GRAPH,
+        /** Made again by {@link VectorStoreFiles#newCodes}, and the graph stays. */
+        CODES,
+        /** Another segment is made from the stored vectors. */
+        SHARED_NODES,
+        /** The tokens or the keys: made again by {@link VectorStoreFiles#newNames}. */
+        NAMES
     }
+
+    /** With more damaged vectors than this the graph has to be built again, without them. */
+    static final int MAX_DAMAGED_VECTORS = 10_000;
 
     final SegmentEntry entry;
     /** What was written for this object, and not taken from an earlier one of the same segment. */
     private final List<Path> ownPaths;
     private volatile Set<Part> damagedParts = Collections.emptySet();
+    /** Those that the entry does not have. Written under this. */
+    private volatile OrdinalSet newlyDamaged = OrdinalSet.EMPTY;
 
-    private LongColumn ids;
-    private LongColumn tokens;
+    private volatile SegmentIds ids;
+    /** The copy that {@link #ids} maps. */
+    private volatile Path idsPath;
+    /** Mappings of a damaged copy of the ids, which somebody can still read. Guarded by this. */
+    private final List<SegmentIds> replacedIds = new ArrayList<>();
+    @Nullable
+    private SegmentTokens tokens;
+    @Nullable
     private SegmentKeys keys;
     private ReadFile graphFile;
     private OnDiskGraphIndex graph;
@@ -84,7 +110,7 @@ public final class VectorSegment extends SharedFiles
     /**
      * Opens the files. Their lengths, their headers and what the manifest has of the graph are checked, and the
      * checksums of what is small or read at once: the ids, the shared nodes and the header of the graph. The others are
-     * by {@link #verify}, and those of the vectors also when another segment is made from them.
+     * by {@link #verify}, and those of the vectors also when they are copied. A damaged copy of the ids is written again.
      *
      * @param codebook that of the entry, in any state, {@code null} when it has none
      * @param ownPaths the files that are deleted when no manifest gets the segment, {@code null} for all
@@ -119,12 +145,17 @@ public final class VectorSegment extends SharedFiles
     /** @throws IOException when the segment is lost or cannot be read */
     private void open() throws IOException
     {
-        openVectors();
+        openIds(false);
+        // a header that is damaged does not matter for the vectors: they are read at the places that the manifest gives
+        graphFile = new ReadFile(path(Kind.GRAPH));
+        unlessDamaged(Part.NAMES, this::openNames);
         unlessDamaged(Part.GRAPH, this::openGraph);
         if (entry.sharedNodes != null)
             unlessDamaged(Part.SHARED_NODES, this::openSharedNodes);
-        if (damagedParts.isEmpty())
+        if (!damagedParts.contains(Part.GRAPH) && !damagedParts.contains(Part.SHARED_NODES))
             unlessDamaged(Part.GRAPH, this::checkRecords);
+        if (graph != null)
+            checkUseful(entry.damaged.size(), entry.damaged);
         if (entry.codes != null)
             unlessDamaged(Part.CODES, this::openCodes);
     }
@@ -150,26 +181,55 @@ public final class VectorSegment extends SharedFiles
             fail(FileState.REBUILDABLE, e);
     }
 
-    private void openVectors() throws IOException
+    /**
+     * Opens an intact copy, unless the one that is open is intact.
+     *
+     * @param isEachRead as that of {@link TwoCopies#intact}
+     */
+    private void openIds(boolean isEachRead) throws IOException
     {
-        try (ReadFile file = directory.open(Kind.IDS, entry.number))
+        List<Path> intact = TwoCopies.intact(directory, Kind.IDS, entry.number, entry.ids, isEachRead);
+        if (ids != null && intact.contains(idsPath))
+            return;
+        SegmentIds opened;
+        try (ReadFile file = new ReadFile(intact.get(0)))
         {
-            VectorFiles.checkSum(file, entry.ids);
-            ids = LongColumn.open(file, entry.vectors);
+            opened = SegmentIds.open(file, entry.vectors);
         }
-        try (ReadFile file = directory.open(Kind.TOKENS, entry.number))
+        synchronized (this)
+        {
+            if (ids != null)
+                replacedIds.add(ids);
+            ids = opened;
+            idsPath = intact.get(0);
+        }
+    }
+
+    /** Reads both copies of the ids. */
+    boolean areIdsTwice() throws IOException
+    {
+        return TwoCopies.intact(directory, Kind.IDS, entry.number, entry.ids, true).size() == 2;
+    }
+
+    private void openNames() throws IOException
+    {
+        SegmentTokens opened;
+        try (ReadFile file = directory.open(Kind.TOKENS, entry.namesNumber))
         {
             VectorFiles.checkLength(file, entry.tokens);
-            tokens = LongColumn.open(file, entry.vectors);
+            opened = SegmentTokens.open(file, entry.vectors);
         }
-        try (ReadFile file = directory.open(Kind.KEYS, entry.number))
+        try (ReadFile file = directory.open(Kind.KEYS, entry.namesNumber))
         {
             VectorFiles.checkLength(file, entry.keys);
             keys = SegmentKeys.open(file, entry.vectors);
+            tokens = opened;
         }
-        // a header that is damaged does not matter here: the vectors are read at the offset in the manifest
-        graphFile = new ReadFile(path(Kind.GRAPH));
-        fullVectors();
+        finally
+        {
+            if (tokens == null)
+                opened.file().close();
+        }
     }
 
     private void openGraph() throws IOException
@@ -177,8 +237,7 @@ public final class VectorSegment extends SharedFiles
         Path path = graphFile.path();
         VectorFileHeader.check(graphFile, Kind.GRAPH, directory.id, entry.number);
         VectorFiles.checkLength(graphFile, entry.graph);
-        if (headerChecksum(graphFile, entry.layout, entry.fullVectorsOffset, entry.fullVectorsLength(directory.dimension))
-            != entry.graphHeaderChecksum)
+        if (headerChecksum(graphFile, entry.layout) != entry.graphHeaderChecksum)
             throw new CorruptVectorFileException("The header of the graph in " + path + " does not match its checksum");
         OnDiskGraphIndex loaded = loadGraph(graphFile, directory.similarity);
         RecordLayout layout = RecordLayout.of(loaded);
@@ -229,7 +288,7 @@ public final class VectorSegment extends SharedFiles
         try (ReadFile file = directory.open(Kind.CODES, entry.codesNumber))
         {
             VectorFiles.checkLength(file, entry.codes);
-            codes = MappedCodes.open(file, codebook, directory.similarity, entry.vectors);
+            codes = MappedCodes.open(file, codebook, codeSimilarity(), entry.vectors);
         }
     }
 
@@ -253,20 +312,32 @@ public final class VectorSegment extends SharedFiles
         }
     }
 
-    /** @return the checksum of the file without the records and the full vectors */
-    static int headerChecksum(ReadFile file, RecordLayout layout, long fullVectorsOffset, long fullVectorsLength)
-    throws IOException
+    /** @return the checksum of the file without the records */
+    static int headerChecksum(ReadFile file, RecordLayout layout) throws IOException
     {
         CRC32C crc = new CRC32C();
         VectorFiles.update(crc, file, 0, layout.firstRecord);
-        VectorFiles.update(crc, file, layout.start(layout.size - 1) + layout.recordBytes, fullVectorsOffset);
-        VectorFiles.update(crc, file, fullVectorsOffset + fullVectorsLength, file.size());
+        VectorFiles.update(crc, file, layout.end(), file.size());
         return (int) crc.getValue();
     }
 
     private Path path(Kind kind)
     {
-        return directory.file(kind, kind == Kind.CODES ? entry.codesNumber : entry.number);
+        return directory.file(kind, number(kind));
+    }
+
+    private long number(Kind kind)
+    {
+        switch (kind)
+        {
+            case CODES:
+                return entry.codesNumber;
+            case TOKENS:
+            case KEYS:
+                return entry.namesNumber;
+            default:
+                return entry.number;
+        }
     }
 
     /** @return why a part, or an accessor, has nothing to give */
@@ -313,13 +384,123 @@ public final class VectorSegment extends SharedFiles
         return entry.areUnitLength;
     }
 
-    /** @return the ids, ascending */
-    public LongColumn ids()
+    /**
+     * @return the similarity by which codes are compared, in the records too: a code does not keep the length of its
+     * vector, so that where all lengths are 1 the cosine is nearer to the dot product of the vectors than that of the codes
+     */
+    public VectorSimilarityFunction codeSimilarity()
+    {
+        return entry.areUnitLength && directory.similarity == VectorSimilarityFunction.DOT_PRODUCT
+               ? VectorSimilarityFunction.COSINE : directory.similarity;
+    }
+
+    /** @return the ids, ascending, those of absent vectors included */
+    public SegmentIds ids()
     {
         return available(ids);
     }
 
-    public LongColumn tokens()
+    /** @return the ordinal of the vector with the id, -1 when it is not here, or absent */
+    public int find(long id)
+    {
+        int ordinal = ids().find(id);
+        return ordinal < 0 || isAbsent(ordinal) ? -1 : ordinal;
+    }
+
+    /** @return whether the vector cannot be used: no search returns it and nothing copies it */
+    public boolean isAbsent(int ordinal)
+    {
+        return entry.damaged.contains(ordinal) || entry.unnamed.contains(ordinal);
+    }
+
+    /** Calls back with each ordinal whose vector is absent, some of them twice. */
+    void forEachAbsent(IntConsumer ordinals)
+    {
+        for (OrdinalSet absent : List.of(entry.damaged, entry.unnamed))
+        {
+            for (int i = 0; i < absent.size(); i++)
+                ordinals.accept(absent.get(i));
+        }
+    }
+
+    /**
+     * @return whether stored vectors were found damaged that the manifest does not list yet: see {@link
+     * VectorStoreFiles#withoutDamaged}
+     */
+    public boolean hasNewDamage()
+    {
+        return !newlyDamaged.isEmpty();
+    }
+
+    OrdinalSet newlyDamaged()
+    {
+        return newlyDamaged;
+    }
+
+    /**
+     * Notes that a stored vector is damaged.
+     *
+     * @return what to throw
+     */
+    CorruptVectorFileException damagedVector(int ordinal, @Nullable IOException cause)
+    {
+        if (!entry.damaged.contains(ordinal))
+            damagedVectors(OrdinalSet.of(ordinal));
+        return new CorruptVectorFileException("The stored vector " + ordinal + " in " + path(Kind.GRAPH) + " is damaged",
+                                              cause);
+    }
+
+    private void damagedVectors(OrdinalSet ordinals)
+    {
+        int count;
+        synchronized (this)
+        {
+            // beyond the limit the graph is built again, whatever the others are
+            if (newlyDamaged.size() <= MAX_DAMAGED_VECTORS)
+                newlyDamaged = newlyDamaged.with(ordinals);
+            count = entry.damaged.size() + newlyDamaged.size();
+        }
+        checkUseful(count, ordinals);
+    }
+
+    /** With too many of them, or without the node where the walks begin, the graph is of no use any more. */
+    private void checkUseful(int count, OrdinalSet ordinals)
+    {
+        if (count > MAX_DAMAGED_VECTORS || graph != null && ordinals.contains(entryNode()))
+            damaged(Part.GRAPH, new CorruptVectorFileException(count + " stored vectors in " + path(Kind.GRAPH)
+                                                               + " are damaged, or that of the first node"));
+    }
+
+    /**
+     * Takes over what is known of a segment that this one replaces.
+     *
+     * @param repaired what was written again for this one, {@code null} for nothing
+     */
+    void inheritDamage(VectorSegment replaced, @Nullable Part repaired)
+    {
+        for (Part part : replaced.damagedParts())
+        {
+            if (part != repaired)
+                damaged(part, replaced.failure());
+        }
+        OrdinalSet unlisted = replaced.newlyDamaged;
+        if (!entry.damaged.containsAll(unlisted))
+            damagedVectors(unlisted);
+    }
+
+    private int entryNode()
+    {
+        try (OnDiskGraphIndex.View view = graph.getView())
+        {
+            return view.entryNode().node;
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    public SegmentTokens tokens()
     {
         return available(tokens);
     }
@@ -329,11 +510,10 @@ public final class VectorSegment extends SharedFiles
         return available(keys);
     }
 
-    /** Nothing new is to use it: segments will keep no vectors in full precision, and then it goes. */
-    public FullVectors fullVectors() throws IOException
+    /** @return a reader of the stored vectors that checks each: also of a segment that is {@link FileState#REBUILDABLE} */
+    public StoredVectorReader newVectorReader()
     {
-        return new FullVectors(available(graphFile), entry.fullVectorsOffset, entry.fullVectorsLength(directory.dimension),
-                               directory.dimension);
+        return new StoredVectorReader(this, available(graphFile), directory.vectors.bytes());
     }
 
     public OnDiskGraphIndex graph()
@@ -350,7 +530,8 @@ public final class VectorSegment extends SharedFiles
      */
     public RecordReader newRecordReader(int kept)
     {
-        return new RecordReader(graphFile, entry.layout, graph().getDegree(0), kept);
+        return new RecordReader(graphFile, entry.layout, directory.vectors.bytes(), graph().getDegree(0), kept, entry.damaged,
+                                directory.nativeBytes);
     }
 
     /** @return the codes by ordinal, {@code null} when there are none or the records have them */
@@ -375,29 +556,20 @@ public final class VectorSegment extends SharedFiles
     }
 
     /**
-     * The tokens and the keys are verified first, and the vectors while they are read: {@link VectorSource#finish} tells
-     * whether what was read is intact. Damage makes this segment {@link FileState#LOST}. Vectors that the caller leaves
-     * out are read too.
+     * The tokens and the keys are verified now and by {@link VectorSource#finish}, and each vector when it is read. What is
+     * found damaged is noted here. A vector that is {@linkplain #isAbsent absent} cannot be read.
      *
-     * @return the vectors, to write another segment: also of one that is {@link FileState#REBUILDABLE}
+     * @return the vectors, to write another segment: also of one whose graph, codes or shared nodes are damaged
      */
     public VectorSource newSource() throws IOException
     {
-        FullVectors vectors = fullVectors();
-        LongColumn sourceIds = ids();
-        LongColumn sourceTokens = tokens();
+        StoredVectorReader vectors = newVectorReader();
+        SegmentIds sourceIds = ids();
+        SegmentTokens sourceTokens = tokens();
         SegmentKeys sourceKeys = keys();
-        unlessLost(() -> {
-            check(Kind.TOKENS, entry.tokens);
-            check(Kind.KEYS, entry.keys);
-        });
+        checkNames();
         return new VectorSource()
         {
-            private CRC32C crc = new CRC32C();
-            /** The first vector that the checksum does not have. */
-            private int next;
-            private VectorFloat<?> last;
-
             @Override
             public int size()
             {
@@ -423,62 +595,43 @@ public final class VectorSegment extends SharedFiles
             }
 
             @Override
-            public VectorFloat<?> vector(int ordinal) throws IOException
+            public ByteBuffer stored(int ordinal) throws IOException
             {
-                Objects.checkIndex(ordinal, entry.vectors);
-                if (ordinal == next - 1)
-                    return last;
-                if (ordinal < next)
-                {
-                    finish();
-                    crc = new CRC32C();
-                    next = 0;
-                }
-                readTo(ordinal);
-                return last;
+                return vectors.read(ordinal);
             }
 
-            private void readTo(int ordinal) throws IOException
+            @Override
+            public boolean areUnitLength()
             {
-                while (next <= ordinal)
-                {
-                    last = vectors.read(next);
-                    crc.update(vectors.bytes());
-                    next++;
-                }
+                return entry.areUnitLength;
             }
 
             @Override
             public void finish() throws IOException
             {
-                readTo(entry.vectors - 1);
-                unlessLost(() -> checkFullVectors((int) crc.getValue()));
+                checkNames();
             }
         };
     }
 
-    private void checkFullVectors(int checksum) throws CorruptVectorFileException
-    {
-        if (checksum != entry.fullVectorsChecksum)
-            throw new CorruptVectorFileException("The vectors in " + path(Kind.GRAPH) + " do not match their checksum");
-    }
-
-    private void unlessLost(Action action) throws IOException
+    /** Compares the files of the tokens and the keys with their checksums. */
+    void checkNames() throws IOException
     {
         try
         {
-            action.run();
+            check(Kind.TOKENS, entry.tokens);
+            check(Kind.KEYS, entry.keys);
         }
         catch (CorruptVectorFileException | NoSuchFileException e)
         {
-            fail(FileState.LOST, e);
+            damaged(Part.NAMES, e);
             throw e;
         }
     }
 
-    private void check(Kind kind, FileSum sum) throws IOException
+    void check(Kind kind, FileSum sum) throws IOException
     {
-        try (ReadFile file = directory.open(kind, kind == Kind.CODES ? entry.codesNumber : entry.number))
+        try (ReadFile file = directory.open(kind, number(kind)))
         {
             VectorFiles.checkSum(file, sum);
         }
@@ -486,7 +639,8 @@ public final class VectorSegment extends SharedFiles
 
     /**
      * Reads every file, and compares the checksums; not the codebook, which has {@link Codebook#verify}. What is damaged
-     * changes the state. Whoever uses the segment can go on.
+     * changes the state, but for stored vectors: see {@link #hasNewDamage}. A damaged copy of the ids is written again.
+     * Whoever uses the segment can go on.
      *
      * @return the state
      * @throws IOException when a file cannot be read, which says nothing of its content
@@ -497,26 +651,61 @@ public final class VectorSegment extends SharedFiles
             return state();
         try
         {
-            check(Kind.IDS, entry.ids);
-            check(Kind.TOKENS, entry.tokens);
-            check(Kind.KEYS, entry.keys);
-            try (ReadFile file = new ReadFile(path(Kind.GRAPH)))
-            {
-                long length = entry.fullVectorsLength(directory.dimension);
-                checkFullVectors(VectorFiles.checksum(file, entry.fullVectorsOffset, length));
-            }
+            SegmentIds before = ids;
+            openIds(true);
+            if (ids != before)
+                load(ids.file());
+            verifyGraph();
         }
         catch (CorruptVectorFileException | NoSuchFileException e)
         {
             fail(FileState.LOST, e);
             return state();
         }
-        unlessDamaged(Part.GRAPH, () -> check(Kind.GRAPH, entry.graph));
+        unlessDamaged(Part.NAMES, () -> {
+            check(Kind.TOKENS, entry.tokens);
+            check(Kind.KEYS, entry.keys);
+        });
         if (entry.codes != null)
             unlessDamaged(Part.CODES, () -> check(Kind.CODES, entry.codes));
         if (entry.sharedNodes != null)
             unlessDamaged(Part.SHARED_NODES, () -> check(Kind.SHARED_NODES, entry.sharedNodes));
         return state();
+    }
+
+    /** @throws CorruptVectorFileException when no stored vector is intact */
+    private void verifyGraph() throws IOException
+    {
+        SegmentIds checksums = ids;
+        RecordLayout layout = entry.layout;
+        int vectorBytes = directory.vectors.bytes();
+        CRC32C rest = new CRC32C();
+        IntArrayList damaged = new IntArrayList();
+        int count = 0;
+        long length;
+        try (ReadFile file = new ReadFile(path(Kind.GRAPH)))
+        {
+            length = file.size();
+            SequentialReader reader = new SequentialReader(file, vectorBytes);
+            for (int ordinal = 0; ordinal < entry.vectors; ordinal++)
+            {
+                reader.update(rest, layout.storedVector(ordinal));
+                ByteBuffer vector = reader.next(vectorBytes);
+                if (vector != null && StoredVectors.checksum(vector) == checksums.checksum(ordinal))
+                    continue;
+                count++;
+                // beyond that the numbers of the others do not matter, as the graph is built again
+                if (damaged.size() <= MAX_DAMAGED_VECTORS && !entry.damaged.contains(ordinal))
+                    damaged.addInt(ordinal);
+            }
+            reader.update(rest, length);
+        }
+        if (count == entry.vectors)
+            throw new CorruptVectorFileException(path(Kind.GRAPH) + " has no stored vector that is intact");
+        if (!damaged.isEmpty())
+            damagedVectors(OrdinalSet.of(damaged.toIntArray()));
+        if (length != entry.graph.length || (int) rest.getValue() != entry.graph.checksum)
+            damaged(Part.GRAPH, new CorruptVectorFileException(path(Kind.GRAPH) + " does not match its checksum"));
     }
 
     /** @return the files that searches read at every step: the ids, the codes and the shared nodes */
@@ -546,10 +735,13 @@ public final class VectorSegment extends SharedFiles
     void loadInMemory()
     {
         for (MappedFile file : residentFiles())
-        {
-            if (!file.lock(directory.locker))
-                file.readAhead();
-        }
+            load(file);
+    }
+
+    private void load(MappedFile file)
+    {
+        if (!file.lock(directory.locker))
+            file.readAhead();
     }
 
     /** @return the bytes that are locked in memory */
@@ -585,7 +777,8 @@ public final class VectorSegment extends SharedFiles
     @Override
     List<Path> paths()
     {
-        List<Path> paths = new ArrayList<>(List.of(path(Kind.GRAPH), path(Kind.IDS), path(Kind.TOKENS), path(Kind.KEYS)));
+        List<Path> paths = new ArrayList<>(List.of(path(Kind.GRAPH), path(Kind.TOKENS), path(Kind.KEYS)));
+        paths.addAll(directory.copies(Kind.IDS, entry.number));
         if (entry.codes != null)
             paths.add(path(Kind.CODES));
         if (entry.sharedNodes != null)
@@ -613,6 +806,12 @@ public final class VectorSegment extends SharedFiles
         if (ids != null)
             ids.file().close();
         ids = null;
+        synchronized (this)
+        {
+            for (SegmentIds replaced : replacedIds)
+                replaced.file().close();
+            replacedIds.clear();
+        }
         if (tokens != null)
             tokens.file().close();
         tokens = null;

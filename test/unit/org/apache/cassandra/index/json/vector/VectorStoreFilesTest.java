@@ -45,7 +45,6 @@ import org.junit.rules.TemporaryFolder;
 
 import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.quantization.ProductQuantization;
-import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.json.engine.Bytes;
@@ -249,7 +248,7 @@ public class VectorStoreFilesTest
         long segment = only(store).number();
         long codes = only(store).codebook().number();
         assertThat(names(directory(1))).containsExactlyInAnyOrder("codebook-" + codes, "codebook-" + codes + ".copy", "codes-" + segment, "graph-" + segment,
-                                                                  "ids-" + segment, "keys-" + segment, "tokens-" + segment,
+                                                                  "ids-" + segment, "ids-" + segment + ".copy", "keys-" + segment, "tokens-" + segment,
                                                                   "log-2", "log-3", "manifest-4", "manifest-4.copy");
         VectorStoreFiles all = store;
         assertThatThrownBy(() -> all.change().remove(codes).commit())
@@ -298,7 +297,7 @@ public class VectorStoreFilesTest
         VectorStoreFiles store = create();
         VectorSegment segment = write(store, source(20, NVQ_DIMENSION, 1));
         VectorLog log = store.newLog(VectorLog.Kind.BULK);
-        assertThat(names(directory(1))).hasSize(7);
+        assertThat(names(directory(1))).hasSize(8);
         Codebook codebook = store.newCodebook(quantization(source(300, NVQ_DIMENSION, 1), false), 1, 300);
         codebook.release();
         segment.release();
@@ -458,8 +457,8 @@ public class VectorStoreFilesTest
         assertInvalid(new Manifest(9, 1, 32, 1, List.of(), List.of(), List.of(log)), "not below the next number");
         // other codes with the number of the log
         SegmentEntry encoded = new SegmentEntry(7, 20, 20, true, SegmentEntry.CodePlacement.FILE, 8, segment.graph, 0,
-                                                segment.fullVectorsOffset, 0, segment.layout, segment.ids, segment.tokens,
-                                                segment.keys, 1, segment.ids, null);
+                                                segment.layout, segment.ids, 7, segment.tokens, segment.keys, 1, segment.ids, null,
+                                                OrdinalSet.EMPTY, OrdinalSet.EMPTY);
         Codebook.Entry codebook = new Codebook.Entry(8, "pq", 1, 16, 1, 1, segment.ids);
         assertInvalid(new Manifest(9, 1, 32, 9, List.of(codebook), List.of(encoded), List.of(log)), "the same number");
         // the vectors would end behind the file
@@ -483,8 +482,8 @@ public class VectorStoreFilesTest
                                       FileSum codes, FileSum shared)
     {
         return new SegmentEntry(from.number, vectors, nodes, true, from.codePlacement, codebook, from.graph,
-                                from.graphHeaderChecksum, from.fullVectorsOffset, from.fullVectorsChecksum, layout, from.ids,
-                                from.tokens, from.keys, from.number, codes, shared);
+                                from.graphHeaderChecksum, layout, from.ids, from.number, from.tokens, from.keys, from.number,
+                                codes, shared, OrdinalSet.EMPTY, OrdinalSet.EMPTY);
     }
 
     private void assertInvalid(Manifest manifest, String message) throws IOException
@@ -562,7 +561,7 @@ public class VectorStoreFilesTest
         store.close();
         for (Path copy : storeDirectory().copies(Kind.CODEBOOK, codebook.number()))
             FileDamage.flip(copy, 500, 1);
-        Files.delete(directory(1).resolve("keys-" + lost.number()));
+        Files.delete(directory(1).resolve("graph-" + lost.number()));
         FileDamage.flip(directory(1).resolve("log-" + log.number()), 20, 1);
         Files.delete(directory(1).resolve("log-" + missing.number()));
 
@@ -590,13 +589,13 @@ public class VectorStoreFilesTest
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("the same number");
         store.change().remove(damaged.number()).remove(lost.number()).removeLost(files(store).logs().get(0)).removeLost(files(store).logs().get(1))
              .remove(codebook.number()).add(trained).add(repaired).commit();
-        assertThat(names(directory(1))).hasSize(2 + 2 + 5 + 4);
+        assertThat(names(directory(1))).hasSize(2 + 2 + 6 + 5);
         store.close();
         store = open();
         assertThat(files(store).all()).hasSize(3).allMatch(files -> files.state() == FileState.READY);
         VectorSegment reopened = files(store).segments().get(0);
         assertHolds(reopened, source);
-        PQVectors expected = encode(trained.quantization(), source);
+        PQVectors expected = trained.encodeAll(source);
         byte[] code = new byte[trained.codeBytes()];
         for (int i = 0; i < 300; i++)
         {
@@ -843,7 +842,7 @@ public class VectorStoreFilesTest
         SegmentWriter late = closed.newSegment(source, graph(source));
         assertThatThrownBy(interrupted::write).isInstanceOf(IllegalStateException.class).hasMessageContaining("is closed");
         TreeSet<String> names = names(directory(1));
-        assertThat(names).hasSize(2 + 4).contains("graph-4");
+        assertThat(names).hasSize(2 + 5).contains("graph-4");
         assertThatThrownBy(late::write).isInstanceOf(IllegalStateException.class).hasMessageContaining("is closed");
         released.release();
         log.release();
@@ -888,9 +887,15 @@ public class VectorStoreFilesTest
         }
 
         @Override
-        public VectorFloat<?> vector(int ordinal)
+        public ByteBuffer stored(int ordinal)
         {
-            return source.vector(ordinal);
+            return source.stored(ordinal);
+        }
+
+        @Override
+        public boolean areUnitLength()
+        {
+            return source.areUnitLength();
         }
     }
 
@@ -974,7 +979,7 @@ public class VectorStoreFilesTest
         store.change().add(write(store, source)).remove(old.number()).commit();
         FileSet compacted = files(store);
         assertThatThrownBy(() -> store.change().add(encoded).commit())
-        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("segment 2, which");
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Segment 2 was made from one that");
         assertThatThrownBy(() -> store.change().add(encoded).remove(old.number()).commit())
         .isInstanceOf(IllegalArgumentException.class);
         assertThat(files(store)).isSameAs(compacted);
@@ -1217,7 +1222,7 @@ public class VectorStoreFilesTest
                         {
                             long vectors = 0;
                             for (VectorSegment segment : files.segments())
-                                vectors += segment.fullVectors().read(9).length() / NVQ_DIMENSION * segment.size();
+                                vectors += segment.newVectorReader().read(9).remaining() / (NVQ_DIMENSION + 32) * segment.size();
                             for (VectorLog log : files.logs())
                                 vectors += log.scan(log.length(), (record, position) -> {}).records;
                             assertThat(vectors).isEqualTo(10);
@@ -1456,7 +1461,7 @@ public class VectorStoreFilesTest
             isStopped.set(true);
             threads.shutdown();
         }
-        assertThat(names(directory(1))).hasSize(2 + 4);
+        assertThat(names(directory(1))).hasSize(2 + 5);
         assertThat(openResources(folder.getRoot().toPath().toRealPath()).replaceAll(",.*", "")).isEqualTo(before);
         store.close();
     }

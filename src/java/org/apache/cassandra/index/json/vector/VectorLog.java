@@ -27,7 +27,9 @@ import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
+import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.utils.SyncUtil;
@@ -36,13 +38,17 @@ import org.apache.cassandra.utils.SyncUtil;
  * The vectors that no segment has yet, in the order in which they came. After the header come the records:
  * <pre>
  *  0  length of the key, 2 bytes
- *  2  id, 8 bytes
- * 10  token, 8 bytes
- * 18  CRC32C of the 18 bytes before
- * 22  vector, 4 bytes for each dimension
+ *  2  1 for a stored vector, else 0; and 2 more when the length of the full vector is 1, but for rounding
+ *  3  id, 8 bytes
+ * 11  token, 8 bytes
+ * 19  CRC32C of the 19 bytes before
+ * 23  the full vector, 4 bytes for each dimension, or the {@link StoredVectors stored vector}
  *     key
  *     CRC32C of the vector and the key
  * </pre>
+ * A vector that comes from a segment or from another log has lost its full form, and is never encoded again: its record
+ * has the stored one. So has every record of a bulk log.
+ * <p>
  * All numbers are big endian. Both checksums begin with the checksum of the header of the file and the position of the
  * record, so that a record of another file or place is not taken for one of this file. Bytes that are no record pass both
  * checksums with a probability of 2^-64 at each position: behind a damaged record the next one is found in them.
@@ -83,16 +89,26 @@ public final class VectorLog extends SharedFiles
         }
     }
 
-    /** A vector of the log, whose checksums were compared. */
+    /** A vector of the log, whose checksums were compared: the full one or the stored one. */
     public static final class Record
     {
         public final long id;
         public final long token;
         public final Bytes key;
+        /** {@code null} when the record has the stored one. */
+        @Nullable
         public final VectorFloat<?> vector;
+        /** {@code null} when the record has the full one. */
+        @Nullable
+        public final ByteBuffer stored;
+        /** Whether the length of the full vector is 1, but for rounding. */
+        public final boolean isUnitLength;
 
-        private Record(long id, long token, Bytes key, VectorFloat<?> vector)
+        private Record(long id, long token, Bytes key, @Nullable VectorFloat<?> vector, @Nullable ByteBuffer stored,
+                       boolean isUnitLength)
         {
+            this.stored = stored;
+            this.isUnitLength = isUnitLength;
             this.id = id;
             this.token = token;
             this.key = key;
@@ -103,7 +119,7 @@ public final class VectorLog extends SharedFiles
     public interface Consumer
     {
         /**
-         * @param position that of {@link #read} and {@link Reader#vector}
+         * @param position that of {@link #read} and of the {@link Reader}
          */
         void accept(Record record, long position) throws IOException;
     }
@@ -138,24 +154,49 @@ public final class VectorLog extends SharedFiles
         }
     }
 
-    /** Reads vectors without a check, as a search does. For one thread, while the log is acquired. */
+    /**
+     * Reads vectors without a check, as a search does. The caller knows which form the record has. For one thread, while
+     * the log is acquired.
+     */
     public static final class Reader
     {
-        private final VectorReader reader;
+        private final ReadFile file;
+        private final int dimension;
+        private final int storedBytes;
 
-        private Reader(VectorReader reader)
+        private Reader(ReadFile file, int dimension, int storedBytes)
         {
-            this.reader = reader;
+            this.file = file;
+            this.dimension = dimension;
+            this.storedBytes = storedBytes;
         }
 
-        /** @return the vector, valid until the next call */
+        /** @return the vector of a record that has the full one */
         public VectorFloat<?> vector(long position) throws IOException
         {
-            return reader.readAt(position);
+            return decode(read(position, dimension * Float.BYTES), dimension);
+        }
+
+        /** @return the vector of a record that has the stored one */
+        public ByteBuffer stored(long position) throws IOException
+        {
+            return read(position, storedBytes);
+        }
+
+        private ByteBuffer read(long position, int length) throws IOException
+        {
+            ByteBuffer bytes = ByteBuffer.allocate(length);
+            file.readFully(bytes, position);
+            bytes.flip();
+            return bytes;
         }
     }
 
-    static final int HEAD_CHECKED_BYTES = Short.BYTES + 2 * Long.BYTES;
+    private static final VectorTypeSupport TYPES = VectorizationProvider.getInstance().getVectorTypeSupport();
+    private static final int IS_STORED = 1;
+    private static final int IS_UNIT_LENGTH = 2;
+    private static final int ID = Short.BYTES + Byte.BYTES;
+    static final int HEAD_CHECKED_BYTES = ID + 2 * Long.BYTES;
     static final int HEAD_BYTES = HEAD_CHECKED_BYTES + Integer.BYTES;
     private static final int SEARCH_BUFFER_BYTES = 1 << 20;
     private static final long SEARCH_REPORT_BYTES = 1L << 30;
@@ -164,6 +205,8 @@ public final class VectorLog extends SharedFiles
     final Entry entry;
     private final Path path;
     private final int dimension;
+    private final int storedBytes;
+    private final int leastRecordBytes;
     /** Both are {@code null} when the file is not {@link FileState#READY}. */
     @Nullable
     private FileChannel writes;
@@ -193,6 +236,8 @@ public final class VectorLog extends SharedFiles
         this.entry = entry;
         this.path = directory.file(VectorFileHeader.Kind.LOG, entry.number);
         this.dimension = directory.dimension;
+        this.storedBytes = directory.vectors.bytes();
+        this.leastRecordBytes = recordBytes(storedBytes, 0);
         directory.opened(paths());
     }
 
@@ -306,33 +351,59 @@ public final class VectorLog extends SharedFiles
     }
 
     /**
-     * Appends a vector, which is durable after the next {@link #sync}.
+     * Appends a full vector to the log of a recent graph. It is durable after the next {@link #sync}.
      *
-     * @return the position of the record, for {@link #read} and {@link Reader#vector}
+     * @return the position of the record, for {@link #read} and the {@link Reader}
      * @throws LogNotWritableException when the vector has to go into another log
      */
-    public synchronized long append(long id, long token, Bytes key, VectorFloat<?> vector) throws IOException
+    public long append(long id, long token, Bytes key, VectorFloat<?> vector) throws IOException
     {
-        if (vector.length() != dimension || key.length() > SegmentKeys.MAX_KEY_BYTES)
-            throw new IllegalArgumentException("A vector of dimension " + vector.length() + " with a key of " + key.length()
-                                               + " bytes cannot be in a log of dimension " + dimension);
+        if (entry.kind != Kind.RECENT)
+            throw new IllegalStateException(path + " has stored vectors only");
+        if (vector.length() != dimension)
+            throw new IllegalArgumentException("A vector of dimension " + vector.length() + " cannot be in a log of dimension "
+                                               + dimension);
+        ByteBuffer bytes = ByteBuffer.allocate(dimension * Float.BYTES);
+        for (int i = 0; i < dimension; i++)
+            bytes.putFloat(vector.get(i));
+        bytes.flip();
+        return append(id, token, key, bytes, StoredVectors.isUnitLength(vector) ? IS_UNIT_LENGTH : 0);
+    }
+
+    /**
+     * Appends a stored vector, as {@link #append(long, long, Bytes, VectorFloat)} does with a full one.
+     *
+     * @param stored from its position on, which does not change
+     * @param isUnitLength whether the length of the full vector was 1, but for rounding
+     */
+    public long append(long id, long token, Bytes key, ByteBuffer stored, boolean isUnitLength) throws IOException
+    {
+        if (stored.remaining() != storedBytes)
+            throw new IllegalArgumentException("A stored vector of " + stored.remaining() + " bytes cannot be in " + path
+                                               + ", where they have " + storedBytes);
+        return append(id, token, key, stored.duplicate(), isUnitLength ? IS_STORED | IS_UNIT_LENGTH : IS_STORED);
+    }
+
+    private synchronized long append(long id, long token, Bytes key, ByteBuffer vector, int flags) throws IOException
+    {
+        if (key.length() > SegmentKeys.MAX_KEY_BYTES)
+            throw new IllegalArgumentException("A key of " + key.length() + " bytes cannot be in a log");
         checkUsable();
         if (listing() != Listing.LISTED)
             throw new LogNotWritableException(path + " takes no record any more: a restart may not find it", null);
         IOException failure = writeFailure != null ? writeFailure : syncFailure;
         if (failure != null)
             throw new LogNotWritableException(path + " is not written any more after a failure", failure);
-        int bytes = recordBytes(key.length());
+        int vectorBytes = vector.remaining();
+        int bytes = recordBytes(vectorBytes, key.length());
         if (buffer == null || buffer.capacity() < bytes)
             buffer = ByteBuffer.allocate(bytes);
         long position = written;
         buffer.clear();
-        buffer.putShort((short) key.length()).putLong(id).putLong(token)
+        buffer.putShort((short) key.length()).put((byte) flags).putLong(id).putLong(token)
               .putInt(checksum(position, buffer.array(), 0, HEAD_CHECKED_BYTES));
-        for (int i = 0; i < dimension; i++)
-            buffer.putFloat(vector.get(i));
-        buffer.put(key.array())
-              .putInt(checksum(position, buffer.array(), HEAD_BYTES, dimension * Float.BYTES + key.length()));
+        buffer.put(vector).put(key.array())
+              .putInt(checksum(position, buffer.array(), HEAD_BYTES, vectorBytes + key.length()));
         buffer.flip();
         try
         {
@@ -383,7 +454,7 @@ public final class VectorLog extends SharedFiles
     public Reader newReader()
     {
         checkOpen();
-        return new Reader(new VectorReader(reads, dimension));
+        return new Reader(reads, dimension, storedBytes);
     }
 
     /**
@@ -395,7 +466,7 @@ public final class VectorLog extends SharedFiles
         checkOpen();
         long start = position - HEAD_BYTES;
         long end = written;
-        if (start < VectorFileHeader.BYTES || end - start < recordBytes(0))
+        if (start < VectorFileHeader.BYTES || end - start < leastRecordBytes)
             throw new IllegalArgumentException(path + " has no record at " + position);
         ByteBuffer head = readAt(start, HEAD_BYTES);
         Record record = isHead(head.array(), 0, start) ? readRecord(head, start, end) : null;
@@ -405,14 +476,32 @@ public final class VectorLog extends SharedFiles
         return record;
     }
 
-    private int recordBytes(int keyBytes)
+    private static int recordBytes(int vectorBytes, int keyBytes)
     {
-        return HEAD_BYTES + dimension * Float.BYTES + keyBytes + Integer.BYTES;
+        return HEAD_BYTES + vectorBytes + keyBytes + Integer.BYTES;
     }
 
     private static int keyBytes(ByteBuffer head)
     {
         return head.getShort(0) & 0xFFFF;
+    }
+
+    private static boolean has(ByteBuffer head, int flag)
+    {
+        return (head.get(Short.BYTES) & flag) != 0;
+    }
+
+    /** @return the bytes of the record with the intact head */
+    private int recordBytes(ByteBuffer head)
+    {
+        return recordBytes(has(head, IS_STORED) ? storedBytes : dimension * Float.BYTES, keyBytes(head));
+    }
+
+    private static VectorFloat<?> decode(ByteBuffer bytes, int dimension)
+    {
+        float[] values = new float[dimension];
+        bytes.asFloatBuffer().get(values);
+        return TYPES.createFloatVector(values);
     }
 
     private int checksum(long position, byte[] bytes, int offset, int length)
@@ -453,24 +542,28 @@ public final class VectorLog extends SharedFiles
     private Record readRecord(ByteBuffer head, long position, long end) throws IOException
     {
         int keyBytes = keyBytes(head);
-        if (recordBytes(keyBytes) > end - position)
+        int bytes = recordBytes(head);
+        if (bytes > end - position)
             return null;
-        ByteBuffer body = readAt(position + HEAD_BYTES, recordBytes(keyBytes) - HEAD_BYTES);
+        ByteBuffer body = readAt(position + HEAD_BYTES, bytes - HEAD_BYTES);
         int checked = body.capacity() - Integer.BYTES;
         if (body.getInt(checked) != checksum(position, body.array(), 0, checked))
             return null;
         byte[] key = new byte[keyBytes];
         body.position(checked - keyBytes);
         body.get(key);
-        return new Record(head.getLong(Short.BYTES), head.getLong(Short.BYTES + Long.BYTES), Bytes.wrap(key),
-                          new VectorReader(reads, dimension).decode(body));
+        body.position(0).limit(checked - keyBytes);
+        boolean isStored = has(head, IS_STORED);
+        return new Record(head.getLong(ID), head.getLong(ID + Long.BYTES), Bytes.wrap(key),
+                          isStored ? null : decode(body, dimension), isStored ? body.slice() : null,
+                          has(head, IS_UNIT_LENGTH));
     }
 
     /** @return the position of the next intact record, -1 when there is none */
     private long findRecord(long position, long end) throws IOException
     {
         long nextReport = position + SEARCH_REPORT_BYTES;
-        while (end - position >= recordBytes(0))
+        while (end - position >= leastRecordBytes)
         {
             if (position >= nextReport)
             {
@@ -521,19 +614,19 @@ public final class VectorLog extends SharedFiles
         long damagedBytes = 0;
         long damagedBeforeEnd = 0;
         long damagedBytesBeforeEnd = 0;
-        while (end - position >= recordBytes(0))
+        while (end - position >= leastRecordBytes)
         {
             ByteBuffer head = readAt(position, HEAD_BYTES);
             if (!isHead(head.array(), 0, position))
             {
-                long next = findRecord(position + recordBytes(0), end);
+                long next = findRecord(position + leastRecordBytes, end);
                 if (next < 0)
                     break;
                 damagedBytes += next - position;
                 position = next;
                 continue;
             }
-            int bytes = recordBytes(keyBytes(head));
+            int bytes = recordBytes(head);
             if (bytes > end - position)
                 break;
             Record record = readRecord(head, position, end);

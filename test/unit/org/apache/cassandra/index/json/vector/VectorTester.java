@@ -17,6 +17,7 @@ package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -119,14 +120,14 @@ public final class VectorTester
     {
         public final long id;
         public final Bytes key;
-        public final VectorFloat<?> vector;
+        public final ByteBuffer stored;
         final float similarity;
 
-        private Found(long id, Bytes key, VectorFloat<?> vector, float similarity)
+        private Found(long id, Bytes key, ByteBuffer stored, float similarity)
         {
             this.id = id;
             this.key = key;
-            this.vector = vector;
+            this.stored = copy(stored);
             this.similarity = similarity;
         }
     }
@@ -139,11 +140,27 @@ public final class VectorTester
         {
             VectorSource source = segment.segment().newSource();
             segment.live().forEach(ordinal -> add(live, () -> new Found(source.id(ordinal), source.key(ordinal),
-                                                                        source.vector(ordinal).copy(), 1)));
+                                                                        source.stored(ordinal), 1)));
         }
         for (VectorView.RecentView recent : view.recents())
             recent.live().forEach(position -> add(live, () -> found(recent, position, 1)));
         return live;
+    }
+
+    private static ByteBuffer copy(ByteBuffer bytes)
+    {
+        return ByteBuffer.allocate(bytes.remaining()).put(bytes.duplicate()).flip();
+    }
+
+    /** @return what the store has for the vector */
+    public static ByteBuffer stored(VectorFloat<?> vector)
+    {
+        return new StoredVectors(vector.length()).encode(vector);
+    }
+
+    public static VectorFloat<?> decoded(ByteBuffer stored, int dimension) throws IOException
+    {
+        return new StoredVectors(dimension).decode(stored);
     }
 
     private interface Finder
@@ -168,13 +185,14 @@ public final class VectorTester
     private static Found found(VectorView.RecentView recent, int position, float similarity) throws IOException
     {
         RecentGraph graph = recent.graph();
-        return new Found(graph.id(position), graph.key(position), graph.vector(position).copy(), similarity);
+        return new Found(graph.id(position), graph.key(position), graph.stored(position), similarity);
     }
 
     /** @return the most similar live vectors, as a search finds them: in the graphs, and one by one in the queues */
     public static List<Found> search(VectorView view, VectorFloat<?> query, int limit) throws IOException
     {
         Map<Long, Found> best = new HashMap<>();
+        StoredSimilarity similarity = new StoredSimilarity(query, SIMILARITY);
         for (VectorView.SegmentView segment : view.segments())
         {
             OnDiskGraphIndex.View graph = segment.segment().graph().getView();
@@ -183,7 +201,10 @@ public final class VectorTester
                 ScoreFunction.ExactScoreFunction exact = graph.rerankerFor(query, SIMILARITY);
                 VectorSource source = segment.segment().newSource();
                 for (SearchResult.NodeScore node : search(searcher, exact, limit, segment.liveNodes()))
-                    best.put(source.id(node.node), new Found(source.id(node.node), source.key(node.node), null, node.score));
+                {
+                    ByteBuffer stored = source.stored(node.node);
+                    best.put(source.id(node.node), new Found(source.id(node.node), source.key(node.node), stored, similarity.similarityTo(stored)));
+                }
             }
         }
         for (VectorView.RecentView recent : view.recents())
@@ -195,14 +216,13 @@ public final class VectorTester
                 {
                     ScoreFunction.ExactScoreFunction exact = recent.graph().vectors().rerankerFor(query, SIMILARITY);
                     for (SearchResult.NodeScore node : search(searcher, exact, limit, recent.liveNodes()))
-                        best.put(recent.graph().id(node.node), found(recent, node.node, node.score));
+                        best.put(recent.graph().id(node.node), found(recent, node.node, similarity.similarityTo(recent.graph().stored(node.node))));
                 }
             }
             recent.forEachQueued(position -> {
                 try
                 {
-                    float similarity = SIMILARITY.compare(query, recent.graph().vector(position));
-                    best.put(recent.graph().id(position), found(recent, position, similarity));
+                    best.put(recent.graph().id(position), found(recent, position, similarity.similarityTo(recent.graph().stored(position))));
                 }
                 catch (IOException e)
                 {

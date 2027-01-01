@@ -99,6 +99,9 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         /** @return the heap of the recent graphs, without those that only an old view has */
         long vectorRecentBytes();
 
+        /** @return what the vector stores have outside the heap, in bytes, without the files that are mapped */
+        long vectorNativeBytes();
+
         /** @return the recent graphs that became a segment since the stores opened */
         long vectorFreezes();
 
@@ -151,6 +154,7 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         gauge("VectorQueue", open, Shards::vectorQueue);
         gauge("VectorDeadPercent", open, Shards::vectorDeadPercent);
         gauge("VectorRecentBytes", open, Shards::vectorRecentBytes);
+        gauge("VectorNativeBytes", open, Shards::vectorNativeBytes);
         gauge("VectorFreezes", open, Shards::vectorFreezes);
         gauge("VectorFreezeMillis", open, Shards::vectorFreezeMillis);
         gauge("VectorWaitMillis", open, Shards::vectorWaitMillis);

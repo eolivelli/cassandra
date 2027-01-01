@@ -28,7 +28,8 @@ import io.github.jbellis.jvector.graph.disk.feature.SeparatedFeature;
 
 /**
  * Where the records of the nodes are in a graph file: in groups of whole pages when the file is aligned, else one after
- * the other. An ordinal without a node has an empty record.
+ * the other. A record has the number of its node, {@link #NO_NODE} for an ordinal without one, then the stored vector of
+ * the ordinal, then what belongs to the node: the codes of the neighbours, if any, and the neighbours.
  * <p>
  * jvector does not tell: its {@code L0Layout} and the offset of the first record are not public. They follow from what
  * is: the features, the degree, and the position to which a view seeks for a feature of a node. This is done once, when
@@ -36,7 +37,7 @@ import io.github.jbellis.jvector.graph.disk.feature.SeparatedFeature;
  */
 final class RecordLayout
 {
-    /** What an empty record has as its node. */
+    /** What a record has as its node when the ordinal has none. */
     static final int NO_NODE = -1;
 
     final long firstRecord;
@@ -58,22 +59,18 @@ final class RecordLayout
     static RecordLayout of(OnDiskGraphIndex graph) throws IOException
     {
         int inlineBytes = 0;
-        int beforeVector = 0;
         FeatureId vector = null;
         for (Map.Entry<FeatureId, ? extends Feature> feature : graph.getFeatures().entrySet())
         {
             FeatureId id = feature.getKey();
             if (feature.getValue() instanceof SeparatedFeature || id.isHeaderOnly())
                 continue;
-            if (id == FeatureId.NVQ_VECTORS || id == FeatureId.INLINE_VECTORS)
-            {
+            if (inlineBytes == 0 && (id == FeatureId.NVQ_VECTORS || id == FeatureId.INLINE_VECTORS))
                 vector = id;
-                beforeVector = inlineBytes;
-            }
             inlineBytes += feature.getValue().featureSize();
         }
         if (vector == null)
-            throw new CorruptVectorFileException("The records of the graph have no vectors");
+            throw new CorruptVectorFileException("The records of the graph do not begin with their vectors");
         // the node, the features, the number of neighbours, the neighbours
         int recordBytes = Integer.BYTES + inlineBytes + Integer.BYTES + graph.getDegree(0) * Integer.BYTES;
 
@@ -87,16 +84,15 @@ final class RecordLayout
             groupBytes = (recordBytes + page - 1) / page * page;
         }
 
-        int toVector = Integer.BYTES + beforeVector;
         try (OnDiskGraphIndex.View view = graph.getView())
         {
-            long firstRecord = position(view, 0, vector) - toVector;
+            long firstRecord = position(view, 0, vector) - Integer.BYTES;
             RecordLayout layout = new RecordLayout(firstRecord, recordBytes, recordsPerGroup, groupBytes,
                                                    graph.getIdUpperBound());
             for (int i = 0; i < layout.samples(); i++)
             {
                 int ordinal = layout.sample(i);
-                if (position(view, ordinal, vector) != layout.start(ordinal) + toVector)
+                if (position(view, ordinal, vector) != layout.storedVector(ordinal))
                     throw new CorruptVectorFileException("The record of vector " + ordinal + " is not where it is expected");
             }
             return layout;
@@ -145,6 +141,18 @@ final class RecordLayout
     long start(long ordinal)
     {
         return firstRecord + ordinal / recordsPerGroup * groupBytes + ordinal % recordsPerGroup * recordBytes;
+    }
+
+    /** @return the position of the stored vector of the ordinal */
+    long storedVector(long ordinal)
+    {
+        return start(ordinal) + Integer.BYTES;
+    }
+
+    /** @return the end of the last record */
+    long end()
+    {
+        return start(size - 1) + recordBytes;
     }
 
     /** @return the ordinal whose record has the position, -1 for none */

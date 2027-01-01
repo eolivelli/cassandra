@@ -39,6 +39,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -47,6 +48,7 @@ import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultyFileSystem;
+import org.apache.cassandra.index.json.fault.FileDamage;
 import org.apache.cassandra.index.json.fault.FileFaults;
 import org.apache.cassandra.distributed.shared.WithProperties;
 
@@ -58,7 +60,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class VectorStoreTest
 {
-    private static final int DIMENSION = 8;
+    private static final int DIMENSION = 16;
     private static final VectorStore.HeldVectors NONE_HELD = (id, token) -> false;
     private static final long HEAP = 1L << 30;
 
@@ -106,6 +108,7 @@ public class VectorStoreTest
         store.close();
         steps.close();
         assertThat(steps.space.used()).isZero();
+        assertThat(store.nativeBytes()).isZero();
         assertThat(StoreTester.openResources(folder.getRoot().toPath())).isEqualTo(openBefore);
     }
 
@@ -203,7 +206,7 @@ public class VectorStoreTest
         for (VectorView view : List.of(queued, inserted))
         {
             for (VectorTester.Found each : VectorTester.live(view).values())
-                assertThat(VectorTester.search(view, each.vector, 20)).hasSize(20).anyMatch(found -> found.id == each.id);
+                assertThat(VectorTester.search(view, VectorTester.decoded(each.stored, DIMENSION), 20)).hasSize(20).anyMatch(found -> found.id == each.id);
             view.release();
         }
     }
@@ -769,7 +772,7 @@ public class VectorStoreTest
             steps.runAll();
             VectorView view = store.acquire();
             for (VectorTester.Found each : VectorTester.live(view).values())
-                assertThat(VectorTester.search(view, each.vector, count)).hasSize(count);
+                assertThat(VectorTester.search(view, VectorTester.decoded(each.stored, DIMENSION), count)).hasSize(count);
             view.release();
         }
     }
@@ -1177,5 +1180,52 @@ public class VectorStoreTest
         assertThat(setAside.isIncomplete()).isTrue();
         setAside.clear();
         assertThat(setAside.isIncomplete()).isFalse();
+    }
+
+    /** No search returns it, its id is not known any more, and the same vector can be added again under it. */
+    @Test
+    public void testADamagedVectorIsAddedAgain() throws IOException
+    {
+        open(HEAP, 1000, 30, VectorStore.HeldVectors.ALL);
+        long[] added = new long[40];
+        List<VectorFloat<?>> vectors = new ArrayList<>();
+        for (int i = 0; i < 40; i++)
+        {
+            added[i] = ids.next();
+            vectors.add(vector());
+            store.add(added[i], added[i], key(added[i]), vectors.get(i));
+        }
+        setLive(added);
+        steps.runAll();
+        VectorView before = store.acquire();
+        VectorSegment segment = before.segments().get(0).segment();
+        int first;
+        try (OnDiskGraphIndex.View graph = segment.graph().getView())
+        {
+            first = graph.entryNode().node;
+        }
+        int bad = first == 11 ? 12 : 11;
+        FileDamage.flip(segment.paths().get(0), segment.entry.layout.storedVector(bad) + 40, 1);
+        assertThat(segment.verify()).isEqualTo(FileState.READY);
+        store.replaceSegment(store.files().withoutDamaged(segment));
+        assertThat(live()).hasSize(39).doesNotContain(added[bad]);
+        VectorView after = store.acquire();
+        assertThat(VectorTester.search(after, vectors.get(bad), 40)).hasSize(39).noneMatch(found -> found.id == added[bad]);
+        after.release();
+        before.release();
+
+        store.add(added[bad], added[bad], key(added[bad]), vectors.get(bad));
+        setLive(added);
+        for (int round = 0; round < 2; round++)
+        {
+            VectorView again = store.acquire();
+            assertThat(VectorTester.live(again)).hasSize(40);
+            assertThat(VectorTester.search(again, vectors.get(bad), 1)).extracting(found -> found.id).containsExactly(added[bad]);
+            again.release();
+            store.sync();
+            VectorTester.crash(store);
+            reopen(1000, 30, VectorStore.HeldVectors.ALL);
+            setLive(added);
+        }
     }
 }

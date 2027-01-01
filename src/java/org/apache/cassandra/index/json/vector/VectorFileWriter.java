@@ -33,13 +33,17 @@ import org.apache.cassandra.utils.SyncUtil;
  * Writes a new file of a vector store from its start to its end, and computes its checksum on the way. jvector writes a
  * graph through it. A file that is closed without {@link #finish} is incomplete.
  */
-final class VectorFileWriter extends BufferedDataOutputStreamPlus implements IndexWriter
+class VectorFileWriter extends BufferedDataOutputStreamPlus implements IndexWriter
 {
     private static final int BUFFER_BYTES = 1 << 18;
     /** A file is synced in steps, so that its end does not wait for gigabytes. */
     private static final long SYNC_STEP_BYTES = 64L << 20;
 
     private final Output output;
+    private final CRC32C checksum = new CRC32C();
+    /** The bytes of the buffer that the checksum has, or that do not count. */
+    private int inChecksum;
+    private boolean isApart;
 
     VectorFileWriter(Path path, VectorFileHeader.Kind kind, StoreId store, long number) throws IOException
     {
@@ -65,23 +69,34 @@ final class VectorFileWriter extends BufferedDataOutputStreamPlus implements Ind
         return output.position + buffer.position();
     }
 
-    /**
-     * Starts the second checksum, of the next bytes.
-     */
-    void startSection(long length) throws IOException
+    /** Writes bytes that have a checksum of their own, and do not count in that of the file. */
+    void writeApart(ByteBuffer bytes) throws IOException
     {
-        doFlush(0);
-        output.section = new CRC32C();
-        output.sectionRemaining = length;
+        addToChecksum();
+        isApart = true;
+        write(bytes);
+        addToChecksum();
+        isApart = false;
     }
 
-    /** @return the checksum of the section, which must be complete */
-    int sectionChecksum() throws IOException
+    /** Adds to the checksum what is in the buffer, and not in it yet. */
+    private void addToChecksum()
     {
-        doFlush(0);
-        if (output.sectionRemaining != 0)
-            throw new IllegalStateException("The section lacks " + output.sectionRemaining + " bytes");
-        return (int) output.section.getValue();
+        if (!isApart)
+        {
+            ByteBuffer bytes = buffer.duplicate();
+            bytes.position(inChecksum).limit(buffer.position());
+            checksum.update(bytes);
+        }
+        inChecksum = buffer.position();
+    }
+
+    @Override
+    protected void doFlush(int count) throws IOException
+    {
+        addToChecksum();
+        super.doFlush(count);
+        inChecksum = 0;
     }
 
     @Override
@@ -107,7 +122,7 @@ final class VectorFileWriter extends BufferedDataOutputStreamPlus implements Ind
         doFlush(0);
         output.sync();
         close();
-        return new FileSum(output.position, (int) output.whole.getValue());
+        return new FileSum(output.position, (int) checksum.getValue());
     }
 
     /** Writes nothing: after a failure the rest of the buffer is of no use. */
@@ -124,9 +139,6 @@ final class VectorFileWriter extends BufferedDataOutputStreamPlus implements Ind
     private static final class Output implements WritableByteChannel
     {
         private final FileChannel file;
-        private final CRC32C whole = new CRC32C();
-        private CRC32C section;
-        private long sectionRemaining;
         private long position;
         private long unsynced;
 
@@ -139,14 +151,6 @@ final class VectorFileWriter extends BufferedDataOutputStreamPlus implements Ind
         public int write(ByteBuffer source) throws IOException
         {
             int bytes = source.remaining();
-            whole.update(source.duplicate());
-            if (sectionRemaining > 0)
-            {
-                ByteBuffer part = source.duplicate();
-                part.limit(part.position() + (int) Math.min(bytes, sectionRemaining));
-                sectionRemaining -= part.remaining();
-                section.update(part);
-            }
             while (source.hasRemaining())
                 file.write(source);
             position += bytes;

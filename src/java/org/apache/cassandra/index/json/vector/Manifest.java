@@ -207,6 +207,11 @@ final class Manifest
             if (segment.codebook != SegmentEntry.NO_CODEBOOK && !known.contains(segment.codebook))
                 return "segment " + segment.number + " needs the codebook " + segment.codebook + ", which is not listed";
             numbers.add(segment.number);
+            if (segment.namesNumber != segment.number)
+            {
+                numbers.add(segment.namesNumber);
+                count++;
+            }
             if (segment.codesNumber != segment.number)
             {
                 numbers.add(segment.codesNumber);

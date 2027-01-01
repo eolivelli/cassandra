@@ -347,6 +347,12 @@ public final class VectorStoreFiles implements Closeable
             throw failure;
     }
 
+    /** @return what the recent graphs and the searches of the store have allocated outside the heap */
+    public long nativeBytes()
+    {
+        return directory.nativeBytes.get();
+    }
+
     public Path directory()
     {
         return directory.path;
@@ -472,19 +478,44 @@ public final class VectorStoreFiles implements Closeable
     }
 
     /**
-     * Encodes the vectors of a segment again, when its codes or their codebook are lost or a newer codebook is there. It
-     * reads all of them. The graph stays.
+     * Makes the codes of a segment again from its stored vectors, when the codes or their codebook are lost or a newer
+     * codebook is there. The graph stays.
      *
      * @return the segment with the new codes: a {@link Change} removes the number of the segment and adds this one, which
      * has the same number. Or it is released
-     * @throws CorruptVectorFileException when the vectors are damaged, which makes the given segment
-     * {@link FileState#LOST}
+     * @throws CorruptVectorFileException when a stored vector is damaged that the manifest does not list, or something
+     * else of the segment: see its state and {@link VectorSegment#hasNewDamage}
      * @throws IllegalStateException when the store is closed, also if that happens meanwhile
      */
     public VectorSegment newCodes(VectorSegment segment, Codebook codebook) throws IOException
     {
         ReadFile.checkNotInterrupted();
         return SegmentWriter.withCodes(directory, segment, codebook, allocateFile());
+    }
+
+    /**
+     * Writes the tokens and the keys of a segment again, when one of the files is damaged. Nothing else changes, but that
+     * the vectors without a name are absent from then on.
+     *
+     * @return the segment with the new files, as that of {@link #newCodes}
+     */
+    public VectorSegment newNames(VectorSegment segment, VectorNames names) throws IOException
+    {
+        ReadFile.checkNotInterrupted();
+        return SegmentWriter.withNames(directory, segment, names, allocateFile());
+    }
+
+    /**
+     * Lists the stored vectors that were found damaged, so that nothing uses them any more. No file is written but the
+     * manifest.
+     *
+     * @return the segment without these vectors, as that of {@link #newCodes}
+     */
+    public VectorSegment withoutDamaged(VectorSegment segment) throws IOException
+    {
+        ReadFile.checkNotInterrupted();
+        checkUsable();
+        return SegmentWriter.withoutDamaged(directory, segment);
     }
 
     /** @return a new log, which takes vectors once a {@link Change} has added it */
@@ -626,18 +657,21 @@ public final class VectorStoreFiles implements Closeable
             throw new IllegalArgumentException("Two files have the same number " + number);
     }
 
-    /** A segment with new codes has the other files of the one that it was made from, which can be gone by now. */
+    /** A segment made from another one has some of its files, which can be gone by now, and knows its damage. */
     private void checkReplaces(VectorSegment added)
     {
-        if (added.ownPaths().size() == added.paths().size())
+        List<Path> shared = new ArrayList<>(added.paths());
+        shared.removeAll(added.ownPaths());
+        if (shared.isEmpty())
             return;
         for (VectorSegment segment : current.segments())
         {
-            if (segment.number() == added.number())
+            if (segment.number() == added.number() && segment.paths().containsAll(shared)
+                && added.entry.damaged.containsAll(segment.entry.damaged))
                 return;
         }
-        throw new IllegalArgumentException("New codes are added for segment " + added.number() + ", which "
-                                           + directory.path + " does not have any more");
+        throw new IllegalArgumentException("Segment " + added.number() + " was made from one that " + directory.path
+                                           + " does not have any more");
     }
 
     /** @return the set after the change, with a reference for the store */

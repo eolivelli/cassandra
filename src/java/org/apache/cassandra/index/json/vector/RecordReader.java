@@ -18,6 +18,8 @@ package org.apache.cassandra.index.json.vector;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.agrona.collections.Long2LongHashMap;
 
@@ -39,7 +41,10 @@ public class RecordReader implements RandomAccessReader
 
     private final ReadFile file;
     private final RecordLayout layout;
+    private final int vectorBytes;
     private final int degree;
+    private final OrdinalSet damaged;
+    private final AtomicLong nativeBytes;
     /** One record in each, the oldest replaced first. */
     private final ByteBuffer[] records;
     private final long[] nodes;
@@ -53,13 +58,20 @@ public class RecordReader implements RandomAccessReader
 
     /**
      * @param degree the most neighbours that a node can have
+     * @param vectorBytes those of a stored vector
      * @param kept the records that stay in memory, at least one
+     * @param damaged the nodes whose stored vector is damaged: they have no neighbours here
+     * @param nativeBytes counts what the reader allocates
      */
-    RecordReader(ReadFile file, RecordLayout layout, int degree, int kept)
+    RecordReader(ReadFile file, RecordLayout layout, int vectorBytes, int degree, int kept, OrdinalSet damaged,
+                 AtomicLong nativeBytes)
     {
         if (kept <= 0)
             throw new IllegalArgumentException("A reader cannot keep " + kept + " records");
+        this.vectorBytes = vectorBytes;
         this.degree = degree;
+        this.damaged = damaged;
+        this.nativeBytes = nativeBytes;
         this.file = file;
         this.layout = layout;
         this.records = new ByteBuffer[kept];
@@ -95,11 +107,27 @@ public class RecordReader implements RandomAccessReader
         if (node < 0)
             throw new CorruptVectorFileException("Position " + position + " is outside the records");
         long start = layout.start(node);
-        long known = places.get(node);
-        int place = known == ABSENT ? load(node, start) : (int) known;
-        current = records[place];
+        current = record(node, start);
+        RecordLayout.checkNode(current.getInt(0), node);
         currentStart = start;
         current.position((int) (position - start));
+    }
+
+    /**
+     * @return the stored vector of an ordinal, with a node or without, in the record: valid until the next read of another
+     * record. It is not compared with its checksum
+     */
+    public ByteBuffer storedVector(int ordinal) throws IOException
+    {
+        ByteBuffer vector = record(Objects.checkIndex(ordinal, layout.size), layout.start(ordinal)).duplicate();
+        vector.position(Integer.BYTES).limit(Integer.BYTES + vectorBytes);
+        return vector.slice();
+    }
+
+    private ByteBuffer record(long node, long start) throws IOException
+    {
+        long known = places.get(node);
+        return records[known == ABSENT ? load(node, start) : (int) known];
     }
 
     /** @return the place of the record, which replaces the oldest one */
@@ -111,23 +139,34 @@ public class RecordReader implements RandomAccessReader
             places.remove(nodes[place]);
         nodes[place] = ABSENT;
         if (records[place] == null)
+        {
             records[place] = ByteBuffer.allocateDirect(layout.recordBytes);
+            nativeBytes.addAndGet(layout.recordBytes);
+        }
         ByteBuffer record = records[place];
         record.clear();
         read(file, record, start);
         reads++;
-        RecordLayout.checkNode(record.getInt(0), node);
+        if (record.getInt(0) != RecordLayout.NO_NODE)
+            RecordLayout.checkNode(record.getInt(0), node);
+        if (damaged.contains((int) node))
+            record.putInt(neighbours(), 0);
         checkNeighbours(record, node);
         nodes[place] = node;
         places.put(node, place);
         return place;
     }
 
-    /** The record ends with the number of the neighbours and room for as many as there can be. */
+    /** @return the place of the number of the neighbours: room for as many as there can be follows, and ends the record */
+    private int neighbours()
+    {
+        return layout.recordBytes - degree * Integer.BYTES - Integer.BYTES;
+    }
+
     private void checkNeighbours(ByteBuffer record, long node) throws IOException
     {
-        int first = layout.recordBytes - degree * Integer.BYTES;
-        int neighbours = record.getInt(first - Integer.BYTES);
+        int first = neighbours() + Integer.BYTES;
+        int neighbours = record.getInt(neighbours());
         boolean isValid = neighbours >= 0 && neighbours <= degree;
         for (int i = 0; isValid && i < neighbours; i++)
         {
@@ -217,7 +256,10 @@ public class RecordReader implements RandomAccessReader
         for (int i = 0; i < records.length; i++)
         {
             if (records[i] != null)
+            {
                 FileUtils.clean(records[i]);
+                nativeBytes.addAndGet(-layout.recordBytes);
+            }
             records[i] = null;
         }
     }

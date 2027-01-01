@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.vector;
 import java.io.IOException;
 import java.lang.management.BufferPoolMXBean;
 import java.lang.management.ManagementFactory;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -117,9 +118,20 @@ final class StoreTester
         }
 
         @Override
-        public VectorFloat<?> vector(int ordinal)
+        public ByteBuffer stored(int ordinal)
         {
-            return vectors[ordinal];
+            return new StoredVectors(vectors[ordinal].length()).encode(vectors[ordinal]);
+        }
+
+        @Override
+        public boolean areUnitLength()
+        {
+            for (VectorFloat<?> vector : vectors)
+            {
+                if (!StoredVectors.isUnitLength(vector))
+                    return false;
+            }
+            return true;
         }
     }
 
@@ -171,10 +183,15 @@ final class StoreTester
     static void append(VectorLog log, Source source) throws IOException
     {
         for (int i = 0; i < source.size(); i++)
-            log.append(source.ids[i], source.tokens[i], source.keys[i], source.vectors[i]);
+        {
+            if (log.kind() == VectorLog.Kind.RECENT)
+                log.append(source.ids[i], source.tokens[i], source.keys[i], source.vectors[i]);
+            else
+                log.append(source.ids[i], source.tokens[i], source.keys[i], source.stored(i), StoredVectors.isUnitLength(source.vectors[i]));
+        }
     }
 
-    /** Replays a log and compares it with the first vectors of the source. */
+    /** Replays a log and compares it with the first vectors of the source: the stored ones for a bulk log. */
     static VectorLog.Scan replay(VectorLog log, Source source, int count) throws IOException
     {
         List<Long> positions = new ArrayList<>();
@@ -187,7 +204,10 @@ final class StoreTester
         VectorLog.Reader reader = log.newReader();
         for (int i = 0; i < count; i++)
         {
-            assertThat(reader.vector(positions.get(i))).isEqualTo(source.vectors[i]);
+            if (log.kind() == VectorLog.Kind.RECENT)
+                assertThat(reader.vector(positions.get(i))).isEqualTo(source.vectors[i]);
+            else
+                assertThat(reader.stored(positions.get(i))).isEqualTo(source.stored(i));
             assertIs(log.read(positions.get(i)), source, i);
         }
         return replay;
@@ -198,7 +218,11 @@ final class StoreTester
         assertThat(record.id).isEqualTo(source.ids[ordinal]);
         assertThat(record.token).isEqualTo(source.tokens[ordinal]);
         assertThat(record.key).isEqualTo(source.keys[ordinal]);
-        assertThat(record.vector).isEqualTo(source.vectors[ordinal]);
+        assertThat(record.isUnitLength).isEqualTo(StoredVectors.isUnitLength(source.vectors[ordinal]));
+        if (record.stored == null)
+            assertThat(record.vector).isEqualTo(source.vectors[ordinal]);
+        else
+            assertThat(record.stored).isEqualTo(source.stored(ordinal));
     }
 
     /** Makes the first vectors copies of one, in the order of token then key, as a run has to be. */
@@ -222,7 +246,8 @@ final class StoreTester
             assertThat(read.id(i)).isEqualTo(source.ids[i]);
             assertThat(read.token(i)).isEqualTo(source.tokens[i]);
             assertThat(read.key(i)).isEqualTo(source.keys[i]);
-            assertThat(read.vector(i)).isEqualTo(source.vectors[i]);
+            assertThat(read.stored(i)).isEqualTo(source.stored(i));
+            assertThat(segment.ids().checksum(i)).isEqualTo(StoredVectors.checksum(source.stored(i)));
             assertThat(segment.ids().find(source.ids[i])).isEqualTo(i);
             assertThat(segment.ids().find(source.ids[i] + 1)).isEqualTo(-2 - i);
         }

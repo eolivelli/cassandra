@@ -19,16 +19,17 @@ import java.io.IOException;
 import java.util.Objects;
 
 /**
- * A number of eight bytes for each vector of a segment, by ordinal, after the header of the file: the ids, which
- * ascend as unsigned numbers, or the tokens.
+ * The ids of a segment by ordinal, which ascend as unsigned numbers, and the checksum of the stored vector of each. After
+ * the header of the file come all the ids, 8 bytes each, then all the checksums, 4 bytes each: a search for an id touches
+ * the ids only. The file is kept twice.
  */
-public final class LongColumn
+public final class SegmentIds
 {
     private final MappedFile file;
     private final int size;
 
     /** Takes the mapping over. */
-    private LongColumn(MappedFile file, int size)
+    private SegmentIds(MappedFile file, int size)
     {
         this.file = file;
         this.size = size;
@@ -36,15 +37,15 @@ public final class LongColumn
 
     static long fileBytes(int size)
     {
-        return VectorFileHeader.BYTES + size * (long) Long.BYTES;
+        return VectorFileHeader.BYTES + size * (long) (Long.BYTES + Integer.BYTES);
     }
 
-    static LongColumn open(ReadFile file, int size) throws IOException
+    static SegmentIds open(ReadFile file, int size) throws IOException
     {
         if (file.size() != fileBytes(size))
             throw new CorruptVectorFileException(file.path() + " has " + file.size() + " bytes, which are not " + size
-                                                 + " numbers");
-        return new LongColumn(new MappedFile(file), size);
+                                                 + " ids with checksums");
+        return new SegmentIds(new MappedFile(file), size);
     }
 
     MappedFile file()
@@ -59,22 +60,25 @@ public final class LongColumn
 
     public long get(int ordinal)
     {
-        return file.getLong(fileBytes(Objects.checkIndex(ordinal, size)));
+        return file.getLong(VectorFileHeader.BYTES + Objects.checkIndex(ordinal, size) * (long) Long.BYTES);
     }
 
-    /**
-     * Only for a column whose numbers ascend as unsigned ones: the ids. Tokens are signed, and in no order.
-     *
-     * @return the ordinal of the number, or {@code -1 - n} when it is absent and {@code n} numbers are lower
-     */
-    public int find(long value)
+    /** @return the checksum of the stored vector. Equal vectors have the same one */
+    public int checksum(int ordinal)
+    {
+        return file.getInt(VectorFileHeader.BYTES + size * (long) Long.BYTES
+                           + Objects.checkIndex(ordinal, size) * (long) Integer.BYTES);
+    }
+
+    /** @return the ordinal of the id, or {@code -1 - n} when it is absent and {@code n} ids are lower */
+    int find(long id)
     {
         int low = 0;
         int high = size - 1;
         while (low <= high)
         {
             int middle = low + high >>> 1;
-            int comparison = Long.compareUnsigned(get(middle), value);
+            int comparison = Long.compareUnsigned(get(middle), id);
             if (comparison == 0)
                 return middle;
             if (comparison < 0)

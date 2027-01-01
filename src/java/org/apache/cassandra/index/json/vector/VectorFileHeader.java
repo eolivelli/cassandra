@@ -58,7 +58,7 @@ final class VectorFileHeader
 
     static final int BYTES = 64;
     /** It grows with each change of a file, so that the files of an earlier build are refused and not found damaged. */
-    static final int FORMAT = 2;
+    static final int FORMAT = 3;
     static final long MAGIC = 0x4A534F4E56454353L;
     static final int CHECKSUM_OFFSET = BYTES - Integer.BYTES;
 

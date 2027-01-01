@@ -343,7 +343,7 @@ public final class VectorStore implements Closeable
                 for (VectorSegment segment : opened.segments())
                 {
                     checkReady(segment);
-                    LongColumn column = segment.ids();
+                    SegmentIds column = segment.ids();
                     checkAllocated(column.get(column.size() - 1));
                 }
                 for (VectorLog log : opened.logs())
@@ -409,7 +409,7 @@ public final class VectorStore implements Closeable
             // a freeze that did not end wrote it into the next log too
             if (parts.find(record.id) >= 0)
                 return;
-            if (graph.add(record.id, record.token, record.key, position))
+            if (graph.add(record.id, record.token, record.key, record.stored != null, record.isUnitLength, position))
                 countQueued(1);
         });
         if (scan.damagedRecords > 0 || scan.damagedBytes > 0)
@@ -510,7 +510,10 @@ public final class VectorStore implements Closeable
                 checkOpen();
                 if (hasFailed())
                     return;
-                append(active, id, token, key, vector);
+                if (active.find(id) >= 0)
+                    return;
+                queue(active, id, token, key, false, StoredVectors.isUnitLength(vector),
+                      active.log().append(id, token, key, vector));
             }
         }
         catch (IOException e)
@@ -524,12 +527,10 @@ public final class VectorStore implements Closeable
     }
 
     /** By one thread at a time for each graph: {@link #appending} guards the one that takes writes. */
-    private void append(RecentGraph graph, long id, long token, Bytes key, VectorFloat<?> vector) throws IOException
+    private void queue(RecentGraph graph, long id, long token, Bytes key, boolean isStored, boolean isUnitLength,
+                       long record)
     {
-        if (graph.find(id) >= 0)
-            return;
-        long record = graph.log().append(id, token, key, vector);
-        graph.add(id, token, key, record);
+        graph.add(id, token, key, isStored, isUnitLength, record);
         countQueued(1);
     }
 
@@ -685,6 +686,12 @@ public final class VectorStore implements Closeable
         for (RecentGraph graph : current.parts.recents)
             bytes += graph.bytes();
         return bytes;
+    }
+
+    /** @return what the store has outside the heap: the stored vectors of recent graphs, and the records that searches keep */
+    public long nativeBytes()
+    {
+        return files.nativeBytes();
     }
 
     /** @return the graphs that became a segment, or nothing when all their vectors were dead, since the store is open */
@@ -1166,6 +1173,39 @@ public final class VectorStore implements Closeable
         }
     }
 
+    /**
+     * Puts a segment in the place of the one that it was made from: with new codes, with new tokens and keys, or without
+     * vectors that are damaged. Every vector keeps its bit, but those that are absent from now on.
+     *
+     * @param segment its reference is taken over, unless this fails
+     */
+    public void replaceSegment(VectorSegment segment) throws IOException
+    {
+        synchronized (changing)
+        {
+            checkOpen();
+            publishAgain();
+            files.change().remove(segment.number()).add(segment).commit();
+            publishFiles(new FilesChange(last -> withReplaced(last, files.acquire(), segment), null, false));
+        }
+    }
+
+    private static VectorView withReplaced(VectorView last, FileSet files, VectorSegment segment)
+    {
+        List<VectorSegment> segments = new ArrayList<>(last.parts.segments);
+        LiveBits[] live = last.copyOfLive();
+        for (int i = 0; i < segments.size(); i++)
+        {
+            if (segments.get(i).number() != segment.number())
+                continue;
+            segments.set(i, segment);
+            LiveBits.Change change = live[i].change();
+            segment.forEachAbsent(change::clear);
+            live[i] = change.done();
+        }
+        return new VectorView(files, new Parts(segments, last.parts.recents), live);
+    }
+
     private static VectorView withSegment(VectorView last, FileSet files, VectorSegment segment, LiveBits bits)
     {
         List<VectorSegment> segments = new ArrayList<>(last.parts.segments);
@@ -1501,8 +1541,15 @@ public final class VectorStore implements Closeable
         for (int i = 0; i < positions.size(); i++)
         {
             int position = positions.getInt(i);
-            if (!isInLaterGraph(graph.id(position)))
-                append(target, graph.id(position), graph.token(position), graph.key(position), graph.vector(position));
+            long id = graph.id(position);
+            if (isInLaterGraph(id))
+                continue;
+            long token = graph.token(position);
+            Bytes key = graph.key(position);
+            boolean isUnitLength = graph.isUnitLength(position);
+            // the stored one, which is not to be encoded again
+            queue(target, id, token, key, true, isUnitLength,
+                  target.log().append(id, token, key, graph.stored(position), isUnitLength));
         }
     }
 
