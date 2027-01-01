@@ -74,12 +74,17 @@ final class RecordLayout
             int neighbours = view.getNeighborsIterator(0, 0).size();
             firstRecord = reader.getPosition() + (graph.getDegree(0) - neighbours) * (long) Integer.BYTES - recordBytes;
             long toFeature = position(view, 0, inline) - firstRecord;
-            for (int node : new int[]{ nodes / 3, nodes / 2, nodes - 1 })
-            {
-                if (position(view, node, inline) != start(node) + toFeature)
-                    throw new IOException("The records of the graph are not where they are expected");
-            }
+            // the distance of the records in a group, that of the groups, and the end
+            for (int node = 1; node <= Math.min(recordsPerGroup, nodes - 1); node++)
+                check(view, node, inline, toFeature);
+            check(view, nodes - 1, inline, toFeature);
         }
+    }
+
+    private void check(OnDiskGraphIndex.View view, int node, FeatureId inline, long toFeature) throws IOException
+    {
+        if (position(view, node, inline) != start(node) + toFeature)
+            throw new IOException("The record of node " + node + " is not where it is expected");
     }
 
     private static long position(OnDiskGraphIndex.View view, int node, FeatureId feature) throws IOException

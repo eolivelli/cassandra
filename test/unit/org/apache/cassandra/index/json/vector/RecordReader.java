@@ -29,7 +29,8 @@ import io.github.jbellis.jvector.disk.RandomAccessReader;
 /**
  * Reads a graph file as a search does: the first seek into the record of a node reads the whole record, with one
  * positional read, and what jvector then reads of the record comes from the buffer. The last records stay, so that the
- * nodes found can be scored again at the end of the walk without another read.
+ * nodes found can be scored again at the end of the walk without another read. A record begins with the number of its
+ * node, which is checked.
  * <p>
  * For one thread.
  */
@@ -39,6 +40,8 @@ final class RecordReader implements RandomAccessReader
 
     private final FileChannel file;
     private final RecordLayout layout;
+    /** The reads begin and end at a multiple of it: 1, or the pages of a file that is read without the page cache. */
+    private final int blockBytes;
     /** One record in each, the oldest replaced first. */
     private final ByteBuffer[] records;
     private final long[] nodes;
@@ -50,12 +53,19 @@ final class RecordReader implements RandomAccessReader
     private long currentStart;
     private long reads;
 
-    /**
-     * @param kept the records that stay in memory
-     */
     RecordReader(FileChannel file, RecordLayout layout, int kept)
     {
+        this(file, layout, kept, 1);
+    }
+
+    /**
+     * @param kept the records that stay in memory
+     * @param blockBytes a power of two
+     */
+    RecordReader(FileChannel file, RecordLayout layout, int kept, int blockBytes)
+    {
         this.file = file;
+        this.blockBytes = blockBytes;
         this.layout = layout;
         this.records = new ByteBuffer[kept];
         this.nodes = new long[kept];
@@ -66,6 +76,12 @@ final class RecordReader implements RandomAccessReader
     long reads()
     {
         return reads;
+    }
+
+    /** @return whether a seek into the record of the node reads nothing */
+    boolean has(long node)
+    {
+        return places.get(node) != ABSENT;
     }
 
     /** Forgets the records, as at the end of a search. */
@@ -83,6 +99,9 @@ final class RecordReader implements RandomAccessReader
         long node = layout.nodeAt(position);
         if (node < 0)
             throw new IOException("Position " + position + " is outside the records");
+        long start = layout.start(node);
+        long firstByte = start & -blockBytes;
+        int inBlocks = (int) (start - firstByte);
         long place = places.get(node);
         if (place == ABSENT)
         {
@@ -92,17 +111,29 @@ final class RecordReader implements RandomAccessReader
                 places.remove(nodes[(int) place]);
             nodes[(int) place] = ABSENT;
             if (records[(int) place] == null)
-                records[(int) place] = ByteBuffer.allocateDirect(layout.recordBytes);
+                records[(int) place] = allocate();
             ByteBuffer record = records[(int) place];
             record.clear();
-            readAt(file, record, layout.start(node));
+            record.limit(inBlocks + layout.recordBytes + blockBytes - 1 & -blockBytes);
+            readAt(file, record, firstByte);
             reads++;
+            if (record.getInt(inBlocks) != node)
+                throw new IOException("The record of node " + node + " is that of " + record.getInt(inBlocks));
             nodes[(int) place] = node;
             places.put(node, place);
         }
         current = records[(int) place];
-        currentStart = layout.start(node);
+        currentStart = firstByte;
         current.position((int) (position - currentStart));
+    }
+
+    private ByteBuffer allocate()
+    {
+        if (blockBytes == 1)
+            return ByteBuffer.allocateDirect(layout.recordBytes);
+        // a record can begin at the end of a block
+        int bytes = layout.recordBytes + 2 * blockBytes & -blockBytes;
+        return ByteBuffer.allocateDirect(bytes + blockBytes).alignedSlice(blockBytes);
     }
 
     /**

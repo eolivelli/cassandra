@@ -17,6 +17,10 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
+import java.util.function.IntToLongFunction;
+import java.util.function.LongSupplier;
+
+import org.agrona.collections.Long2LongHashMap;
 
 import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.NodesIterator;
@@ -29,24 +33,54 @@ import io.github.jbellis.jvector.util.Bits;
  * <p>
  * The searcher goes on to take the nodes that it has scored, and counts them as expanded:
  * {@code SearchResult.getExpandedCount} is not {@link #expanded} after a stop.
+ * <p>
+ * It can also expand only the first nodes of those that have the same code: the copies of one vector have the same
+ * neighbours, and jvector goes through all of them, see {@link #limitCopies}.
  */
 final class BoundedView implements ImmutableGraphIndex.View
 {
     private final ImmutableGraphIndex.View view;
+    private final LongSupplier clock;
     private int maxExpanded = Integer.MAX_VALUE;
     private long deadlineNanos;
     private int expanded;
     private boolean stopped;
 
+    private int maxCopies = Integer.MAX_VALUE;
+    private IntToLongFunction codeHashes;
+    /** By hash of a code, the nodes with it that the walk came to. */
+    private final Long2LongHashMap copies = new Long2LongHashMap(0);
+
     BoundedView(ImmutableGraphIndex.View view)
     {
+        this(view, System::nanoTime);
+    }
+
+    /**
+     * @param clock in nanoseconds, that of the deadlines
+     */
+    BoundedView(ImmutableGraphIndex.View view, LongSupplier clock)
+    {
         this.view = view;
+        this.clock = clock;
+    }
+
+    /**
+     * For the searches that follow.
+     *
+     * @param codeHashes the hash of the code of a node
+     * @param maxCopies the nodes expanded of those with one hash
+     */
+    void limitCopies(IntToLongFunction codeHashes, int maxCopies)
+    {
+        this.codeHashes = codeHashes;
+        this.maxCopies = maxCopies;
     }
 
     /**
      * To be called before each search.
      *
-     * @param deadlineNanos of {@link System#nanoTime}
+     * @param deadlineNanos by the clock of the view
      */
     void start(int maxExpanded, long deadlineNanos)
     {
@@ -54,6 +88,12 @@ final class BoundedView implements ImmutableGraphIndex.View
         this.deadlineNanos = deadlineNanos;
         expanded = 0;
         stopped = false;
+        copies.clear();
+    }
+
+    boolean isPastDeadline()
+    {
+        return clock.getAsLong() - deadlineNanos >= 0;
     }
 
     int expanded()
@@ -76,10 +116,18 @@ final class BoundedView implements ImmutableGraphIndex.View
     {
         if (stopped)
             return;
-        if (expanded >= maxExpanded || System.nanoTime() - deadlineNanos >= 0)
+        if (expanded >= maxExpanded || isPastDeadline())
         {
             stopped = true;
             return;
+        }
+        if (codeHashes != null)
+        {
+            long hash = codeHashes.applyAsLong(node);
+            long seen = copies.get(hash);
+            if (seen >= maxCopies)
+                return;
+            copies.put(hash, seen + 1);
         }
         expanded++;
         view.processNeighbors(level, node, scoreFunction, visited, processor);

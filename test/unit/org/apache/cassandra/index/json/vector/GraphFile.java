@@ -23,6 +23,9 @@ import java.nio.file.StandardOpenOption;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.function.IntFunction;
+import java.util.function.LongSupplier;
+
+import com.sun.nio.file.ExtendedOpenOption;
 
 import io.github.jbellis.jvector.disk.ReaderSupplier;
 import io.github.jbellis.jvector.disk.ReaderSupplierFactory;
@@ -34,12 +37,14 @@ import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.feature.Feature;
 import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
+import io.github.jbellis.jvector.graph.disk.feature.FusedPQ;
 import io.github.jbellis.jvector.graph.disk.feature.InlineVectors;
 import io.github.jbellis.jvector.graph.disk.feature.NVQ;
 import io.github.jbellis.jvector.graph.disk.feature.SeparatedVectors;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.ScoreFunction;
 import io.github.jbellis.jvector.quantization.NVQuantization;
+import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.util.Bits;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 
@@ -56,17 +61,30 @@ final class GraphFile implements AutoCloseable
 
     final OnDiskGraphIndex graph;
     final FileChannel channel;
+    private final FileChannel records;
     final RecordLayout layout;
     /** What a manifest records of the full vectors. */
     final long vectorsOffset;
     final long vectorsLength;
     private final ReaderSupplier supplier;
 
+    private final int blockBytes;
+
     GraphFile(Path path) throws IOException
+    {
+        this(path, false);
+    }
+
+    /**
+     * @param withoutCache whether the searches read the records from the disk, whatever the page cache has
+     */
+    GraphFile(Path path, boolean withoutCache) throws IOException
     {
         supplier = ReaderSupplierFactory.open(path);
         graph = OnDiskGraphIndex.load(supplier);
         channel = FileChannel.open(path, StandardOpenOption.READ);
+        records = withoutCache ? FileChannel.open(path, StandardOpenOption.READ, ExtendedOpenOption.DIRECT) : channel;
+        blockBytes = withoutCache ? PAGE_BYTES : 1;
         layout = new RecordLayout(graph, FeatureId.NVQ_VECTORS);
         vectorsOffset = ((SeparatedVectors) graph.getFeatures().get(FeatureId.SEPARATED_VECTORS)).getOffset();
         vectorsLength = graph.getIdUpperBound() * (long) graph.getDimension() * Float.BYTES;
@@ -74,16 +92,31 @@ final class GraphFile implements AutoCloseable
 
     static void write(Path path, ImmutableGraphIndex graph, RandomAccessVectorValues vectors) throws IOException
     {
+        write(path, graph, vectors, null, true);
+    }
+
+    /**
+     * @param fused the codes that each record has for the neighbours of its node, null for none
+     */
+    static void write(Path path, ImmutableGraphIndex graph, RandomAccessVectorValues vectors, PQVectors fused, boolean aligned)
+    throws IOException
+    {
         // the mean is that of unit vectors: close to zero
         NVQuantization nvq = NVQuantization.create(TYPES.createFloatVector(vectors.dimension()), 1);
         OnDiskGraphIndexWriter.Builder builder = new OnDiskGraphIndexWriter.Builder(graph, path);
-        builder.withPageAlignment(PAGE_BYTES)
-               .with(new NVQ(nvq))
-               .with(new SeparatedVectors(vectors.dimension(), 0));
-        try (OnDiskGraphIndexWriter writer = builder.build())
+        if (aligned)
+            builder.withPageAlignment(PAGE_BYTES);
+        builder.with(new NVQ(nvq));
+        if (fused != null)
+            builder.with(new FusedPQ(graph.getDegree(0), fused.getCompressor()));
+        builder.with(new SeparatedVectors(vectors.dimension(), 0));
+        try (OnDiskGraphIndexWriter writer = builder.build();
+             ImmutableGraphIndex.View view = graph.getView())
         {
             Map<FeatureId, IntFunction<Feature.State>> states = new EnumMap<>(FeatureId.class);
             states.put(FeatureId.NVQ_VECTORS, node -> new NVQ.State(nvq.encode(vectors.getVector(node))));
+            if (fused != null)
+                states.put(FeatureId.FUSED_PQ, node -> new FusedPQ.State(view, fused, node));
             states.put(FeatureId.SEPARATED_VECTORS, node -> new InlineVectors.State(vectors.getVector(node)));
             writer.write(states);
         }
@@ -99,31 +132,51 @@ final class GraphFile implements AutoCloseable
      */
     final class Searcher implements AutoCloseable
     {
-        final RecordReader records;
+        final RecordReader reader;
         final BoundedView view;
         private final OnDiskGraphIndex.View graphView;
         private final GraphSearcher searcher;
 
-        /**
-         * @param beam the largest one
-         */
         Searcher(int beam)
         {
-            records = new RecordReader(channel, layout, beam + beam / 4);
-            graphView = graph.new View(records);
-            view = new BoundedView(graphView);
-            searcher = new ViewSearcher(view);
+            this(beam, System::nanoTime, null);
+        }
+
+        /**
+         * @param beam the largest one
+         * @param clock that of the deadlines
+         * @param pooled a searcher that is moved to this graph and that the caller closes, null for a new one
+         */
+        Searcher(int beam, LongSupplier clock, GraphSearcher pooled)
+        {
+            reader = new RecordReader(records, layout, beam + beam / 4, blockBytes);
+            graphView = graph.new View(reader);
+            view = new BoundedView(graphView, clock);
+            searcher = pooled == null ? new ViewSearcher(view) : pooled;
+            if (pooled != null)
+                pooled.setView(view);
+        }
+
+        /** @return the scores by the codes that the records have for the neighbours of their node */
+        ScoreFunction fusedScores(VectorFloat<?> query)
+        {
+            FusedPQ fused = (FusedPQ) graph.getFeatures().get(FeatureId.FUSED_PQ);
+            return fused.approximateScoreFunctionFor(query, COSINE, graphView, graphView.rerankerFor(query, COSINE));
         }
 
         /**
          * @param codes scores the neighbours
-         * @return the nodes that were found, scored with their NVQ vectors, at most {@code beam}
+         * @return the nodes that were found, scored with their NVQ vectors, at most {@code beam}. After the deadline
+         * nothing is read any more: a node without a record in memory keeps the score of its code
          */
         SearchResult search(VectorFloat<?> query, ScoreFunction codes, int beam, Bits accepted, int maxExpanded, long deadlineNanos)
         {
-            records.clear();
+            reader.clear();
             view.start(maxExpanded, deadlineNanos);
-            return searcher.search(new DefaultSearchScoreProvider(codes, graphView.rerankerFor(query, COSINE)), beam, beam,
+            ScoreFunction.ExactScoreFunction nvq = graphView.rerankerFor(query, COSINE);
+            ScoreFunction.ExactScoreFunction inTime = node ->
+                reader.has(node) || !view.isPastDeadline() ? nvq.similarityTo(node) : codes.similarityTo(node);
+            return searcher.search(new DefaultSearchScoreProvider(codes, inTime), beam, beam,
                                    Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, accepted);
         }
 
@@ -149,6 +202,7 @@ final class GraphFile implements AutoCloseable
     @Override
     public void close() throws IOException
     {
+        records.close();
         channel.close();
         graph.close();
         supplier.close();

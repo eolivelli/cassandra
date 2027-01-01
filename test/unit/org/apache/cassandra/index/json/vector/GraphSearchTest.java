@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.vector;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -182,14 +183,14 @@ public class GraphSearchTest
         {
             for (VectorFloat<?> query : QUERIES)
             {
-                long before = searcher.records.reads();
+                long before = searcher.reader.reads();
                 SearchResult result = searcher.search(query, pqCodes.scoreFunction(query), BEAM, Bits.ALL, Integer.MAX_VALUE,
                                                       never());
                 assertThat(result.getNodes()).hasSize(BEAM);
                 assertThat(searcher.view.isStopped()).isFalse();
                 assertThat(result.getExpandedCount()).isEqualTo(searcher.view.expanded());
                 // an old record that made room is read again
-                assertThat(searcher.records.reads() - before)
+                assertThat(searcher.reader.reads() - before)
                 .isBetween((long) searcher.view.expanded(), searcher.view.expanded() + 2L);
             }
         }
@@ -223,7 +224,7 @@ public class GraphSearchTest
             ScoreFunction exact = exact(query);
             for (int limit : new int[]{ 0, 1, 5, 20 })
             {
-                long before = searcher.records.reads();
+                long before = searcher.reader.reads();
                 SearchResult result = searcher.search(query, pqCodes.scoreFunction(query), BEAM, Bits.ALL, limit, never());
                 assertThat(searcher.view.isStopped()).isTrue();
                 assertThat(searcher.view.expanded()).isEqualTo(limit);
@@ -232,7 +233,7 @@ public class GraphSearchTest
                 for (SearchResult.NodeScore node : result.getNodes())
                     assertThat(node.score).isEqualTo(exact.similarityTo(node.node), offset(0.01f));
                 // the nodes that were scored and not expanded have no record yet: a stop costs up to a beam of reads
-                assertThat(searcher.records.reads() - before).isLessThanOrEqualTo(limit + BEAM);
+                assertThat(searcher.reader.reads() - before).isLessThanOrEqualTo(limit + BEAM);
             }
             // no trace of the stop in the next search
             SearchResult result = searcher.search(query, pqCodes.scoreFunction(query), BEAM, Bits.ALL, Integer.MAX_VALUE, never());
@@ -242,34 +243,128 @@ public class GraphSearchTest
     }
 
     @Test
-    public void testDeadlineStopsTheWalk() throws IOException
+    public void testDeadlineStopsTheWalkAndTheReads() throws IOException
     {
         VectorFloat<?> query = QUERIES[0];
-        try (GraphFile.Searcher searcher = file.new Searcher(BEAM))
+        long[] now = new long[1];
+        try (GraphFile.Searcher searcher = file.new Searcher(BEAM, () -> now[0], null))
         {
-            SearchResult late = searcher.search(query, pqCodes.scoreFunction(query), BEAM, Bits.ALL, Integer.MAX_VALUE,
-                                                System.nanoTime());
+            SearchResult late = searcher.search(query, pqCodes.scoreFunction(query), BEAM, Bits.ALL, Integer.MAX_VALUE, 0);
             assertThat(searcher.view.isStopped()).isTrue();
             assertThat(searcher.view.expanded()).isZero();
+            assertThat(searcher.reader.reads()).isZero();
             assertThat(late.getNodes()).hasSize(1);
 
             // passes while the walk runs
             ScoreFunction.ApproximateScoreFunction codes = pqCodes.scoreFunction(query);
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
             int[] scored = new int[1];
             SearchResult result = searcher.search(query, (ScoreFunction.ApproximateScoreFunction) node -> {
                 if (scored[0]++ == 100)
-                {
-                    while (System.nanoTime() - deadline < 0)
-                        Thread.onSpinWait();
-                }
+                    now[0] = 1000;
                 return codes.similarityTo(node);
-            }, BEAM, Bits.ALL, Integer.MAX_VALUE, deadline);
+            }, BEAM, Bits.ALL, Integer.MAX_VALUE, 1000);
             assertThat(searcher.view.isStopped()).isTrue();
-            // no expansion starts after the deadline
-            assertThat(scored[0]).isBetween(101, 100 + VectorData.DEGREE);
-            assertThat(result.getNodes()).isNotEmpty();
+            // no expansion starts after the deadline, and the nodes found are scored without a read
+            assertThat(searcher.view.expanded()).isBetween(1, 101);
+            assertThat(searcher.reader.reads()).isEqualTo(searcher.view.expanded());
+            assertThat(result.getNodes()).hasSizeGreaterThan(searcher.view.expanded());
             assertBestFirst(result);
+        }
+    }
+
+    /** The codes of the neighbours are in the records, which then take several pages or one. */
+    @Test
+    public void testGraphWithFusedCodes() throws IOException
+    {
+        int size = 1000;
+        for (int dimension : new int[]{ 128, 1536 })
+        {
+            VectorFloat<?>[] fewVectors = VectorData.clustered(size, dimension, 7);
+            VectorFloat<?>[] queries = VectorData.clustered(10, dimension, 8);
+            ProductQuantization pq = ProductQuantization.compute(VectorData.values(fewVectors), dimension / 4, 256, false, -1,
+                                                                 pool, pool);
+            PQVectors codes = pq.encodeAll(VectorData.values(fewVectors), pool);
+            ImmutableGraphIndex graph = VectorData.build(BuildScoreProvider.pqBuildScoreProvider(COSINE, codes), fewVectors, pool);
+            float[] kth = VectorData.kthSimilarities(fewVectors, queries, K, Bits.ALL, pool);
+            for (boolean aligned : new boolean[]{ true, false })
+            {
+                Path path = folder.getRoot().toPath().resolve("fused-" + dimension + '-' + aligned);
+                GraphFile.write(path, graph, VectorData.values(fewVectors), codes, aligned);
+                try (GraphFile fused = new GraphFile(path);
+                     GraphFile.Searcher searcher = fused.new Searcher(BEAM))
+                {
+                    FullVectors full = fused.fullVectors();
+                    int found = 0;
+                    int expanded = 0;
+                    for (int q = 0; q < queries.length; q++)
+                    {
+                        SearchResult result = searcher.search(queries[q], searcher.fusedScores(queries[q]), BEAM, Bits.ALL,
+                                                              Integer.MAX_VALUE, never());
+                        for (SearchResult.NodeScore node : result.getNodes())
+                            found += COSINE.compare(queries[q], full.read(node.node)) >= kth[q] ? 1 : 0;
+                        expanded += searcher.view.expanded();
+                    }
+                    assertThat(found / (double) (K * queries.length)).isGreaterThan(0.9);
+                    assertThat(searcher.reader.reads()).isBetween((long) expanded, expanded + 2L * queries.length);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testRecordOfAnotherNodeIsRefused() throws IOException
+    {
+        Path path = folder.getRoot().toPath().resolve("damaged");
+        GraphFile.write(path, heapGraph, VectorData.values(vectors));
+        try (GraphFile damaged = new GraphFile(path);
+             FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE))
+        {
+            channel.write(ByteBuffer.allocate(Integer.BYTES).putInt(0, 7), damaged.layout.start(5));
+            RecordReader reader = new RecordReader(damaged.channel, damaged.layout, 2);
+            reader.seek(damaged.layout.start(4));
+            assertThat(reader.readInt()).isEqualTo(4);
+            for (int i = 0; i < 2; i++)
+            {
+                assertThatThrownBy(() -> reader.seek(damaged.layout.start(5))).isInstanceOf(IOException.class)
+                                                                              .hasMessageContaining("node 5");
+            }
+        }
+    }
+
+    /** A searcher that is kept, and moved after a walk that was stopped, finds what a new one does. */
+    @Test
+    public void testSearcherMovesBetweenGraphs() throws IOException
+    {
+        Path path = folder.getRoot().toPath().resolve("other");
+        VectorFloat<?>[] others = VectorData.clustered(500, DIMENSION, 9);
+        GraphFile.write(path, VectorData.build(BuildScoreProvider.randomAccessScoreProvider(VectorData.values(others), COSINE),
+                                               others, pool), VectorData.values(others));
+        VectorFloat<?> query = QUERIES[0];
+        BoundedView heapView = new BoundedView(heapGraph.getView());
+        try (GraphFile other = new GraphFile(path);
+             GraphFile.ViewSearcher pooled = new GraphFile.ViewSearcher(heapView);
+             GraphFile.Searcher fresh = file.new Searcher(BEAM))
+        {
+            heapView.start(3, never());
+            pooled.search(new DefaultSearchScoreProvider(exact(query)), BEAM, Bits.ALL);
+            assertThat(heapView.isStopped()).isTrue();
+
+            ScoreFunction.ExactScoreFunction ofOthers = node -> COSINE.compare(query, others[node]);
+            SearchResult stopped = other.new Searcher(BEAM, System::nanoTime, pooled)
+                                   .search(query, ofOthers, BEAM, Bits.ALL, 5, never());
+            assertThat(stopped.getNodes()).isNotEmpty().allMatch(node -> node.node < others.length);
+
+            SearchResult expected = fresh.search(query, pqCodes.scoreFunction(query), BEAM, Bits.ALL, Integer.MAX_VALUE, never());
+            SearchResult moved = file.new Searcher(BEAM, System::nanoTime, pooled)
+                                 .search(query, pqCodes.scoreFunction(query), BEAM, Bits.ALL, Integer.MAX_VALUE, never());
+            assertThat(nodes(moved)).isEqualTo(nodes(expected));
+
+            // and back to the graph on heap
+            heapView.start(Integer.MAX_VALUE, never());
+            pooled.setView(heapView);
+            SearchResult again = pooled.search(new DefaultSearchScoreProvider(exact(query)), BEAM, Bits.ALL);
+            assertThat(again.getNodes()).hasSize(BEAM);
+            assertBestFirst(again);
         }
     }
 
@@ -318,9 +413,13 @@ public class GraphSearchTest
 
     private static List<Integer> search(GraphFile.Searcher searcher, VectorFloat<?> query, LiveVersion live)
     {
+        return nodes(searcher.search(query, pqCodes.scoreFunction(query), BEAM, live.bits(0), Integer.MAX_VALUE, never()));
+    }
+
+    private static List<Integer> nodes(SearchResult result)
+    {
         List<Integer> nodes = new ArrayList<>();
-        for (SearchResult.NodeScore node : searcher.search(query, pqCodes.scoreFunction(query), BEAM, live.bits(0),
-                                                           Integer.MAX_VALUE, never()).getNodes())
+        for (SearchResult.NodeScore node : result.getNodes())
             nodes.add(node.node);
         return nodes;
     }

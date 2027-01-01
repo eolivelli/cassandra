@@ -27,6 +27,7 @@ import java.util.Random;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
+import java.util.function.IntUnaryOperator;
 import java.util.stream.IntStream;
 
 import io.github.jbellis.jvector.graph.GraphIndexBuilder;
@@ -155,11 +156,20 @@ final class VectorData
         return build(scores, values(vectors), pool);
     }
 
-    @SuppressWarnings("deprecation")
     static ImmutableGraphIndex build(BuildScoreProvider scores, RandomAccessVectorValues vectors, ForkJoinPool pool)
     throws IOException
     {
-        // no hierarchy, no second pass over the graph
+        return build(scores, vectors, pool, IntUnaryOperator.identity());
+    }
+
+    /**
+     * @param order the ordinal that is inserted at each turn
+     */
+    @SuppressWarnings("deprecation")
+    static ImmutableGraphIndex build(BuildScoreProvider scores, RandomAccessVectorValues vectors, ForkJoinPool pool,
+                                     IntUnaryOperator order) throws IOException
+    {
+        // no hierarchy; without it jvector does no second pass, whatever it is told
         try (GraphIndexBuilder builder = new GraphIndexBuilder(scores, vectors.dimension(), DEGREE, CONSTRUCTION_BEAM,
                                                                1.2f, 1.2f, false, false, pool, pool))
         {
@@ -167,7 +177,10 @@ final class VectorData
             parallel(pool, pool.getParallelism(), thread -> {
                 RandomAccessVectorValues own = vectors.isValueShared() ? vectors.copy() : vectors;
                 for (int i = next.getAndIncrement(); i < own.size(); i = next.getAndIncrement())
-                    builder.addGraphNode(i, own.getVector(i));
+                {
+                    int ordinal = order.applyAsInt(i);
+                    builder.addGraphNode(ordinal, own.getVector(ordinal));
+                }
             });
             builder.cleanup();
             return builder.getGraph();

@@ -79,7 +79,8 @@ public final class VectorFieldsMeasurements
         ID_ONLY("the id"),
         ID_AND_HASH("the id and the hash"),
         SOME_WITHOUT("the same, 1% without a vector: -1"),
-        TWO_STARTS("the same, 1% with ids of an earlier start of the node");
+        TWO_STARTS("the same, 1% with ids of an earlier start of the node"),
+        ONE_OF_100_SHARDS("the ids of one shard of 100, one in five much older");
 
         private final String description;
 
@@ -106,6 +107,11 @@ public final class VectorFieldsMeasurements
                 case TWO_STARTS:
                     if (isOther)
                         id -= 1L << 40;
+                    break;
+                case ONE_OF_100_SHARDS:
+                    // a document that was written again keeps the id of its vector
+                    id = (5L << 40) + Math.max(0, sequence - (random.nextInt(5) == 0 ? random.nextInt(100_000) : 0)) * 100
+                         + random.nextInt(100);
                     break;
                 default:
             }
@@ -350,7 +356,8 @@ public final class VectorFieldsMeasurements
 
     private void lookups() throws IOException
     {
-        try (ShardEngine engine = create(16L << 20))
+        // no flush for want of space between two refreshes
+        try (ShardEngine engine = create(256L << 20))
         {
             write(engine, Variant.ID_AND_HASH, documents, true);
             print("  a shard of %d segments, %d MB", engine.statistics().segments(), engine.statistics().diskBytes() >> 20);
@@ -389,6 +396,19 @@ public final class VectorFieldsMeasurements
             Random random = new Random(29);
             int rounds = Math.max(200, 200_000 / count);
             double[] micros = new double[rounds];
+            // found before any is read, or the values would be in the cache of the processor
+            long[][] located = new long[2 * rounds][];
+            if (l == 2)
+            {
+                Random same = new Random(29);
+                for (int round = 0; round < located.length; round++)
+                {
+                    DocumentKey[] keys = new DocumentKey[count];
+                    for (int i = 0; i < count; i++)
+                        keys[i] = key(same.nextInt(documents));
+                    located[round] = find(reader, keys);
+                }
+            }
             for (int round = -rounds; round < rounds; round++)
             {
                 DocumentKey[] keys = new DocumentKey[count];
@@ -401,8 +421,7 @@ public final class VectorFieldsMeasurements
                     ids[i] = (5L << 40) + document;
                     expected += document % 10 == 0 && l < 2 ? 0 : 1;
                 }
-                if (l == 2)
-                    find(reader, keys);
+                VectorFieldsMeasurements.located = located[round + rounds];
                 long start = System.nanoTime();
                 int passed = lookups[l].of(reader, keys, ids);
                 if (round >= 0)
@@ -484,13 +503,13 @@ public final class VectorFieldsMeasurements
         return passed;
     }
 
-    /** The documents of the last call of {@link #find}, as segment and number, sorted. */
+    /** The documents that {@link #readAtDocuments} reads, as segment and number, sorted. */
     private static long[] located;
 
-    private static void find(ShardReader reader, DocumentKey[] keys) throws IOException
+    private static long[] find(ShardReader reader, DocumentKey[] keys) throws IOException
     {
         List<LeafReaderContext> leaves = ((LuceneShardReader) reader).leaves();
-        located = new long[keys.length];
+        long[] located = new long[keys.length];
         for (int i = 0; i < keys.length; i++)
         {
             LuceneShardReader.Document document = (LuceneShardReader.Document) reader.lookup(keys[i]);
@@ -500,6 +519,7 @@ public final class VectorFieldsMeasurements
             located[i] = (long) segment << Integer.SIZE | document.document();
         }
         Arrays.sort(located);
+        return located;
     }
 
     private static int readAtDocuments(ShardReader reader, DocumentKey[] keys, long[] ids) throws IOException

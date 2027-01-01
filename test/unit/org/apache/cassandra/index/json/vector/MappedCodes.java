@@ -38,6 +38,8 @@ import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
  * The codes of the vectors of a segment in a file of our own, by ordinal, and the scores of a query against the mapping
  * of that file. jvector's {@code PQVectors} and {@code ASHVectors} keep the codes in heap arrays. Its kernels take
  * arrays too, so the codes of the neighbours of a node are copied into a small buffer before they are scored.
+ * <p>
+ * The file is one mapping, so it has at most 2 GB.
  */
 abstract class MappedCodes
 {
@@ -55,6 +57,25 @@ abstract class MappedCodes
     }
 
     abstract ScoreFunction.ApproximateScoreFunction scoreFunction(VectorFloat<?> query);
+
+    /** @return a hash of the code of the vector: copies have the same one */
+    long hash(int node)
+    {
+        long hash = 0;
+        int position = node * codeBytes;
+        int end = position + codeBytes;
+        for (; position + Long.BYTES <= end; position += Long.BYTES)
+            hash = mix(hash ^ mapping.getLong(position));
+        for (; position < end; position++)
+            hash = mix(hash ^ mapping.get(position));
+        return hash;
+    }
+
+    private static long mix(long value)
+    {
+        long mixed = (value ^ value >>> 32) * 0x9E3779B97F4A7C15L;
+        return mixed ^ mixed >>> 29;
+    }
 
     /**
      * Scores codes that were copied to the heap.

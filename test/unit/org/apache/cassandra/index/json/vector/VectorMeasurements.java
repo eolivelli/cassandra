@@ -34,6 +34,7 @@ import java.util.Random;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.IntFunction;
+import java.util.function.IntPredicate;
 import java.util.stream.IntStream;
 
 import com.sun.management.OperatingSystemMXBean;
@@ -48,11 +49,13 @@ import io.github.jbellis.jvector.graph.similarity.ScoreFunction;
 import io.github.jbellis.jvector.quantization.ASHVectors;
 import io.github.jbellis.jvector.quantization.AsymmetricHashing;
 import io.github.jbellis.jvector.quantization.CompressedVectors;
+import io.github.jbellis.jvector.quantization.ImmutablePQVectors;
 import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.quantization.ProductQuantization;
 import io.github.jbellis.jvector.util.Bits;
 import io.github.jbellis.jvector.util.FixedBitSet;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
+import io.github.jbellis.jvector.vector.types.ByteSequence;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 import static org.apache.cassandra.index.json.vector.VectorData.COSINE;
@@ -62,13 +65,14 @@ import static org.apache.cassandra.index.json.vector.VectorData.COSINE;
  * and of the vectors given.
  * <pre>
  * java -Xmx6g --add-modules jdk.incubator.vector -cp ... org.apache.cassandra.index.json.vector.VectorMeasurements \
- *      codes|identical|groups|rebuild|live [directory [dimension [vectors [threads [base.fvecs queries.fvecs]]]]]
+ *      codes|compactions|identical|groups|limits|placements|first|entry|rebuild|live [directory [dimension [vectors [threads
+ *      [base.fvecs queries.fvecs]]]]]
  * </pre>
  * Without the files of vectors, they are generated in clusters. The directory gets the files of the segments, which stay.
  */
 public final class VectorMeasurements
 {
-    private static final int K = 10;
+    static final int K = 10;
     private static final int QUERIES = 1000;
     private static final int ROUNDS = 7;
     private static final int WARM_UP_ROUNDS = 3;
@@ -78,10 +82,10 @@ public final class VectorMeasurements
     private static final OperatingSystemMXBean SYSTEM = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
     private static final ThreadMXBean THREADS = (ThreadMXBean) ManagementFactory.getThreadMXBean();
 
-    private final Path directory;
-    private final int dimension;
-    private final int count;
-    private final ForkJoinPool pool;
+    final Path directory;
+    final int dimension;
+    final int count;
+    final ForkJoinPool pool;
     private final String[] files;
 
     private VectorMeasurements(String[] args)
@@ -108,6 +112,21 @@ public final class VectorMeasurements
             case "identical":
                 measurements.identical();
                 break;
+            case "compactions":
+                measurements.compactions();
+                break;
+            case "limits":
+                new VisitLimitMeasurements(measurements).run();
+                break;
+            case "placements":
+                new VisitLimitMeasurements(measurements).placements();
+                break;
+            case "entry":
+                new VisitLimitMeasurements(measurements).entryNodes();
+                break;
+            case "first":
+                new VisitLimitMeasurements(measurements).firstVectors();
+                break;
             case "groups":
                 measurements.groups();
                 break;
@@ -123,25 +142,25 @@ public final class VectorMeasurements
         measurements.pool.shutdown();
     }
 
-    private static void print(String format, Object... args)
+    static void print(String format, Object... args)
     {
         System.out.printf(format + "%n", args);
     }
 
-    private VectorFloat<?>[] base(int vectors) throws IOException
+    VectorFloat<?>[] base(int vectors) throws IOException
     {
         return files == null ? VectorData.clustered(vectors, dimension, 7)
                              : VectorData.read(Paths.get(files[0]), vectors, dimension);
     }
 
-    private VectorFloat<?>[] queries() throws IOException
+    VectorFloat<?>[] queries() throws IOException
     {
         return files == null ? VectorData.clustered(QUERIES, dimension, 8)
                              : VectorData.read(Paths.get(files[1]), QUERIES, dimension);
     }
 
     /** Time, and the CPU of the process with its compiler and collector threads. */
-    private static <T> T timed(String what, int items, Callable<T> task) throws Exception
+    static <T> T timed(String what, int items, Callable<T> task) throws Exception
     {
         long cpu = SYSTEM.getProcessCpuTime();
         long start = System.nanoTime();
@@ -153,7 +172,7 @@ public final class VectorMeasurements
         return result;
     }
 
-    private ProductQuantization trainPq(VectorFloat<?>[] vectors, int codeBytes)
+    ProductQuantization trainPq(VectorFloat<?>[] vectors, int codeBytes)
     {
         VectorFloat<?>[] sample = sample(vectors, TRAINING_VECTORS);
         return ProductQuantization.compute(VectorData.values(sample), codeBytes, 256, false, -1, pool, pool);
@@ -169,13 +188,13 @@ public final class VectorMeasurements
         return sample;
     }
 
-    private FileChannel create(String name) throws IOException
+    FileChannel create(String name) throws IOException
     {
         return FileChannel.open(directory.resolve(name), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
                                 StandardOpenOption.READ, StandardOpenOption.WRITE);
     }
 
-    private GraphFile write(String name, ImmutableGraphIndex graph, VectorFloat<?>[] vectors) throws IOException
+    GraphFile write(String name, ImmutableGraphIndex graph, VectorFloat<?>[] vectors) throws IOException
     {
         Path path = directory.resolve(name);
         Files.deleteIfExists(path);
@@ -185,19 +204,27 @@ public final class VectorMeasurements
 
     // ---- codes: three codes on the same vectors
 
-    private static final class Code
+    private static final class Code implements AutoCloseable
     {
         final String name;
         final CompressedVectors heap;
         final MappedCodes mapped;
         final BuildScoreProvider build;
+        private final FileChannel file;
 
-        Code(String name, CompressedVectors heap, MappedCodes mapped, BuildScoreProvider build)
+        Code(String name, CompressedVectors heap, MappedCodes mapped, BuildScoreProvider build, FileChannel file)
         {
+            this.file = file;
             this.name = name;
             this.heap = heap;
             this.mapped = mapped;
             this.build = build;
+        }
+
+        @Override
+        public void close() throws IOException
+        {
+            file.close();
         }
     }
 
@@ -209,7 +236,8 @@ public final class VectorMeasurements
               pq.compressorSize() >> 10);
         FileChannel file = create("codes-" + codeBytes);
         MappedCodes.write(codes, file);
-        return new Code(name, codes, MappedCodes.cosine(pq, file), BuildScoreProvider.pqBuildScoreProvider(COSINE, codes));
+        return new Code(name, codes, MappedCodes.cosine(pq, file), BuildScoreProvider.pqBuildScoreProvider(COSINE, codes),
+                        file);
     }
 
     private Code ash(String name, VectorFloat<?>[] vectors, int bits) throws Exception
@@ -223,7 +251,7 @@ public final class VectorMeasurements
         MappedCodes.write(codes, file);
         print("  %s: %d bytes a code (%d in the file of the prototype), model %d KB of heap, %d KB in a file", name,
               codes.getCompressedSize(), file.size() / vectors.length, ash.ramBytesUsed() >> 10, ash.compressorSize() >> 10);
-        return new Code(name, codes, MappedCodes.cosine(ash, file), BuildScoreProvider.ashBuildScoreProvider(codes));
+        return new Code(name, codes, MappedCodes.cosine(ash, file), BuildScoreProvider.ashBuildScoreProvider(codes), file);
     }
 
     private void codes() throws Exception
@@ -257,7 +285,149 @@ public final class VectorMeasurements
                 for (int beam : new int[]{ 32, 64, 128 })
                     searches(file, code.name + ", its own graph", code.mapped::scoreFunction, queries, kth, beam, Bits.ALL);
             }
+            code.close();
         }
+    }
+
+    // ---- compactions from the codes
+
+    /** A segment on disk, and which vector each ordinal is. */
+    private static final class Segment
+    {
+        final GraphFile file;
+        final int[] ids;
+
+        Segment(GraphFile file, int[] ids)
+        {
+            this.file = file;
+            this.ids = ids;
+        }
+    }
+
+    /**
+     * 16 frozen segments are compacted by four, twice, then the one that is left is rebuilt twice, each time without a fifth
+     * of its vectors. Every output is a new graph, built from the codes of the vectors that stay; the full vectors are read
+     * from the inputs. At the end {@code count} vectors are left, and the graph is compared with those built at once.
+     */
+    private void compactions() throws Exception
+    {
+        int first = (int) (count / 0.64);
+        VectorFloat<?>[] vectors = base(first);
+        VectorFloat<?>[] queries = queries();
+        // the round of the rebuilds in which a vector is dead, 2 for those that stay
+        int[] deadIn = new int[first];
+        Arrays.fill(deadIn, 2);
+        Random random = new Random(13);
+        for (int round = 0, left = first; round < 2; round++)
+        {
+            int next = round == 0 ? count * 5 / 4 : count;
+            for (; left > next; left--)
+            {
+                int i = random.nextInt(first);
+                while (deadIn[i] != 2)
+                    i = random.nextInt(first);
+                deadIn[i] = round;
+            }
+        }
+        for (Code all : List.of(pq("PQ 1/16", vectors, dimension / 4),
+                                pq("PQ 1/32", vectors, dimension / 8),
+                                ash("ASH 2 bits", vectors, 2)))
+        {
+            print(" %s", all.name);
+            List<Segment> segments = new ArrayList<>();
+            for (int s = 0; s < 16; s++)
+            {
+                int[] ids = IntStream.range((int) (s * (long) first / 16), (int) ((s + 1) * (long) first / 16)).toArray();
+                VectorFloat<?>[] own = select(vectors, ids);
+                segments.add(new Segment(write("segment-0-" + s, VectorData.build(
+                    BuildScoreProvider.randomAccessScoreProvider(VectorData.values(own), COSINE), own, pool), own), ids));
+            }
+            for (int compaction = 1; compaction <= 4; compaction++)
+            {
+                int round = compaction - 3;
+                List<Segment> outputs = new ArrayList<>();
+                int inputs = compaction <= 2 ? 4 : 1;
+                for (int from = 0; from < segments.size(); from += inputs)
+                {
+                    List<Segment> merged = segments.subList(from, from + inputs);
+                    outputs.add(compact("segment-" + compaction + '-' + from, merged, all.heap, id -> deadIn[id] > round));
+                }
+                for (Segment segment : segments)
+                    segment.file.close();
+                segments = outputs;
+                if (segments.size() == 1)
+                    recallOf("after compaction " + compaction, segments.get(0).file, vectors, segments.get(0).ids, all.heap,
+                             queries);
+            }
+            Segment last = segments.get(0);
+            VectorFloat<?>[] own = select(vectors, last.ids);
+            try (GraphFile once = write("segment-once", VectorData.build(scoresOf(select(all.heap, last.ids)), own, pool), own))
+            {
+                recallOf("built once from the codes", once, vectors, last.ids, all.heap, queries);
+            }
+            try (GraphFile exact = write("segment-exact", VectorData.build(
+                BuildScoreProvider.randomAccessScoreProvider(VectorData.values(own), COSINE), own, pool), own))
+            {
+                recallOf("built once from the vectors", exact, vectors, last.ids, all.heap, queries);
+            }
+            last.file.close();
+            all.close();
+        }
+    }
+
+    private Segment compact(String name, List<Segment> inputs, CompressedVectors codes, IntPredicate isLive) throws IOException
+    {
+        List<Integer> ids = new ArrayList<>();
+        List<VectorFloat<?>> vectors = new ArrayList<>();
+        for (Segment input : inputs)
+        {
+            FullVectors full = input.file.fullVectors();
+            for (int ordinal = 0; ordinal < input.ids.length; ordinal++)
+            {
+                if (isLive.test(input.ids[ordinal]))
+                {
+                    ids.add(input.ids[ordinal]);
+                    vectors.add(full.read(ordinal).copy());
+                }
+            }
+        }
+        int[] kept = ids.stream().mapToInt(id -> id).toArray();
+        VectorFloat<?>[] own = vectors.toArray(new VectorFloat<?>[0]);
+        return new Segment(write(name, VectorData.build(scoresOf(select(codes, kept)), own, pool), own), kept);
+    }
+
+    private static VectorFloat<?>[] select(VectorFloat<?>[] vectors, int[] ids)
+    {
+        return Arrays.stream(ids).mapToObj(id -> vectors[id]).toArray(VectorFloat<?>[]::new);
+    }
+
+    private static CompressedVectors select(CompressedVectors codes, int[] ids)
+    {
+        if (codes instanceof ASHVectors)
+        {
+            ASHVectors ash = (ASHVectors) codes;
+            return new ASHVectors((AsymmetricHashing) ash.getCompressor(),
+                                  Arrays.stream(ids).mapToObj(ash::get).toArray(AsymmetricHashing.QuantizedVector[]::new));
+        }
+        PQVectors pq = (PQVectors) codes;
+        ByteSequence<?>[] kept = Arrays.stream(ids).mapToObj(id -> pq.get(id).copy()).toArray(ByteSequence<?>[]::new);
+        return new ImmutablePQVectors(pq.getCompressor(), kept, kept.length, 1);
+    }
+
+    private static BuildScoreProvider scoresOf(CompressedVectors codes)
+    {
+        return codes instanceof ASHVectors ? BuildScoreProvider.ashBuildScoreProvider((ASHVectors) codes)
+                                           : BuildScoreProvider.pqBuildScoreProvider(COSINE, (PQVectors) codes);
+    }
+
+    private void recallOf(String name, GraphFile file, VectorFloat<?>[] vectors, int[] ids, CompressedVectors codes,
+                          VectorFloat<?>[] queries) throws IOException
+    {
+        CompressedVectors own = select(codes, ids);
+        float[] kth = VectorData.kthSimilarities(select(vectors, ids), queries, K, Bits.ALL, pool);
+        for (int beam : new int[]{ 32, 64 })
+            searches(file, name + ", " + ids.length, query -> own.precomputedScoreFunctionFor(query, COSINE), queries, kth, beam,
+                     Bits.ALL);
     }
 
     private interface Scores
@@ -293,7 +463,7 @@ public final class VectorMeasurements
             for (int round = -WARM_UP_ROUNDS; round < ROUNDS; round++)
             {
                 expanded = scored = found = stopped = 0;
-                reads = searcher.records.reads();
+                reads = searcher.reader.reads();
                 for (int q = 0; q < queries.length; q++)
                 {
                     long start = System.nanoTime();
@@ -308,7 +478,7 @@ public final class VectorMeasurements
                     scored += result.getVisitedCount();
                     stopped += searcher.view.isStopped() ? 1 : 0;
                 }
-                reads = searcher.records.reads() - reads;
+                reads = searcher.reader.reads() - reads;
                 if (round >= 0)
                     means[round] = Arrays.stream(nanos).average().getAsDouble() / 1000;
             }
@@ -480,7 +650,7 @@ public final class VectorMeasurements
         }
     }
 
-    private static FixedBitSet random(int size, int oneOf)
+    static FixedBitSet random(int size, int oneOf)
     {
         Random random = new Random(11);
         FixedBitSet bits = new FixedBitSet(size);
@@ -493,7 +663,7 @@ public final class VectorMeasurements
     }
 
     /** A vector mixed with each of the queries, which stays the nearest one. */
-    private VectorFloat<?>[] near(VectorFloat<?> vector, VectorFloat<?>[] queries)
+    VectorFloat<?>[] near(VectorFloat<?> vector, VectorFloat<?>[] queries)
     {
         VectorFloat<?>[] near = new VectorFloat<?>[queries.length];
         for (int q = 0; q < queries.length; q++)
@@ -507,7 +677,7 @@ public final class VectorMeasurements
     }
 
     /** Walks the whole graph from the entry node. */
-    private static void reachable(ImmutableGraphIndex graph, FixedBitSet group) throws IOException
+    static void reachable(ImmutableGraphIndex graph, FixedBitSet group) throws IOException
     {
         int size = graph.getIdUpperBound();
         FixedBitSet seen = new FixedBitSet(size);
@@ -727,19 +897,19 @@ public final class VectorMeasurements
         }
         Arrays.sort(nanos);
         double mean = Arrays.stream(nanos).average().getAsDouble();
-        print("  %3d refreshes of %4d changes: %6.1f us each (p99 %.1f), %.3f%% of a core, %.0f KB each, %.2f MB/s",
-              perSecond, changes, mean / 1e3, nanos[versions * 99 / 100] / 1e3, mean * perSecond / 1e7, allocated / 1e3 / versions,
-              allocated / 1e6 / versions * perSecond);
+        print("  %3d refreshes of %4d changes: median %.1f us, mean %.1f, p99 %.1f, %.3f%% of a core, %.0f KB each, %.2f MB/s",
+              perSecond, changes, nanos[versions / 2] / 1e3, mean / 1e3, nanos[versions * 99 / 100] / 1e3, mean * perSecond / 1e7,
+              allocated / 1e3 / versions, allocated / 1e6 / versions * perSecond);
 
         // the memory that the older versions add to the last one
         long alone = LiveVersion.bytes(List.of(last));
         for (int holdMillis : new int[]{ 100, 1000 })
         {
-            // the searches that run began at any moment of the time that a search takes
+            // just after a refresh: every search that runs began before it, at any moment of the time that a search takes
             Collection<LiveVersion> held = new ArrayList<>();
             held.add(last);
             for (int search = 0; search < 64; search++)
-                held.add(published.get(Math.max(0, 255 - (int) (random.nextInt(holdMillis) * (long) perSecond / 1000))));
+                held.add(published.get(Math.max(0, 254 - (int) (random.nextInt(holdMillis) * (long) perSecond / 1000))));
             print("     held by 64 searches of up to %d ms: %.2f MB more", holdMillis, (LiveVersion.bytes(held) - alone) / 1e6);
         }
         print("     held by 256 kept views, each with the next version: %.1f MB more",
@@ -775,31 +945,53 @@ public final class VectorMeasurements
     /** From an id to its position: a search in the sorted ids of each segment that may have it. */
     private static void ids()
     {
-        LongBuffer[] disjoint = new LongBuffer[SEGMENTS];
+        LongBuffer[] segments = new LongBuffer[SEGMENTS];
         for (int s = 0; s < SEGMENTS; s++)
-            disjoint[s] = ByteBuffer.allocateDirect(SEGMENT_VECTORS * Long.BYTES).asLongBuffer();
-        for (boolean enclosing : new boolean[]{ false, true })
+            segments[s] = ByteBuffer.allocateDirect(SEGMENT_VECTORS * Long.BYTES).asLongBuffer();
+        for (int s = 0; s < SEGMENTS; s++)
         {
-            for (int s = 0; s < SEGMENTS; s++)
+            for (int i = 0; i < SEGMENT_VECTORS; i++)
+                segments[s].put(i, s * (long) SEGMENT_VECTORS + i);
+        }
+        findIds(segments, "ranges of ids that do not meet");
+
+        // as after a rebuild from the rows, which are in the order of their tokens: an id can be in any segment
+        Random random = new Random(23);
+        int[] sizes = new int[SEGMENTS];
+        for (long id = 0; id < SEGMENTS * (long) SEGMENT_VECTORS; id++)
+        {
+            int s = random.nextInt(SEGMENTS);
+            while (sizes[s] == SEGMENT_VECTORS)
+                s = (s + 1) % SEGMENTS;
+            segments[s].put(sizes[s]++, id);
+        }
+        findIds(segments, "ids of the whole range, at random");
+    }
+
+    private static void findIds(LongBuffer[] segments, String name)
+    {
+        Random random = new Random(29);
+        for (boolean last : new boolean[]{ false, true })
+        {
+            double[] micros = new double[41];
+            for (int round = -20; round < micros.length; round++)
             {
-                for (int i = 0; i < SEGMENT_VECTORS; i++)
-                    disjoint[s].put(i, enclosing ? i * (long) SEGMENTS + s : s * (long) SEGMENT_VECTORS + i);
-            }
-            Random random = new Random(23);
-            double best = Double.MAX_VALUE;
-            for (int round = 0; round < 20; round++)
-            {
-                long[] ids = random.longs(1000, 0, SEGMENTS * (long) SEGMENT_VECTORS).toArray();
+                long[] ids = new long[1000];
+                for (int i = 0; i < ids.length; i++)
+                    ids[i] = segments[last ? SEGMENTS - 1 : random.nextInt(SEGMENTS)].get(random.nextInt(SEGMENT_VECTORS));
                 long start = System.nanoTime();
                 int found = 0;
                 for (long id : ids)
-                    found += find(disjoint, id) >= 0 ? 1 : 0;
-                best = Math.min(best, (System.nanoTime() - start) / 1e3 / ids.length);
+                    found += find(segments, id) >= 0 ? 1 : 0;
+                if (round >= 0)
+                    micros[round] = (System.nanoTime() - start) / 1e3 / ids.length;
                 if (found != ids.length)
                     throw new AssertionError(found);
             }
-            print(" the position of an id among %d ids: %.2f us when the segments have %s", SEGMENTS * (long) SEGMENT_VECTORS, best,
-                  enclosing ? "ids of the whole range" : "ranges of ids that do not meet");
+            Arrays.sort(micros);
+            print(" the position of an id among %d, segments with %s, %s: median %.1f us (%.1f to %.1f)",
+                  SEGMENTS * (long) SEGMENT_VECTORS, name, last ? "in the last one searched" : "in any",
+                  micros[micros.length / 2], micros[0], micros[micros.length - 1]);
         }
     }
 
