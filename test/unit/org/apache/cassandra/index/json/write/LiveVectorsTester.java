@@ -425,6 +425,35 @@ final class LiveVectorsTester implements AutoCloseable
         return byKey;
     }
 
+    /**
+     * Puts the vectors back that the last documents applied name and that the store of an index does not have, and shows
+     * them.
+     *
+     * @param expected the vectors of these documents, by key
+     */
+    void putBack(int index, Map<Integer, float[]> expected) throws IOException
+    {
+        refresh();
+        try (LastView view = view())
+        {
+            for (Map.Entry<Long, Integer> each : named(view.get(), index).entrySet())
+            {
+                int key = each.getValue();
+                if (!stores.get(index).isNamedVectorHere(each.getKey()))
+                    shardOf(key).vectors.get(index).addAgain(key(key), each.getKey(), vector(expected.get(key)));
+            }
+        }
+        // no commit does it, as no document changes
+        stores.get(index).sync();
+        refresh();
+    }
+
+    /** What is live is named: for a store that does not have every vector. */
+    void assertNamed(DirectoryView view, int index) throws IOException
+    {
+        assertThat(named(view, index).keySet()).containsAll(VectorTester.live(view.vectors(NONCES.get(index))).keySet());
+    }
+
     /** The live vectors of the last view are these, by key, and a search finds each of them and no other. */
     void assertLive(Map<Integer, float[]> expected) throws IOException
     {

@@ -50,8 +50,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Random writes, deletions, rows that expire, reads of rows, refreshes, failed refreshes, commits, insertions, freezes,
- * cleanups, splits, merges and crashes, one after the other and in the middle of each other. After each of them the live
- * vectors of the last view, and of the views that are held, are those of the documents that they show.
+ * cleanups, splits, merges, stores that fail, shards that do not serve for a while, and crashes, one after the other and in
+ * the middle of each other. After each of them the live vectors of the last view, and of the views that are held, are those
+ * of the documents that they show.
  */
 public class LiveVectorsRandomTest
 {
@@ -59,6 +60,7 @@ public class LiveVectorsRandomTest
     private static final int STEPS = Integer.getInteger("cassandra.test.json_index.live_vectors_steps", 3000);
     /** The seeds of {@link #testMoreSeeds}, each over both engines. */
     private static final int MORE_SEEDS = Integer.getInteger("cassandra.test.json_index.live_vectors_seeds", 0);
+    private static final int FIRST_SEED = Integer.getInteger("cassandra.test.json_index.live_vectors_first_seed", 100);
     private static final long LARGE_SPACE = 1L << 30;
     /** The recent graphs of both indexes fill it before one of them has the vectors of a full segment. */
     private static final long SMALL_SPACE = 60_000;
@@ -103,7 +105,7 @@ public class LiveVectorsRandomTest
     public void testMoreSeeds() throws Exception
     {
         Assume.assumeTrue(MORE_SEEDS > 0);
-        for (long seed = 100; seed < 100 + MORE_SEEDS; seed++)
+        for (long seed = FIRST_SEED; seed < FIRST_SEED + MORE_SEEDS; seed++)
         {
             boolean leavesOut = seed % 5 != 0;
             int indexes = 1 + (int) (seed % 2);
@@ -130,6 +132,8 @@ public class LiveVectorsRandomTest
                 model.countFreezes();
                 assertThat(model.freezes).isPositive();
                 assertThat(model.nested).isPositive();
+                if (STEPS >= 3000)
+                    assertThat(model.failures).isPositive();
             }
             catch (Throwable t)
             {
@@ -148,9 +152,11 @@ public class LiveVectorsRandomTest
     {
         final Ref<DirectoryView> view;
         final Map<Integer, float[][]> expected;
+        final Set<Integer> failed;
 
-        HeldView(Ref<DirectoryView> view, Map<Integer, float[][]> expected)
+        HeldView(Ref<DirectoryView> view, Map<Integer, float[][]> expected, Set<Integer> failed)
         {
+            this.failed = new HashSet<>(failed);
             this.view = view;
             this.expected = new HashMap<>(expected);
         }
@@ -185,6 +191,10 @@ public class LiveVectorsRandomTest
         /** Whether a batch of it has reads of rows: they can come in a batch after the writes. */
         boolean hasReads;
         boolean isCrashDue;
+        /** The indexes whose store has failed since the last crash: it misses what was written after. */
+        final Set<Integer> failed = new HashSet<>();
+        int failures;
+        int stepsWithFailure;
 
         Model(long seed, Function<IoListener, ShardEngine.Factory> engines, boolean leavesOut, int indexes,
               VectorTester.Steps steps) throws IOException
@@ -230,6 +240,8 @@ public class LiveVectorsRandomTest
                 isCrashDue = random.nextInt(3) == 0;
                 throw new IOException("test");
             }
+            if (random.nextInt(50) == 0)
+                fail();
             isNested = true;
             nested++;
             step += " " + point;
@@ -314,7 +326,7 @@ public class LiveVectorsRandomTest
                 if (held.size() == 5 || (!held.isEmpty() && random.nextBoolean()))
                     held.remove(random.nextInt(held.size())).view.release();
                 else
-                    held.add(new HeldView(tester.views.acquire(), shown));
+                    held.add(new HeldView(tester.views.acquire(), shown, failed));
             }
             else if (choice < 196)
             {
@@ -329,7 +341,17 @@ public class LiveVectorsRandomTest
                 setCommittedIds();
                 isNested = false;
             }
-            else if (choice < 198)
+            else if (choice == 196)
+            {
+                step = "shard outside the view";
+                serveNotForAWhile(shard());
+            }
+            else if (choice == 197)
+            {
+                step = "failed store";
+                fail();
+            }
+            else if (choice == 198)
             {
                 step = "liveness pass";
                 isInPass = true;
@@ -341,8 +363,38 @@ public class LiveVectorsRandomTest
                 step = "crash";
                 isCrashDue = true;
             }
+            if (!failed.isEmpty() && ++stepsWithFailure == 20)
+                isCrashDue = true;
             if (isCrashDue)
                 crash();
+        }
+
+        private void fail()
+        {
+            int index = random.nextInt(tester.indexes);
+            failed.add(index);
+            failures++;
+            VectorTester.fail(tester.stores.get(index));
+        }
+
+        /** What is live is right again after the pass: no check runs before. */
+        private void serveNotForAWhile(QueueFixture.Shard shard) throws IOException
+        {
+            isNested = true;
+            tester.views.replace(List.of(shard.shard), List.of());
+            // the engine can have done one that was not published, and the shard comes back with it
+            refresh(shard);
+            for (int i = random.nextInt(6); i > 0; i--)
+            {
+                write(shard, true);
+                work(random.nextInt(20));
+                if (random.nextBoolean())
+                    refresh(shard);
+            }
+            tester.views.replace(List.of(), List.of(shard.shard));
+            for (int index = 0; index < tester.indexes; index++)
+                tester.pass(index);
+            isNested = false;
         }
 
         void check(boolean isHeldToo, boolean isSearched) throws IOException
@@ -351,8 +403,8 @@ public class LiveVectorsRandomTest
             {
                 for (int index = 0; index < tester.indexes; index++)
                 {
-                    tester.assertLive(view.get(), index, ofIndex(shown, index));
-                    if (isSearched)
+                    assertLive(view.get(), index, shown, failed);
+                    if (isSearched && !failed.contains(index))
                         tester.assertFound(view.get(), index);
                 }
             }
@@ -361,8 +413,17 @@ public class LiveVectorsRandomTest
             for (HeldView view : held)
             {
                 for (int index = 0; index < tester.indexes; index++)
-                    tester.assertLive(view.view.get(), index, ofIndex(view.expected, index));
+                    assertLive(view.view.get(), index, view.expected, view.failed);
             }
+        }
+
+        private void assertLive(DirectoryView view, int index, Map<Integer, float[][]> documents, Set<Integer> failed)
+        throws IOException
+        {
+            if (failed.contains(index))
+                tester.assertNamed(view, index);
+            else
+                tester.assertLive(view, index, ofIndex(documents, index));
         }
 
         private Map<Integer, float[]> ofIndex(Map<Integer, float[][]> documents, int index)
@@ -475,7 +536,21 @@ public class LiveVectorsRandomTest
             applied.putAll(committed);
             shown.clear();
             shown.putAll(committed);
+            Set<Integer> incomplete = new HashSet<>(failed);
+            failed.clear();
+            stepsWithFailure = 0;
             open();
+            isNested = true;
+            for (int index : incomplete)
+            {
+                // it can have failed again while it opened
+                if (failed.contains(index))
+                    continue;
+                tester.putBack(index, ofIndex(applied, index));
+                shown.clear();
+                shown.putAll(applied);
+            }
+            isNested = false;
         }
 
         private void countFreezes()
